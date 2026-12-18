@@ -47,6 +47,9 @@ class OrchestratorEngineSteerFilterTest {
         assertThat(messages).hasSize(1);
         String text = ((UserMessage) messages.get(0)).getText();
         assertThat(text).doesNotContain(FAKE_KEY).contains("***");
+        var frozen = ContinuationPayload.forSuspension(messages).get(0);
+        assertThat(frozen.userMessageId()).isEqualTo(70L);
+        assertThat(frozen.text()).isNull();
         verify(steers).claimPending("chat_1");
     }
 

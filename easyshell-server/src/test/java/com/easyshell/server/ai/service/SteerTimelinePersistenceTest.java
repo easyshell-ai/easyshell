@@ -1,10 +1,10 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
-import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
@@ -23,7 +23,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import reactor.core.publisher.Flux;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,7 +40,7 @@ import static org.mockito.Mockito.when;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
-class SteerTimelinePersistenceTest {
+class SteerTimelinePersistenceTest extends MigratedH2TestSupport {
     @MockitoBean private StringRedisTemplate stringRedisTemplate;
     @MockitoBean private ChatModelFactory chatModelFactory;
 

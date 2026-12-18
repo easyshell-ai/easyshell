@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.orchestrator;
 
-import com.easyshell.server.ai.adaptive.*;
 import com.easyshell.server.ai.agent.*;
 import com.easyshell.server.ai.resource.*;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -11,6 +10,7 @@ import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
@@ -26,10 +26,11 @@ class ResourcePrimaryExecutionTest {
         var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
         var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
                 .map(type -> mock(type)).toArray());
-        var delegate = new DelegateTaskTool(mock(AgentDefinitionRepository.class), mock(BackgroundTaskManager.class),
-                engine, mock(ChatModelFactory.class));
-        ReflectionTestUtils.setField(engine, "delegateTaskTool", delegate);
-        ReflectionTestUtils.setField(engine, "getTaskResultTool", new GetTaskResultTool(mock(BackgroundTaskManager.class)));
+        ReflectionTestUtils.setField(engine, "delegateTaskTool", new com.easyshell.server.ai.agent.DelegateTaskTool(
+                mock(com.easyshell.server.ai.agent.AgentExecutionResolver.class),
+                mock(com.easyshell.server.ai.service.AiDelegatedSessionService.class)));
+        ReflectionTestUtils.setField(engine, "getTaskResultTool", new com.easyshell.server.ai.agent.GetTaskResultTool(
+                mock(com.easyshell.server.ai.service.AiDelegatedSessionService.class)));
         return engine;
     }
 
@@ -66,20 +67,12 @@ class ResourcePrimaryExecutionTest {
             assertThat(prompt.getInstructions().toString()).contains("host", "resource", "42");
             return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("scoped answer")))));
         });
-        var classifier = (TaskClassifier) ReflectionTestUtils.getField(engine, "taskClassifier");
-        var builder = (AdaptivePromptBuilder) ReflectionTestUtils.getField(engine, "adaptivePromptBuilder");
-        var selector = (ToolSetSelector) ReflectionTestUtils.getField(engine, "toolSetSelector");
-        TaskType type = TaskType.values()[0];
-        when(classifier.classify(anyString())).thenReturn(type);
-        when(builder.buildPrompt(eq(type), any(), any())).thenReturn("resource task");
-        when(selector.selectTools(eq(type), any())).thenAnswer(call -> call.getArgument(1));
         var request = new OrchestratorRequest();
         request.setSessionId(context.sessionId());
         request.setUserId(context.userId());
         request.setSourceIp(context.sourceIp());
         request.setToolContext(context);
         request.setAgentKey("expert");
-        request.setSkipPlanning(true);
         request.setHistory(List.of(new UserMessage("inspect workspace")));
         var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
         assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.CONTENT && "scoped answer".equals(event.getContent()));
@@ -104,9 +97,14 @@ class ResourcePrimaryExecutionTest {
                 .containsExactly("delegateTask");
         var operations = mock(ScopedOperationCallbacks.class);
         var operation = mock(ToolCallback.class);
+        when(operation.getToolDefinition()).thenReturn(ToolDefinition.builder().name("getTaskStatus")
+                .description("Read the status of a task in the bound resource").inputSchema("{\"type\":\"object\"}").build());
         when(operations.callbacks(context)).thenReturn(new ToolCallback[]{operation});
         engine.setWorkspaceOperations(operations);
-        assertThat(engine.executionCallbacks(context, true)).contains(operation);
+        var withOperations = engine.executionCallbacks(context, true);
+        assertThat(withOperations).extracting(c -> c.getToolDefinition().name())
+                .containsExactly("delegateTask", "getTaskStatus");
+        assertThat(withOperations).contains(operation);
         verify(operations).callbacks(same(context));
         doThrow(new IllegalStateException("scope changed")).when(access).requireBoundReadable(context);
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessage("scope changed");
@@ -121,7 +119,7 @@ class ResourcePrimaryExecutionTest {
         assertThatThrownBy(ServerToolInvocation::currentId).isInstanceOf(NullPointerException.class);
     }
 
-    @Test void emptyResourceHasNoCallbacksEvenWithOperationsAndDelegationAvailable() throws Exception {
+    @Test void emptyResourceChecksAccessWithoutGrantingHostOperations() throws Exception {
         var engine = engine();
         var access = mock(ScopedToolAccess.class);
         engine.setScopedToolAccess(access);
@@ -131,7 +129,7 @@ class ResourcePrimaryExecutionTest {
         engine.setWorkspaceOperations(operations);
         var empty = new AiToolContext(7L, "ip", "parent", new AiToolContext.Resource(new ResourceScope("resource",
                 ResourceType.CLUSTER, "42", 0, 7L, "ip", List.of(), 3)));
-        assertThat(engine.executionCallbacks(empty, true)).isEmpty();
+        assertNoHostAccess(engine, empty);
         verify(access).requireBoundReadable(empty);
         verifyNoInteractions(reads, operations);
     }
@@ -165,7 +163,7 @@ class ResourcePrimaryExecutionTest {
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessageContaining("scope changed");
     }
 
-    @Test void emptySelectionKeepsParentProofAndNeverRegistersAnyTools() throws Exception {
+    @Test void emptySelectionKeepsParentProofWithoutExposingHostOperations() throws Exception {
         var engine = engine();
         var proof = ResourceScopes.parentProof(context().scope());
         var selected = new AiToolContext(7L, "ip", "parent",
@@ -178,13 +176,20 @@ class ResourcePrimaryExecutionTest {
         var operations = mock(ScopedOperationCallbacks.class);
         engine.setScopedReadTools(reads);
         engine.setWorkspaceOperations(operations);
-        assertThat(engine.executionCallbacks(selected, true)).isEmpty();
+        assertNoHostAccess(engine, selected);
         verify(revalidator).revalidateReadScope(same(proof));
         verifyNoInteractions(reads, operations);
         assertThat(engine.resourceContext(selected.scope())).doesNotContain("\"host\"");
     }
 
-    @Test void crossClusterSelectionUsesBoundFactoriesAndEmptyNeverRegistersDelegation() throws Exception {
+    private void assertNoHostAccess(OrchestratorEngine engine, AiToolContext context) {
+        assertThat(Arrays.stream(engine.executionCallbacks(context, true)).map(c -> c.getToolDefinition().name()))
+                .doesNotContain("executeScript", "getTaskStatus", "getTaskOutput");
+        verifyNoInteractions(ReflectionTestUtils.getField(engine, "hostListTool"),
+                ReflectionTestUtils.getField(engine, "scriptExecuteTool"));
+    }
+
+    @Test void crossClusterSelectionUsesBoundFactoriesAndCannotWidenAnEmptySelection() throws Exception {
         var engine = engine();
         var proof = new ResourceScope("ra-host", ResourceType.HOST, "selected-host", 2, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("selected-host", 2)));
@@ -203,7 +208,7 @@ class ResourcePrimaryExecutionTest {
                 .doesNotContain("ra-host", "proofs");
         var empty = new AiToolContext(7L, "ip", "parent", new AiToolContext.Hosts(
                 new com.easyshell.server.ai.tool.scope.HostSelection(List.of())));
-        assertThat(engine.executionCallbacks(empty, true)).isEmpty();
+        assertNoHostAccess(engine, empty);
         when(revalidator.revalidateReadScope(proof)).thenReturn(null);
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessageContaining("scope changed");
     }

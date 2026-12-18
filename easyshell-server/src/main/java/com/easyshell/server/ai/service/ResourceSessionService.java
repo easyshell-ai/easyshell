@@ -24,6 +24,7 @@ public class ResourceSessionService {
     private final AiChatSessionRepository sessions;
     private final LiteUserAccess users;
     private final AiSessionAccess access;
+    private final ChatBusinessProjection business;
 
     public AiChatSessionDetailVO create(String resourceAgentId, String title,
                                         Authentication authentication, String sourceIp) {
@@ -61,7 +62,8 @@ public class ResourceSessionService {
         var session = access.requireReadable(sessionId, user.getId());
         var identity = session.getResourceAgentId() == null ? null
                 : ResourceAgentVO.from(resources.read(session.getResourceAgentId(), authentication, sourceIp));
-        return new AiChatSessionDetailVO(AiChatService.toSessionVO(session), identity);
+        var view = business.read(session.getId()).apply(AiChatService.toSessionVO(session));
+        return new AiChatSessionDetailVO(view, identity);
     }
 
     private void requireBindingId(String id) {

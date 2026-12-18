@@ -97,6 +97,16 @@ class KnowledgeBaseToolTest {
     }
 
     @Test
+    void failedLegacyLookupDoesNotClaimAMissOrSubstituteTheBuiltinGuide() {
+        var service = mock(KnowledgeBaseService.class);
+        when(service.search(7L, "operations", "workflow", "chosen", 5))
+                .thenThrow(new IllegalStateException("private database detail"));
+        var tool = new KnowledgeBaseTool(service).forContext(7L, "operations", "chosen");
+        assertThat(tool.searchKnowledge("workflow", 5)).contains("UNAVAILABLE")
+                .doesNotContain("No matching", "built-in", "private database detail");
+    }
+
+    @Test
     void blankQueryIsRejectedBeforeAnyLookup() {
         var service = mock(KnowledgeBaseService.class);
         var tool = new KnowledgeBaseTool(service).forContext(7L, "expert");

@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.model.vo;
 
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -30,6 +31,14 @@ public class AiChatMessageVO {
 
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String serverTargetRefsJson;
+
+    public String getContent() {
+        return ChatMessageServerSegments.displayResult(toolName, content);
+    }
+
+    public String getProcessData() {
+        return ChatMessageServerSegments.displayProcessData(toolName, processData);
+    }
 
     @com.fasterxml.jackson.annotation.JsonProperty(value = "refs", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     public java.util.List<ChatTargetRef> getRefs() {

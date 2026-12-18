@@ -57,7 +57,23 @@ public class RuleService {
         users.requireActive(actorId);
         validateDraft(clusterId, draft);
         Current current = clusterId == null ? null : current(clusterId);
+        if (current != null && needsCalendarDefaults(draft.schedule())) {
+            Schedule schedule = inheritCalendar(draft.schedule(), version(current).schedule());
+            draft = new Draft(draft.name(), draft.description(), draft.rule(), schedule,
+                    draft.autoAddFieldValues(), draft.baseRuleVersion(), draft.execution(), draft.customFields());
+        }
         return preview(clusterId, actorId, draft, current, false);
+    }
+
+    private static boolean needsCalendarDefaults(Schedule schedule) {
+        return schedule != null && (schedule.zone() == null || schedule.overlapPolicy() == null);
+    }
+
+    private static Schedule inheritCalendar(Schedule schedule, Schedule previous) {
+        if (previous == null || schedule == null) return schedule;
+        return new Schedule(schedule.frequency(), schedule.time(), schedule.dayOfWeek(),
+                schedule.zone() == null ? previous.zone() : schedule.zone(),
+                schedule.overlapPolicy() == null ? previous.overlapPolicy() : schedule.overlapPolicy());
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
@@ -66,6 +82,7 @@ public class RuleService {
         users.requireActive(actorId);
         Current current = clusterId == null ? null : current(clusterId);
         Version previous = current == null ? null : requireAiEditable(current, actorId);
+        if (previous != null) schedule = inheritCalendar(schedule, previous.schedule());
         String effectiveDescription = description == null && previous != null ? previous.description() : description;
         Draft draft = new Draft(name, effectiveDescription, proposedRule, schedule,
                 previous == null ? null : previous.autoAddFieldValues(), baseRuleVersion,
@@ -208,14 +225,13 @@ public class RuleService {
     public Page<AiRule> listForAi(long actorId, int page, int size) {
         users.requireActive(actorId);
         validatePage(page, size);
-        var ids = jdbc.queryForList("SELECT cluster_id FROM cluster_rule_current ORDER BY cluster_id LIMIT ? OFFSET ?",
-                Long.class, size, (page - 1L) * size);
-        long total = jdbc.queryForObject("SELECT COUNT(*) FROM cluster_rule_current", Long.class);
         var visible = basis.visibleHostIds(actorId);
-        return new Page<>(ids.stream().map(id -> {
-            Current state = current(id);
-            return aiRule(state, version(state), visibleMembers(id, visible), false);
-        }).toList(), page, size, total);
+        var versions = rules.currentVersions(page, size);
+        var ids = versions.items().stream().map(item -> item.current().clusterId()).toList();
+        var counts = rules.visibleMemberCounts(ids, visible);
+        var items = versions.items().stream().map(item -> aiRule(item.current(), requireCurrentVersion(item.version()),
+                counts.getOrDefault(item.current().clusterId(), 0), false)).toList();
+        return new Page<>(items, page, size, versions.total());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -447,7 +463,10 @@ public class RuleService {
     }
 
     private Version version(Current state) {
-        Version version = rules.findVersion(state.clusterId(), state.ruleVersion());
+        return requireCurrentVersion(rules.findVersion(state.clusterId(), state.ruleVersion()));
+    }
+
+    private static Version requireCurrentVersion(Version version) {
         if (version == null) throw new IllegalStateException("Current cluster rule version is missing");
         return version;
     }

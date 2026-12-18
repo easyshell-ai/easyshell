@@ -1,6 +1,7 @@
 package com.easyshell.server.service.facts;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.repository.AgentRepository;
@@ -31,7 +32,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -152,7 +152,7 @@ public class HostFactsService {
             throw new BusinessException(403, "RULE_EXECUTOR_UNAVAILABLE", "Rule executor is unavailable");
         }
         LocalDateTime started = now();
-        LocalDateTime deadline = LocalDateTime.ofInstant(batchDeadline, ZoneId.systemDefault())
+        LocalDateTime deadline = StorageTime.encode(batchDeadline)
                 .truncatedTo(ChronoUnit.MICROS);
         if (!deadline.isAfter(started)) throw new BusinessException(409, "FACTS_DEADLINE_EXPIRED");
         var latest = facts.lockLatestRun(agentId, generation);
@@ -538,7 +538,7 @@ public class HostFactsService {
     }
 
     private static Instant instant(LocalDateTime time) {
-        return time == null ? null : time.atZone(ZoneId.systemDefault()).toInstant();
+        return StorageTime.instant(time);
     }
 
     private static LocalDateTime now() {

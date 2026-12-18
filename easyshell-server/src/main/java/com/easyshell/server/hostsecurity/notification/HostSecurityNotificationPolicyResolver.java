@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 /**
  * Resolves the only notification policy source:
  * <ul>
- *   <li>scheduled scan: {@code ai_scheduled_task.security_policy_json.notifications};</li>
+ *   <li>scheduled scan: {@code ai_scheduled_task.security_policy_json.notifyPolicy};</li>
  *   <li>manual scan: {@code SystemConfig security.notification.default-policy}, otherwise
  *       in-app only, never an external channel.</li>
  * </ul>
@@ -75,8 +75,9 @@ public class HostSecurityNotificationPolicyResolver {
         try {
             JsonNode root = json.readTree(raw);
             if (root == null || !root.isObject()) return HostSecurityNotificationPolicy.none();
-            JsonNode notifications = root.get("notifications");
-            if (notifications == null) notifications = root.get("notifyPolicy");
+            // Use one complete policy; legacy routes must not override an edit or an event opt-out.
+            JsonNode notifications = root.get("notifyPolicy");
+            if (notifications == null) notifications = root.get("notifications");
             if (notifications == null) notifications = root.get("severityNotifyPolicy");
             return HostSecurityNotificationPolicy.parse(notifications);
         } catch (RuntimeException | java.io.IOException invalid) {

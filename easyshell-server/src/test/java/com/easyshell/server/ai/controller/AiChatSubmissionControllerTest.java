@@ -1,15 +1,18 @@
 package com.easyshell.server.ai.controller;
 
-import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
+import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiChatSubmissionService;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.common.exception.GlobalExceptionHandler;
+import com.easyshell.server.security.JwtAuthenticationFilter;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -20,6 +23,25 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class AiChatSubmissionControllerTest {
+    @ParameterizedTest @ValueSource(strings = {"other", "duplicate", "missing-session", "unauthenticated"})
+    void relayHeaderAndJsonAloneCannotAdmitAnAccountRelay(String scenario) throws Exception {
+        var submissions = mock(AiChatSubmissionService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(controller(mock(AiChatService.class), submissions)).build();
+        var auth = "unauthenticated".equals(scenario) ? UsernamePasswordAuthenticationToken.unauthenticated(12L, null)
+                : UsernamePasswordAuthenticationToken.authenticated(12L, null, java.util.List.of());
+        var request = post("/api/v1/ai/chat/runs").principal(auth).header("Idempotency-Key", "submission-key-0001")
+                .header("X-EasyShell-Relay", "other".equals(scenario) ? "other" : "mcp")
+                .header(JwtAuthenticationFilter.ATTR_SESSION_GENERATION, "0")
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"message":"hello","relayChat":true,"interactiveChat":true,"queuedChat":true}
+                        """);
+        if ("duplicate".equals(scenario)) request.header("X-EasyShell-Relay", "other");
+        if (!"missing-session".equals(scenario)) request.requestAttr(JwtAuthenticationFilter.ATTR_SESSION_GENERATION, 0L);
+        mvc.perform(request).andExpect(status().isOk());
+        verify(submissions).submit(argThat((AiChatRequest body) -> !body.isRelayChat() && !body.isSiteSubmission()),
+                eq(12L), eq("submission-key-0001"), anyString());
+    }
+
     @Test void headerIsMandatoryAndMissingHeaderDoesNotDispatch() throws Exception {
         var chat = mock(AiChatService.class);
         var repository = mock(AiChatSubmissionRepository.class);
@@ -71,7 +93,6 @@ class AiChatSubmissionControllerTest {
     }
 
     private AiChatController controller(AiChatService chat, AiChatSubmissionService submissions) {
-        return new AiChatController(chat, mock(AiExecutionService.class), mock(PlanConfirmationManager.class),
-                mock(AiIterationMessageRepository.class), submissions);
+        return new AiChatController(chat, mock(AiExecutionService.class), mock(AiIterationMessageRepository.class), submissions);
     }
 }

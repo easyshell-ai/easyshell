@@ -1,6 +1,6 @@
 package com.easyshell.server.hostsecurity.notification;
 
-import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -34,20 +34,17 @@ public class HostSecurityWaitingExpiryService {
 
     private final HostSecurityScanRepository scans;
     private final HostSecurityScanService scanService;
-    private final AiScheduleOccurrenceService occurrences;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final AuditLogService audit;
 
     public HostSecurityWaitingExpiryService(HostSecurityScanRepository scans,
                                             HostSecurityScanService scanService,
-                                            AiScheduleOccurrenceService occurrences,
                                             JdbcTemplate jdbc,
                                             PlatformTransactionManager transactionManager,
                                             AuditLogService audit) {
         this.scans = scans;
         this.scanService = scanService;
-        this.occurrences = occurrences;
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(transactionManager);
         this.audit = audit;
@@ -76,16 +73,14 @@ public class HostSecurityWaitingExpiryService {
     }
 
     private boolean expireInTransaction(Long scanId) {
-        HostSecurityScan scan = scans.findById(scanId).orElse(null);
+        HostSecurityScan scan = scans.lockById(scanId).orElse(null);
         if (scan == null || scan.getStatus() != HostSecurityScanStatus.WAITING) return false;
-        String reason = overdueReason(scan.getAiSessionId());
+        String reason = overdueReason(scan.getAiSessionId(), scan.getAiRunId());
         if (reason == null) return false;
 
-        scanService.closeScheduled(scanId, HostSecurityScanStatus.PARTIAL,
-                "waiting-expired:" + reason, "waiting-expiry");
-        if (scan.getOccurrenceId() != null) {
-            occurrences.waitingExpiredScan(scan.getOccurrenceId(), reason);
-        }
+        HostSecurityScan closed = scanService.expireWait(scanId, scan.getAiRunId(), scan.getAiTurnId(),
+                reason, "waiting-expiry");
+        if (closed.getStatus() != HostSecurityScanStatus.PARTIAL) return false;
         try {
             audit.log(scan.getActorUserId(), null, "SECURITY_SCAN_WAITING_EXPIRED",
                     "host_security_scan", String.valueOf(scanId),
@@ -98,20 +93,23 @@ public class HostSecurityWaitingExpiryService {
         return true;
     }
 
-    private String overdueReason(String sessionId) {
+    private String overdueReason(String sessionId, String runId) {
         if (sessionId == null || sessionId.isBlank()) return "NO_SESSION";
         ContinuationState continuation = jdbc.query(
                 "SELECT state,wait_kind,wait_ref,expires_at FROM ai_chat_continuation "
-                        + "WHERE session_id=? ORDER BY created_at DESC LIMIT 1",
+                        + "WHERE session_id=? AND (? IS NULL OR suspended_run_id=?) ORDER BY created_at DESC LIMIT 1",
                 (rs, n) -> new ContinuationState(rs.getString(1), rs.getString(2),
                         rs.getString(3), rs.getTimestamp(4)),
-                sessionId).stream().findFirst().orElse(null);
+                sessionId, runId, runId).stream().findFirst().orElse(null);
         if (continuation == null) {
             return activeRun(sessionId) ? null : "NO_ACTIVE_CONTINUATION";
         }
         String state = upper(continuation.state());
         if (!"WAITING".equals(state)) {
-            if ("READY".equals(state) || "RESUMING".equals(state)) return null;
+            if ("READY".equals(state) || "RESUMING".equals(state) || "RESUMED".equals(state)) return null;
+            if ("EXPIRED".equals(state)) {
+                return "RISK_CONFIRMATION".equals(continuation.waitKind()) ? "CONFIRMATION_EXPIRED" : "QUESTION_EXPIRED";
+            }
             return "CONTINUATION_" + state;
         }
         String waitKind = upper(continuation.waitKind());
@@ -119,7 +117,7 @@ public class HostSecurityWaitingExpiryService {
             return confirmationExpiry(continuation.waitRef());
         }
         if (continuation.expiresAt() != null
-                && !continuation.expiresAt().toLocalDateTime().isAfter(LocalDateTime.now())) {
+                && !continuation.expiresAt().toLocalDateTime().isAfter(StorageTime.now())) {
             return "QUESTION_EXPIRED";
         }
         if ("QUESTION".equals(waitKind) || "REPEATED_CALL".equals(waitKind)) {

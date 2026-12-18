@@ -30,10 +30,7 @@ public class DingtalkWebhookController {
             @RequestBody JsonNode body) {
 
         if (!dingtalkBotService.isRunning()) {
-            return ResponseEntity.status(503).body(Map.of(
-                    "msgtype", "text",
-                    "text", Map.of("content", "钉钉机器人未启用")
-            ));
+            return ResponseEntity.status(503).body(Map.of("error", "CHANNEL_NOT_RUNNING"));
         }
 
         Result verification = WebhookVerification.verify(
@@ -41,17 +38,9 @@ public class DingtalkWebhookController {
                 (nonce, sig) -> dingtalkBotService.verifySignature(timestamp, sig));
         if (verification != Result.OK) {
             log.warn("Rejecting DingTalk webhook: {}", verification);
-            return ResponseEntity.status(verification.httpStatus()).body(Map.of(
-                    "msgtype", "text",
-                    "text", Map.of("content", "签名验证失败: " + verification.message())
-            ));
+            return ResponseEntity.status(verification.httpStatus()).body(Map.of("error", verification.name()));
         }
-
-        String reply = dingtalkBotService.handleIncomingMessage(body);
-
-        return ResponseEntity.ok(Map.of(
-                "msgtype", "text",
-                "text", Map.of("content", reply)
-        ));
+        // Notification-only adapter: acknowledge events without admitting a private turn.
+        return ResponseEntity.ok(Map.of());
     }
 }

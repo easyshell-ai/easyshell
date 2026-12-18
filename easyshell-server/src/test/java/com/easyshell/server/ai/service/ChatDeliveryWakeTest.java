@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -25,7 +24,6 @@ import static org.mockito.Mockito.when;
 @DisplayName("Chat queue run-end wake")
 class ChatDeliveryWakeTest {
     @Mock private AiChatQueueRepository queue;
-    @Mock private AiChatSessionRepository sessions;
     @Mock private LiteUserAccess users;
     @Mock private AiChatSubmissionService submissions;
     @Mock private SessionDeliveryGate gate;
@@ -34,7 +32,7 @@ class ChatDeliveryWakeTest {
     @Mock private ScheduledFuture<?> second;
 
     private AiChatQueueService service() {
-        return new AiChatQueueService(queue, sessions, users, new ObjectMapper(), submissions, gate, scheduler);
+        return new AiChatQueueService(queue, users, new ObjectMapper(), submissions, gate, scheduler);
     }
 
     @Test

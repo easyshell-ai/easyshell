@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -7,20 +8,26 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.*;
+import java.util.function.IntSupplier;
 
 /** Per-user work lifecycle and read watermark; never conflates user Done with run terminal state. */
 @Service
 public class ChatWorkStateService {
     static final int MAX_DESCENDANT_SESSIONS = 1000;
-    // App display clock for started/done; unread uses stable message IDs, not timestamps.
-    private static final ZoneId APP_ZONE = ZoneId.of("Asia/Shanghai");
+    // MAX(id) is sampled before the write transaction. Compare against the locked row
+    // on both update paths so an older (even empty) sample never marks messages unread.
+    private static final String MARK_READ = """
+            viewed_at=CASE WHEN viewed_at > NOW(6) THEN viewed_at ELSE NOW(6) END,
+            last_viewed_message_id=CASE
+                WHEN last_viewed_message_id IS NULL OR last_viewed_message_id < ? THEN ?
+                ELSE last_viewed_message_id END,
+            updated_at=NOW(6) WHERE user_id=? AND session_id=?
+            """;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
+    private final TransactionTemplate read;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatNotificationService notifications;
@@ -29,102 +36,64 @@ public class ChatWorkStateService {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.read = new TransactionTemplate(transactions);
+        this.read.setReadOnly(true);
+        this.read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
 
     public record WorkView(String sessionId, String state, String startedAt, String doneAt, String viewedAt,
                            int unreadCount, int failedRunCount, int aggregateUnreadCount,
                            int aggregateFailedRunCount, int activeDescendantCount,
                            Long startedAtEpochMs) {}
-    private record Session(String id, String parentId) {}
     private record StateRow(String sessionId, String state, LocalDateTime startedAt, LocalDateTime doneAt,
-                            LocalDateTime viewedAt, Long lastViewedMessageId) {}
+                            LocalDateTime viewedAt) {}
 
     /** A real user submission reopens the work item and marks the submitted user message read. */
     public void touchUserMessage(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
-        Long watermark = maxMessageId(sessionId);
-        transaction.executeWithoutResult(status -> {
-            int updated = jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', "
-                            + "started_at=COALESCE(started_at,?), done_at=NULL, viewed_at=NOW(6), "
-                            + "last_viewed_message_id=?, updated_at=NOW(6) WHERE user_id=? AND session_id=?",
-                    now, watermark, userId, sessionId);
-            if (updated == 0) {
-                try {
-                    jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,started_at,viewed_at,"
-                                    + "last_viewed_message_id,updated_at) VALUES(?,?,'IN_WORK',?,NOW(6),?,NOW(6))",
-                            userId, sessionId, now, watermark);
-                } catch (DuplicateKeyException race) {
-                    jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', started_at=COALESCE(started_at,?), "
-                                    + "done_at=NULL, viewed_at=NOW(6), last_viewed_message_id=?, updated_at=NOW(6) "
-                                    + "WHERE user_id=? AND session_id=?",
-                            now, watermark, userId, sessionId);
-                }
-            }
-        });
-        if (notifications != null) notifications.markSessionRead(userId, sessionId);
+        reopen(sessionId, userId);
     }
 
     /** Opening a session marks it read but does not put it into user work. */
     public void view(String sessionId, Long userId) {
         Long watermark = maxMessageId(sessionId);
-        transaction.executeWithoutResult(status -> {
-            int updated = jdbc.update("UPDATE ai_chat_work_state SET viewed_at=NOW(6), "
-                    + "last_viewed_message_id=?, updated_at=NOW(6) WHERE user_id=? AND session_id=?",
-                    watermark, userId, sessionId);
-            if (updated == 0) {
-                try {
-                    jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,viewed_at,"
-                                    + "last_viewed_message_id,updated_at) VALUES(?,?,'IDLE',NOW(6),?,NOW(6))",
-                            userId, sessionId, watermark);
-                } catch (DuplicateKeyException race) {
-                    jdbc.update("UPDATE ai_chat_work_state SET viewed_at=NOW(6), last_viewed_message_id=?, "
-                            + "updated_at=NOW(6) WHERE user_id=? AND session_id=?", watermark, userId, sessionId);
-                }
-            }
-        });
-        if (notifications != null) notifications.markSessionRead(userId, sessionId);
+        write(sessionId, userId,
+                () -> jdbc.update("UPDATE ai_chat_work_state SET " + MARK_READ,
+                        watermark, watermark, userId, sessionId),
+                () -> jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,viewed_at,"
+                                + "last_viewed_message_id,updated_at) VALUES(?,?,'IDLE',NOW(6),?,NOW(6))",
+                        userId, sessionId, watermark));
     }
 
     public void done(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
+        LocalDateTime now = LocalDateTime.now();
         Long watermark = maxMessageId(sessionId);
-        transaction.executeWithoutResult(status -> {
-            int updated = jdbc.update("UPDATE ai_chat_work_state SET state='DONE', done_at=?, "
-                            + "viewed_at=NOW(6), last_viewed_message_id=?, updated_at=NOW(6) "
-                            + "WHERE user_id=? AND session_id=?", now, watermark, userId, sessionId);
-            if (updated == 0) {
-                try {
-                    jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,done_at,viewed_at,"
-                                    + "last_viewed_message_id,updated_at) VALUES(?,?,'DONE',?,NOW(6),?,NOW(6))",
-                            userId, sessionId, now, watermark);
-                } catch (DuplicateKeyException race) {
-                    jdbc.update("UPDATE ai_chat_work_state SET state='DONE', done_at=?, viewed_at=NOW(6), "
-                                    + "last_viewed_message_id=?, updated_at=NOW(6) WHERE user_id=? AND session_id=?",
-                            now, watermark, userId, sessionId);
-                }
-            }
-        });
-        if (notifications != null) notifications.markSessionRead(userId, sessionId);
+        write(sessionId, userId,
+                () -> jdbc.update("UPDATE ai_chat_work_state SET state='DONE', done_at=?, " + MARK_READ,
+                        now, watermark, watermark, userId, sessionId),
+                () -> jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,done_at,viewed_at,"
+                                + "last_viewed_message_id,updated_at) VALUES(?,?,'DONE',?,NOW(6),?,NOW(6))",
+                        userId, sessionId, now, watermark));
     }
 
     public void reopen(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
+        LocalDateTime now = LocalDateTime.now();
         Long watermark = maxMessageId(sessionId);
+        write(sessionId, userId,
+                () -> jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', "
+                                + "started_at=COALESCE(started_at,?), done_at=NULL, " + MARK_READ,
+                        now, watermark, watermark, userId, sessionId),
+                () -> jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,started_at,viewed_at,"
+                                + "last_viewed_message_id,updated_at) VALUES(?,?,'IN_WORK',?,NOW(6),?,NOW(6))",
+                        userId, sessionId, now, watermark));
+    }
+
+    private void write(String sessionId, Long userId, IntSupplier update, Runnable insert) {
         transaction.executeWithoutResult(status -> {
-            int updated = jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', "
-                            + "started_at=COALESCE(started_at,?), done_at=NULL, viewed_at=NOW(6), "
-                            + "last_viewed_message_id=?, updated_at=NOW(6) WHERE user_id=? AND session_id=?",
-                    now, watermark, userId, sessionId);
-            if (updated == 0) {
+            if (update.getAsInt() == 0) {
                 try {
-                    jdbc.update("INSERT INTO ai_chat_work_state(user_id,session_id,state,started_at,viewed_at,"
-                                    + "last_viewed_message_id,updated_at) VALUES(?,?,'IN_WORK',?,NOW(6),?,NOW(6))",
-                            userId, sessionId, now, watermark);
+                    insert.run();
                 } catch (DuplicateKeyException race) {
-                    jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', started_at=COALESCE(started_at,?), "
-                                    + "done_at=NULL, viewed_at=NOW(6), last_viewed_message_id=?, updated_at=NOW(6) "
-                                    + "WHERE user_id=? AND session_id=?",
-                            now, watermark, userId, sessionId);
+                    update.getAsInt();
                 }
             }
         });
@@ -132,67 +101,48 @@ public class ChatWorkStateService {
     }
 
     public List<WorkView> list(Long userId) {
-        List<Session> sessions = jdbc.query("SELECT id,parent_session_id FROM ai_chat_session WHERE user_id=?",
-                (rs, n) -> new Session(rs.getString(1), rs.getString(2)), userId);
-        Map<String, List<String>> children = new HashMap<>();
-        for (Session session : sessions) {
-            if (session.parentId() != null) children.computeIfAbsent(session.parentId(), ignored -> new ArrayList<>()).add(session.id());
-        }
+        // A concurrent VIEW must not mix old timestamps with counts at the new watermark.
+        return read.execute(status -> readList(userId));
+    }
+
+    private List<WorkView> readList(Long userId) {
+        Map<String, String> parents = new LinkedHashMap<>();
         Map<String, StateRow> states = new LinkedHashMap<>();
-        jdbc.query("SELECT session_id,state,started_at,done_at,viewed_at,last_viewed_message_id "
-                        + "FROM ai_chat_work_state WHERE user_id=? ORDER BY updated_at DESC",
-                (rs, n) -> new StateRow(rs.getString(1), rs.getString(2),
-                        local(rs.getTimestamp(3)), local(rs.getTimestamp(4)), local(rs.getTimestamp(5)),
-                        (Long) rs.getObject(6)),
-                userId).forEach(row -> states.put(row.sessionId(), row));
-        List<WorkView> result = new ArrayList<>();
+        // Lite history includes shared and archived sessions. Only the descendant links
+        // are creator-scoped; starting from existing sessions hides truly orphaned states.
+        jdbc.query("""
+                SELECT s.id, CASE WHEN s.user_id=? THEN s.parent_session_id END AS parent_id,
+                       w.state, w.started_at, w.done_at, w.viewed_at, w.updated_at
+                FROM ai_chat_work_state w
+                JOIN ai_chat_session s ON s.id=w.session_id
+                WHERE w.user_id=?
+                UNION ALL
+                SELECT s.id, s.parent_session_id, NULL, NULL, NULL, NULL, NULL
+                FROM ai_chat_session s
+                WHERE s.user_id=? AND s.parent_session_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_work_state w WHERE w.user_id=? AND w.session_id=s.id)
+                ORDER BY updated_at DESC, id
+                """, rs -> {
+            String id = rs.getString("id");
+            parents.put(id, rs.getString("parent_id"));
+            String state = rs.getString("state");
+            if (state != null) {
+                states.put(id, new StateRow(id, state, rs.getObject("started_at", LocalDateTime.class),
+                        rs.getObject("done_at", LocalDateTime.class), rs.getObject("viewed_at", LocalDateTime.class)));
+            }
+        }, userId, userId, userId, userId);
+        if (states.isEmpty()) return List.of();
+
+        var counts = new ChatWorkCounts(jdbc, userId, parents, states.keySet());
+        List<WorkView> result = new ArrayList<>(states.size());
         for (StateRow row : states.values()) {
-            int unread = unread(row.sessionId(), row.lastViewedMessageId());
-            int failed = failed(row.sessionId(), row.viewedAt());
-            int aggUnread = unread, aggFailed = failed;
-            int activeDescendants = 0;
-            Set<String> seen = new HashSet<>();
-            seen.add(row.sessionId());
-            ArrayDeque<String> queue = new ArrayDeque<>(children.getOrDefault(row.sessionId(), List.of()));
-            List<String> descendants = new ArrayList<>();
-            while (!queue.isEmpty() && descendants.size() < MAX_DESCENDANT_SESSIONS) {
-                String id = queue.removeFirst();
-                if (!seen.add(id)) continue;
-                descendants.add(id);
-                StateRow child = states.get(id);
-                Long watermark = child == null ? row.lastViewedMessageId() : child.lastViewedMessageId();
-                LocalDateTime viewed = child == null ? row.viewedAt() : child.viewedAt();
-                aggUnread += unread(id, watermark);
-                aggFailed += failed(id, viewed);
-                queue.addAll(children.getOrDefault(id, List.of()));
-            }
-            if (!descendants.isEmpty()) {
-                String placeholders = String.join(",", Collections.nCopies(descendants.size(), "?"));
-                Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_snapshot WHERE session_id IN ("
-                        + placeholders + ") AND finished=FALSE", Integer.class, descendants.toArray());
-                activeDescendants = active == null ? 0 : active;
-            }
+            var own = counts.own(row.sessionId());
+            var total = counts.total(row.sessionId());
             result.add(new WorkView(row.sessionId(), row.state(), text(row.startedAt()), text(row.doneAt()),
-                    text(row.viewedAt()), unread, failed, aggUnread, aggFailed, activeDescendants,
-                    epoch(row.startedAt())));
+                    text(row.viewedAt()), own.unread(), own.failed(), total.unread(), total.failed(),
+                    total.active() - own.active(), epoch(row.startedAt())));
         }
         return result;
-    }
-
-    private int unread(String sessionId, Long watermark) {
-        long after = watermark == null ? 0L : watermark;
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message WHERE session_id=? "
-                + "AND id>? AND role IN ('user','assistant')", Integer.class, sessionId, after);
-        return count == null ? 0 : count;
-    }
-
-    private int failed(String sessionId, LocalDateTime viewedAt) {
-        if (viewedAt == null) return 0;
-        // Run snapshots use the database (UTC) clock; viewed_at is written by NOW(6).
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_snapshot WHERE session_id=? "
-                        + "AND finished=TRUE AND status IN ('FAILED','INTERRUPTED') AND created_at>?",
-                Integer.class, sessionId, Timestamp.valueOf(viewedAt));
-        return count == null ? 0 : count;
     }
 
     private Long maxMessageId(String sessionId) {
@@ -200,9 +150,8 @@ public class ChatWorkStateService {
                 rs -> rs.next() ? (Long) rs.getObject(1) : null, sessionId);
     }
 
-    private static LocalDateTime local(Timestamp value) { return value == null ? null : value.toLocalDateTime(); }
-    private static String text(LocalDateTime value) { return value == null ? null : value.toString(); }
+    private static String text(LocalDateTime value) { return StorageTime.iso(value); }
     private static Long epoch(LocalDateTime value) {
-        return value == null ? null : value.atZone(APP_ZONE).toInstant().toEpochMilli();
+        return value == null ? null : StorageTime.instant(value).toEpochMilli();
     }
 }

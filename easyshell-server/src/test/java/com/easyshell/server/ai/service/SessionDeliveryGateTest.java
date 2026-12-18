@@ -1,7 +1,5 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.ai.model.entity.AiChatSession;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,7 +10,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -26,7 +23,6 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("SessionDeliveryGate")
 class SessionDeliveryGateTest {
-    @Mock private AiChatSessionRepository sessions;
     @Mock private AiChatQueueRepository queue;
 
     @Test
@@ -67,16 +63,16 @@ class SessionDeliveryGateTest {
     @Test
     void sessionRowIsLockedBeforeTheQueueIsInspected() {
         var runs = new AiChatRuns();
-        var gate = new SessionDeliveryGate(runs, queue, sessions);
-        when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
+        var gate = new SessionDeliveryGate(runs, queue);
+        when(queue.requireSession("chat")).thenReturn(session());
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(false);
 
         var decision = gate.evaluateLocked("chat");
 
         assertThat(decision.canDispatch()).isTrue();
-        InOrder order = inOrder(sessions, queue);
-        order.verify(sessions).findByIdForUpdate("chat");
+        InOrder order = inOrder(queue);
+        order.verify(queue).requireSession("chat");
         order.verify(queue).hasUnfinishedRun("chat");
         order.verify(queue).hasActiveContinuation("chat");
     }
@@ -84,9 +80,9 @@ class SessionDeliveryGateTest {
     @Test
     void waitingAnswerAndStopWindowDenyDispatch() {
         var runs = new AiChatRuns();
-        var gate = new SessionDeliveryGate(runs, queue, sessions);
+        var gate = new SessionDeliveryGate(runs, queue);
         ReflectionTestUtils.setField(gate, "stopWaitMs", 10L);
-        when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
+        when(queue.requireSession("chat")).thenReturn(session());
         when(queue.hasUnfinishedRun("chat")).thenReturn(false);
         when(queue.hasActiveContinuation("chat")).thenReturn(true);
 
@@ -110,20 +106,15 @@ class SessionDeliveryGateTest {
     @Test
     void claimNextQueueReturnsNullWhenDispatchIsNotAllowed() {
         var runs = new AiChatRuns();
-        var gate = new SessionDeliveryGate(runs, queue, sessions);
-        when(sessions.findByIdForUpdate("chat")).thenReturn(Optional.of(session()));
+        var gate = new SessionDeliveryGate(runs, queue);
+        when(queue.requireSession("chat")).thenReturn(session());
         when(queue.hasUnfinishedRun("chat")).thenReturn(true);
 
         assertThat(gate.claimNextQueue("chat", java.time.Instant.now())).isNull();
     }
 
-    private AiChatSession session() {
-        AiChatSession session = new AiChatSession();
-        session.setId("chat");
-        session.setUserId(9L);
-        session.setProvider("default");
-        session.setTitle("test");
-        return session;
+    private AiChatQueueRepository.DeliverySession session() {
+        return new AiChatQueueRepository.DeliverySession("chat", 9L, null, false, "default", null, null, false);
     }
 
     private static void waitMillis(long millis) {

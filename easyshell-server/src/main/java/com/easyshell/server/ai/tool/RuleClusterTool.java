@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.common.time.ScheduleCalendar.Overlap;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
@@ -97,9 +98,11 @@ public class RuleClusterTool {
                 @ToolParam(description = "DAILY or WEEKLY") Frequency frequency,
                 @ToolParam(description = "Local time in HH:mm format") String time,
                 @ToolParam(description = "IANA time zone, e.g. UTC or Asia/Shanghai") String zone,
-                @ToolParam(description = "Weekly only: Monday=1 through Sunday=7", required = false) Integer dayOfWeek) {
+                @ToolParam(description = "Weekly only: Monday=1 through Sunday=7", required = false) Integer dayOfWeek,
+                @ToolParam(description = "Repeated local times: FIRST (default) or BOTH. Gaps are skipped.",
+                        required = false) Overlap overlapPolicy) {
             return invoke(true, () -> previewAndRequest(null, null, name, description, ruleJson,
-                    new Schedule(frequency, time, dayOfWeek, zone)));
+                    new Schedule(frequency, time, dayOfWeek, zone, overlapPolicy)));
         }
 
         @Tool(description = "Preview the complete replacement rule and schedule for an existing observational rule cluster "
@@ -114,10 +117,12 @@ public class RuleClusterTool {
                 @ToolParam(description = RULE_INPUT) String ruleJson,
                 @ToolParam(description = "DAILY or WEEKLY") Frequency frequency,
                 @ToolParam(description = "Local time in HH:mm format") String time,
-                @ToolParam(description = "IANA time zone, e.g. UTC or Asia/Shanghai") String zone,
-                @ToolParam(description = "Weekly only: Monday=1 through Sunday=7", required = false) Integer dayOfWeek) {
+                @ToolParam(description = "IANA time zone. Omit to retain the existing region.", required = false) String zone,
+                @ToolParam(description = "Weekly only: Monday=1 through Sunday=7", required = false) Integer dayOfWeek,
+                @ToolParam(description = "Repeated local times: FIRST or BOTH. Omit to retain existing policy.",
+                        required = false) Overlap overlapPolicy) {
             return invoke(true, () -> previewAndRequest(clusterId, ruleVersion, name, description, ruleJson,
-                    new Schedule(frequency, time, dayOfWeek, zone)));
+                    new Schedule(frequency, time, dayOfWeek, zone, overlapPolicy)));
         }
 
         @Tool(description = "Request human approval to delete an observational rule cluster and its grouping. "
@@ -231,9 +236,10 @@ public class RuleClusterTool {
             intent.put("ruleVersion", ruleVersion);
         }
         intent.put("ruleConditions", List.of(conditions(rule)));
-        intent.put("schedule", schedule.frequency() == Frequency.DAILY
+        intent.put("schedule", (schedule.frequency() == Frequency.DAILY
                 ? "Daily at " + schedule.time() + " (" + schedule.zone() + ")"
-                : "Weekly on " + DayOfWeek.of(schedule.dayOfWeek()) + " at " + schedule.time() + " (" + schedule.zone() + ")");
+                : "Weekly on " + DayOfWeek.of(schedule.dayOfWeek()) + " at " + schedule.time() + " (" + schedule.zone() + ")")
+                + (schedule.overlapPolicy() == Overlap.BOTH ? " · both repeated times" : ""));
         intent.put("executorId", executor);
         intent.put("expiresAt", expires.toString());
         intent.put("ruleCounts", Map.of("add", counts.add(), "remove", counts.remove(),

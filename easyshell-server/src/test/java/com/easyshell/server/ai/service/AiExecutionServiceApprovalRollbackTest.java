@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.common.exception.BusinessException;
@@ -36,12 +37,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Collections;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -49,14 +47,11 @@ import static org.mockito.Mockito.when;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:ai_approval_rollback;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.jpa.show-sql=false"
-})
+@TestPropertySource(properties = "spring.jpa.show-sql=false")
 @Import({AiExecutionService.class, TaskServiceImpl.class, TaskCounterService.class,
         CommandRiskEngine.class, AiExecutionServiceApprovalRollbackTest.MapperConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class AiExecutionServiceApprovalRollbackTest {
+class AiExecutionServiceApprovalRollbackTest extends MigratedH2TestSupport {
 
     @TestConfiguration
     static class MapperConfig {

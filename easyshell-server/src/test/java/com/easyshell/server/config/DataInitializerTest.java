@@ -104,8 +104,15 @@ class DataInitializerTest {
         assertFalse(configRecords.containsKey("ai.orchestrator.max-tool-calls"));
         assertFalse(configRecords.containsKey("ai.quota.daily-limit"));
         assertFalse(configRecords.containsKey("ai.quota.max-tokens"));
-        assertFalse(configRecords.containsKey("ai.planning.max-iterations"));
-        assertFalse(configRecords.containsKey("ai.review.max-iterations"));
+        for (String prefix : List.of("ai.planning.", "ai.plan.", "ai.review.", "ai.dag.", "ai.adaptive.")) {
+            assertFalse(configRecords.keySet().stream().anyMatch(key -> key.startsWith(prefix)), prefix);
+        }
+        assertFalse(configRecords.containsKey("ai.orchestrator.max-consecutive-errors"));
+        assertFalse(configRecords.containsKey("ai.channel.discord.guild-id"));
+        assertFalse(configRecords.containsKey("ai.channel.context-mode"));
+        assertFalse(configRecords.containsKey("ai.channel.telegram.model"));
+        assertEquals("true", configRecords.get("ai.iteration.persistence.enabled").getConfigValue());
+        assertEquals("true", configRecords.get("ai.sop.enabled").getConfigValue());
         var resourceTemplates = List.of(
                 agentRecords.get(ResourceAgentService.HOST_TEMPLATE_KEY),
                 agentRecords.get(ResourceAgentService.CLUSTER_TEMPLATE_KEY));

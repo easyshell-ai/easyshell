@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -57,7 +58,7 @@ public class ChannelMessageRouter {
                     log.info("Stopped channel: {}", svc.getChannelKey());
                 }
             } catch (Exception e) {
-                log.warn("Error stopping channel {}: {}", svc.getChannelKey(), e.getMessage());
+                log.warn("CHANNEL_STOP_FAILED channel={} type={}", svc.getChannelKey(), e.getClass().getSimpleName());
             }
         });
     }
@@ -70,14 +71,14 @@ public class ChannelMessageRouter {
                     svc.start();
                     log.info("Started channel: {}", key);
                 } catch (Exception e) {
-                    log.error("Failed to start channel {}: {}", key, e.getMessage(), e);
+                    log.error("CHANNEL_START_FAILED channel={} type={}", key, e.getClass().getSimpleName());
                 }
             } else if (!enabled && svc.isRunning()) {
                 try {
                     svc.stop();
                     log.info("Stopped channel (disabled): {}", key);
                 } catch (Exception e) {
-                    log.warn("Error stopping channel {}: {}", key, e.getMessage());
+                    log.warn("CHANNEL_STOP_FAILED channel={} type={}", key, e.getClass().getSimpleName());
                 }
             }
         });
@@ -101,19 +102,25 @@ public class ChannelMessageRouter {
      * Explicit deployment bindings only. Never use a shared account or let external
      * session commands select local session IDs; unbound identities remain denied.
      */
-    public String routeMessage(String channelKey, String userMessage, String externalUserId) {
-        if (boundChat!=null) {
-            try { return boundChat.reply(channelKey,externalUserId,userMessage); }
-            catch (com.easyshell.server.common.exception.BusinessException denied) {
-                // No untrusted identity, message or exception text in logs/replies.
-            } catch (Exception failed) {
-                return "渠道 AI 暂不可用，请稍后重试。 / Channel AI is temporarily unavailable.";
+    public BoundChannelChatService.Reply routeMessage(String channelKey, String userMessage, String externalUserId,
+                                                     BooleanSupplier destinationAuthorized) {
+        if (boundChat != null && destinationAuthorized != null) {
+            try {
+                return boundChat.reply(channelKey, externalUserId, userMessage, destinationAuthorized);
+            } catch (com.easyshell.server.common.exception.BusinessException rejected) {
+                if (!"CHANNEL_NOT_AUTHORIZED".equals(rejected.getErrorCode())) return unavailable();
+            } catch (RuntimeException failed) {
+                return unavailable();
             }
         }
         // Do not log caller-controlled identifiers, message contents, or credentials.
-        log.warn("Inbound channel AI request denied: trusted user binding is unavailable");
-        return "外部身份尚未授权，暂无法使用 AI；请联系管理员。 / "
-                + "External identity is not authorized; AI access is unavailable. Contact an administrator.";
+        log.warn("CHANNEL_NOT_AUTHORIZED");
+        return null;
+    }
+
+    private static BoundChannelChatService.Reply unavailable() {
+        log.warn("CHANNEL_UNAVAILABLE");
+        return null;
     }
 
     public String getConfigValue(String key) {
@@ -128,7 +135,7 @@ public class ChannelMessageRouter {
         try {
             return cryptoUtils.decrypt(encrypted);
         } catch (Exception e) {
-            log.warn("Failed to decrypt config {}: {}", key, e.getMessage());
+            log.warn("CHANNEL_CONFIGURATION_UNAVAILABLE type={}", e.getClass().getSimpleName());
             return null;
         }
     }
@@ -149,6 +156,12 @@ public class ChannelMessageRouter {
     }
 
     public record PushReceipt(PushOutcome outcome, Map<String, PushOutcome> targets) {
+        public boolean consistent() {
+            if (outcome == null || targets == null) return false;
+            if (targets.isEmpty()) return !outcome.attempted() || outcome == PushOutcome.UNKNOWN;
+            return targets.values().stream().noneMatch(java.util.Objects::isNull) && outcome == aggregate(targets);
+        }
+
         public boolean partial() {
             return outcome == PushOutcome.DELIVERED
                     && targets.values().stream().anyMatch(target -> target != PushOutcome.DELIVERED);

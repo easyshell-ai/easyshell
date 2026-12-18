@@ -112,22 +112,12 @@ public class ShellInvocationService {
         }
     }
 
-    public String approvalTaskId(AiToolContext context, String invocationId) {
-        return jdbc.query("""
+    /** The callback may have committed an approval even if the response was lost. */
+    public String approvalTaskId(AiToolContext context, String runId, String invocationId, String toolName) {
+        return jdbc.queryForObject("""
                 SELECT approval_task_id FROM ai_chat_shell_invocation
-                 WHERE invocation_id=? AND session_id=? AND actor_user_id=? AND approval_task_id IS NOT NULL
-                """, (rs, row) -> rs.getString(1), invocationId, context.sessionId(), context.userId())
-                .stream().findFirst().orElse(null);
-    }
-
-    public LocalDateTime approvalExpiry(AiToolContext context, String invocationId, String approvalTaskId) {
-        return jdbc.query("""
-                SELECT c.expires_at FROM ai_chat_shell_invocation i
-                  JOIN dispatch_confirmation c ON c.pending_task_id=i.approval_task_id
-                                              AND c.submitted_by=i.actor_user_id
-                 WHERE i.invocation_id=? AND i.session_id=? AND i.actor_user_id=? AND i.approval_task_id=?
-                """, (rs, row) -> rs.getObject(1, LocalDateTime.class), invocationId, context.sessionId(),
-                context.userId(), approvalTaskId).stream().findFirst().orElse(null);
+                 WHERE invocation_id=? AND session_id=? AND actor_user_id=? AND origin_run_id=? AND tool_name=?
+                """, String.class, invocationId, context.sessionId(), context.userId(), runId, toolName);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

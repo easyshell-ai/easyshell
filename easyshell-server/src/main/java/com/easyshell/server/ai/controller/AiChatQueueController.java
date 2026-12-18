@@ -31,6 +31,8 @@ public class AiChatQueueController {
     @PostMapping
     public R<AiChatQueueItemVO> enqueue(@RequestBody AiChatRequest request, Authentication auth,
                                         HttpServletRequest httpRequest) {
+        request.setDeliveryGeneration((Long) httpRequest.getAttribute(
+                com.easyshell.server.security.JwtAuthenticationFilter.ATTR_SESSION_GENERATION));
         return R.ok(queue.enqueue(request, userId(auth), httpRequest.getRemoteAddr()));
     }
 
@@ -65,8 +67,10 @@ public class AiChatQueueController {
      * started; 202 means the row stays queued until the current answer ends.
      */
     @PostMapping("/{id}/send-now")
-    public ResponseEntity<R<AiChatQueueSendNowResult>> sendNow(@PathVariable long id, Authentication auth) {
-        AiChatQueueSendNowResult result = queue.sendNow(id, userId(auth));
+    public ResponseEntity<R<AiChatQueueSendNowResult>> sendNow(@PathVariable long id, Authentication auth,
+            @RequestBody(required = false) AiChatRequest.CancelQuestion cancelQuestion) {
+        AiChatQueueSendNowResult result = cancelQuestion == null ? queue.sendNow(id, userId(auth))
+                : queue.sendNow(id, userId(auth), cancelQuestion);
         int status = switch (result.action()) {
             case AiChatQueueSendNowResult.STEER, AiChatQueueSendNowResult.DISPATCHED -> 200;
             case AiChatQueueSendNowResult.QUEUED, AiChatQueueSendNowResult.QUEUED_AFTER_RUN -> 202;

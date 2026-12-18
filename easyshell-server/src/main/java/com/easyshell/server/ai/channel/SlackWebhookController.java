@@ -10,7 +10,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
 
 /**
  * Slack event webhook. The signing signature is mandatory.
@@ -56,34 +55,11 @@ public class SlackWebhookController {
                             .body(verification.message());
                 }
 
-                JsonNode event = body.path("event");
-                String eventType = event.path("type").asText("");
-
-                // Only handle message events, skip bot messages
-                if ("message".equals(eventType) && !event.has("bot_id")) {
-                    String channelId = event.path("channel").asText("");
-
-                    ExecutorService executor = slackBotService.getMessageExecutor();
-                    if (executor != null) {
-                        executor.submit(() -> {
-                            try {
-                                String reply = slackBotService.handleIncomingMessage(body);
-                                if (reply != null && !reply.isBlank()) {
-                                    slackBotService.sendReplyToChannel(channelId, reply);
-                                }
-                            } catch (Exception e) {
-                                log.error("Error handling Slack message: {}", e.getMessage(), e);
-                            }
-                        });
-                    }
-                }
-
-                return ResponseEntity.ok("ok");
             }
-
+            // Notification-only adapter: acknowledge events without admitting a private turn.
             return ResponseEntity.ok("ok");
         } catch (Exception e) {
-            log.error("Failed to process Slack webhook: {}", e.getMessage(), e);
+            log.warn("Failed to process Slack webhook");
             return ResponseEntity.ok("ok");
         }
     }

@@ -89,7 +89,8 @@ public class SopExtractor {
         // Legacy SOP extraction is retained as a no-op for compatibility.
     }
 
-    @Scheduled(cron = "#{@agenticConfigService.get('ai.sop.extraction-cron', '0 0 3 * * ?')}")
+    @Scheduled(cron = "#{@agenticConfigService.get('ai.sop.extraction-cron', '0 0 3 * * ?')}",
+            zone = "${EASYSHELL_MAINTENANCE_ZONE:UTC}")
     public void extractSopPatterns() {
         // Legacy SOP generation created enabled procedures that could be injected directly
         // into Build plans. New experience curation is an explicit review/promotion flow.

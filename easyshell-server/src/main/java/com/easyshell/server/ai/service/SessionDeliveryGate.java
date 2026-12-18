@@ -1,7 +1,8 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.ai.model.entity.AiChatSession;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiLegacySessionWriter;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.service.AiChatQueueRepository.DeliverySession;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
@@ -18,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * "may this session send its next queue row?".
  *
  * <p>Lock order is part of the contract: every caller holds the {@code ai_chat_session}
- * row lock (via {@link AiChatSessionRepository#findByIdForUpdate(String)}) before any
+ * row lock (via {@link AiChatQueueRepository#lockSession(String)}) before any
  * queue row is read for update or written. {@link #evaluateLocked(String)} is
  * {@code MANDATORY} so a caller without a transaction fails fast instead of silently
  * taking the queue lock first.</p>
@@ -27,20 +28,27 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SessionDeliveryGate {
     private final AiChatRuns runs;
     private final AiChatQueueRepository queue;
-    private final AiChatSessionRepository sessions;
+    private final AiLegacySessionWriter writer;
+    private final AiSessionAccess access;
     private final Map<String, Long> stoppedAt = new ConcurrentHashMap<>();
 
     @Value("${easyshell.chat.stop-wait-ms:2000}")
     private long stopWaitMs = 2_000;
 
-    public SessionDeliveryGate(AiChatRuns runs, AiChatQueueRepository queue,
-                               AiChatSessionRepository sessions) {
-        this.runs = runs;
-        this.queue = queue;
-        this.sessions = sessions;
+    public SessionDeliveryGate(AiChatRuns runs, AiChatQueueRepository queue) {
+        this(runs, queue, null, null);
     }
 
-    public record Decision(AiChatSession session, boolean canSteer, boolean canDispatch,
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionDeliveryGate(AiChatRuns runs, AiChatQueueRepository queue,
+                               AiLegacySessionWriter writer, AiSessionAccess access) {
+        this.runs = runs;
+        this.queue = queue;
+        this.writer = writer;
+        this.access = access;
+    }
+
+    public record Decision(DeliverySession session, boolean canSteer, boolean canDispatch,
                            boolean unfinishedRun, boolean waitingAnswer, boolean stopWait) {
         public String reason() {
             if (canSteer) return "当前回答进行中";
@@ -62,13 +70,55 @@ public class SessionDeliveryGate {
      * allowed or there is no eligible queue row. Steer rows can never be claimed here.
      */
     @Transactional
-    public AiChatQueueRepository.Row claimNextQueue(String sessionId, Instant now) {
+    public AiChatQueueRepository.Claim claimNextQueue(String sessionId, Instant now) {
         Decision decision = evaluate(sessionId);
         if (!decision.canDispatch()) return null;
         var candidates = queue.firstQueueForSessionForUpdate(sessionId, now, 1);
         if (candidates.isEmpty()) return null;
         AiChatQueueRepository.Row row = candidates.get(0);
-        return queue.claimQueue(row.id()) ? row : null;
+        var root = decision.session();
+        if (!row.sessionId().equals(root.id()) || root.archived() || root.generation()) {
+            queue.fail(row.id(), "SESSION_BINDING_CONFLICT");
+            return null;
+        }
+        boolean investigation = queue.investigation(sessionId);
+        if (investigation || root.parentId() != null) {
+            appendReport(root, row, investigation);
+            return null;
+        }
+        // Only a trusted outbox entry may belong to a different actor in a shared conversation.
+        if (row.userId() != root.owner() && !queue.isSubagentReport(row.id())) {
+            queue.fail(row.id(), "SESSION_BINDING_CONFLICT");
+            return null;
+        }
+        return queue.claimQueue(row);
+    }
+
+    /** A nested parent resumes only on explicit delegation. A new turn on a settled
+     * investigation would also supersede the failed attempt's retry evidence. */
+    private void appendReport(DeliverySession parent, AiChatQueueRepository.Row row, boolean investigation) {
+        SubagentTerminalNotificationService.Notification report;
+        try {
+            report = queue.report(row).orElseThrow(() -> new BusinessException(409,
+                    investigation ? AiChatQueueRepository.INVESTIGATION_PROTECTED : "Child session is read-only"));
+            if (investigation && !access.investigationFinished(row.sessionId(), row.userId())) return;
+            if (parent.parentId() != null) {
+                var child = access.requireReadable(report.childSessionId(), row.userId());
+                if (!parent.id().equals(child.getParentSessionId()) || parent.id().equals(child.getId())
+                        || !Long.valueOf(row.userId()).equals(child.getUserId())
+                        || row.userId() != parent.owner()) {
+                    throw new BusinessException(409, "Background report lineage changed");
+                }
+            }
+        } catch (BusinessException rejected) {
+            queue.fail(row.id(), rejected.getMessage());
+            return;
+        }
+        var claim = queue.claimQueue(row);
+        if (claim == null) return;
+        var message = writer.appendBackgroundReport(row.sessionId(), report.resultBody(), SubagentReportReference.from(report).encode());
+        queue.recordHistory(report, message);
+        if (queue.complete(claim) != 1) throw new IllegalStateException("Report claim lost");
     }
 
     @EventListener
@@ -78,8 +128,7 @@ public class SessionDeliveryGate {
     }
 
     private Decision evaluate(String sessionId) {
-        AiChatSession session = sessions.findByIdForUpdate(sessionId)
-                .orElseThrow(() -> new BusinessException(404, "会话不存在"));
+        var session = queue.requireSession(sessionId);
         boolean unfinished = queue.hasUnfinishedRun(sessionId);
         boolean waitingAnswer = queue.hasActiveContinuation(sessionId);
         boolean open = runs != null && runs.acceptsSteer(sessionId);

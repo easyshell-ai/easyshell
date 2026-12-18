@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.approval;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
@@ -38,7 +39,7 @@ import static org.mockito.Mockito.doAnswer;
 @ActiveProfiles("test")
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class, WorkflowApprovalSuspensionService.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class WorkflowApprovalSuspensionRepositoryTest {
+class WorkflowApprovalSuspensionRepositoryTest extends MigratedH2TestSupport {
     @Autowired WorkflowApprovalSuspensionService service;
     @Autowired WorkflowRunRepository runs;
     @Autowired WorkflowNodeRunRepository nodes;

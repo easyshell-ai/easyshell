@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
@@ -14,15 +15,16 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Proves the authoritative job row receives the same payload as the send attempt. */
+/** Checks the job repository's atomic update independently of send-attempt persistence. */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:job_result_payload_jpa;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
+        "spring.datasource.url=jdbc:h2:mem:testdb;MODE=MySQL",
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=create-drop"
 })
+@DirtiesContext
 class JobResultPayloadJpaTest {
 
     @Autowired
@@ -49,11 +51,14 @@ class JobResultPayloadJpaTest {
 
         assertThat(jobs.resolveSentJobAtomically("job-current", 2, 0, "output", "{\"schemaVersion\":1}",
                 LocalDateTime.now())).isEqualTo(1);
+        assertThat(jobs.resolveSentJobAtomically("job-current", 3, 1, "late", "{\"schemaVersion\":2}",
+                LocalDateTime.now())).isZero();
         entityManager.clear();
 
-        assertThat(jobs.findById("job-current").orElseThrow().getResultPayload())
-                .isEqualTo("{\"schemaVersion\":1}");
+        var saved = jobs.findById("job-current").orElseThrow();
+        assertThat(saved.getResultPayload()).isEqualTo("{\"schemaVersion\":1}");
+        assertThat(saved.getStatus()).isEqualTo(2);
+        assertThat(saved.getOutput()).isEqualTo("output");
         assertThat(jobs.findById("job-legacy").orElseThrow().getResultPayload()).isNull();
-        assertThat(jobs.findById("job-current").orElseThrow().getOutput()).isEqualTo("output");
     }
 }

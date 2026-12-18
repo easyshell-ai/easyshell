@@ -1,5 +1,6 @@
 package com.easyshell.server.service.impl;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.AgentHeartbeatRequest;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
@@ -17,8 +18,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -110,31 +112,30 @@ public class AgentServiceImpl implements AgentService {
         if (credential == null || !credential.agentId().equals(request.getAgentId())) {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
-        LocalDateTime observedAt = LocalDateTime.now();
+        Instant received = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        LocalDateTime observedAt = StorageTime.encode(received);
         var identity = credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
 
         agent.setStatus(1);
         agent.setConnectionIp(remoteIp);
-        agent.observeHeartbeat(Instant.now());
-        agent.setCpuUsage(request.getCpuUsage());
-        agent.setMemUsage(request.getMemUsage());
-        agent.setDiskUsage(request.getDiskUsage());
+        agent.observeHeartbeat(received);
+        boolean captured = AgentHeartbeatSample.capture(agent, identity, request, observedAt);
         var runtime = request.getRuntime();
         runtimeService.record(agent, runtime, identity == null ? null : identity.generation());
 
         agentRepository.save(agent);
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = observedAt;
         LocalDateTime previous = lastSnapshot.get(request.getAgentId());
         if (previous == null || Duration.between(previous, now).getSeconds() >= 60) {
             MetricSnapshot snapshot = new MetricSnapshot();
             snapshot.setAgentId(request.getAgentId());
-            snapshot.setCpuUsage(request.getCpuUsage());
-            snapshot.setMemUsage(request.getMemUsage());
-            snapshot.setDiskUsage(request.getDiskUsage());
-            snapshot.setRecordedAt(now);
+            snapshot.setCpuUsage(captured ? agent.getCpuUsage() : null);
+            snapshot.setMemUsage(captured ? agent.getMemUsage() : null);
+            snapshot.setDiskUsage(captured ? agent.getDiskUsage() : null);
+            snapshot.setRecordedAt(captured ? agent.getMetricSampledAt() : observedAt);
             metricSnapshotRepository.save(snapshot);
             lastSnapshot.put(request.getAgentId(), now);
             if (lastSnapshot.size() > 10_000) lastSnapshot.entrySet().removeIf(e -> e.getValue().isBefore(now.minusDays(1)));

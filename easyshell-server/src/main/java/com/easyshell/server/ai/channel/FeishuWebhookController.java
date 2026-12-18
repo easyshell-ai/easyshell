@@ -55,29 +55,10 @@ public class FeishuWebhookController {
                 return ResponseEntity.status(verification.httpStatus()).body(Map.of("error", verification.message()));
             }
 
-            // Extract event type
-            String eventType = body.path("header").path("event_type").asText("");
-
-            if ("im.message.receive_v1".equals(eventType)) {
-                // Submit async task to messageExecutor
-                var executor = feishuBotService.getMessageExecutor();
-                if (executor != null) {
-                    executor.submit(() -> {
-                        try {
-                            String reply = feishuBotService.handleIncomingMessage(body);
-                            if (reply != null && !reply.isBlank()) {
-                                feishuBotService.pushMessage("webhook", reply);
-                            }
-                        } catch (Exception e) {
-                            log.error("Error handling Feishu message: {}", e.getMessage(), e);
-                        }
-                    });
-                }
-            }
-
+            // Notification-only adapter: acknowledge events without admitting a private turn.
             return ResponseEntity.ok(Map.of());
         } catch (Exception e) {
-            log.error("Failed to process Feishu webhook: {}", e.getMessage(), e);
+            log.warn("Failed to process Feishu webhook");
             return ResponseEntity.ok(Map.of());
         }
     }

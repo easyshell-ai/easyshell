@@ -29,8 +29,7 @@ class AiChatControllerCompactionTest {
     private final AiChatService chat = mock(AiChatService.class);
     private final ChatContextCompactionService compaction = mock(ChatContextCompactionService.class);
     private final AiChatController controller = new AiChatController(chat,
-            mock(AiExecutionService.class), mock(com.easyshell.server.ai.orchestrator.PlanConfirmationManager.class),
-            mock(com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager.class),
+            mock(AiExecutionService.class), mock(com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager.class),
             mock(AiIterationMessageRepository.class), mock(AiChatSubmissionService.class),
             mock(AiChatSnapshotService.class));
     private final Authentication auth = new UsernamePasswordAuthenticationToken(1L, "n");
@@ -55,12 +54,13 @@ class AiChatControllerCompactionTest {
     @Test
     void recoveryEndpointForwardsBoundedMessageLimit() {
         var recovery = new AiChatService.RecoverySnapshot("s", "UNKNOWN", "UNKNOWN", null,
-                List.of(), null, "NONE", true);
+                List.of(), null, "NONE", true, null, true, false);
         when(chat.recoverySnapshot("s", 1L, 42)).thenReturn(recovery);
 
         var result = controller.recoverySnapshot("s", 42, auth);
 
         assertThat(result.getData().hasMoreMessages()).isTrue();
+        assertThat(result.getData().securityInvestigation()).isTrue();
         verify(chat).recoverySnapshot("s", 1L, 42);
     }
 
@@ -77,7 +77,6 @@ class AiChatControllerCompactionTest {
     @Test
     void statusEndpointReportsUnavailableWhenTheOptionalServiceIsMissing() {
         var bare = new AiChatController(chat, mock(AiExecutionService.class),
-                mock(com.easyshell.server.ai.orchestrator.PlanConfirmationManager.class),
                 mock(com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager.class),
                 mock(AiIterationMessageRepository.class), mock(AiChatSubmissionService.class),
                 mock(AiChatSnapshotService.class));

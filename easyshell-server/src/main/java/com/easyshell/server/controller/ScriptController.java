@@ -73,19 +73,14 @@ public class ScriptController {
         return R.ok(scriptAccess.requireRead(userId, id));
     }
 
-    @GetMapping("/list")
+    @GetMapping({"/list", "/user-scripts"})
     public R<List<ScriptSummaryVO>> list(@CurrentUser ActiveUser actor) {
-        return R.ok(scriptRepository.findAllSummaries());
+        return R.ok(scriptService.findLibrarySummaries());
     }
 
     @GetMapping("/templates")
     public R<List<ScriptSummaryVO>> templates(@CurrentUser ActiveUser actor) {
         return R.ok(scriptRepository.findTemplateSummaries());
-    }
-
-    @GetMapping("/user-scripts")
-    public R<List<ScriptSummaryVO>> userScripts(@CurrentUser ActiveUser actor) {
-        return R.ok(scriptRepository.findUserSummaries());
     }
 
     @PostMapping("/parse-parameters")

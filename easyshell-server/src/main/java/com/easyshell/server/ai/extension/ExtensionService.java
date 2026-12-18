@@ -3,7 +3,10 @@ package com.easyshell.server.ai.extension;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.service.ChatSessionLinks;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -20,10 +23,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -391,12 +395,8 @@ public class ExtensionService {
     }
 
     private boolean chatMcpSession(AiToolContext context) {
-        return context != null && context.executionMode() == ChatExecutionMode.BUILD
-                && context.scope() instanceof AiToolContext.Global && !context.sessionId().startsWith("scan_")
-                && Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM ai_chat_session WHERE id=? AND archived_at IS NULL
-                            AND parent_session_id IS NULL AND resource_agent_id IS NULL AND workspace_cluster_id IS NULL)
-                        """, Boolean.class, context.sessionId()));
+        return context != null && context.scope() instanceof AiToolContext.Global && mcpAutoApproval != null
+                && mcpAutoApproval.ordinarySession(context.userId(), context.sessionId(), false);
     }
 
     private static final String CHAT_LOOKUPS = """
@@ -407,15 +407,18 @@ public class ExtensionService {
                 AND NOT EXISTS (SELECT 1 FROM ai_extension_credential c WHERE c.extension_id=e.id AND c.user_id=0)
             """;
 
+    private boolean eligibleChatLookup(ResultSet row) throws SQLException {
+        // The full frozen endpoint must fit in the approval card (question_text is VARCHAR(2000)).
+        String endpoint = row.getString("source_url");
+        return endpoint != null && endpoint.length() <= 1650 && allowed(endpoint, row.getString("tool_name"),
+                row.getString("definition_digest"), row.getString("input_schema"));
+    }
+
     private List<ChatLookup> chatLookups(String filter, Object... args) {
-        return jdbc.query(CHAT_LOOKUPS + filter, (rs, row) -> {
-            String name = rs.getString("tool_name");
-            String endpoint = rs.getString("source_url");
-            String toolDigest = rs.getString("definition_digest");
-            // Show the full frozen endpoint in the approval card (question_text is VARCHAR(2000)).
-            return endpoint != null && endpoint.length() <= 1650 && allowed(endpoint, name, toolDigest, rs.getString("input_schema"))
-                    ? new ChatLookup(rs.getString("id"), name, endpoint, rs.getLong("revision"), toolDigest) : null;
-        }, args).stream().filter(Objects::nonNull).toList();
+        return jdbc.query(CHAT_LOOKUPS + filter, (rs, row) -> eligibleChatLookup(rs)
+                ? new ChatLookup(rs.getString("id"), rs.getString("tool_name"), rs.getString("source_url"),
+                        rs.getLong("revision"), rs.getString("definition_digest")) : null, args)
+                .stream().filter(Objects::nonNull).toList();
     }
 
     public List<ChatLookup> chatLookups(AiToolContext context) {
@@ -423,12 +426,20 @@ public class ExtensionService {
     }
 
     public List<ChatLookup> chatLookups(AiToolContext context, String extensionId) {
+        if (context == null || context.executionMode() != ChatExecutionMode.BUILD) return List.of();
+        return catalogLookups(context, extensionId);
+    }
+
+    /** Local reviewed metadata only. Catalog visibility does not grant execution. */
+    List<ChatLookup> catalogLookups(AiToolContext context, String extensionId) {
         if (approvedLookups.isEmpty() || !chatMcpSession(context)) return List.of();
         users.requireActive(context.userId());
         if (extensionId != null) {
-            return chatLookups(" AND e.id=? ORDER BY t.tool_name LIMIT 200", extensionId).stream().limit(12).toList();
+            // SQL equality can also match case or padding variants on MySQL.
+            return chatLookups(" AND e.id=? ORDER BY t.tool_name", extensionId).stream()
+                    .filter(lookup -> extensionId.equals(lookup.extensionId())).toList();
         }
-        return chatLookups(" ORDER BY e.id,t.tool_name LIMIT 200").stream().limit(12).toList();
+        return chatLookups(" ORDER BY e.id,t.tool_name");
     }
 
     public record ChatConnection(String id, String name) { }
@@ -436,16 +447,13 @@ public class ExtensionService {
     public List<ChatConnection> chatConnections(Long actor) {
         users.requireActive(actor);
         if (approvedLookups.isEmpty()) return List.of();
-        return jdbc.query(CHAT_LOOKUPS + " ORDER BY e.name,e.id,t.tool_name LIMIT 200", (rs, row) -> {
-            String endpoint = rs.getString("source_url");
-            return endpoint != null && endpoint.length() <= 1650 && allowed(endpoint, rs.getString("tool_name"),
-                    rs.getString("definition_digest"), rs.getString("input_schema"))
-                    ? new ChatConnection(rs.getString("id"), rs.getString("name")) : null;
-        }).stream().filter(Objects::nonNull).distinct().toList();
+        return jdbc.query(CHAT_LOOKUPS + " ORDER BY e.name,e.id,t.tool_name", (rs, row) -> eligibleChatLookup(rs)
+                ? new ChatConnection(rs.getString("id"), rs.getString("name")) : null)
+                .stream().filter(Objects::nonNull).distinct().toList();
     }
 
     private boolean currentChatLookup(AiToolContext context, ChatLookup lookup) {
-        if (!chatMcpSession(context)) return false;
+        if (context == null || context.executionMode() != ChatExecutionMode.BUILD || !chatMcpSession(context)) return false;
         users.requireActive(context.userId());
         return chatLookups(" AND e.id=? AND t.tool_name=? FOR UPDATE", lookup.extensionId(), lookup.toolName())
                 .contains(lookup);
@@ -469,6 +477,7 @@ public class ExtensionService {
     /** Dispatch can only be reached from a resumed durable QUESTION and never trusts resume answer text. */
     String resumeChatLookup(AiToolContext context, ChatLookup callback, String continuationId, String pendingCallId,
                             BooleanSupplier cancelled, SensitiveDataFilter sensitiveData) {
+        if (context == null || context.executionMode() != ChatExecutionMode.BUILD) return chatResult("NOT_EXECUTED", null);
         record Decision(String status, ChatInvocation invocation) { }
         Decision decision = dispatchTx.execute(status -> {
             if (cancelled.getAsBoolean()) return new Decision("NOT_EXECUTED", null);
@@ -508,11 +517,11 @@ public class ExtensionService {
                 closePendingChatLookup(intent.id(), "GRANT_CHANGED");
                 return new Decision("GRANT_CHANGED", null);
             }
-            if (!currentChatConsent(context.userId(), intent)) {
+            if (!currentChatConsent(context, continuationId, intent)) {
                 closePendingChatLookup(intent.id(), "NOT_EXECUTED");
                 return new Decision("NOT_EXECUTED", null);
             }
-            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime now = StorageTime.now();
             if (cancelled.getAsBoolean()) return new Decision("NOT_EXECUTED", null);
             if (!intent.expiresAt().isAfter(now)) {
                 closePendingChatLookup(intent.id(), "EXPIRED");
@@ -531,12 +540,12 @@ public class ExtensionService {
         ChatInvocation intent = decision.invocation();
         String outcome = "NOT_EXECUTED";
         String summary = null;
-        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(StorageTime.now())) {
             try {
                 summary = sanitizeMcpResult(remote.callFixedLookup(callback.endpoint(), callback.toolName(), callback.digest(),
-                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))
+                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(StorageTime.now())
                                         && Boolean.TRUE.equals(dispatchTx.execute(status -> currentChatLookup(context, callback)
-                                                && currentChatConsent(context.userId(), intent)))),
+                                                && currentChatConsent(context, continuationId, intent)))),
                         sensitiveData);
                 outcome = "SUCCEEDED";
             } catch (RuntimeException failure) {
@@ -554,11 +563,28 @@ public class ExtensionService {
         return chatResult(outcome, summary);
     }
 
-    private boolean currentChatConsent(Long actor, ChatInvocation intent) {
-        if (intent.answerJson() == null) return false;
+    private boolean currentChatConsent(AiToolContext context, String continuationId, ChatInvocation intent) {
+        if (intent.answerJson() == null || mcpAutoApproval == null) return false;
         JsonNode answer = read(intent.answerJson());
-        if (!answer.has("mcpAutoConsent")) return true; // Manual decision, including previously stored approvals.
-        return mcpAutoApproval != null && mcpAutoApproval.matches(actor, answer.path("mcpAutoConsent").textValue(), true);
+        if (!AiChatQuestionService.approvedLookupAnswer(answer)) return false;
+        if (!answer.has("mcpAutoConsent")) return mcpAutoApproval.ordinarySession(context.userId(), context.sessionId(), true);
+        if (!mcpAutoApproval.matches(context.userId(), context.sessionId(), answer.path("mcpAutoConsent").textValue())) {
+            return false;
+        }
+        // Only the admitted successor of this exact wait may spend an automatic decision.
+        return jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_continuation c
+                JOIN ai_chat_run_attempt p ON p.run_id=c.suspended_run_id AND p.session_id=c.session_id
+                JOIN ai_chat_run_attempt a ON a.run_id=c.successor_run_id AND a.session_id=c.session_id
+                    AND a.turn_id=p.turn_id AND a.attempt_no=p.attempt_no+1
+                JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=c.session_id AND t.user_id=c.user_id
+                    AND t.active_run_id=a.run_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=a.run_id AND r.session_id=a.session_id
+                WHERE c.id=? AND c.wait_ref=? AND c.user_id=? AND c.session_id=? AND c.state='RESUMED'
+                  AND p.status='SUSPENDED' AND a.status='RUNNING' AND a.finished_at IS NULL
+                  AND t.status='RUNNING' AND t.finished_at IS NULL AND r.status='RUNNING' AND r.finished=FALSE
+                FOR UPDATE
+                """, String.class, continuationId, intent.id(), context.userId(), context.sessionId()).size() == 1;
     }
 
     private void closePendingChatLookup(String id, String state) {
@@ -680,10 +706,22 @@ public class ExtensionService {
         return useSkill(actor, id, sessionId, null);
     }
 
-    /** Bounded metadata only. An import's discovery hint never grants automatic access. */
-    public List<SkillMetadata> discoverSkills(Long actor, String sessionId) {
+    /** Pin only public identifiers and revisions. Bodies and descriptions stay out of provider definitions. */
+    public record PublishedSkill(String id, long revision) {}
+
+    public List<PublishedSkill> publishedSkills(Long actor, String sessionId) {
         requireSkillSession(actor, sessionId);
-        return query(VISIBLE + autoSkillFilter() + " ORDER BY e.name,e.id LIMIT 8", sessionId, actor)
+        return jdbc.query("""
+                SELECT e.id,e.revision FROM ai_extension e JOIN ai_extension_revision r
+                  ON r.extension_id=e.id AND r.revision=e.revision
+                """ + autoSkillFilter() + " ORDER BY e.name,e.id",
+                (rs, row) -> new PublishedSkill(rs.getString(1), rs.getLong(2)), sessionId, actor);
+    }
+
+    public List<SkillMetadata> skillPage(Long actor, String sessionId, int offset, int limit) {
+        if (offset < 0 || limit < 1 || limit > 20) throw new BusinessException(400, "SKILL_PAGE_INVALID");
+        requireSkillSession(actor, sessionId);
+        return query(VISIBLE + autoSkillFilter() + " ORDER BY e.name,e.id LIMIT ? OFFSET ?", sessionId, actor, limit, offset)
                 .stream().map(item -> {
                     String description = read(item.definitionJson()).path("description").asText("");
                     String shortDescription = description.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
@@ -732,10 +770,12 @@ public class ExtensionService {
     }
 
     public boolean ownsSkillSession(Long actor, String sessionId) {
-        if (actor == null || sessionId == null || sessionId.startsWith("scan_")) return false;
-        return !jdbc.queryForList("SELECT id FROM ai_chat_session WHERE id=? AND user_id=? "
-                + "AND archived_at IS NULL AND parent_session_id IS NULL AND resource_agent_id IS NULL "
-                + "AND workspace_cluster_id IS NULL", String.class, sessionId, actor).isEmpty();
+        if (actor == null || sessionId == null || sessionId.isBlank()) return false;
+        return jdbc.queryForList("""
+                SELECT s.id FROM ai_chat_session s WHERE s.id=? AND s.user_id=?
+                  AND s.archived_at IS NULL AND s.parent_session_id IS NULL
+                  AND s.resource_agent_id IS NULL AND s.workspace_cluster_id IS NULL
+                """ + ChatSessionLinks.UNMANAGED, String.class, sessionId, actor).equals(List.of(sessionId));
     }
 
     private void requireSkillSession(Long actor, String sessionId) {

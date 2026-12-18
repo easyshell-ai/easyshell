@@ -1,12 +1,15 @@
 package com.easyshell.server.ai.ops.repair;
 
+import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Predicate;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Sample;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
@@ -25,14 +28,15 @@ public class AiOpsRepairLibrary {
     public enum ScopeKind { HOST, CLUSTER, GENERAL }
 
     public record Experience(long id, ScopeKind scope, String title, String summary, String cause, String conditions,
-                             String hostId, Long clusterId, List<String> verifiedHostIds, long incidentId,
+                             String hostId, Long clusterId, List<String> verifiedHostIds,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Long incidentId,
                              Long scriptId, Long scriptVersion, LocalDateTime createdAt) {}
 
     public record Authorization(long id, String status, String hostId, Long scriptVersion) {}
 
     public record Verification(long attemptId, String status, String taskId, String jobId, String cause,
-                               JsonNode prerequisites, JsonNode postconditions, JsonNode before,
-                               JsonNode atSend, LocalDateTime receiptAt, JsonNode after,
+                               List<Predicate> prerequisites, List<Predicate> postconditions, List<Sample> before,
+                               List<Sample> atSend, LocalDateTime receiptAt, List<Sample> after,
                                String releaseBasis) {}
 
     public record Version(long id, Long scriptId, Integer libraryVersion, String interpreter,
@@ -41,7 +45,17 @@ public class AiOpsRepairLibrary {
     public record Detail(List<Authorization> authorizations, String approvalStatus, Long scriptVersion,
                          Verification verification) {}
 
-    public record References(List<Experience> experiences, List<Authorization> authorizations) {}
+    // Tool responses enter shared chat. Only the owner API may add grants and the release basis.
+    public record References(List<Experience> experiences) {}
+    public record ToolStatus(Long scriptVersion, ToolVerification verification) {}
+    public record ToolVerification(long attemptId, String status, String taskId, String jobId, String cause,
+                                   List<Predicate> prerequisites, List<Predicate> postconditions, List<Sample> before,
+                                   List<Sample> atSend, LocalDateTime receiptAt, List<Sample> after) {
+        Verification forOwner(String releaseBasis) {
+            return new Verification(attemptId, status, taskId, jobId, cause, prerequisites, postconditions,
+                    before, atSend, receiptAt, after, releaseBasis);
+        }
+    }
 
     private final AiOpsRepairStore store;
     private final AiOpsRepairService repairs;
@@ -51,53 +65,57 @@ public class AiOpsRepairLibrary {
     private final HostAclService hosts;
 
     private static final String EXPERIENCES = """
-            SELECT e.*, a.incident_id,a.agent_id,a.intent_json,v.id AS asset_id,v.script_id
-              FROM ai_ops_repair_experience e
-              JOIN ai_ops_repair_attempt a ON a.id=e.origin_attempt_id
-              JOIN ai_ops_repair_asset v ON v.id=a.asset_id
+            SELECT e.*,i.id AS incident_id,a.actor_id,a.agent_id,a.intent_json,v.id AS asset_id,s.id AS script_id
+            """ + AiOpsRepairStore.VERIFIED_EXPERIENCES + """
+              LEFT JOIN ai_ops_incident i ON i.id=a.incident_id AND i.actor_id=a.actor_id
+                AND i.plan_id=a.plan_id AND i.session_id=a.session_id
             """;
 
     @Transactional(readOnly = true)
     public List<Experience> list(long actor) {
         users.requireActive(actor);
-        return store.jdbc.query(EXPERIENCES + " ORDER BY e.id DESC LIMIT 100", experience());
+        return store.jdbc.query(EXPERIENCES + " ORDER BY e.id DESC LIMIT 100", experience(actor));
     }
 
     @Transactional(readOnly = true)
     public Version version(long actor, long id) {
         users.requireActive(actor);
-        var asset = store.asset(id).orElseThrow(() -> new BusinessException(404, "Repair version not found"));
+        var asset = store.experienceAsset(id).orElseThrow(() -> new BusinessException(404, "Repair version not found"));
         return new Version(asset.id(), asset.scriptId(), asset.libraryVersion(), "/bin/sh",
                 filter.filter(asset.execution().script()), List.copyOf(asset.execution().parameters().keySet()));
     }
 
     @Transactional(readOnly = true)
-    public References references(Binding binding) {
-        var scope = repairs.requireScope(binding, false);
+    public References references(AiToolContext context, Binding binding) {
+        var scope = repairs.requireToolScope(context, binding, false);
+        var mapper = experience(binding.actorId());
         var matches = new ArrayList<>(store.jdbc.query(EXPERIENCES + """
                 WHERE e.scope_kind='HOST' AND a.agent_id=? AND a.generation=?
                 ORDER BY e.id DESC LIMIT 20
-                """, experience(), binding.agentId(), binding.generation()));
+                """, mapper, binding.agentId(), binding.generation()));
         if (!scope.clusterIds().isEmpty()) {
             var ids = scope.clusterIds().stream().sorted().toList();
             String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
             matches.addAll(store.jdbc.query(EXPERIENCES + " WHERE e.scope_kind='CLUSTER' AND e.cluster_id IN ("
-                    + placeholders + ") ORDER BY e.id DESC LIMIT 20", experience(), ids.toArray()));
+                    + placeholders + ") ORDER BY e.id DESC LIMIT 20", mapper, ids.toArray()));
         }
-        matches.addAll(store.jdbc.query(EXPERIENCES + " WHERE e.scope_kind='GENERAL' ORDER BY e.id DESC LIMIT 20", experience()));
-        var authorizations = store.jdbc.query("""
-                SELECT id FROM ai_ops_repair_authorization
-                WHERE actor_id=? AND agent_id=? AND generation=? AND state='ACTIVE'
-                ORDER BY id DESC LIMIT 20
-                """, (rs, n) -> rs.getLong("id"), binding.actorId(), binding.agentId(), binding.generation());
-        var active = authorizations.stream().map(id -> store.authorization(id, false).map(this::authorization).orElse(null))
-                .filter(Objects::nonNull).filter(grant -> "ACTIVE".equals(grant.status())).toList();
-        return new References(List.copyOf(matches), active);
+        matches.addAll(store.jdbc.query(EXPERIENCES + " WHERE e.scope_kind='GENERAL' ORDER BY e.id DESC LIMIT 20", mapper));
+        return new References(List.copyOf(matches));
+    }
+
+    @Transactional(readOnly = true)
+    public ToolStatus toolStatus(AiToolContext context, Binding binding) {
+        repairs.requireToolScope(context, binding, false);
+        users.requireActive(binding.actorId());
+        return store.latestForOwner(binding.actorId(), binding.incidentId())
+                .map(attempt -> new ToolStatus(store.experienceVersion(attempt.assetId()), verification(attempt)))
+                .orElseGet(() -> new ToolStatus(null, null));
     }
 
     @Transactional
-    public long share(Binding binding, long sourceId, ScopeKind scope, Long clusterId, String title, String summary) {
-        var allowed = repairs.requireScope(binding, false);
+    public long share(AiToolContext context, Binding binding, long sourceId, ScopeKind scope, Long clusterId,
+                      String title, String summary) {
+        var allowed = repairs.requireToolScope(context, binding, false);
         if (scope == null || scope == ScopeKind.HOST
                 || (scope == ScopeKind.CLUSTER && (clusterId == null || !allowed.clusterIds().contains(clusterId)))
                 || (scope == ScopeKind.GENERAL && clusterId != null)) throw unavailable("Invalid experience scope");
@@ -117,24 +135,35 @@ public class AiOpsRepairLibrary {
     @Transactional(readOnly = true)
     public Detail details(long actor, long incidentId) {
         users.requireActive(actor);
-        var current = store.byIncident(incidentId).stream().findFirst().orElse(null);
+        var current = store.latestForOwner(actor, incidentId).orElse(null);
         if (current == null) return new Detail(List.of(), null, null, null);
         var grant = current.authorizationId() == null ? null :
-                store.authorization(current.authorizationId(), false).map(this::authorization).orElse(null);
-        String approvalStatus = current.pendingTask() == null ? null : store.one("""
-                SELECT status FROM dispatch_confirmation WHERE pending_task_id=?
-                """, (rs, n) -> rs.getString("status"), current.pendingTask()).orElse(null);
-        var verification = store.one("""
-                SELECT before_json,send_before_json,after_json FROM ai_ops_repair_attempt WHERE id=?
-                """, (rs, n) -> new Verification(current.id(), current.state(), current.dispatchedTask(), current.jobId(),
+                store.authorization(current.authorizationId(), false)
+                        .filter(g -> g.actorId() == actor && g.agentId().equals(current.binding().agentId())
+                                && g.generation() == current.binding().generation()).orElse(null);
+        var approval = AiOpsRepairApproval.read(store, current, grant);
+        var verification = verification(current);
+        var authorization = grant == null ? null : authorization(grant);
+        Long version = grant != null && Objects.equals(grant.assetId(), current.assetId())
+                ? authorization.scriptVersion() : store.experienceVersion(current.assetId());
+        return new Detail(authorization == null ? List.of() : List.of(authorization), approval.status(), version,
+                verification == null ? null : verification.forOwner(approval.releaseBasis()));
+    }
+
+    private ToolVerification verification(AiOpsRepairStore.Attempt current) {
+        return store.one("""
+                SELECT before_json,send_before_json,after_json FROM ai_ops_repair_attempt WHERE id=? AND actor_id=?
+                """, (rs, n) -> new ToolVerification(current.id(), current.state(), current.dispatchedTask(), current.jobId(),
                 filter.filter(current.intent().cause()),
-                store.read(store.json(current.intent().evidence().before()), JsonNode.class),
-                store.read(store.json(current.intent().evidence().after()), JsonNode.class),
-                store.read(rs.getString(1), JsonNode.class),
-                store.read(rs.getString(2), JsonNode.class), current.receiptAt(), store.read(rs.getString(3), JsonNode.class),
-                current.dispatchedTask() == null ? null
-                        : current.pendingTask() == null ? "REUSE_AUTHORIZATION" : "PERSONAL_CONFIRMATION"), current.id()).orElse(null);
-        return new Detail(grant == null ? List.of() : List.of(grant), approvalStatus, current.assetId(), verification);
+                current.intent().evidence().before(), current.intent().evidence().after(),
+                samples(rs.getString(1)), samples(rs.getString(2)), current.receiptAt(), samples(rs.getString(3))),
+                current.id(), current.binding().actorId()).orElse(null);
+    }
+
+    // Decode storage-local timestamps so the HTTP time codec can project every sample like receiptAt.
+    private List<Sample> samples(String evidence) {
+        Sample[] values = store.read(evidence, Sample[].class);
+        return values == null ? null : List.of(values);
     }
 
     @Transactional
@@ -151,14 +180,15 @@ public class AiOpsRepairLibrary {
                 String.valueOf(id), "origin_attempt=" + grant.originId(), null, "success");
     }
 
-    private RowMapper<Experience> experience() {
+    private RowMapper<Experience> experience(long viewer) {
         return (rs, n) -> {
             var intent = store.read(rs.getString("intent_json"), AiOpsRepairStore.Intent.class);
             String host = rs.getString("agent_id");
             var scope = ScopeKind.valueOf(rs.getString("scope_kind"));
+            Long origin = rs.getLong("actor_id") == viewer ? rs.getObject("incident_id", Long.class) : null;
             return new Experience(rs.getLong("id"), scope, filter.filter(rs.getString("title")), filter.filter(rs.getString("summary")),
                     filter.filter(intent.cause()), store.json(intent.evidence().before()), scope == ScopeKind.HOST ? host : null,
-                    rs.getObject("cluster_id", Long.class), List.of(host), rs.getLong("incident_id"),
+                    rs.getObject("cluster_id", Long.class), List.of(host), origin,
                     rs.getObject("script_id", Long.class), rs.getObject("asset_id", Long.class),
                     rs.getObject("created_at", LocalDateTime.class));
         };
@@ -166,9 +196,10 @@ public class AiOpsRepairLibrary {
 
     private Authorization authorization(AiOpsRepairStore.Authorization grant) {
         String status = grant.state();
+        if (!grant.currentConsent() && ("ACTIVE".equals(status) || "PENDING".equals(status))) status = "INACTIVE";
         if ("ACTIVE".equals(status) && (!hosts.isActiveGeneration(grant.actorId(), grant.agentId(), grant.generation())
                 || grant.assetId() == null || store.asset(grant.assetId())
                 .filter(asset -> repairs.assetCurrent(grant.actorId(), asset)).isEmpty())) status = "STALE";
-        return new Authorization(grant.id(), status, grant.agentId(), grant.assetId());
+        return new Authorization(grant.id(), status, grant.agentId(), store.experienceVersion(grant.assetId()));
     }
 }

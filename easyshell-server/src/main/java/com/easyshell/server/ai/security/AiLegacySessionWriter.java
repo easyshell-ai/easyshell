@@ -86,6 +86,13 @@ public class AiLegacySessionWriter {
         saveMessageWithTrustedResults(sessionId, role, content, toolCallId, toolName, java.util.List.of());
     }
 
+    /** The dispatcher owns the locked queue claim and commits its acknowledgement with this message. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public AiChatMessage appendBackgroundReport(String sessionId, String content, String references) {
+        reserveTransaction(sessionId);
+        return insertMessage(sessionId, AiChatMessage.BACKGROUND, content, null, null, java.util.List.of(), references);
+    }
+
     @Transactional
     public AiChatMessage saveMessageWithTrustedResults(String sessionId, String role, String content,
             String toolCallId, String toolName,
@@ -146,7 +153,7 @@ public class AiLegacySessionWriter {
             messages.flush();
             contexts.appendLocked(sessionId, message.getId());
         }
-        if ("assistant".equals(role)) {
+        if ("assistant".equals(role) || AiChatMessage.BACKGROUND.equals(role)) {
             session.setMessageCount(Math.toIntExact(messages.countBySessionId(sessionId)));
             sessions.save(session);
         }
@@ -175,11 +182,12 @@ public class AiLegacySessionWriter {
         messages.save(message);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void deleteSession(String sessionId, Runnable requireInactive) {
         AiChatSession session = locked(sessionId, true);
         requireInactive.run();
         if (contexts != null) contexts.deleteContextLocked(sessionId);
+        if (attachments != null) attachments.releaseSessionLocked(sessionId);
         messages.deleteBySessionId(sessionId);
         sessions.delete(session);
         if (contexts != null) sessions.flush();

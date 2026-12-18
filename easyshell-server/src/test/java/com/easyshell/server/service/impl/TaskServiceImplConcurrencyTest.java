@@ -25,11 +25,8 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.support.MigratedH2TestSupport;
 import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -61,20 +58,13 @@ import static org.mockito.Mockito.when;
  * NOT_SUPPORTED so each service call commits independently, like production
  * WebSocket handling, allowing the races to occur.</p>
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @Import({TaskServiceImpl.class, TaskCounterService.class, TaskTargetSnapshotRepository.class})
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 并发回传结果 / 并发写日志的原子性")
-class TaskServiceImplConcurrencyTest {
-    @DynamicPropertySource
-    static void database(DynamicPropertyRegistry registry) {
-        String url = TemplateH2Database.newUrl();
-        registry.add("spring.datasource.url", () -> url);
-    }
+class TaskServiceImplConcurrencyTest extends MigratedH2TestSupport {
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     private com.easyshell.server.service.DispatchConfirmationService confirmations;
@@ -132,8 +122,9 @@ class TaskServiceImplConcurrencyTest {
 
     @BeforeEach
     void setUp() {
-        // Generation-bound jobs and completed target snapshots are retained by DB guards.
-        // Each method gets a fresh database when the previous context closes its pool.
+        // Only the legacy job fixtures are mutable. Real dispatches discard their context.
+        jobRepository.deleteAllInBatch();
+        taskRepository.deleteAllInBatch();
         lenient().when(riskEngine.assessScript(anyString()))
                 .thenReturn(RiskAssessment.of(RiskLevel.LOW, List.of()));
         lenient().when(hostAclService.canAccess(any(), anyString())).thenReturn(true);
@@ -302,6 +293,7 @@ class TaskServiceImplConcurrencyTest {
     }
 
     @Test
+    @DirtiesContext
     @DisplayName("createAndDispatch 时 agent 全部不可达：失败 job 直接把任务推到 failed 终态")
     void createAndDispatch_allAgentsOffline_taskEndsFailed() {
         Agent offline = new Agent();
@@ -328,6 +320,7 @@ class TaskServiceImplConcurrencyTest {
     }
 
     @Test
+    @DirtiesContext
     @DisplayName("派发时 agent 掉线：post-commit 在无活动事务下也要把 job/任务推到 failed 终态")
     void createAndDispatch_agentDropsAtDispatch_taskEndsFailedAfterCommit() {
         Agent online = new Agent();
@@ -362,6 +355,7 @@ class TaskServiceImplConcurrencyTest {
     }
 
     @Test
+    @DirtiesContext
     @DisplayName("派发一半掉线：掉线的 job 记 failed，任务保持 running 等其余 job 回传后收敛")
     void createAndDispatch_partialDispatchFailure_taskStaysRunningThenConverges() {
         Agent agentOk = newAgent("agent-dispatch-ok");

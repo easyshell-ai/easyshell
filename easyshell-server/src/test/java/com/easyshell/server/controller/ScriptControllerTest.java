@@ -44,14 +44,12 @@ class ScriptControllerTest {
         var summaries = List.of(
                 new com.easyshell.server.model.vo.ScriptSummaryVO(1L, "one", null, "shell", false, false, 1, null),
                 new com.easyshell.server.model.vo.ScriptSummaryVO(2L, "two", null, "shell", true, true, 1, null));
-        when(scripts.findAllSummaries()).thenReturn(summaries);
-        when(scripts.findTemplateSummaries()).thenReturn(summaries);
-        when(scripts.findUserSummaries()).thenReturn(summaries);
+        when(service.findLibrarySummaries()).thenReturn(List.of(summaries.get(0)));
+        when(scripts.findTemplateSummaries()).thenReturn(List.of(summaries.get(1)));
         ActiveUser user = user(1);
 
-        assertThat(controller.list(user).getData()).containsExactlyElementsOf(summaries);
-        assertThat(controller.templates(user).getData()).containsExactlyElementsOf(summaries);
-        assertThat(controller.userScripts(user).getData()).containsExactlyElementsOf(summaries);
+        assertThat(controller.list(user).getData()).containsExactly(summaries.get(0));
+        assertThat(controller.templates(user).getData()).containsExactly(summaries.get(1));
     }
 
     @Test

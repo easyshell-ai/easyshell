@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.model.entity.*;
@@ -40,13 +41,12 @@ import static org.mockito.Mockito.*;
 
 /** Real engine, strict LLM executor and H2; ChatModel and WAIT side effects are deterministic stubs.
  * No provider, host ACL, script executor, agent or external command is exercised. */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.datasource.url=jdbc:h2:mem:structured_branch;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL", "spring.jpa.show-sql=false"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Timeout(45)
-class WorkflowStructuredBranchH2Test {
+class WorkflowStructuredBranchH2Test extends MigratedH2TestSupport {
     @Autowired WorkflowRepository workflows;
     @Autowired WorkflowVersionRepository versions;
     @Autowired WorkflowRunRepository runs;

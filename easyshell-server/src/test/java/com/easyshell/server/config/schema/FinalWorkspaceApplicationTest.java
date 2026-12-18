@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import javax.sql.DataSource;
@@ -28,10 +29,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Full production scan on the candidate schema; no team database or provider is mocked in. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
-        "spring.datasource.url=jdbc:h2:mem:workspace_final_context;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:testdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect",
         "spring.jpa.hibernate.ddl-auto=none"})
 @ActiveProfiles({"test","workspace-final"})
+@DirtiesContext
 class FinalWorkspaceApplicationTest {
     @MockitoBean StringRedisTemplate redis;
     @Autowired ApplicationContext context;

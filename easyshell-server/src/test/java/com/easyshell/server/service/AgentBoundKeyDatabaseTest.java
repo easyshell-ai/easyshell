@@ -5,13 +5,12 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Instant;
-import java.util.UUID;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -22,8 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AgentBoundKeyDatabaseTest {
     @Test
     void challengeLimitSerializesIssuanceAndIgnoresExpiredAndConsumedRows() throws Exception {
-        String url = "jdbc:h2:mem:challenge_limit_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;LOCK_TIMEOUT=10000");
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds);
         var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
@@ -73,8 +71,7 @@ class AgentBoundKeyDatabaseTest {
 
     @Test
     void bindingAndChallengeAreIsolatedAtomicAndGenerationBound() throws Exception {
-        String url = "jdbc:h2:mem:bound_key_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl();
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds);
         var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));

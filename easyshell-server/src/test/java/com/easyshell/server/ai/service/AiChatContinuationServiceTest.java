@@ -1,24 +1,24 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.support.TemplateH2Database;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import com.easyshell.server.common.time.StorageTime;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
 
 class AiChatContinuationServiceTest {
     private JdbcTemplate jdbc;
@@ -26,165 +26,166 @@ class AiChatContinuationServiceTest {
     private org.springframework.transaction.support.TransactionTemplate transaction;
 
     @BeforeEach void setup() {
-        var source = new DriverManagerDataSource("jdbc:h2:mem:continuations-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        var source = new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(source);
-        db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
-        db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
-        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-                new org.springframework.core.io.ClassPathResource("db/migration/V1_2_96__chat_continuation_successor.sql"))
-                .execute(source);
-        jdbc.execute("ALTER TABLE ai_chat_continuation ADD parent_link_required BOOLEAN NOT NULL DEFAULT FALSE");
-        jdbc.execute("CREATE TABLE dispatch_confirmation(pending_task_id varchar PRIMARY KEY, submitted_by bigint, "
-                + "status varchar, expires_at timestamp)");
-        jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, "
-                + "created_at timestamp)");
+        jdbc.update("""
+                INSERT INTO ai_chat_session(id,user_id,parent_session_id,title,message_count) VALUES
+                ('parent',1,NULL,'root',0),('child',1,'parent','worker',0),
+                ('parent-2',1,NULL,'root',0),('child-2',1,'parent-2','worker',0)
+                """);
         var transactions = new DataSourceTransactionManager(source);
         service = new AiChatContinuationService(jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), transactions);
         transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
     }
 
+    @AfterEach void close() {
+        jdbc.execute("SHUTDOWN");
+    }
+
     private ContinuationPayload payload() {
-        return new ContinuationPayload(ContinuationPayload.CURRENT_VERSION, "ip", "BUILD", "expert",
-                "provider", "model", true, "EXECUTE",
-                new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
-                List.of(), List.of(), List.of(), "call-1", List.of(),
-                new ContinuationPayload.LoopPayload(2, 0, 1, "text"),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1, null, null);
+        return QuestionWaitFixture.ask("call-1");
     }
 
     private String create(String session, String ref) {
         return service.createWaiting(session, 1L, "run-1", "MAIN", "QUESTION", ref, "call-1",
-                "askUser", payload(), "fingerprint", LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                "askUser", payload(), "fingerprint", StorageTime.now().plusMinutes(10));
     }
 
-    @Test void riskSuspensionRequiresTheOwnerAndAPendingUnexpiredConfirmation() {
-        jdbc.update("INSERT INTO dispatch_confirmation(pending_task_id,submitted_by,status,expires_at) "
-                + "VALUES('task_1',1,'pending',DATEADD('MINUTE',10,CURRENT_TIMESTAMP))");
-        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
-                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
-
-        assertThat(service.pendingDispatch(context, "task_1")).isNotNull();
-        assertThat(service.pendingDispatch(new com.easyshell.server.ai.tool.scope.AiToolContext(
-                2L, "ip", "chat_1", new com.easyshell.server.ai.tool.scope.AiToolContext.Global()), "task_1"))
-                .isNull();
-        jdbc.update("UPDATE dispatch_confirmation SET status='approved' WHERE pending_task_id='task_1'");
-        assertThat(service.pendingDispatch(context, "task_1")).isNull();
+    @Test void questionPublicationAndRecoveryBothRequireTheExactPendingIdentity() {
+        assertThatThrownBy(() -> service.createWaiting("parent", 1L, "run-1", "MAIN", "QUESTION", "q1",
+                "call-1", "mcpLookup_other", payload(), "fp", StorageTime.now().plusMinutes(5)))
+                .isInstanceOf(BusinessException.class);
+        assertThat(service.findActiveBySession("parent")).isNull();
+        var id = create("parent", "q1");
+        jdbc.update("UPDATE ai_chat_continuation SET pending_tool_call_id='CALL-1' WHERE id=?", id);
+        assertThatThrownBy(() -> service.payload(service.find(id))).isInstanceOf(IllegalStateException.class);
+        assertThat(service.find(id).successorRunId()).isNull();
     }
 
-    @Test void waitingDispatchIdSupportsPlainTextAndJsonToolResultsOnlyWhenBackedByOwnedConfirmation() {
-        String pendingId = "task_2db013a7858e45e4";
-        jdbc.update("INSERT INTO dispatch_confirmation(pending_task_id,submitted_by,status,expires_at) "
-                + "VALUES(?,1,'pending',DATEADD('MINUTE',10,CURRENT_TIMESTAMP))", pendingId);
-        var owner = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "chat_1",
-                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
-        var otherUser = new com.easyshell.server.ai.tool.scope.AiToolContext(2L, "ip", "chat_1",
-                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
-
-        String plainTextResult = "脚本包含中/高风险命令，已生成待确认记录。任务ID: " + pendingId
-                + "，请在任务中心或对话中确认后再执行。风险说明: 匹配到高危命令";
-        String jsonResult = "{\"status\":\"WAITING_CONFIRMATION\",\"confirmationTaskId\":\"" + pendingId + "\"}";
-
-        assertThat(service.isWaitingConfirmation("executeScript", plainTextResult)).isTrue();
-        assertThat(service.isWaitingConfirmation("createAndRunTask", plainTextResult)).isTrue();
-        assertThat(service.isWaitingConfirmation("executeScript", jsonResult)).isTrue();
-        assertThat(service.isWaitingConfirmation("listHosts", plainTextResult)).isFalse();
-        assertThat(service.isWaitingConfirmation("executeScript", "普通输出包含 " + pendingId)).isFalse();
-
-        assertThat(service.waitingDispatchId(owner, "executeScript", plainTextResult)).isEqualTo(pendingId);
-        assertThat(service.waitingDispatchId(owner, "createAndRunTask", plainTextResult)).isEqualTo(pendingId);
-        assertThat(service.waitingDispatchId(owner, "executeScript", jsonResult)).isEqualTo(pendingId);
-        assertThat(service.waitingDispatchId(otherUser, "executeScript", plainTextResult)).isNull();
-        assertThat(service.waitingDispatchId(owner, "executeScript",
-                "已生成待确认记录。任务ID: task_0000000000000000")).isNull();
+    @Test void recoveryReadsLegacyPayloadsButLeavesFutureVersionsUnclaimedAndIntact() {
+        var legacy = create("old", "q-old");
+        var current = create("current", "q-current");
+        var future = create("future", "q-future");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        com.fasterxml.jackson.databind.node.ObjectNode envelope = json.valueToTree(payload());
+        jdbc.update("UPDATE ai_chat_continuation SET payload_version=?,payload_json=? WHERE id=?",
+                1, envelope.put("payloadVersion", 1).toString(), legacy);
+        String futureBody = envelope.put("payloadVersion", 99).put("newField", "unknown").toString();
+        jdbc.update("UPDATE ai_chat_continuation SET payload_version=?,payload_json=? WHERE id=?",
+                99, futureBody, future);
+        for (var ref : List.of("q-old", "q-current")) service.markReady(ref, "{}");
+        var before = service.find(future);
+        assertThat(service.markReady("q-future", "{}")).isNull();
+        service.markExpiredByWaitRef("q-future");
+        assertThat(service.find(future)).isEqualTo(before);
+        jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json='{}' WHERE id=?", future);
+        assertThat(service.readyIds(10)).containsExactlyInAnyOrder(legacy, current);
+        assertThat(service.payload(service.claimReady(legacy)).turnState()).isNull();
+        assertThat(service.payload(service.claimReady(current))).isEqualTo(payload());
+        assertThat(service.claimReady(future)).isNull();
+        assertThatThrownBy(() -> service.payload(service.find(future))).isInstanceOf(IllegalStateException.class);
+        assertThat(service.find(future).payloadJson()).isEqualTo(futureBody);
     }
 
-    @Test void finishedChildMakesTheWaitingParentReadyWithItsResult() {
-        String child = service.createWaiting("child", 1L, "run-child", "SUBAGENT", "QUESTION",
-                "q1", "call-1", "askUser", payload(), "child-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
-        String parent = service.createWaiting("parent", 1L, "run-parent", "MAIN", "QUESTION",
-                "child:" + child, "plan-step-1", "delegateTask", payload(), "parent-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
-        service.linkParent(child, parent);
-
-        assertThat(service.childFinished(child, "COMPLETED", "child answer")).isEqualTo(parent);
-
-        var row = service.find(parent);
-        assertThat(row.state()).isEqualTo("READY");
-        assertThat(row.answerJson()).contains("COMPLETED").contains("child answer").contains("\"childSessionId\":\"child\"");
+    @Test void unavailableSessionsCannotMonopolizeEveryReadyRetryBatch() {
+        var chat = mock(AiChatService.class);
+        var resumer = new ContinuationResumer(service, chat);
+        var captured = new java.util.ArrayList<String>();
+        when(chat.resumeChatRun(any(AiChatContinuationService.Row.class))).thenAnswer(call -> {
+            var claim = call.getArgument(0, AiChatContinuationService.Row.class);
+            if (!claim.sessionId().equals("available")) throw new ChatTurnService.SupersededResume();
+            assertThat(service.bindSuccessor(claim, "successor")).isTrue();
+            captured.add(claim.id());
+            return "successor";
+        });
+        for (int i = 0; i < 50; i++) {
+            create("busy-" + i, "ref-" + i);
+            service.markReady("ref-" + i, "{}");
+        }
+        jdbc.update("UPDATE ai_chat_continuation SET created_at=?", StorageTime.now().minusDays(1));
+        String available = create("available", "new-ref");
+        QuestionWaitFixture.decide(jdbc, service, "new-ref", "ANSWERED");
+        resumer.onStartup();
+        resumer.retryReady();
+        resumer.retryReady();
+        assertThat(captured).containsExactly(available);
+        assertThat(service.readyIds(100)).hasSize(50);
+        assertThat(service.find(available).successorRunId()).isEqualTo("successor");
     }
 
-    @Test void finishedChildWakesToolLoopChildWaitParent() {
-        String child = service.createWaiting("child-2", 1L, "run-child-2", "SUBAGENT", "RISK_CONFIRMATION",
-                "task_2db013a7858e45e4", "call-1", "executeScript", payload(), "child-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
-        String parent = service.createWaiting("parent-2", 1L, "run-parent-2", "MAIN", "QUESTION",
-                "child:" + child, "call-delegate", "delegateTask", payload(), "parent-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
-        service.linkParent(child, parent);
-
-        assertThat(service.childFinished(child, "COMPLETED", "cpu root cause found")).isEqualTo(parent);
-
-        var row = service.find(parent);
-        assertThat(row.state()).isEqualTo("READY");
-        assertThat(row.answerJson()).contains("child-2").contains("COMPLETED").contains("cpu root cause found");
+    @Test void riskSuspensionTakesTheDeadlineAndFullWidthOwnerFromTheLockedConfirmation() {
+        long actor = 4_294_967_297L;
+        jdbc.update("UPDATE ai_chat_session SET user_id=? WHERE id='parent'", actor);
+        ApprovalWaitFixture.pending(jdbc, "task", actor);
+        var invocation = ApprovalWaitFixture.bind(jdbc, "task", actor, "parent", "run");
+        var expiry = jdbc.queryForObject("SELECT expires_at FROM dispatch_confirmation WHERE pending_task_id='task'",
+                java.time.LocalDateTime.class);
+        String id = service.createWaiting("parent", actor, "run", "MAIN", "RISK_CONFIRMATION", "task",
+                "call", "executeScript", ApprovalWaitFixture.payload("call", invocation), "fp", expiry.plusDays(1));
+        var row = service.find(id);
+        assertThat(row.state()).isEqualTo("WAITING");
+        assertThat(row.userId()).isEqualTo(actor);
+        assertThat(row.expiresAt()).isEqualTo(expiry);
     }
 
-    @Test void anAnsweredSynchronousChildCanOnlyBeClaimedAfterItsExactParentAttaches() {
-        String child = createSynchronousChild("child-q1");
-        transaction.executeWithoutResult(tx -> service.markReady("child-q1", "{}"));
-
-        assertThat(service.readyIds(10)).doesNotContain(child);
-        assertThat(service.claimReady(child)).isNull();
-        assertThat(service.find(child).state()).isEqualTo("READY");
-
-        String parent = create("chat_parent", "child:" + child);
-        service.linkParent(child, parent);
-        assertThat(service.readyIds(10)).contains(child);
-        assertThat(service.claimReady(child).parentContinuationId()).isEqualTo(parent);
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "MISSING", "INVOCATION", "RUN", "SESSION", "OWNER", "TASK", "TOOL", "CALL", "DEADLINE"})
+    void riskPublicationRequiresAnExactLiveBinding(String mismatch) {
+        ApprovalWaitFixture.pending(jdbc, "task", 1L);
+        var invocation = ApprovalWaitFixture.bind(jdbc, "task", 1L, "parent", "run");
+        switch (mismatch) {
+            case "TOOL" -> jdbc.update("UPDATE ai_chat_shell_invocation SET tool_name='createAndRunTask'");
+            case "DEADLINE" -> jdbc.update("UPDATE dispatch_confirmation SET expires_at=?", StorageTime.now().minusMinutes(1));
+        }
+        var data = ApprovalWaitFixture.payload("call", switch (mismatch) {
+            case "MISSING" -> null;
+            case "INVOCATION" -> "other";
+            default -> invocation;
+        });
+        assertThatThrownBy(() -> service.createWaiting("SESSION".equals(mismatch) ? "parent-2" : "parent",
+                "OWNER".equals(mismatch) ? 2L : 1L, "RUN".equals(mismatch) ? "other" : "run",
+                "MAIN", "RISK_CONFIRMATION", "TASK".equals(mismatch) ? "other" : "task",
+                "CALL".equals(mismatch) ? "other" : "call", "executeScript", data, "fp", StorageTime.now().plusHours(1)))
+                .isInstanceOf(BusinessException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_input", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM dispatch_confirmation", String.class)).isEqualTo("pending");
     }
 
-    @Test void startupInterruptsAnAnsweredSynchronousChildWhoseParentNeverAttached() {
-        String child = createSynchronousChild("child-q1");
-        transaction.executeWithoutResult(tx -> service.markReady("child-q1", "{}"));
-        String independent = create("independent", "other-q1");
-        transaction.executeWithoutResult(tx -> service.markReady("other-q1", "{}"));
-
-        assertThat(service.interruptResuming()).isEqualTo(1);
-        assertThat(service.find(child).state()).isEqualTo("INTERRUPTED");
-        assertThat(service.find(child).payloadJson()).isNull();
-        assertThat(service.readyIds(10)).containsExactly(independent);
-    }
-
-    private String createSynchronousChild(String ref) {
-        return service.createWaitingWithFingerprint("child", 1L, "run-child", "SUBAGENT", "QUESTION",
-                ref, "call-1", "askUser", payload(), new AiChatContinuationService.Fingerprint(null, null, "fp"),
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10), null, true);
-    }
-
-    @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {
-        String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
-                "plan-1", "", "plan", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
-
-        assertThat(service.decidePlan("chat_1", "plan-1", 2L, true)).isNull();
-        var ready = service.decidePlan("chat_1", "plan-1", 1L, true);
-        assertThat(ready).isNotNull();
-        assertThat(service.find(id).state()).isEqualTo("READY");
-        assertThat(service.find(id).answerJson()).contains("CONFIRMED");
-        assertThat(service.decidePlan("chat_1", "plan-1", 1L, true)).isNull();
-    }
-
-    @Test void expiredPlanBecomesReadyForTheModelToRejectIt() {
-        String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
-                "plan-1", "", "plan", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
-
-        assertThat(service.expireDue()).isZero();
-        assertThat(service.find(id).state()).isEqualTo("READY");
-        assertThat(service.find(id).answerJson()).contains("EXPIRED");
-        assertThat(service.find(id).payloadJson()).isNotNull();
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "1,WAITING,PLAN_CONFIRM,PLAN_CONFIRMATION,plan,false",
+            "2,READY,MAIN,QUESTION,delegateTask,false",
+            "1,RESUMING,SUBAGENT,QUESTION,askUser,true",
+            "2,WAITING,SUBAGENT,QUESTION,askUser,true",
+            "2,READY,MAIN,QUESTION,askUser,false"
+    })
+    void startupRetiresOnlyTheOldPlanWithoutResumingOrInventingAnAnswer(
+            int version, String state, String loop, String kind, String tool, boolean required) {
+        String id = create("chat_1", "q1");
+        insertQuestion("q1", "PENDING");
+        jdbc.update("UPDATE ai_chat_question SET expires_at=? WHERE id='q1'", service.find(id).expiresAt());
+        var ordinary = create("chat_2", "q2");
+        var before = service.find(ordinary);
+        String payload = "MAIN".equals(loop) && "askUser".equals(tool) ? "{\"plan\":{\"steps\":[]}}" : "{}";
+        jdbc.update("""
+                UPDATE ai_chat_continuation SET state=?,loop_kind=?,wait_kind=?,pending_tool_name=?,
+                    parent_link_required=?,payload_version=?,payload_json=? WHERE id=?
+                """, state, loop, kind, tool, required, version, payload, id);
+        assertThat(service.claimReady(id)).isNull();
+        assertThat(service.interruptResuming()).isOne();
+        assertThat(service.interruptResuming()).isZero();
+        var retired = service.find(id);
+        assertThat(retired.state()).isEqualTo("INTERRUPTED");
+        assertThat(retired.answerJson()).isNull();
+        assertThat(retired.successorRunId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("askUser".equals(tool) ? "CANCELLED" : "PENDING");
+        assertThat(service.find(ordinary)).isEqualTo(before);
+        assertThat(service.claimReady(id)).isNull();
+        assertThat(service.markReady("q1", "{}")).isNull();
     }
 
     @Test void onlyOneConcurrentClaimMovesReadyToResuming() {
@@ -243,7 +244,7 @@ class AiChatContinuationServiceTest {
         insertQuestion("q1", "PENDING");
         String id = service.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1",
                 "call-1", "askUser", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(5));
+                StorageTime.now().minusSeconds(5));
 
         assertThat(service.expireDue()).isEqualTo(1);
         assertThat(service.find(id).state()).isEqualTo("EXPIRED");
@@ -266,26 +267,30 @@ class AiChatContinuationServiceTest {
         assertThat(current.payloadJson()).isNotNull();
     }
 
-    @Test void aNewUserMessageCancelsTheWaitingQuestion() {
+    @Test void terminalExpiryClearsOnlyTheWaitingQuestion() {
         insertQuestion("q1", "PENDING");
         String id = create("chat_1", "q1");
 
-        assertThat(service.cancelActiveBySession("chat_1")).containsExactly("q1");
-        assertThat(service.find(id).state()).isEqualTo("CANCELLED");
+        service.markExpiredByWaitRef("q1");
+        assertThat(service.find(id).state()).isEqualTo("EXPIRED");
         assertThat(service.find(id).payloadJson()).isNull();
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
-                .isEqualTo("CANCELLED");
-        assertThat(service.cancelActiveBySession("chat_1")).isEmpty();
+                .isEqualTo("EXPIRED");
+        service.markExpiredByWaitRef("q1");
+        assertThat(service.find(id).version()).isEqualTo(2);
     }
 
 
-    @Test void aNewUserMessageCancelsAnInFlightResumeToo() {
+    @Test void onlyTheExactResumerCanCancelItsInFlightClaim() {
         insertQuestion("q1", "PENDING");
         String id = create("chat_1", "q1");
         transaction.executeWithoutResult(status -> service.markReady("q1", "{\"status\":\"ANSWERED\"}"));
-        assertThat(service.claimReady(id)).isNotNull();
-
-        assertThat(service.cancelActiveBySession("chat_1")).containsExactly("q1");
+        var stale = service.claimReady(id);
+        assertThat(service.revertToReady(stale)).isTrue();
+        var current = service.claimReady(id);
+        service.cancelClaim(stale);
+        assertThat(service.find(id).state()).isEqualTo("RESUMING");
+        service.cancelClaim(current);
         assertThat(service.find(id).state()).isEqualTo("CANCELLED");
     }
 
@@ -338,7 +343,7 @@ class AiChatContinuationServiceTest {
 
     private void insertQuestion(String id, String state) {
         jdbc.update("INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,"
-                        + "request_version,expires_at) VALUES(?,?,?,?,?,?,1,DATEADD('SECOND',300,CURRENT_TIMESTAMP))",
+                        + "request_version,run_id,expires_at) VALUES(?,?,?,?,?,?,1,'run-1',DATEADD('SECOND',300,CURRENT_TIMESTAMP))",
                 id, "chat_1", "ASK", "question", "{}", state);
     }
 }

@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -113,7 +112,6 @@ class ClassifierNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("合法类别：输出 {class,reason,raw}，计入 workflow-classifier 配额，提示词含类别名")
     void validClassSucceeds() {
         when(chatModel.call(any(Prompt.class)))
                 .thenReturn(response("{\"class\":\"disk\",\"reason\":\"mount full token=abc123\"}"));
@@ -127,14 +125,13 @@ class ClassifierNodeExecutorTest {
         Map<String, Object> output = (Map<String, Object>) variables.nodeOutput("classify").value();
         assertThat(output.get("class")).isEqualTo("disk");
         assertThat((String) output.get("reason")).contains("***").doesNotContain("abc123");
-        assertThat((String) output.get("raw")).contains("***");
+        assertThat((String) output.get("raw")).contains("***").doesNotContain("abc123");
 
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel).call(prompt.capture());
         String promptText = String.join("\n", prompt.getValue().getInstructions().stream()
                 .map(Message::getText).toList());
-        assertThat(promptText).contains("disk").contains("network");
-        assertThat(promptText).doesNotContain("hunter2");
+        assertThat(promptText).contains("disk", "network", "/data", "***").doesNotContain("hunter2");
     }
 
     @Test
@@ -208,5 +205,6 @@ class ClassifierNodeExecutorTest {
         assertThatThrownBy(() -> executor.execute(context(node(), variables)))
                 .isInstanceOfSatisfying(NodeFailedException.class, e ->
                         assertThat(e.getCode()).isEqualTo("AI_CLASSIFY_INVALID"));
+        assertThat(variables.nodeOutput("classify")).isNull();
     }
 }

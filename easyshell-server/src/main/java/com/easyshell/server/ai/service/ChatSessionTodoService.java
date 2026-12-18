@@ -9,7 +9,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.*;
 
 /** Session working checklist; only the agent writes it, the UI is read-only. */
@@ -41,7 +40,7 @@ public class ChatSessionTodoService {
     public List<TodoView> replace(String sessionId, Long userId, List<Item> items) {
         sessions.requireReadable(sessionId, userId);
         List<Item> checked = items == null ? List.of() : items.stream().limit(MAX_TODOS).toList();
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime now = LocalDateTime.now();
         transaction.executeWithoutResult(status -> {
             jdbc.update("DELETE FROM ai_chat_session_todo WHERE session_id=?", sessionId);
             int position = 0;
@@ -62,7 +61,7 @@ public class ChatSessionTodoService {
         return jdbc.query("SELECT id,todo_text,state,position_index,created_at,updated_at FROM ai_chat_session_todo "
                         + "WHERE session_id=? ORDER BY position_index ASC, created_at ASC",
                 (rs, n) -> new TodoView(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4),
-                        rs.getTimestamp(5).toLocalDateTime().toString(), rs.getTimestamp(6).toLocalDateTime().toString()),
+                        rs.getTimestamp(5).toInstant().toString(), rs.getTimestamp(6).toInstant().toString()),
                 sessionId);
     }
 

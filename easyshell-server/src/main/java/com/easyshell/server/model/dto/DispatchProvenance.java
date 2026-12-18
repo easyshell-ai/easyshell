@@ -9,8 +9,23 @@ import java.util.Objects;
 public record DispatchProvenance(int version, Mode mode, Long actorUserId, DispatchSource source,
         String sessionId, String rootWorkId, String parentWorkId, String scopeSnapshotId, String scopeDigest,
         long cancellationGeneration, long rootCancellationGeneration, ResourceScope resourceScope,
-        List<ResourceScope> hostProofs) {
+        List<ResourceScope> hostProofs, Incident incident) {
     public enum Mode { GLOBAL, RESOURCE, HOST_SELECTION }
+
+    public record Incident(long planId, long planVersion, long incidentId, String firstRunId) {
+        public Incident {
+            if (planId <= 0 || planVersion <= 0 || incidentId <= 0 || firstRunId == null
+                    || firstRunId.isBlank() || firstRunId.length() > 64) throw invalid();
+        }
+    }
+
+    public DispatchProvenance(int version, Mode mode, Long actorUserId, DispatchSource source,
+            String sessionId, String rootWorkId, String parentWorkId, String scopeSnapshotId, String scopeDigest,
+            long cancellationGeneration, long rootCancellationGeneration, ResourceScope resourceScope,
+            List<ResourceScope> hostProofs) {
+        this(version, mode, actorUserId, source, sessionId, rootWorkId, parentWorkId, scopeSnapshotId, scopeDigest,
+                cancellationGeneration, rootCancellationGeneration, resourceScope, hostProofs, null);
+    }
 
     public DispatchProvenance(int version, Mode mode, Long actorUserId, DispatchSource source,
             String sessionId, String rootWorkId, String parentWorkId, String scopeSnapshotId, String scopeDigest,
@@ -20,12 +35,14 @@ public record DispatchProvenance(int version, Mode mode, Long actorUserId, Dispa
     }
 
     public DispatchProvenance {
-        if ((version != 1 && version != 2) || mode == null || actorUserId == null || actorUserId <= 0
+        if (mode == null || actorUserId == null || actorUserId <= 0
+                || (version == 3) != (incident != null)
                 || cancellationGeneration < 0 || rootCancellationGeneration < 0
                 || ((mode == Mode.RESOURCE) != (resourceScope != null))) throw invalid();
         hostProofs = List.copyOf(Objects.requireNonNull(hostProofs));
         if (mode == Mode.HOST_SELECTION) {
-            if (version != 2 || hostProofs.isEmpty() || source == null
+            if ((version != 2 && version != 3) || hostProofs.isEmpty() || source == null
+                    || incident != null && hostProofs.size() != 1
                     || source.type() != DispatchSource.Type.CHAT_SESSION) throw invalid();
             var ids = new java.util.HashSet<String>();
             for (var proof : hostProofs) {
@@ -78,6 +95,12 @@ public record DispatchProvenance(int version, Mode mode, Long actorUserId, Dispa
                 source == null ? null : source.callId(), source == null ? null : source.sourceIp(),
                 sessionId, rootWorkId, parentWorkId, scopeSnapshotId, scopeDigest,
                 cancellationGeneration, rootCancellationGeneration}) append(b, v);
+        if (incident != null) {
+            append(b, incident.planId());
+            append(b, incident.planVersion());
+            append(b, incident.incidentId());
+            append(b, incident.firstRunId());
+        }
         if (mode == Mode.HOST_SELECTION) append(b, hostProofs.size());
         for (var resourceScope : resourceProofs()) {
             for (Object v : new Object[]{resourceScope.resourceAgentId(), resourceScope.resourceType(),

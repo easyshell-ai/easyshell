@@ -1,8 +1,5 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.ai.adaptive.TaskType;
-import com.easyshell.server.ai.adaptive.ToolSetSelector;
-import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.context.PlanToolPolicy;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -11,6 +8,7 @@ import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.HostSelection;
 import com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks;
@@ -18,6 +16,8 @@ import com.easyshell.server.ai.tool.scope.ScopedReadToolFactory;
 import com.easyshell.server.ai.tool.scope.ScopedToolAccess;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.model.InvestigationRef;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -41,8 +41,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @DisplayName("H-1 security tool policy — top-level reads, scan-bound writes, no delegated child tools")
@@ -56,7 +54,6 @@ class SecurityToolPolicyTest {
     private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
-    private final AgenticConfigService config = mock(AgenticConfigService.class);
 
     private final HostSecurityFindingTool securityTool = new HostSecurityFindingTool(findingService, queryService,
             scans, findingRepository, observations, stateEvents, sessions, users,
@@ -67,32 +64,14 @@ class SecurityToolPolicyTest {
     private final AiToolContext child = new AiToolContext(7L, "ip", "child-1",
             new AiToolContext.Global());
     private final HostSecurityScan scan = scan();
+    private final ChatSessionLinks investigation = ChatSessionLinks.forScan(
+            new InvestigationRef(11, 7, HostSecurityScanType.MANUAL, null, null));
 
     @BeforeEach
     void setup() {
         when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", null)));
         when(sessions.findById("child-1")).thenReturn(Optional.of(session("child-1", "session-1")));
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
-        when(config.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
-    }
-
-    @Test
-    @DisplayName("GENERAL and QUERY retain security reads, scan writes and bound task reads")
-    void taskWhitelistsKeepSecurityAndTaskResults() {
-        ToolCallback[] callbacks = {
-                callback("listHosts"), callback("listSecurityFindings"), callback("getSecurityFinding"),
-                callback("createOrUpdateSecurityFinding"), callback("getTaskStatus"),
-                callback("getTaskOutput"), callback("notification"), callback("triggerScheduledTask"),
-                callback("requestAddClusterMembers")
-        };
-        for (TaskType task : List.of(TaskType.GENERAL, TaskType.QUERY)) {
-            Set<String> names = names(new ToolSetSelector(config).selectTools(task, callbacks));
-            assertThat(names).contains("listSecurityFindings", "getSecurityFinding",
-                    "createOrUpdateSecurityFinding", "getTaskStatus", "getTaskOutput");
-            assertThat(names).doesNotContain("notification", "triggerScheduledTask");
-        }
-        Set<String> query = names(new ToolSetSelector(config).selectTools(TaskType.QUERY, callbacks));
-        assertThat(query).doesNotContain("requestAddClusterMembers");
+        when(scans.sessionBindings("session-1")).thenReturn(List.of());
     }
 
     @Test
@@ -106,7 +85,8 @@ class SecurityToolPolicyTest {
                 new ToolCallback[]{readList, readDetail})).containsExactly(readList, readDetail);
         assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SECURITY_WRITE,
                 new ToolCallback[]{write})).isEmpty();
-        assertThat(PlanToolPolicy.planning(new ToolCallback[]{readList, readDetail, write}))
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SECURITY_READ,
+                new ToolCallback[]{readList, readDetail, write}))
                 .containsExactly(readList, readDetail);
     }
 
@@ -117,27 +97,49 @@ class SecurityToolPolicyTest {
                 .containsExactlyInAnyOrder("listSecurityFindings", "getSecurityFinding");
         assertThat(securityTool.writeCallbacks(global)).isEmpty();
 
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
-        assertThat(names(securityTool.writeCallbacks(global)))
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
+        assertThat(securityTool.writeCallbacks(global)).isEmpty();
+        assertThat(names(securityTool.writeCallbacks(global.withLinks(investigation))))
                 .containsExactlyInAnyOrder("createOrUpdateSecurityFinding", "summarizeSecurityInvestigation", "getInvestigationSummary");
+    }
+
+    @Test
+    void manualInvestigationSummaryRemainsReadableAcrossModesWithoutGrantingPlanWrites() {
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
+        var definitions = new java.util.ArrayList<List<com.easyshell.server.ai.capability.CapabilityRegistry.Identity>>();
+        for (var mode : ChatExecutionMode.values()) {
+            var actor = global.withLinks(investigation).withExecutionMode(mode);
+            var catalog = new com.easyshell.server.ai.capability.CapabilityRegistry(mode,
+                    com.easyshell.server.ai.capability.CapabilityRegistry.ScopeKind.BOUND, true);
+            securityTool.registerCatalog(catalog, actor);
+            definitions.add(catalog.entries().stream().map(com.easyshell.server.ai.capability.CapabilityRegistry.Entry::identity).toList());
+            assertThat(catalog.entries()).extracting(entry -> entry.name()).containsExactlyInAnyOrder(
+                    "getInvestigationSummary", "summarizeSecurityInvestigation", "createOrUpdateSecurityFinding");
+            if (mode == ChatExecutionMode.PLAN) for (var entry : catalog.entries()) {
+                if (entry.name().equals("getInvestigationSummary")) assertThat(entry.minimumMode()).isEqualTo(mode);
+                else assertThat(entry.callback().call("{}")).contains("MODE_REQUIRED", "\"executed\":false");
+            }
+        }
+        assertThat(definitions.get(0)).isEqualTo(definitions.get(1));
+        verifyNoInteractions(findingService);
     }
 
     @Test
     @DisplayName("delegated child never gets security callbacks even when the parent scan is active")
     void childNeverGetsSecurityTools() {
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
-        when(scans.findByActiveSessionId("child-1")).thenReturn(Optional.of(scan));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
+        when(scans.sessionBindings("child-1")).thenReturn(List.of(scan));
 
         assertThat(securityTool.readCallbacks(child)).isEmpty();
-        assertThat(securityTool.writeCallbacks(child)).isEmpty();
+        assertThat(securityTool.writeCallbacks(child.withLinks(investigation))).isEmpty();
     }
 
     @Test
     @DisplayName("bound Hosts execution registers task reads and security tools but no global tools")
     void boundHostsExecutionUsesOnlyScopedTools() throws Exception {
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
         var bound = new AiToolContext(7L, "ip", "session-1",
-                new AiToolContext.Hosts(new HostSelection(List.of(hostProof()))));
+                new AiToolContext.Hosts(new HostSelection(List.of(hostProof())))).withLinks(investigation);
         var engine = engine();
         var reads = mock(ScopedReadToolFactory.class);
         var operations = mock(ScopedOperationCallbacks.class);
@@ -166,8 +168,8 @@ class SecurityToolPolicyTest {
         assertThat(before).contains("listSecurityFindings", "getSecurityFinding")
                 .doesNotContain("createOrUpdateSecurityFinding");
 
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
-        Set<String> after = names(engine.executionCallbacks(global, false));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
+        Set<String> after = names(engine.executionCallbacks(global.withLinks(investigation), false));
         assertThat(after).contains("listSecurityFindings", "getSecurityFinding",
                 "createOrUpdateSecurityFinding");
     }
@@ -175,7 +177,7 @@ class SecurityToolPolicyTest {
     @Test
     @DisplayName("a delegated child engine context registers neither security read nor write")
     void engineNeverRegistersSecurityForChild() throws Exception {
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
         var engine = engine();
         assertThat(names(engine.executionCallbacks(child, false)))
                 .doesNotContain("listSecurityFindings", "getSecurityFinding",
@@ -209,6 +211,7 @@ class SecurityToolPolicyTest {
     private static HostSecurityScan scan() {
         HostSecurityScan scan = new HostSecurityScan();
         scan.setId(11L);
+        scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setActorUserId(7L);
         scan.setAiSessionId("session-1");
         scan.setActiveSessionId("session-1");

@@ -43,21 +43,20 @@ import com.easyshell.server.workflow.model.WorkflowDefinition;
 import com.easyshell.server.workflow.model.WorkflowEdge;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
-import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.TextMessage;
@@ -103,23 +102,13 @@ import static org.mockito.Mockito.verify;
  * an unbound approval ancestor cannot authorize HIGH risk and that MEDIUM fails
  * when dispatch approval binding is unavailable.</p>
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @org.springframework.context.annotation.Import(com.easyshell.server.service.impl.TaskCounterService.class)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @DisplayName("script-exec 节点 — 风险门禁与派发授权（真实门禁 + 真实 TaskService）")
-class ScriptExecNodeExecutorTest {
-
-    @DynamicPropertySource
-    static void isolatedDatabase(DynamicPropertyRegistry registry) {
-        // A new context gets a fresh clone of the fully migrated template: immutable
-        // completed evidence is never deleted, and the 83 migrations are not replayed.
-        String url = TemplateH2Database.newUrl();
-        registry.add("spring.datasource.url", () -> url);
-    }
+class ScriptExecNodeExecutorTest extends MigratedH2TestSupport {
 
     @Autowired
     private AgentRepository agentRepository;
@@ -173,7 +162,13 @@ class ScriptExecNodeExecutorTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        // Schema and immutable-evidence guards come exclusively from the real migrations.
+        // Only rejected attempts reuse a context. Discard the database after any dispatch.
+        approvalRepository.deleteAllInBatch();
+        nodeRunRepository.deleteAllInBatch();
+        jdbc.update("DELETE FROM workflow_run_provenance WHERE task_count=0");
+        runRepository.deleteAllInBatch();
+        agentRepository.deleteAllInBatch();
+        jdbc.update("DELETE FROM host_identity");
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?, ?, ?)", "ag-gate", 1L, 1);
         targetSnapshots = new TaskTargetSnapshotRepository(jdbc);
         provenanceRepository = org.mockito.Mockito.spy(new WorkflowRunProvenanceRepository(jdbc));
@@ -436,27 +431,18 @@ class ScriptExecNodeExecutorTest {
         }, variables);
     }
 
-    @Test
-    @DisplayName("高风险脚本在工作流里被拒：RISK_BLOCKED 且不落 task/job 行")
-    void highRiskScriptIsRejectedInWorkflow() {
+    @ParameterizedTest
+    @ValueSource(strings = {"find /var/log -name '*.log' -delete", "systemctl restart nginx", "rm -rf /"})
+    void defaultPolicyBlocksMediumHighAndBannedScriptsBeforeDispatch(String script) {
         WorkflowRun run = newRun();
         assertThatThrownBy(() -> executor.execute(context(run, newNodeRun(run, "wnr-gate-1"),
-                node("systemctl restart nginx", null), new VariableStore())))
+                node(script, null), new VariableStore())))
                 .isInstanceOf(NodeFailedException.class)
                 .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("RISK_BLOCKED"));
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
-    }
-
-    @Test
-    @DisplayName("封禁脚本在工作流里被拒（rm -rf /：人工审批之外的任何路径都不可豁免）")
-    void bannedScriptIsRejectedInWorkflow() {
-        WorkflowRun run = newRun();
-        assertThatThrownBy(() -> executor.execute(context(run, newNodeRun(run, "wnr-gate-2"),
-                node("rm -rf /", null), new VariableStore())))
-                .isInstanceOf(NodeFailedException.class)
-                .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("RISK_BLOCKED"));
-        assertThat(taskRepository.count()).isZero();
+        assertThat(socketWrites.get()).isZero();
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -472,6 +458,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     @DisplayName("LOW 脚本正常派发：落 task/job 行，execToken + agent_versions + source=workflow")
     void lowRiskScriptIsDispatched() {
         WorkflowRun run = newRun();
@@ -521,6 +508,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void recoveryRejectsMissingHistoricalProvenanceWithoutBackfill() {
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-missing-provenance");
@@ -529,11 +517,14 @@ class ScriptExecNodeExecutorTest {
         org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(provenanceRepository).findComplete(run.getId());
         assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, nodeRun.getId()),
                 node("df -h", null), new VariableStore()))).isInstanceOf(IllegalStateException.class);
-        assertThat(provenanceRepository.findComplete(run.getId())).isEmpty();
+        verify(provenanceRepository, never()).create(eq(run.getId()), anyLong(), anyString(), anyString());
         assertThat(taskRepository.count()).isEqualTo(1);
+        assertThat(jobRepository.count()).isEqualTo(1);
+        assertThat(socketWrites.get()).isEqualTo(1);
     }
 
     @Test
+    @DirtiesContext
     void recoveryRejectsNonHostBoundTaskProvenanceWithoutRedispatch() {
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-wrong-provenance-kind");
@@ -552,6 +543,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void terminalAttemptIsNeitherReusedNorRedispatched() {
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-terminal-attempt");
@@ -583,6 +575,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void recoveryReusesBoundTaskBeforeValidatingChangedConfiguration() {
         WorkflowRun run = newRun();
         WorkflowNodeRun nodeRun = newNodeRun(run, "wnr-recovery");
@@ -599,6 +592,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void concurrentExecutionsBindOnlyOneTask() throws Exception {
         WorkflowRun run = newRun();
         WorkflowNodeRun original = newNodeRun(run, "wnr-concurrent");
@@ -636,6 +630,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void unknownSendExpiresQueuedSiblingButRecoveryNeverRedispatches() {
         loseSendAcknowledgement.set(true);
         WorkflowRun run = newRun();
@@ -677,6 +672,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     void sourceUpdateDoesNotOverwriteOfflineTaskTerminalCounters() {
         Agent agent = agentRepository.findById("ag-gate").orElseThrow();
         agent.setStatus(0);
@@ -768,17 +764,6 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("MEDIUM 脚本 + 默认 block：节点失败（riskPolicy 三态里最严的默认）")
-    void mediumScriptBlockedByDefaultPolicy() {
-        WorkflowRun run = newRun();
-        assertThatThrownBy(() -> executor.execute(context(run, newNodeRun(run, "wnr-gate-7"),
-                node("find /var/log -name '*.log' -delete", null), new VariableStore())))
-                .isInstanceOf(NodeFailedException.class)
-                .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("RISK_BLOCKED"));
-        assertThat(taskRepository.count()).isZero();
-    }
-
-    @Test
     @DisplayName("targets.mode=variable 引用不存在的 agent：执行前校验失败（host-list 规则）")
     void variableTargetsValidatedBeforeExecution() {
         WorkflowRun run = newRun();
@@ -795,6 +780,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
+    @DirtiesContext
     @DisplayName("取消传播：轮询中取消标志已翻转 → NodeCancelledException（不再等 task）")
     void cancellationPropagatesDuringPolling() {
         WorkflowRun run = newRun();

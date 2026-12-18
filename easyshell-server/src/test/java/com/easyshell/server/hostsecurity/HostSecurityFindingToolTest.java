@@ -3,6 +3,7 @@ package com.easyshell.server.hostsecurity;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.HostSecurityFindingTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
@@ -16,7 +17,9 @@ import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
+import com.easyshell.server.hostsecurity.model.InvestigationRef;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingSummaryVO;
@@ -64,7 +67,8 @@ class HostSecurityFindingToolTest {
             new SensitiveDataFilter(), new ObjectMapper().findAndRegisterModules());
 
     private final AiToolContext context = new AiToolContext(7L, "127.0.0.1", "session-1",
-            new AiToolContext.Global());
+            new AiToolContext.Global()).withLinks(ChatSessionLinks.forScan(
+                    new InvestigationRef(11, 7, HostSecurityScanType.MANUAL, null, null)));
     private HostSecurityScan scan;
 
     @BeforeEach
@@ -76,7 +80,7 @@ class HostSecurityFindingToolTest {
         when(users.requireActive(7L)).thenReturn(user);
         when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", null)));
         scan = scan(11L, HostSecurityScanStatus.RUNNING);
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
     }
 
     @Test
@@ -171,11 +175,37 @@ class HostSecurityFindingToolTest {
     }
 
     @Test
+    void anUnboundContextCannotAcquireTheCurrentInvestigationsWrites() {
+        var ordinary = new AiToolContext(7L, "127.0.0.1", "session-1", new AiToolContext.Global());
+        assertThat(tool.writeCallbacks(ordinary)).isEmpty();
+        assertThat(tool.writeCallbacks(ordinary.withLinks(new ChatSessionLinks(null, null, true)))).isEmpty();
+    }
+
+    @Test
+    void retainedSummaryCannotReadOrWriteAReplacementInvestigation() {
+        var read = write("getInvestigationSummary");
+        var save = write("summarizeSecurityInvestigation");
+        assertThat(invoke(read, "{}")).contains("\"scanId\":11");
+        var replacement = scan(12L, HostSecurityScanStatus.RUNNING);
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(replacement));
+        assertThatThrownBy(() -> invoke(read, "{}")).hasMessageContaining("SCAN_NOT_FOUND");
+        assertThatThrownBy(() -> invoke(save, "{\"summary\":\"updated\",\"reason\":\"revision\"}"))
+                .hasMessageContaining("SCAN_NOT_FOUND");
+        assertThat(tool.writeCallbacks(context)).isEmpty();
+        verifyNoInteractions(findingService);
+    }
+
+    @Test
     void planningCanOnlySubmitTheActiveScheduledConclusion() {
         var plan = context.withExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
         assertThat(tool.planningSummaryCallbacks(plan)).isEmpty();
-        scan.setScanType(com.easyshell.server.hostsecurity.model.HostSecurityScanType.SCHEDULED);
+        scan.setScanType(HostSecurityScanType.SCHEDULED);
+        scan.setScheduledTaskId(5L);
+        scan.setOccurrenceId("occurrence");
         scan.setDefinitionSnapshotJson("{\"securityPolicy\":{\"executionMode\":\"PLAN\"}}");
+        assertThat(tool.planningSummaryCallbacks(plan)).isEmpty();
+        plan = plan.withLinks(ChatSessionLinks.forScan(
+                new InvestigationRef(11, 7, HostSecurityScanType.SCHEDULED, 5L, "occurrence")));
         var callbacks = tool.planningSummaryCallbacks(plan);
         assertThat(callbacks).extracting(callback -> callback.getToolDefinition().name())
                 .containsExactlyInAnyOrder("getInvestigationSummary", "summarizeSecurityInvestigation");
@@ -192,13 +222,13 @@ class HostSecurityFindingToolTest {
     @Test
     @DisplayName("no active scan hides writes and a stale callback fails with the business message")
     void noScanIsRejected() {
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
+        when(scans.sessionBindings("session-1")).thenReturn(List.of());
         assertThat(tool.writeCallbacks(context)).isEmpty();
         assertThat(tool.readCallbacks(context)).hasSize(2);
 
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
+        when(scans.sessionBindings("session-1")).thenReturn(List.of(scan));
         ToolCallback callback = write("createOrUpdateSecurityFinding");
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
+        when(scans.sessionBindings("session-1")).thenReturn(List.of());
 
         assertThatThrownBy(() -> invoke(callback, createJson("LOW", "INFORMATION", null)))
                 .isInstanceOf(RuntimeException.class)
@@ -305,6 +335,7 @@ class HostSecurityFindingToolTest {
     private static HostSecurityScan scan(Long id, HostSecurityScanStatus status) {
         HostSecurityScan scan = new HostSecurityScan();
         scan.setId(id);
+        scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setActorUserId(7L);
         scan.setAiSessionId("session-1");
         scan.setActiveSessionId("session-1");

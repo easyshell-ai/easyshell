@@ -130,6 +130,15 @@ public class WorkspaceTargetResolver {
 
     /** Reuse the captured scope for this run; membership/generation changes fail rather than expand. */
     public void revalidate(AiChatSession currentSession, Capture capture) {
+        revalidate(currentSession, capture, resources::revalidateReadScope);
+    }
+
+    public void revalidateInCurrentTransaction(AiChatSession currentSession, Capture capture) {
+        revalidate(currentSession, capture, resources::requireExactReadScopeInCurrentTransaction);
+    }
+
+    private void revalidate(AiChatSession currentSession, Capture capture,
+                            java.util.function.UnaryOperator<ResourceScope> check) {
         var context = capture.context();
         users.requireActive(context.userId());
         if (!Objects.equals(currentSession.getWorkspaceClusterId(), capture.workspaceClusterId())) {
@@ -140,7 +149,7 @@ public class WorkspaceTargetResolver {
             throw new BusinessException(409, "Workspace target session mismatch");
         }
         for (var frozen : com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope())) {
-            if (!frozen.equals(resources.revalidateReadScope(frozen))) {
+            if (!frozen.equals(check.apply(frozen))) {
                 throw new BusinessException(409, "Workspace target scope changed");
             }
         }

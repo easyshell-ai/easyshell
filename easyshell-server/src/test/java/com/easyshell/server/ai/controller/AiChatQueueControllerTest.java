@@ -1,8 +1,14 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.ai.model.dto.AiChatRequest.CancelQuestion;
 import com.easyshell.server.ai.model.vo.AiChatQueueSendNowResult;
 import com.easyshell.server.ai.service.AiChatQueueService;
+import com.easyshell.server.config.WebMvcConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -15,8 +21,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class AiChatQueueControllerTest {
     private final AiChatQueueService queue = mock(AiChatQueueService.class);
-    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AiChatQueueController(queue)).build();
+    private final MockMvc mvc = api();
     private final UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(9L, null);
+
+    private MockMvc api() {
+        var converters = new java.util.ArrayList<HttpMessageConverter<?>>();
+        new WebMvcConfig(null).extendMessageConverters(converters);
+        return MockMvcBuilders.standaloneSetup(new AiChatQueueController(queue))
+                .setMessageConverters(converters.toArray(HttpMessageConverter[]::new)).build();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "1234", "\"invalid\"", "\"1-1-1-1-1\"", "null"})
+    void deliveryKeyRequiresAUuidString(String token) throws Exception {
+        mvc.perform(post("/api/v1/ai/chat/queue").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"deliveryKey\":" + token + "}"))
+                .andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(queue);
+    }
 
     @Test
     void busySendNowReturns202AndKeepsTheQueuedActionResult() throws Exception {
@@ -32,13 +54,27 @@ class AiChatQueueControllerTest {
 
     @Test
     void dispatchedSendNowReturns200WithRunId() throws Exception {
-        when(queue.sendNow(13L, 9L)).thenReturn(AiChatQueueSendNowResult.dispatched(13L, "run-9", "chat"));
+        when(queue.sendNow(13L, 9L, new CancelQuestion("q", 2)))
+                .thenReturn(AiChatQueueSendNowResult.dispatched(13L, "run-9", "chat"));
 
-        mvc.perform(post("/api/v1/ai/chat/queue/13/send-now").principal(auth))
+        mvc.perform(post("/api/v1/ai/chat/queue/13/send-now").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"q\",\"version\":2}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.action").value("DISPATCHED"))
                 .andExpect(jsonPath("$.data.runId").value("run-9"))
                 .andExpect(jsonPath("$.data.sessionId").value("chat"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "{}", "{\"id\":\"q\"}", "{\"id\":2,\"version\":1}",
+            "{\"id\":\"q\",\"version\":\"1\"}", "{\"id\":\"q\",\"version\":1.1}",
+            "{\"id\":\"q\",\"version\":0}", "{\"id\":\"q\",\"version\":1,\"version\":2}",
+            "{\"cancelQuestion\":{\"id\":\"q\",\"version\":1}}"})
+    void sendNowRequiresAnExactQuestionDecision(String body) throws Exception {
+        mvc.perform(post("/api/v1/ai/chat/queue/13/send-now").principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(queue);
     }
 
     @Test

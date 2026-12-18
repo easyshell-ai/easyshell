@@ -2,8 +2,12 @@ package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.assistant.GuardedAnswer;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.assistant.MaterialAnswer;
+import com.easyshell.server.ai.assistant.ReviewFacts;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Sinks;
 
 import java.util.ArrayList;
@@ -11,16 +15,36 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Internal lifetime of one subscription. Cancellation closes admission; exit releases ownership. */
 public final class OrchestrationRun {
+    /** Blocking model loops must not occupy the workers needed to subscribe or service their own requests. */
+    public static ExecutorService blockingWorkers(String name) {
+        var factory = new org.springframework.scheduling.concurrent.CustomizableThreadFactory(name + "-");
+        factory.setDaemon(true);
+        int capacity = reactor.core.scheduler.Schedulers.DEFAULT_BOUNDED_ELASTIC_SIZE;
+        var workers = new ThreadPoolExecutor(capacity, capacity, 30, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(256), factory);
+        workers.allowCoreThreadTimeOut(true);
+        return workers;
+    }
+
     private static final ThreadLocal<OrchestrationRun> CURRENT = new ThreadLocal<>();
     private final Sinks.One<Boolean> cancellation = Sinks.one();
     private final CompletableFuture<Void> quiescence = new CompletableFuture<>();
+    private final AtomicBoolean subscribed = new AtomicBoolean();
     private final Set<Ticket> tickets = new HashSet<>();
     private final Set<Runnable> cancellationHooks = new HashSet<>();
+    private final ReviewFacts reviewFacts = new ReviewFacts();
+    private final MaterialAnswer materialAnswer = new MaterialAnswer();
     private boolean cancelled;
     private boolean sealed;
     private boolean failed;
@@ -30,12 +54,17 @@ public final class OrchestrationRun {
     private String response = "";
     private final java.util.List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segmentEntries = new ArrayList<>();
     private Long lastPersistedAssistantMessageId;
+    private final ArrayList<Long> humanSteers = new ArrayList<>();
+
+    synchronized void admitSteer(long messageId) { humanSteers.add(messageId); }
+
+    public synchronized java.util.List<Long> humanSteers() { return java.util.List.copyOf(humanSteers); }
     private long modelTimeMs;
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
     private volatile String sessionId;
     private volatile String runId;
-    private final boolean parentLinkRequired;
+    private final boolean delegated;
     private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
@@ -45,13 +74,15 @@ public final class OrchestrationRun {
 
     public OrchestrationRun(String runId) { this(runId, false); }
 
-    public OrchestrationRun(String runId, boolean parentLinkRequired) {
+    public OrchestrationRun(String runId, boolean delegated) {
         this.runId = runId;
-        this.parentLinkRequired = parentLinkRequired;
+        this.delegated = delegated;
     }
 
     public String runId() { return runId; }
-    public boolean requiresParentLink() { return parentLinkRequired; }
+    public ReviewFacts reviewFacts() { return reviewFacts; }
+    public MaterialAnswer materialAnswer() { return materialAnswer; }
+    public boolean isDelegated() { return delegated; }
 
     /** The delegated run's registry assigns its ID before the source is subscribed. */
     public synchronized void bindRunId(String value) {
@@ -156,9 +187,6 @@ public final class OrchestrationRun {
         }
     }
 
-    public synchronized void finishDelegatedResponse(String value) {
-        if (!cancelled) response = value == null ? "" : value;
-    }
     synchronized void appendFacts(GuardedAnswer.Facts facts) {
         if (!cancelled) segmentEntries.add(AiChatSegmentVO.builder().kind("facts").facts(facts).build());
     }
@@ -353,7 +381,14 @@ public final class OrchestrationRun {
     }
 
     public CompletableFuture<Void> submit(Executor executor, Runnable callback) {
+        return submit(executor, callback, false);
+    }
+
+    private CompletableFuture<Void> submit(Executor executor, Runnable callback, boolean root) {
         Ticket ticket = reserve();
+        // Seal with the root ticket still held. Even a fast worker then owns its exit
+        // and finalization instead of handing blocking persistence back to the subscriber.
+        if (root) finishScheduling();
         if (ticket == null) return CompletableFuture.completedFuture(null);
         try {
             executor.execute(() -> {
@@ -362,10 +397,12 @@ public final class OrchestrationRun {
                     inContext(() -> { callback.run(); return null; });
                     ticket.completion.complete(null);
                 } catch (Throwable error) {
+                    if (root && !isCancelled()) fail();
                     ticket.completion.completeExceptionally(error);
                 } finally { ticket.exit(); }
             });
-        } catch (RuntimeException error) {
+        } catch (RuntimeException | Error error) {
+            if (root) fail();
             ticket.completion.completeExceptionally(error);
             ticket.cancelQueued();
             throw error;
@@ -373,9 +410,31 @@ public final class OrchestrationRun {
         return ticket.completion;
     }
 
+    /** The subscription owns cancellation and transport completion, independent of the terminal database write. */
+    public Flux<AgentEvent> events(Executor executor, Consumer<FluxSink<AgentEvent>> worker) {
+        return Flux.create(sink -> {
+            if (!subscribed.compareAndSet(false, true)) {
+                sink.error(new IllegalStateException("Execution already subscribed"));
+                return;
+            }
+            sink.onCancel(this::cancel);
+            CompletableFuture<Void> root;
+            try {
+                root = submit(executor, () -> worker.accept(sink), true);
+            } catch (RuntimeException failure) {
+                sink.error(failure);
+                return;
+            }
+            root.whenComplete((ignored, failure) -> quiescence.thenRun(() -> {
+                if (sink.isCancelled()) return;
+                if (failure == null || isCancelled()) sink.complete();
+                else sink.error(failure);
+            }));
+        });
+    }
+
     public void start(Executor executor, Runnable callback) {
-        try { submit(executor, callback); }
-        finally { finishScheduling(); }
+        submit(executor, callback, true);
     }
 
     public void finishScheduling() {

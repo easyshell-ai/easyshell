@@ -7,21 +7,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -73,13 +68,7 @@ class OrchestratorWorkflowInvocationTest {
         request.setSessionId("session");
         request.setUserId(1L);
         request.setRun(run);
-        request.setMaxIterations(4);
-        request.setMaxToolCalls(4);
-        request.setMaxConsecutiveErrors(3);
-        return Flux.<AgentEvent>create(sink -> ReflectionTestUtils.invokeMethod(engine, "executeAgenticLoop",
-                model, new ToolCallback[]{callback}, Map.of("createWorkflowDraft", callback),
-                new ArrayList<>(List.of(new UserMessage("create drafts"))), request, sink, new AtomicBoolean()))
-                .collectList().block(Duration.ofSeconds(5));
+        return LoopFixture.run(engine, request, model, "create drafts", callback);
     }
 
     private List<String> assertLinked(List<AgentEvent> events, OrchestrationRun run, int expected) {

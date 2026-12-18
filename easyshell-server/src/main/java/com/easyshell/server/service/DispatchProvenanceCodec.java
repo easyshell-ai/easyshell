@@ -19,6 +19,7 @@ public final class DispatchProvenanceCodec {
         try {
             var tree = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(value);
             if (value.version() == 1) tree.remove("hostProofs");
+            if (value.version() < 3) tree.remove("incident");
             return json.writeValueAsString(tree);
         }
         catch (Exception invalid) { throw invalid(); }
@@ -31,6 +32,10 @@ public final class DispatchProvenanceCodec {
             // Version one predates host selections; retain its strict required-field checks.
             if (tree.isObject() && tree.path("version").asInt() == 1 && !tree.has("hostProofs"))
                 ((com.fasterxml.jackson.databind.node.ObjectNode) tree).putArray("hostProofs");
+            if (tree.isObject() && tree.path("version").asInt() < 3) {
+                if (tree.has("incident")) throw invalid();
+                ((com.fasterxml.jackson.databind.node.ObjectNode) tree).putNull("incident");
+            }
             var decoded = json.treeToValue(tree, DispatchProvenance.class);
             if (decoded.resourceScope() != null && tree.path("resourceScope").path("hosts").size() != decoded.resourceScope().hosts().size())
                 throw invalid();

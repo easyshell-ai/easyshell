@@ -9,6 +9,7 @@ import com.easyshell.server.workflow.engine.NodeFailedException;
 import com.easyshell.server.workflow.engine.NodeOutcome;
 import com.easyshell.server.workflow.engine.VariableStore;
 import com.easyshell.server.workflow.expression.ExpressionEvaluator;
+import com.easyshell.server.workflow.expression.ExpressionException;
 import com.easyshell.server.workflow.model.WorkflowDefinition;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
@@ -35,15 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@DisplayName("llm 节点 — text/json、JSON 修复、脱敏、配额")
+@DisplayName("llm 节点 — text/json、JSON 修复、脱敏")
 class LlmNodeExecutorTest {
 
     private ChatModelFactory chatModelFactory;
@@ -123,7 +122,6 @@ class LlmNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("text：输入/输出都脱敏，计入 workflow-llm 配额，output={text,json,structured,model}")
     void textModeMasksInputAndOutput() {
         when(chatModel.call(any(Prompt.class))).thenReturn(response("分析结果 token=abc123"));
 
@@ -137,8 +135,7 @@ class LlmNodeExecutorTest {
         verify(chatModel).call(prompt.capture());
         String promptText = String.join("\n", prompt.getValue().getInstructions().stream()
                 .map(Message::getText).toList());
-        assertThat(promptText).doesNotContain("hunter2");
-        assertThat(promptText).contains("***");
+        assertThat(promptText).contains("mount=/data", "***").doesNotContain("hunter2");
 
         Map<String, Object> output = output(variables);
         assertThat(output.get("model")).isEqualTo("default");
@@ -158,10 +155,13 @@ class LlmNodeExecutorTest {
         assertThat(prompt.getValue().getInstructions().get(0).getText()).isEqualTo("prefix password=*** suffix");
     }
 
-    @Test void missingSystemPromptReferenceFailsBeforeProviderAndQuota() {
+    @Test void missingSystemPromptReferenceFailsBeforeProvider() {
+        var variables = new VariableStore();
         assertThatThrownBy(() -> executor.execute(context(node("Analyze", "text",
-                Map.of("systemPrompt", "prefix ${nodes.missing.output} suffix")), new VariableStore())))
-                .isInstanceOf(NodeFailedException.class);
+                Map.of("systemPrompt", "prefix ${nodes.missing.output} suffix")), variables)))
+                .isInstanceOfSatisfying(NodeFailedException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ExpressionException.REFERENCE_NOT_FOUND));
+        assertThat(variables.nodeOutput("llm")).isNull();
         org.mockito.Mockito.verifyNoInteractions(chatModelFactory, chatModel);
     }
 

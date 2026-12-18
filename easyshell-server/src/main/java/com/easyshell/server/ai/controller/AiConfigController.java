@@ -15,6 +15,7 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.SettingCatalog;
 import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
@@ -39,7 +40,6 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 @Slf4j
 @RestController
@@ -83,17 +83,6 @@ public class AiConfigController {
     }
 
     private static final String MASKED_KEY_PATTERN = "***";
-    private static final Set<String> CHANNEL_SENSITIVE_KEYS = Set.of(
-            "bot-token", "webhook-url", "secret", "client-id", "client-secret", "app-id", "app-secret"
-    );
-    private static final Map<String, List<String>> CHANNEL_SETTINGS_KEYS = Map.of(
-            "telegram", List.of("bot-token", "allowed-chat-ids"),
-            "discord", List.of("bot-token", "guild-id", "allowed-channel-ids"),
-            "dingtalk", List.of("mode", "webhook-url", "secret", "client-id", "client-secret", "push-targets"),
-            "feishu", List.of("mode", "webhook-url", "secret", "app-id", "app-secret", "push-targets"),
-            "slack", List.of("webhook-url", "bot-token"),
-            "wechat-work", List.of("webhook-url")
-    );
 
     @GetMapping
     public R<AiConfigVO> getConfig() {
@@ -111,7 +100,6 @@ public class AiConfigController {
                 .providers(providers)
                 .embedding(buildEmbeddingConfig())
                 .orchestrator(buildOrchestratorConfig())
-                .channelContext(buildChannelContextConfig())
                 .channels(buildChannelConfigs())
                 .build();
 
@@ -136,7 +124,7 @@ public class AiConfigController {
                 String prefix = "ai." + provider;
 
                 if (config.getApiKey() != null && !config.getApiKey().equals(MASKED_KEY_PATTERN)) {
-                    if (!com.easyshell.server.service.SettingCatalog.readOnly(prefix + ".api-key")) {
+                    if (!SettingCatalog.readOnly(prefix + ".api-key")) {
                         if ("openai".equals(provider)) {
                             credentialWriter.writeOpenAiKey(config.getApiKey());
                         } else {
@@ -145,7 +133,7 @@ public class AiConfigController {
                     }
                 }
                 if (config.getBaseUrl() != null
-                        && !com.easyshell.server.service.SettingCatalog.readOnly(prefix + ".base-url")) {
+                        && !SettingCatalog.readOnly(prefix + ".base-url")) {
                     saveConfigValue(prefix + ".base-url", config.getBaseUrl());
                 }
                 if (config.getModel() != null) {
@@ -182,9 +170,6 @@ public class AiConfigController {
 
         if (request.getOrchestrator() != null) {
             var orch = request.getOrchestrator();
-            if (orch.getMaxConsecutiveErrors() != null) {
-                saveConfigValue("ai.orchestrator.max-consecutive-errors", String.valueOf(orch.getMaxConsecutiveErrors()));
-            }
             if (orch.getSopEnabled() != null) {
                 saveConfigValue("ai.memory.sop-enabled", String.valueOf(orch.getSopEnabled()));
             }
@@ -205,10 +190,10 @@ public class AiConfigController {
                 if (channelConfig.getSettings() != null) {
                     channelConfig.getSettings().forEach((settingKey, settingValue) -> {
                         String configKey = prefix + "." + settingKey;
-                        if (CHANNEL_SENSITIVE_KEYS.contains(settingKey)
+                        if (SettingCatalog.CHANNEL_SECRETS.contains(settingKey)
                                 && settingValue != null && !settingValue.equals(MASKED_KEY_PATTERN)) {
                             saveConfigValue(configKey, cryptoUtils.encrypt(settingValue));
-                        } else if (settingValue != null && !CHANNEL_SENSITIVE_KEYS.contains(settingKey)) {
+                        } else if (settingValue != null && !SettingCatalog.CHANNEL_SECRETS.contains(settingKey)) {
                             saveConfigValue(configKey, settingValue);
                         }
                     });
@@ -219,26 +204,9 @@ public class AiConfigController {
                 try {
                     channelMessageRouter.refreshChannel(channel);
                 } catch (Exception e) {
-                    log.warn("Failed to refresh channel {}: {}", channel, e.getMessage());
+                    log.warn("CHANNEL_REFRESH_FAILED channel={} type={}", channel, e.getClass().getSimpleName());
                 }
             }));
-        }
-
-        // Save channel context settings
-        if (request.getChannelContext() != null) {
-            var ctx = request.getChannelContext();
-            if (ctx.getContextMode() != null) {
-                saveConfigValue("ai.channel.context-mode", ctx.getContextMode());
-            }
-            if (ctx.getSessionTimeout() != null) {
-                saveConfigValue("ai.channel.session-timeout", String.valueOf(ctx.getSessionTimeout()));
-            }
-            if (ctx.getDefaultProvider() != null) {
-                saveConfigValue("ai.channel.default-provider", ctx.getDefaultProvider());
-            }
-            if (ctx.getDefaultModel() != null) {
-                saveConfigValue("ai.channel.default-model", ctx.getDefaultModel());
-            }
         }
 
         afterCommit(aiConfigRefreshService::invalidateAllCaches);
@@ -399,7 +367,6 @@ public class AiConfigController {
 
     private AiConfigVO.OrchestratorConfigVO buildOrchestratorConfig() {
         return AiConfigVO.OrchestratorConfigVO.builder()
-                .maxConsecutiveErrors(getIntConfigValue("ai.orchestrator.max-consecutive-errors", 3))
                 .sopEnabled(getBooleanConfigValue("ai.memory.sop-enabled", true))
                 .memoryEnabled(getBooleanConfigValue("ai.memory.enabled", true))
                 .systemPromptOverride(getConfigValue("ai.orchestrator.system-prompt-override"))
@@ -410,7 +377,7 @@ public class AiConfigController {
         var options = chatModelFactory.resolveOptions(request.getProvider(), null);
         if (request.getBaseUrl() != null) {
             String key = "ai." + request.getProvider() + ".base-url";
-            com.easyshell.server.service.SettingCatalog.validateDedicated(key, request.getBaseUrl(), getConfigValue(key));
+            SettingCatalog.validateDedicated(key, request.getBaseUrl(), getConfigValue(key));
         }
         String apiKey = resolveTestApiKey(request);
 
@@ -520,13 +487,13 @@ public class AiConfigController {
 
     private Map<String, AiConfigVO.ChannelConfigVO> buildChannelConfigs() {
         Map<String, AiConfigVO.ChannelConfigVO> channels = new LinkedHashMap<>();
-        CHANNEL_SETTINGS_KEYS.forEach((channel, keys) -> {
+        SettingCatalog.CHANNEL_KEYS.forEach((channel, keys) -> {
             String prefix = "ai.channel." + channel;
             boolean channelEnabled = "true".equals(getConfigValue(prefix + ".enabled"));
             Map<String, String> settings = new LinkedHashMap<>();
             for (String key : keys) {
                 String value = getConfigValue(prefix + "." + key);
-                if (CHANNEL_SENSITIVE_KEYS.contains(key) && value != null && !value.isBlank()) {
+                if (SettingCatalog.CHANNEL_SECRETS.contains(key) && value != null && !value.isBlank()) {
                     settings.put(key, maskApiKey(value));
                 } else {
                     settings.put(key, value != null ? value : "");
@@ -541,15 +508,6 @@ public class AiConfigController {
         return channels;
     }
 
-    private AiConfigVO.ChannelContextVO buildChannelContextConfig() {
-        return AiConfigVO.ChannelContextVO.builder()
-                .contextMode(getConfigValue("ai.channel.context-mode") != null ? getConfigValue("ai.channel.context-mode") : "persistent")
-                .sessionTimeout(getIntConfigValue("ai.channel.session-timeout", 30))
-                .defaultProvider(getConfigValue("ai.channel.default-provider") != null ? getConfigValue("ai.channel.default-provider") : "")
-                .defaultModel(getConfigValue("ai.channel.default-model") != null ? getConfigValue("ai.channel.default-model") : "")
-                .build();
-    }
-
     private String maskApiKey(String encryptedValue) {
         if (encryptedValue == null || encryptedValue.isBlank()) {
             return "";
@@ -561,16 +519,6 @@ public class AiConfigController {
         return systemConfigRepository.findByConfigKey(key)
                 .map(SystemConfig::getConfigValue)
                 .orElse(null);
-    }
-
-    private int getIntConfigValue(String key, int defaultValue) {
-        String value = getConfigValue(key);
-        if (value == null || value.isBlank()) return defaultValue;
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
     }
 
     private Integer getIntConfigValueOrNull(String key) {
@@ -600,7 +548,7 @@ public class AiConfigController {
     }
 
     private void saveConfigValue(String key, String value) {
-        if (com.easyshell.server.service.SettingCatalog.readOnly(key)) return;
+        if (SettingCatalog.readOnly(key)) return;
         SystemConfig config = systemConfigRepository.findByConfigKey(key).orElse(null);
         if (config != null) {
             config.setConfigValue(value);

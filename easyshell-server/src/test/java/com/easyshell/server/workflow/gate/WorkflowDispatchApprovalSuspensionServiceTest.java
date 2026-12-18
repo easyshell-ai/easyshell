@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.gate;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.WorkflowDispatchApprovalBindingRepository;
@@ -15,7 +16,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.annotation.Propagation;
@@ -40,16 +40,10 @@ import static org.mockito.Mockito.doThrow;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:dispatch_suspension_test;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.datasource.driver-class-name=org.h2.Driver",
-        "spring.datasource.username=sa",
-        "spring.datasource.password="
-})
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class, WorkflowDispatchApprovalSuspensionService.class,
         WorkflowDispatchApprovalBindingRepository.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class WorkflowDispatchApprovalSuspensionServiceTest {
+class WorkflowDispatchApprovalSuspensionServiceTest extends MigratedH2TestSupport {
     @Autowired WorkflowDispatchApprovalSuspensionService service;
     @Autowired WorkflowNodeRunRepository nodes;
     @Autowired WorkflowRunRepository runs;

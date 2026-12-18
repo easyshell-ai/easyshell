@@ -77,17 +77,18 @@ class ModelStreamDiagnosticTest {
 
     @Test void wrappedKnownFailuresAreRecognizedButArbitraryErrorsAreNotExposed() {
         var known = new OrchestratorEngine.ReasoningOutputLimitException();
-        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException(new RuntimeException(known))))
-                .isSameAs(known);
-        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("private-error"))).isNull();
+        assertThat(OrchestratorEngine.modelFailure(new RuntimeException(new RuntimeException(known))))
+                .isEqualTo(AgentEvent.Failure.MODEL_REASONING_OUTPUT_LIMIT);
+        assertThat(OrchestratorEngine.modelFailure(new RuntimeException("private-error")))
+                .isEqualTo(AgentEvent.Failure.MODEL_REQUEST_FAILED);
     }
 
-    @Test void sdkDeadlineIsDistinguishedFromAnInterruptedNonTimeoutRequest() {
-        var timeout = new java.io.InterruptedIOException("timeout");
-        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("Stream failed", timeout)))
-                .isSameAs(timeout);
-        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("Stream failed",
-                new java.io.InterruptedIOException("cancelled")))).isNull();
+    @Test void onlyTypedDeadlinesIndicateATimeoutRegardlessOfProviderWording() {
+        var timeout = new java.net.SocketTimeoutException("cancelled");
+        assertThat(OrchestratorEngine.modelFailure(new RuntimeException("Stream failed", timeout)))
+                .isEqualTo(AgentEvent.Failure.MODEL_STREAM_TIMEOUT);
+        assertThat(OrchestratorEngine.modelFailure(new java.io.InterruptedIOException("timeout")))
+                .isEqualTo(AgentEvent.Failure.MODEL_REQUEST_FAILED);
     }
 
     @Test void operationsStreamsHaveSeparateIdleAndTotalDeadlines() {

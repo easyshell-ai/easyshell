@@ -13,10 +13,15 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static com.easyshell.server.ai.memory.ExperienceGeneration.State.*;
 
@@ -32,6 +37,27 @@ public class ExperienceGenerationService {
     private final AiBackgroundTasks tasks;
     private final ChatNotificationService notifications;
     private final ConcurrentHashMap<Long, ExperienceGeneration> active = new ConcurrentHashMap<>();
+    private final Map<Long, UserGate> gates = new HashMap<>();
+
+    private static final class UserGate {
+        int callers;
+    }
+
+    /** Serialize admission and terminal receipts for one owner, never notification I/O across owners. */
+    private <T> T forOwner(Long userId, Supplier<T> work) {
+        UserGate gate;
+        synchronized (gates) {
+            gate = gates.computeIfAbsent(userId, ignored -> new UserGate());
+            gate.callers++;
+        }
+        try {
+            synchronized (gate) { return work.get(); }
+        } finally {
+            synchronized (gates) {
+                if (--gate.callers == 0) gates.remove(userId);
+            }
+        }
+    }
 
     public ExperienceGeneration latest(Long userId) {
         var progress = active.get(userId);
@@ -39,22 +65,23 @@ public class ExperienceGenerationService {
     }
 
     public ExperienceGeneration start(Long userId) {
-        var existing = currentGeneration(userId);
+        var existing = forOwner(userId, () -> currentGeneration(userId));
         if (existing != null) return existing;
         if (!config.getBoolean("ai.memory.enabled", true)) {
             throw new BusinessException(409, "MEMORY_DISABLED", "MEMORY_DISABLED");
         }
         int minimum = Math.max(1, config.getInt("ai.memory.min-messages-for-summary", 3));
-        boolean hasCandidate = !sessions.findExperienceCandidatesAfter(userId, minimum, "", PageRequest.of(0, 1)).isEmpty();
-        return admit(userId, minimum, hasCandidate);
+        boolean hasCandidate = !sessions.findExperienceCandidatesAfter(userId, minimum, "", PageRequest.of(0, 1)).isEmpty()
+                || !summaries.changedAfter(userId, "", 1).isEmpty();
+        return forOwner(userId, () -> admit(userId, minimum, hasCandidate));
     }
 
-    private synchronized ExperienceGeneration currentGeneration(Long userId) {
+    private ExperienceGeneration currentGeneration(Long userId) {
         var current = active.get(userId);
         return current != null && (current.active() || !retryCompletion(userId)) ? current : null;
     }
 
-    private synchronized ExperienceGeneration admit(Long userId, int minimum, boolean hasCandidate) {
+    private ExperienceGeneration admit(Long userId, int minimum, boolean hasCandidate) {
         var existing = currentGeneration(userId);
         if (existing != null) return existing;
         if (!hasCandidate) return new ExperienceGeneration(null, NO_ELIGIBLE, 0, 0, 0, 0);
@@ -74,25 +101,34 @@ public class ExperienceGenerationService {
     }
 
     private boolean idleConversation(String sessionId) {
-        if (leases.isHeld(sessionId)) return false;
-        var run = runs.latest(sessionId);
-        return run == null || (run.finalized() && "COMPLETED".equals(run.status()));
+        // Recheck immediately before the summarizer validates ownership and claims its source.
+        return !leases.isHeld(sessionId) && runs.nonIdleSessions(List.of(sessionId)).isEmpty()
+                && !leases.isHeld(sessionId);
     }
 
     private List<String> idleCandidates(Long userId, int minimum) {
-        var candidates = new ArrayList<String>();
+        var candidates = new LinkedHashSet<String>();
         var limit = PageRequest.of(0, CANDIDATE_PAGE_SIZE);
+        collect(candidates, after -> sessions.findExperienceCandidatesAfter(userId, minimum, after, limit));
+        collect(candidates, after -> summaries.changedAfter(userId, after, CANDIDATE_PAGE_SIZE));
+        return List.copyOf(candidates);
+    }
+
+    private void collect(Set<String> candidates, Function<String, List<String>> pageAfter) {
         String after = "";
         while (!Thread.currentThread().isInterrupted()) {
-            var page = sessions.findExperienceCandidatesAfter(userId, minimum, after, limit);
-            for (String sessionId : page) {
+            var page = pageAfter.apply(after);
+            var available = page.stream()
+                    .filter(id -> !candidates.contains(id) && !leases.isHeld(id)).toList();
+            if (Thread.currentThread().isInterrupted()) break;
+            var excluded = available.isEmpty() ? Set.<String>of() : runs.nonIdleSessions(available);
+            for (String sessionId : available) {
                 if (Thread.currentThread().isInterrupted()) break;
-                if (idleConversation(sessionId)) candidates.add(sessionId);
+                if (!excluded.contains(sessionId)) candidates.add(sessionId);
             }
             if (page.size() < CANDIDATE_PAGE_SIZE) break;
             after = page.get(page.size() - 1);
         }
-        return candidates;
     }
 
     private void run(Long userId, String id, int minimum) {
@@ -109,7 +145,9 @@ public class ExperienceGenerationService {
             update(userId, new ExperienceGeneration(id, RUNNING, total, saved, skipped, failed));
             for (String candidate : candidates) {
                 if (Thread.currentThread().isInterrupted()) break;
-                var result = !idleConversation(candidate) ? SessionSummarizer.Outcome.SKIPPED
+                boolean idle = idleConversation(candidate);
+                if (Thread.currentThread().isInterrupted()) break;
+                var result = !idle ? SessionSummarizer.Outcome.SKIPPED
                         : summaries.summarizeInBackground(candidate, userId);
                 switch (result) {
                     case SAVED -> saved++;
@@ -131,12 +169,14 @@ public class ExperienceGenerationService {
         notifications.experienceGeneration(userId, progress);
     }
 
-    private synchronized void finish(Long userId, ExperienceGeneration progress) {
-        active.put(userId, progress);
-        retryCompletion(userId);
+    private void finish(Long userId, ExperienceGeneration progress) {
+        forOwner(userId, () -> {
+            active.put(userId, progress);
+            return retryCompletion(userId);
+        });
     }
 
-    private synchronized boolean retryCompletion(Long userId) {
+    private boolean retryCompletion(Long userId) {
         var progress = active.get(userId);
         if (progress == null) return true;
         if (progress.active() || !notifications.experienceGeneration(userId, progress)) return false;
@@ -147,7 +187,7 @@ public class ExperienceGenerationService {
     @Scheduled(fixedDelay = 10_000)
     void retryUnwrittenCompletions() {
         active.forEach((userId, progress) -> {
-            if (!progress.active()) retryCompletion(userId);
+            if (!progress.active()) forOwner(userId, () -> retryCompletion(userId));
         });
     }
 

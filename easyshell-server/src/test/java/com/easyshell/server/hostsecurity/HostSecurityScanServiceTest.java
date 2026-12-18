@@ -1,7 +1,12 @@
 package com.easyshell.server.hostsecurity;
 
+import com.easyshell.server.ai.context.SessionMutationLease;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.service.ModelOutboundPolicy;
+import com.easyshell.server.ai.service.ProviderConnectionRepository;
+import com.easyshell.server.ai.service.ProviderConnectionService;
+import com.easyshell.server.ai.service.ProviderModelDiscoveryService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
@@ -9,23 +14,35 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest.AutoApprove;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter.Confirmation;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -45,6 +62,7 @@ class HostSecurityScanServiceTest {
     private final AuditLogService audit = mock(AuditLogService.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final AgentConnectionProbe agentConnections = mock(AgentConnectionProbe.class);
+    private final ProviderConnectionService providers = mock(ProviderConnectionService.class);
     private final HostSecurityScanService service = new HostSecurityScanService(
             scans, targets, identities, writer, new ObjectMapper(), users, audit, sessions);
 
@@ -58,16 +76,18 @@ class HostSecurityScanServiceTest {
         user.setUsername("alice");
         user.setStatus(1);
         when(users.requireActive(7L)).thenReturn(user);
+        service.setProviders(providers);
         service.setAgentConnections(agentConnections);
         when(agentConnections.isConnected(anyString())).thenReturn(true);
         when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", 7L)));
         when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(3L));
-        when(writer.admit(any(HostSecurityScan.class), anyList(), eq("alice"), any()))
+        when(writer.admit(any(HostSecurityScan.class), anyMap(), any(), eq("alice"), any()))
                 .thenAnswer(invocation -> {
                     HostSecurityScan scan = invocation.getArgument(0);
                     scan.setId(42L);
                     return scan;
                 });
+        when(targets.findByScanId(42L)).thenReturn(List.of(new HostSecurityScanTarget(42L, "host-1", 3)));
     }
 
     @Test
@@ -86,14 +106,8 @@ class HostSecurityScanServiceTest {
         assertThat(scan.getRequestSnapshotJson()).contains("host-1", "host-2", "\"objective\"");
         assertThat(scan.getDefinitionSnapshotJson()).contains("\"generation\":3");
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<HostSecurityScanAdmissionWriter.TargetGeneration>> targets =
-                ArgumentCaptor.forClass(List.class);
-        verify(writer).admit(eq(scan), targets.capture(), eq("alice"), eq("127.0.0.1"));
-        assertThat(targets.getValue()).extracting(HostSecurityScanAdmissionWriter.TargetGeneration::agentId)
-                .containsExactly("host-1", "host-2");
-        assertThat(targets.getValue()).extracting(HostSecurityScanAdmissionWriter.TargetGeneration::generation)
-                .containsExactly(3L, 3L);
+        verify(writer).admit(scan, Map.of("host-1", 3L, "host-2", 3L),
+                new Confirmation(KEY, null, null, null, null, null), "alice", "127.0.0.1");
     }
 
     @Test
@@ -102,7 +116,38 @@ class HostSecurityScanServiceTest {
         HostSecurityScan scan = service.create(request("host-1"), KEY, actor, null);
 
         assertThat(scan.getId()).isEqualTo(42L);
-        verify(writer).admit(any(HostSecurityScan.class), anyList(), eq("alice"), any());
+        verify(writer).admit(any(HostSecurityScan.class), anyMap(), any(), eq("alice"), any());
+    }
+
+    @Test
+    void onlyAnExplicitFreshSessionRequestMayOmitTheTranscriptIdOrSupplyATitle() throws Exception {
+        var json = new ObjectMapper();
+        String body = """
+                {"objective":"review","targetAgentIds":["host-1"]%s}
+                """;
+        for (String fields : List.of("", ",\"createSession\":false", ",\"sessionTitle\":\"new\"",
+                ",\"aiSessionId\":\"session-1\",\"createSession\":true",
+                ",\"aiSessionId\":\"session-1\",\"sessionTitle\":\"overwrite\"",
+                ",\"aiSessionId\":\"\",\"createSession\":true", ",\"createSession\":true,\"sessionTitle\":\" \"",
+                ",\"createSession\":true,\"sessionTitle\":\"" + "x".repeat(129) + "\"")) {
+            var input = json.readValue(body.formatted(fields), HostSecurityScanCreateRequest.class);
+            assertThatThrownBy(() -> service.create(input, KEY, actor, null))
+                    .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(400));
+        }
+        for (String fields : List.of(",\"createSession\":\"true\"", ",\"createSession\":1",
+                ",\"createSession\":true,\"sessionTitle\":123")) {
+            assertThatThrownBy(() -> json.readValue(body.formatted(fields), HostSecurityScanCreateRequest.class))
+                    .isInstanceOf(JsonProcessingException.class);
+        }
+        verifyNoInteractions(sessions, scans, writer, identities);
+
+        var input = json.readValue(body.formatted(",\"createSession\":true,\"sessionTitle\":\"Review\""),
+                HostSecurityScanCreateRequest.class);
+        var scan = service.create(input, KEY, actor, null);
+        verify(writer).admit(scan, Map.of("host-1", 3L), new Confirmation(KEY, null, null, null, "Review", null), "alice", null);
+        verifyNoInteractions(sessions);
+        verify(scans, never()).findByActiveSessionId(any());
+        assertThat(scan.getRequestSnapshotJson()).doesNotContain("createSession", "Review");
     }
 
     @Test
@@ -143,13 +188,224 @@ class HostSecurityScanServiceTest {
     @DisplayName("same Idempotency-Key and request returns the same scan without a second insert")
     void sameKeyAndRequestReplays() {
         HostSecurityScan first = service.create(request("host-1"), KEY, actor, null);
+        // Original H-1 digest: no implicit policy, scope, or draft fields may invalidate a lost response.
+        assertThat(first.getRequestDigest()).isEqualTo("8e31ca6a7446868016501fa929286d98070442afb8fba02ebae11f03d578fad6");
         when(scans.findByActorUserIdAndSubmissionKeyDigest(eq(7L), anyString()))
                 .thenReturn(Optional.of(first));
 
         HostSecurityScan second = service.create(request("host-1"), KEY, actor, null);
 
         assertThat(second.getId()).isEqualTo(first.getId());
-        verify(writer, times(1)).admit(any(), anyList(), anyString(), any());
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
+    }
+
+    @Test
+    void draftHeadersMustBePairedAndBoundToTheOriginalKeyEvenBeforeLookup() {
+        var input = request("host-1");
+        for (Runnable attempt : List.<Runnable>of(
+                () -> service.create(input, KEY, actor, null, KEY, null),
+                () -> service.create(input, KEY, actor, null, null, 1L),
+                () -> service.create(input, KEY, actor, null, "another-draft-key", 1L),
+                () -> service.create(input, KEY, actor, null, KEY, 0L))) {
+            assertThatThrownBy(attempt::run).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getCode()).isEqualTo(400));
+        }
+        verifyNoInteractions(scans, writer, identities, audit);
+    }
+
+    @Test
+    void approvalAndDraftAreBoundToTheReceiptButNeverInSharedSnapshots() {
+        var input = request("host-1");
+        input.setAutoApprove(new AutoApprove("BACKEND", List.of("MEDIUM", "LOW")));
+        var first = service.create(input, KEY, actor, null, KEY, 4L);
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(7L, first.getSubmissionKeyDigest()))
+                .thenReturn(Optional.of(first));
+        assertThat(first.getRequestSnapshotJson() + first.getDefinitionSnapshotJson())
+                .doesNotContain("autoApprove", "BACKEND", "MEDIUM", KEY, "draftVersion");
+        input.setAutoApprove(new AutoApprove("BACKEND", List.of("LOW", "MEDIUM", "LOW")));
+        assertThat(service.create(input, KEY, actor, null, KEY, 4L)).isSameAs(first);
+        assertThat(service.submitted(KEY, actor)).isSameAs(first);
+        for (Runnable attempt : List.<Runnable>of(
+                () -> service.create(input, KEY, actor, null),
+                () -> service.create(input, KEY, actor, null, KEY, 5L),
+                () -> {
+                    input.setAutoApprove(new AutoApprove("FRONTEND", List.of("LOW", "MEDIUM")));
+                    service.create(input, KEY, actor, null, KEY, 4L);
+                },
+                () -> {
+                    input.setAutoApprove(new AutoApprove("BACKEND", List.of("HIGH")));
+                    service.create(input, KEY, actor, null, KEY, 4L);
+                },
+                () -> {
+                    input.setAutoApprove(null);
+                    service.create(input, KEY, actor, null, KEY, 4L);
+                })) {
+            assertThatThrownBy(attempt::run).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getCode()).isEqualTo(409)).hasMessage("IDEMPOTENCY_CONFLICT");
+        }
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
+        verify(identities).activeGeneration("host-1");
+    }
+
+    @Test
+    void manualReplayRecognizesACommitBetweenKeyAndActiveSessionReads() {
+        var first = service.create(request("host-1"), KEY, actor, null);
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(7L, first.getSubmissionKeyDigest()))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(first));
+        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(first));
+
+        assertThat(service.create(request("host-1"), KEY, actor, null)).isSameAs(first);
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
+    }
+
+    @Test
+    void manualConfirmationLocksEachIdentityInStableOrderBeforeAnyInsert() {
+        var leases = new SessionMutationLease();
+        var admission = new HostSecurityScanAdmissionWriter(scans, targets, audit, null, identities, leases, null, null, null);
+        when(scans.lockOwnedSession("session-1", 7L)).thenReturn(Optional.of("session-1"));
+        when(scans.emptyInvestigationTranscript("session-1")).thenReturn(1);
+        var expected = new LinkedHashMap<String, Long>();
+        expected.put("host-2", 3L);
+        expected.put("host-1", 3L);
+        when(identities.lock("host-1")).thenReturn(new HostIdentityService.Identity("host-1", 3, true));
+        when(identities.lock("host-2")).thenReturn(new HostIdentityService.Identity("host-2", 4, true));
+        var pending = scan(null, HostSecurityScanStatus.PENDING);
+        pending.setScanType(HostSecurityScanType.MANUAL);
+        pending.setSubmissionKeyDigest("5c70b62b14cb8a63b78ed5fbcde3d6df7d33b7840774b1774a75322f87d4446a");
+        var confirmation = new Confirmation(KEY, KEY, 1L, null, null, null);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertThatThrownBy(() -> admission.admit(pending, expected, confirmation, "alice", null))
+                    .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409))
+                    .hasMessage("TARGET_GENERATION_CHANGED");
+        } finally {
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        var order = inOrder(identities);
+        order.verify(identities).lock("host-1");
+        order.verify(identities).lock("host-2");
+        verify(scans, never()).saveAndFlush(any());
+        verifyNoInteractions(targets, audit);
+        assertThat(leases.isHeld("session-1")).isFalse();
+    }
+
+    @Test
+    void chatUniqueKeyRaceValidatesTheWinnerEvenWhenItsRequestDigestMatches() {
+        var input = request("host-1");
+        var existing = service.create(input, KEY, actor, null, KEY, 1L);
+        clearInvocations(writer);
+        var expected = Map.of("host-1", 3L);
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(7L, existing.getSubmissionKeyDigest()))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
+        when(writer.admit(any(), eq(expected), any(), anyString(), any()))
+                .thenThrow(new DataIntegrityViolationException("concurrent admission"));
+        when(targets.findByScanId(42L)).thenReturn(List.of(new HostSecurityScanTarget(42L, "host-1", 4)));
+        assertThatThrownBy(() -> service.create(input, KEY, actor, null, KEY, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409))
+                .hasMessage("SCAN_TARGET_MISMATCH");
+        verify(writer).admit(any(), eq(expected), eq(new Confirmation(KEY, KEY, 1L, null, null, null)), eq("alice"), isNull());
+        existing.setActorUserId(8L);
+        assertThatThrownBy(() -> service.submitted(KEY, actor))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(404));
+    }
+
+    @Test
+    void legacyAliasNeedsItsConfiguredChatModelAndCredentialsOnlyForNewAdmissions() {
+        var jdbc = modelDatabase();
+        var catalog = new ProviderConnectionRepository(jdbc);
+        var resolver = new ProviderConnectionService(catalog, mock(ProviderModelDiscoveryService.class),
+                mock(SystemConfigRepository.class), mock(CryptoUtils.class), new ObjectMapper(), mock(ModelOutboundPolicy.class));
+        service.setProviders(resolver);
+        var input = request("host-1");
+        input.setProvider("openai");
+        input.setModel("gpt-4o");
+        assertThat(resolver.resolveRuntime("openai", "gpt-4o")).isNull();
+        Runnable create = () -> service.create(input, KEY, actor, null);
+        unavailableModel(create);
+        jdbc.update("""
+                INSERT INTO system_config(config_key,config_value,config_group)
+                VALUES ('ai.openai.model','gpt-4o','ai'),('ai.openai.api-key','  ','ai')
+                """);
+        unavailableModel(create);
+        jdbc.update("UPDATE system_config SET config_value='configured' WHERE config_key='ai.openai.api-key'");
+        input.setModel("GPT-4O");
+        unavailableModel(create);
+        input.setModel("gpt-4o");
+        jdbc.update("INSERT INTO system_config(config_key,config_value,config_group) VALUES ('ai.enabled','false','ai')");
+        unavailableModel(create);
+        jdbc.update("UPDATE system_config SET config_value='true' WHERE config_key='ai.enabled'");
+        catalog.insertConnection("conn_live", "Live", null, "OLLAMA", "NONE", "http://localhost:11434", null, 7L);
+        unavailableModel(create);
+        verifyNoInteractions(writer, identities, audit);
+
+        jdbc.update("UPDATE ai_provider_connection SET enabled=FALSE WHERE id='conn_live'");
+        var first = service.create(input, KEY, actor, null);
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(7L, first.getSubmissionKeyDigest()))
+                .thenReturn(Optional.of(first));
+        jdbc.update("DELETE FROM system_config WHERE config_key='ai.openai.api-key'");
+        assertThat(service.create(input, KEY, actor, null)).isSameAs(first);
+        unavailableModel(() -> service.create(input, "another-scan-key", actor, null));
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
+    }
+
+    private static void unavailableModel(Runnable create) {
+        assertThatThrownBy(create::run).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo(400)).hasMessage("SCAN_MODEL_UNAVAILABLE");
+    }
+
+    private JdbcTemplate modelDatabase() {
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", ""));
+        service.setJdbc(jdbc);
+        return jdbc;
+    }
+
+    private void configureLocalModel() {
+        var jdbc = modelDatabase();
+        var catalog = new ProviderConnectionRepository(jdbc);
+        catalog.insertConnection("conn_local", "Local", null, "OLLAMA", "NONE", "http://localhost:11434", null, 7L);
+        catalog.addModel("conn_local", "chosen-model", "Chat", "MANUAL", true, null, null, null, null);
+    }
+
+    @Test
+    void anUnavailableExplicitModelRejectsNewAdmissionButNotTheOriginalReceipt() {
+        configureLocalModel();
+        var input = request("host-1");
+        input.setProvider("conn_local");
+        input.setModel("chosen-model");
+        var first = service.create(input, KEY, actor, null);
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(7L, first.getSubmissionKeyDigest()))
+                .thenReturn(Optional.of(first));
+        verify(providers).resolveRuntime("conn_local", "chosen-model");
+        clearInvocations(providers);
+        when(providers.resolveRuntime("conn_local", "chosen-model")).thenThrow(new BusinessException(409, "DISABLED"));
+        assertThat(service.create(input, KEY, actor, null)).isSameAs(first);
+        verifyNoInteractions(providers);
+        assertThatThrownBy(() -> service.create(input, "new-confirmation-key", actor, null))
+                .isInstanceOf(BusinessException.class).hasMessage("DISABLED");
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
+    }
+
+    @Test
+    void modelAndEffortBelongToTheOriginalRequest() {
+        configureLocalModel();
+        var input = request("host-1");
+        input.setProvider("conn_local");
+        input.setModel("chosen-model");
+        input.setReasoningEffort("medium");
+        var first = service.create(input, KEY, actor, null);
+        assertThat(first.getRequestSnapshotJson()).contains("\"provider\":\"conn_local\"",
+                "\"model\":\"chosen-model\"", "\"reasoningEffort\":\"medium\"");
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(eq(7L), anyString())).thenReturn(Optional.of(first));
+        input.setReasoningEffort("high");
+        assertThatThrownBy(() -> service.create(input, KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        input.setReasoningEffort("unknown");
+        assertThatThrownBy(() -> service.create(input, KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(400));
+        verify(writer).admit(any(), anyMap(), any(), anyString(), any());
     }
 
     @Test
@@ -218,11 +474,7 @@ class HostSecurityScanServiceTest {
     void duplicateTargetsCollapsed() {
         service.create(request("host-1", "host-1"), KEY, actor, null);
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<HostSecurityScanAdmissionWriter.TargetGeneration>> targets =
-                ArgumentCaptor.forClass(List.class);
-        verify(writer).admit(any(), targets.capture(), anyString(), any());
-        assertThat(targets.getValue()).hasSize(1);
+        verify(writer).admit(any(), eq(Map.of("host-1", 3L)), any(), anyString(), any());
     }
 
     @Test
@@ -285,7 +537,6 @@ class HostSecurityScanServiceTest {
     void finishWithoutEvidenceClearsActiveSessionWithoutCompletion() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
         scan.setCoverage("NOT_STARTED");
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
         when(scans.lockById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
         HostSecurityScanTarget second = new HostSecurityScanTarget(42L, "host-2", 3L);
@@ -313,7 +564,6 @@ class HostSecurityScanServiceTest {
     @DisplayName("cancelled finish cancels every target but keeps the active session cleared")
     void finishCancelledTargets() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
         when(scans.lockById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget target = new HostSecurityScanTarget(42L, "host-1", 3L);
         when(targets.findByScanId(42L)).thenReturn(List.of(target));
@@ -333,7 +583,7 @@ class HostSecurityScanServiceTest {
     @DisplayName("an active investigation must be stopped before its record can be archived")
     void finishRejectsActiveScan() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
 
         assertThatThrownBy(() -> service.finish(42L, actor, HostSecurityScanStatus.CANCELLED, null))
                 .isInstanceOf(BusinessException.class)
@@ -360,7 +610,7 @@ class HostSecurityScanServiceTest {
     @DisplayName("finish requires the scan actor, a live scan and an allowed terminal status")
     void finishGuards() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
 
         assertThatThrownBy(() -> service.finish(42L, new ActiveUser(8L, "bob"),
                 HostSecurityScanStatus.CANCELLED, null))
@@ -385,60 +635,37 @@ class HostSecurityScanServiceTest {
 
 
     @Test
-    @DisplayName("continuing a failed investigation rebinds only the latest manual scan")
-    void resumesFailedManualScanFromSession() {
+    @DisplayName("resume requires the actor and an exact, proven failed manual attempt")
+    void resumeFailsClosedWithoutAnAuthoritativeFailedRun() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.FAILED);
         scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setAiRunId("run-old");
         scan.setAiTurnId("turn-old");
         scan.setActiveSessionId(null);
         scan.setFinishedAt(java.time.LocalDateTime.now());
-        HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
-        first.setState(HostSecurityScanTargetState.FAILED);
-        HostSecurityScanTarget second = new HostSecurityScanTarget(42L, "host-2", 3L);
-        second.setState(HostSecurityScanTargetState.COMPLETED);
-        when(scans.findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
-                "session-1", HostSecurityScanType.MANUAL)).thenReturn(Optional.of(scan));
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());
-        when(targets.findByScanId(42L)).thenReturn(List.of(first, second));
-
-        Optional<HostSecurityScan> resumed = service.resumeFromSession(
-                "session-1", "run-new", "turn-new", "127.0.0.1");
-
-        assertThat(resumed).contains(scan);
-        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
-        assertThat(scan.getActiveSessionId()).isEqualTo("session-1");
-        assertThat(scan.getAiRunId()).isEqualTo("run-new");
-        assertThat(scan.getAiTurnId()).isEqualTo("turn-new");
-        assertThat(scan.getFinishedAt()).isNull();
-        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
-        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
-        verify(scans).saveAndFlush(scan);
-        verify(targets).saveAll(List.of(first, second));
-        verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_RESUME"),
-                eq("host_security_scan"), eq("42"), eq("from=FAILED;run=run-new"),
-                eq("127.0.0.1"), eq("success"));
+        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        assertThatThrownBy(() -> service.resume(42L, "run-old", new ActiveUser(8L, "bob"), null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
+        assertThatThrownBy(() -> service.resume(42L, "run-old", actor, null))
+                .isInstanceOf(BusinessException.class).hasMessage("SCAN_NOT_RESUMABLE");
+        verifyNoInteractions(targets, writer, audit);
     }
 
     @Test
-    @DisplayName("an unstarted or still-active scan is never revived by a chat message")
-    void resumeGuardsUnknownAndActiveScans() {
-        HostSecurityScan unstarted = scan(42L, HostSecurityScanStatus.FAILED);
-        unstarted.setScanType(HostSecurityScanType.MANUAL);
-        unstarted.setAiRunId(null);
-        unstarted.setActiveSessionId(null);
-        when(scans.findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
-                "session-1", HostSecurityScanType.MANUAL)).thenReturn(Optional.of(unstarted));
-        assertThat(service.resumeFromSession("session-1", "run-new", "turn-new", null)).isEmpty();
-
-        HostSecurityScan active = scan(42L, HostSecurityScanStatus.FAILED);
-        active.setScanType(HostSecurityScanType.MANUAL);
-        active.setAiRunId("run-old");
-        when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(active));
-        assertThat(service.resumeFromSession("session-1", "run-new", "turn-new", null)).isEmpty();
-
-        verify(scans, never()).saveAndFlush(any());
-        verifyNoInteractions(audit);
+    void evenAnExactTurnReplayCannotReviveATerminalScan() {
+        var scan = scan(42L, HostSecurityScanStatus.FAILED);
+        scan.setAiTurnId("turn-old");
+        scan.setAiRunId("run-old");
+        scan.setActiveSessionId(null);
+        var finished = java.time.LocalDateTime.now();
+        scan.setFinishedAt(finished);
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
+        service.markTurnRunning(42L, "run-new", "turn-old", "chat-event");
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.FAILED);
+        assertThat(scan.getAiRunId()).isEqualTo("run-old");
+        assertThat(scan.getActiveSessionId()).isNull();
+        assertThat(scan.getFinishedAt()).isEqualTo(finished);
+        verifyNoInteractions(targets, audit);
     }
 
     private static AiChatSession session(String id, Long userId) {
@@ -452,6 +679,7 @@ class HostSecurityScanServiceTest {
     private static HostSecurityScan scan(Long id, HostSecurityScanStatus status) {
         HostSecurityScan scan = new HostSecurityScan();
         scan.setId(id);
+        scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setActorUserId(7L);
         scan.setAiSessionId("session-1");
         scan.setActiveSessionId("session-1");

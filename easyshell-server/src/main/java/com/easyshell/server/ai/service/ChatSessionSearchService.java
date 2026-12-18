@@ -4,7 +4,6 @@ import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 /** Searches the user's own conversation titles and visible AI/user message text. */
@@ -55,7 +54,7 @@ public class ChatSessionSearchService {
                     return new Result(rs.getString("id"), filter.filter(rs.getString("title")),
                             snippet == null ? null : filter.filter(snippet.replaceAll("\\s+", " ").trim()),
                             rs.getTimestamp("updated_at") == null ? null
-                                    : rs.getTimestamp("updated_at").toLocalDateTime().toString(),
+                                    : rs.getTimestamp("updated_at").toInstant().toString(),
                             rs.getTimestamp("archived_at") != null);
                 }, term, like, userId, like, like);
     }

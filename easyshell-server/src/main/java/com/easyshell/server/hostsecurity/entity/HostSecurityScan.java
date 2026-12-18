@@ -4,6 +4,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.model.entity.BaseEntity;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -54,6 +55,24 @@ public class HostSecurityScan extends BaseEntity {
     /** Null once the scan reaches a terminal state; unique while an admission is active. */
     @Column(name = "active_session_id", length = 64)
     private String activeSessionId;
+
+    @Setter(AccessLevel.NONE)
+    @Column(name = "first_ai_run_id", length = 64)
+    private String firstAiRunId;
+
+    @Setter(AccessLevel.NONE)
+    @Column(name = "first_ai_turn_id", length = 64)
+    private String firstAiTurnId;
+
+    /** Called only by initial admission, never by a retry or lifecycle projection. */
+    public void recordFirstAttempt() {
+        if (firstAiRunId != null || firstAiTurnId != null || aiRunId == null || aiRunId.isBlank()
+                || aiTurnId == null || aiTurnId.isBlank() || status != HostSecurityScanStatus.RUNNING) {
+            throw new IllegalStateException("Invalid initial investigation attempt");
+        }
+        firstAiRunId = aiRunId;
+        firstAiTurnId = aiTurnId;
+    }
 
     /** Latest AI chat run bound to this investigation; null when registered but not yet started. */
     @Column(name = "ai_run_id", length = 64)

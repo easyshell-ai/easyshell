@@ -63,16 +63,23 @@ class SettingCatalogPresentationTest {
 
     @Test
     void visibleDefaultsMatchRuntimeBehavior() {
-        assertThat(SettingCatalog.definition("ai.planning.enabled").defaultValue()).isEqualTo("true");
-        assertThat(SettingCatalog.definition("ai.plan.summary-enabled").defaultValue()).isEqualTo("true");
-        assertThat(SettingCatalog.definition("ai.plan.synthesis-enabled").defaultValue()).isEqualTo("true");
-        assertThat(SettingCatalog.definition("ai.plan.max-parallel-tasks").defaultValue()).isEqualTo("5");
+        assertThat(SettingCatalog.known("ai.orchestrator.max-consecutive-errors")).isFalse();
         assertThat(SettingCatalog.definition("ai.sop.confidence-threshold").defaultValue()).isEqualTo("0.7");
         assertThat(SettingCatalog.definition("ai.context.tool-result-max-length").defaultValue()).isEqualTo("3000");
         assertThat(SettingCatalog.definition("ai.tool.output-max-lines").defaultValue()).isEqualTo("200");
         assertThat(SettingCatalog.definition("ai.compaction.enabled").defaultValue()).isEqualTo("true");
-        assertThat(SettingCatalog.definition("ai.plan.failure-strategy").allowedValues())
-                .containsExactly("ask_user", "retry", "skip", "abort");
+    }
+
+    @Test
+    void retiredChatAutomationHasNoCatalogEntriesOrSyntheticDefaults() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        var rows = new SystemConfigServiceImpl(repository, mock(AiConfigRefreshService.class)).findAll();
+        var definitions = SettingCatalog.definitions();
+        for (String prefix : List.of("ai.planning.", "ai.plan.", "ai.review.", "ai.dag.", "ai.adaptive.")) {
+            assertThat(definitions).noneMatch(definition -> definition.key().startsWith(prefix));
+            assertThat(rows).noneMatch(row -> row.getConfigKey().startsWith(prefix));
+        }
     }
 
     @Test

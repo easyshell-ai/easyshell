@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.engine;
 
+import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
@@ -55,8 +56,7 @@ class WorkflowRecoveryClaimServiceTransactionTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        String url = "jdbc:h2:mem:recovery_service_" + UUID.randomUUID().toString().replace("-", "")
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE";
+        String url = TemplateH2Database.newUrl();
         registry.add("spring.datasource.url", () -> url);
         registry.add("spring.datasource.username", () -> "sa");
         registry.add("spring.datasource.password", () -> "");

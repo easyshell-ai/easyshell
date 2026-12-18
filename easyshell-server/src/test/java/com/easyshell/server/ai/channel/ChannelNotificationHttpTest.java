@@ -10,9 +10,15 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.ClientRequest;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.http.HttpStatus;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -29,6 +35,8 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -74,36 +82,33 @@ class ChannelNotificationHttpTest {
     }
 
     @Test
-    void telegramOnlyFallsBackOnExplicitMarkdownRejection() throws IOException {
-        var telegram = new TelegramBotService(config, JSON);
-        running(telegram);
-        ReflectionTestUtils.setField(telegram, "webClient", client);
+    void telegramUsesOnePlainTextPostRegardlessOfProviderProse() throws IOException {
+        var telegram = telegram();
         reply(400, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: can't parse entities\"}");
         reply(200, "{ \"ok\" : true, \"result\" : {\"message_id\":42} }");
         reply(429, "{\"ok\":false,\"error_code\":429}");
         reply(200, "{\"ok\":true}");
-        reply(400, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: can't parse entities\"}");
-        reply(403, "{\"ok\":false,\"error_code\":403}");
+        reply(200, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: can't parse entities\"}");
 
-        assertEquals(DELIVERED, telegram.pushMessageWithOutcome("-123", "Example *text"));
+        assertEquals(PUSH_FAILED, telegram.pushMessageWithOutcome("-123", "Example *text"));
+        assertEquals(1, requests.size());
+        assertEquals(DELIVERED, telegram.pushMessageWithOutcome("-123", "another message"));
         assertEquals(PUSH_FAILED, telegram.pushMessageWithOutcome("-123", "rate limited"));
         assertEquals(UNKNOWN, telegram.pushMessageWithOutcome("-123", "no message id"));
-        assertEquals(PUSH_FAILED, telegram.pushMessageWithOutcome("-123", "fallback rejected"));
+        assertEquals(PUSH_FAILED, telegram.pushMessageWithOutcome("-123", "rejected"));
         assertEquals(INVALID_TARGET, telegram.pushMessageWithOutcome("", "message"));
+        assertEquals(INVALID_TARGET, telegram.pushMessageWithOutcome("999", "message"));
         assertEquals(INVALID_MESSAGE, telegram.pushMessageWithOutcome("-123", " "));
-        assertEquals(6, requests.size());
+        assertEquals(5, requests.size());
         assertEquals("/sendMessage", requests.get(0).uri().getPath());
         assertEquals(-123, requests.get(0).json().path("chat_id").intValue());
-        assertEquals("Markdown", requests.get(0).json().path("parse_mode").asText());
-        assertFalse(requests.get(1).json().has("parse_mode"));
-        assertFalse(requests.get(5).json().has("parse_mode"));
+        assertEquals("Example *text", requests.get(0).json().path("text").textValue());
+        for (Request request : requests) assertFalse(request.json().has("parse_mode"));
     }
 
     @Test
     void telegramDroppedAndTimedOutAcknowledgementsNeverCauseAnotherPost() {
-        var telegram = new TelegramBotService(config, JSON);
-        running(telegram);
-        ReflectionTestUtils.setField(telegram, "webClient", client);
+        var telegram = telegram();
         responses.add(new Response(0, ""));
         assertEquals(UNKNOWN, telegram.pushMessageWithOutcome("123", "server closes after reading"));
         responses.add(new Response(-1, ""));
@@ -113,9 +118,7 @@ class ChannelNotificationHttpTest {
 
     @Test
     void discordChecksMessageIdRejectsErrorsAndDisablesAutomaticMentions() throws IOException {
-        var discord = new DiscordBotService(config, JSON);
-        running(discord);
-        ReflectionTestUtils.setField(discord, "webClient", client);
+        var discord = discord();
         reply(200, "{\"id\":\"123\"}");
         reply(403, "{\"code\":50013,\"message\":\"Missing Permissions\"}");
         reply(404, "{\"code\":10003}");
@@ -130,6 +133,7 @@ class ChannelNotificationHttpTest {
         assertEquals(UNKNOWN, discord.pushMessageWithOutcome("789", "notification"));
         assertEquals(UNKNOWN, discord.pushMessageWithOutcome("789", "notification"));
         assertEquals(INVALID_TARGET, discord.pushMessageWithOutcome("not-a-snowflake", "notification"));
+        assertEquals(INVALID_TARGET, discord.pushMessageWithOutcome("888", "notification"));
         assertEquals(6, requests.size());
         assertEquals("/channels/789/messages", requests.get(0).uri().getPath());
         assertTrue(requests.get(0).json().path("allowed_mentions").path("parse").isArray());
@@ -137,8 +141,53 @@ class ChannelNotificationHttpTest {
     }
 
     @Test
+    void discordPrivateReplyDisablesMentionsAndNeverRetriesOnServerError() throws IOException {
+        var discord = discord();
+        ExecutorService workers = mock(ExecutorService.class);
+        doAnswer(call -> {
+            call.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(workers).execute(any());
+        var generation = discord.activate("token", client, workers);
+        when(config.routeMessage(eq("discord"), eq("hello"), eq("789:222"), notNull())).thenReturn(() -> "@everyone <@222>");
+        reply(200, "[]");
+        reply(200, """
+                [{"channel_id":"789","id":"21","author":{"id":"222"},"content":"hello"}]""");
+        String metadata = """
+                {"type":1,"id":"789","recipients":[{"id":"222"}]}""";
+        reply(200, metadata);
+        reply(200, metadata);
+        reply(503, "{}");
+        generation.poll("789");
+        generation.poll("789");
+
+        assertEquals(5, requests.size());
+        JsonNode sent = requests.get(4).json();
+        assertEquals("@everyone <@222>", sent.path("content").textValue());
+        assertEquals(JSON.createArrayNode(), sent.path("allowed_mentions").path("parse"));
+    }
+
+    private TelegramBotService telegram() {
+        when(config.getConfigValue("ai.channel.telegram.enabled")).thenReturn("true");
+        when(config.decryptConfig("ai.channel.telegram.bot-token")).thenReturn("token");
+        when(config.getConfigValue("ai.channel.telegram.allowed-chat-ids")).thenReturn("-123,123");
+        var bot = new TelegramBotService(config, JSON);
+        bot.activate("token", client, mock(ExecutorService.class));
+        return bot;
+    }
+
+    private DiscordBotService discord() {
+        when(config.getConfigValue("ai.channel.discord.enabled")).thenReturn("true");
+        when(config.decryptConfig("ai.channel.discord.bot-token")).thenReturn("token");
+        when(config.getConfigValue("ai.channel.discord.allowed-channel-ids")).thenReturn("789");
+        var bot = new DiscordBotService(config);
+        bot.activate("token", client, mock(ExecutorService.class));
+        return bot;
+    }
+
+    @Test
     void slackUsesItsOneConfiguredWebhookAndRequiresPlainOk() {
-        var slack = new SlackBotService(config, JSON);
+        var slack = new SlackBotService(config);
         running(slack);
         ReflectionTestUtils.setField(slack, "webhookUrl", base + "/slack");
         var configs = mock(SystemConfigRepository.class);
@@ -192,9 +241,9 @@ class ChannelNotificationHttpTest {
     @Test
     void dingtalkWebhookValidatesBusinessCodeAndEncodesTheSignatureOnce() throws Exception {
         var ding = new DingtalkBotService(config, JSON, client);
-        running(ding);
-        ReflectionTestUtils.setField(ding, "webhookUrl", base + "/ding?access_token=test-key");
-        ReflectionTestUtils.setField(ding, "secret", "test-signing-key");
+        when(config.decryptConfig("ai.channel.dingtalk.webhook-url")).thenReturn(base + "/ding?access_token=test-key");
+        when(config.decryptConfig("ai.channel.dingtalk.secret")).thenReturn("test-signing-key");
+        ding.start();
         reply(200, "{\"errcode\":\"0\",\"errmsg\":\"ok\"}");
         reply(200, "{\"errcode\":310000,\"errmsg\":\"sign not match\"}");
         reply(200, "{}");
@@ -213,11 +262,9 @@ class ChannelNotificationHttpTest {
     @Test
     void dingtalkStreamChecksGroupReceiptAndSingleUserRejectionLists() throws IOException {
         var ding = new DingtalkBotService(config, JSON, client);
-        running(ding);
-        ReflectionTestUtils.setField(ding, "mode", "stream");
-        ReflectionTestUtils.setField(ding, "clientId", "test-app-key");
-        ReflectionTestUtils.setField(ding, "clientSecret", "test-app-secret");
-        ReflectionTestUtils.setField(ding, "webhookUrl", base + "/never");
+        directMode("dingtalk", "test-app");
+        ding.start();
+        assertTrue(requests.isEmpty());
         reply(200, DING_TOKEN);
         reply(200, "{\"processQueryKey\":\"ack-1\"}");
         reply(200, "{\"processQueryKey\":\"ack-2\",\"invalidStaffIdList\":[],\"flowControlledStaffIdList\":[]}");
@@ -248,9 +295,9 @@ class ChannelNotificationHttpTest {
     @Test
     void feishuWebhookValidatesBusinessCodeAndSizesTheCompleteSignedJson() throws Exception {
         var feishu = new FeishuBotService(config, JSON, client);
-        running(feishu);
-        ReflectionTestUtils.setField(feishu, "webhookUrl", base + "/feishu");
-        ReflectionTestUtils.setField(feishu, "secret", "test-signing-key");
+        when(config.decryptConfig("ai.channel.feishu.webhook-url")).thenReturn(base + "/feishu");
+        when(config.decryptConfig("ai.channel.feishu.secret")).thenReturn("test-signing-key");
+        feishu.start();
         reply(200, "{\"code\":0,\"data\":{}}");
         reply(200, "{\"code\":19021,\"StatusCode\":0}");
         reply(200, "{\"StatusCode\":0}");
@@ -273,11 +320,9 @@ class ChannelNotificationHttpTest {
     @Test
     void feishuStreamRequiresAnAcceptedMessageIdAndKeepsInProgressUnknown() throws IOException {
         var feishu = new FeishuBotService(config, JSON, client);
-        running(feishu);
-        ReflectionTestUtils.setField(feishu, "mode", "stream");
-        ReflectionTestUtils.setField(feishu, "appId", "test-app-id");
-        ReflectionTestUtils.setField(feishu, "appSecret", "test-app-secret");
-        ReflectionTestUtils.setField(feishu, "webhookUrl", base + "/never");
+        directMode("feishu", "test-app");
+        feishu.start();
+        assertTrue(requests.isEmpty());
         reply(200, "{\"code\":999,\"tenant_access_token\":\"must-not-be-used\"}");
         reply(200, FEISHU_TOKEN);
         reply(200, "{\"code\":0,\"data\":{\"message_id\":\"om_test\"}}");
@@ -297,6 +342,132 @@ class ChannelNotificationHttpTest {
         assertEquals("oc_123", requests.get(2).json().path("receive_id").asText());
         assertEquals("notification", JSON.readTree(requests.get(2).json().path("content").asText()).path("text").asText());
         assertEquals("open_id", requests.get(3).query("receive_id_type"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dingtalk", "feishu"})
+    void startIsLocalAndOnlyAnExplicitWebhookOrBlankTargetListUsesTheWebhook(String channel) {
+        var bot = adapter(channel, client);
+        String prefix = "ai.channel." + channel + ".";
+        assertEquals(CHANNEL_NOT_RUNNING, bot.pushMessageWithOutcome("webhook", "test"));
+        when(config.getConfigValue(prefix + "mode")).thenReturn("stream");
+        when(config.decryptConfig(prefix + "webhook-url")).thenReturn(base + "/webhook");
+        bot.start();
+        assertFalse(bot.isRunning());
+        directMode(channel, "app");
+        bot.start();
+        assertTrue(bot.isRunning());
+        assertTrue(bot.isStreamMode());
+        assertTrue(requests.isEmpty());
+
+        var configs = mock(SystemConfigRepository.class);
+        var enabled = mock(SystemConfig.class);
+        when(enabled.getConfigValue()).thenReturn("true");
+        when(configs.findByConfigKey(prefix + "enabled")).thenReturn(Optional.of(enabled));
+        var targets = mock(SystemConfig.class);
+        when(targets.getConfigValue()).thenReturn("user:ou_1,webhook", " ", "user:ou_1");
+        when(configs.findByConfigKey(prefix + "push-targets")).thenReturn(Optional.of(targets));
+        var router = new ChannelMessageRouter(List.of(bot), configs, mock(CryptoUtils.class));
+        router.init();
+        String webhookAck = "dingtalk".equals(channel) ? "{\"errcode\":0}" : "{\"code\":0}";
+        reply(403, "{}");
+        reply(200, webhookAck);
+        reply(200, webhookAck);
+        reply(403, "{}");
+        var mixed = router.pushMessageDetailed(channel, "test");
+        assertEquals(AUTH_UNAVAILABLE, mixed.targets().get("target-1"));
+        assertEquals(DELIVERED, mixed.targets().get("target-2"));
+        assertEquals(DELIVERED, router.pushMessage(channel, "test"));
+        assertEquals(AUTH_UNAVAILABLE, router.pushMessage(channel, "test"));
+        assertEquals(4, requests.size());
+        assertEquals("/webhook", requests.get(1).uri().getPath());
+        assertEquals("/webhook", requests.get(2).uri().getPath());
+        bot.stop();
+        assertFalse(bot.isStreamMode());
+        assertEquals(CHANNEL_NOT_RUNNING, router.pushMessage(channel, "test"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dingtalk", "feishu"})
+    void replacementDoesNotWaitForOrReuseAnOldToken(String channel) throws Exception {
+        boolean ding = channel.equals("dingtalk");
+        var pending = Sinks.<ClientResponse>one();
+        var loading = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        var http = client.mutate().filter((request, next) -> {
+            if (!first.compareAndSet(true, false)) return next.exchange(request);
+            loading.countDown();
+            return pending.asMono();
+        }).build();
+        var bot = adapter(channel, http);
+        directMode(channel, "old");
+        bot.start();
+        var old = CompletableFuture.supplyAsync(() -> bot.pushMessageWithOutcome("user:ou_1", "old message"));
+        String token = ding ? DING_TOKEN : FEISHU_TOKEN;
+        String ack = ding ? "{\"processQueryKey\":\"ack\"}" : "{\"code\":0,\"data\":{\"message_id\":\"ack\"}}";
+        try {
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            bot.stop();
+            directMode(channel, "new");
+            bot.start();
+            reply(200, token);
+            reply(200, ack);
+            assertEquals(DELIVERED, bot.pushMessageWithOutcome("user:ou_1", "new message"));
+        } finally {
+            pending.tryEmitValue(ClientResponse.create(HttpStatus.OK).body(token.replace("test-", "obsolete-")).build());
+        }
+        assertEquals(CHANNEL_NOT_RUNNING, old.get(5, TimeUnit.SECONDS));
+        reply(200, ack);
+        assertEquals(DELIVERED, bot.pushMessageWithOutcome("user:ou_1", "still new"));
+        assertEquals(3, requests.size());
+        assertEquals("new-id", requests.get(0).json().path(ding ? "appKey" : "app_id").textValue());
+        assertEquals("new-secret", requests.get(0).json().path(ding ? "appSecret" : "app_secret").textValue());
+        String auth = ding ? "test-access-token" : "Bearer test-tenant-token";
+        assertEquals(auth, requests.get(1).authorization());
+        assertEquals(auth, requests.get(2).authorization());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dingtalk", "feishu"})
+    void subscriptionFenceRejectsStaleDispatchButDoesNotRewriteLostAcknowledgements(String channel) {
+        var beforeDispatch = new AtomicBoolean();
+        var ref = new java.util.concurrent.atomic.AtomicReference<BotChannelService>();
+        var http = client.mutate().filter((request, next) -> {
+            if (request.url().getPath().equals("/webhook") || request.headers().containsHeader("Authorization")
+                    || request.headers().containsHeader("x-acs-dingtalk-access-token")) {
+                if (beforeDispatch.get()) ref.get().start();
+                else return next.exchange(request).doOnError(failure -> ref.get().stop());
+            }
+            return next.exchange(request);
+        }).build();
+        var bot = adapter(channel, http);
+        ref.set(bot);
+        directMode(channel, "app");
+        bot.start();
+        beforeDispatch.set(true);
+        reply(200, channel.equals("dingtalk") ? DING_TOKEN : FEISHU_TOKEN);
+        assertEquals(CHANNEL_NOT_RUNNING, bot.pushMessageWithOutcome("user:ou_1", "old"));
+        assertEquals(CHANNEL_NOT_RUNNING, bot.pushMessageWithOutcome("webhook", "old"));
+        assertEquals(1, requests.size());
+        beforeDispatch.set(false);
+        reply(0, "");
+        assertEquals(UNKNOWN, bot.pushMessageWithOutcome("webhook", "attempted"));
+        assertFalse(bot.isRunning());
+        assertEquals(2, requests.size());
+    }
+
+    private BotChannelService adapter(String channel, WebClient http) {
+        return "dingtalk".equals(channel) ? new DingtalkBotService(config, JSON, http)
+                : new FeishuBotService(config, JSON, http);
+    }
+
+    private void directMode(String channel, String credentials) {
+        String prefix = "ai.channel." + channel + ".";
+        String app = prefix + ("dingtalk".equals(channel) ? "client-" : "app-");
+        when(config.getConfigValue(prefix + "mode")).thenReturn("stream");
+        when(config.decryptConfig(app + "id")).thenReturn(credentials + "-id");
+        when(config.decryptConfig(app + "secret")).thenReturn(credentials + "-secret");
+        when(config.decryptConfig(prefix + "webhook-url")).thenReturn(base + "/webhook");
     }
 
     private void reply(int status, String body) {

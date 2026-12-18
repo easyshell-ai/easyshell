@@ -3,6 +3,8 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.model.FindingScriptRef;
+import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.easyshell.server.support.TemplateH2Database;
@@ -74,12 +76,73 @@ class AiChatSubmissionServiceTest {
         var recovered = service.lookup(1L, KEY);
         assertThat(recovered.status()).isEqualTo("ASSOCIATED");
         assertThat(recovered.sessionId()).isEqualTo("new-session");
+        assertThat(recovered.reviewFork()).isNull();
         assertThat(recovered.run()).isEqualTo(run);
         assertThat(service.submit(request(), 1L, KEY, "another-ip").runId()).isEqualTo("run-1");
         verify(chat, times(1)).startRun(any(), eq(1L), anyString(), any());
         assertThat(jdbc.queryForObject("SELECT key_digest FROM ai_chat_submission", String.class))
                 .hasSize(64).doesNotContain(KEY);
-        assertThat(jdbc.queryForObject("SELECT request_digest FROM ai_chat_submission", String.class)).hasSize(64);
+        // Frozen digest of this request before the optional autoApprove field was introduced.
+        assertThat(jdbc.queryForObject("SELECT request_digest FROM ai_chat_submission", String.class))
+                .isEqualTo("7a28bcec64ac38db87e13e2e3548b9602b7b71beaf7cdc80b7d75f8d54702c36");
+        var altered = request();
+        altered.setAutoApprove(new AiAutoApproveService.PolicyRequest("BACKEND", List.of("MEDIUM"), null));
+        assertThatThrownBy(() -> service.submit(altered, 1L, KEY, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+    }
+
+    @Test void generationReceiptsAreActorScopedAndIndependentOfChatKeysAndBindTheWholeReference() {
+        var ref = new FindingScriptRef(1, "2:host", 3, HostSecurityScriptKind.VERIFY, 7);
+        var launch = new ChatLaunch.Generation(ref);
+        when(chat.startGenerationRun(eq(launch), anyString(), any())).thenAnswer(call -> {
+            call.<BiConsumer<String, String>>getArgument(2).accept(run.runId(), run.sessionId());
+            throw new IllegalStateException("Lost admission acknowledgement");
+        });
+        assertThat(service.abandon(7L, KEY).status()).isEqualTo("ABANDONED");
+        assertThatThrownBy(() -> service.lookupGeneration(7L, KEY))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        assertThat(service.submitGeneration(ref, KEY, "ip").run()).isEqualTo(run);
+        var restarted = recreate();
+        assertThat(restarted.lookupGeneration(7L, KEY).run()).isEqualTo(run);
+        assertThat(restarted.submitGeneration(ref, KEY, "other-ip").run()).isEqualTo(run);
+        assertThat(restarted.lookup(7L, KEY).status()).isEqualTo("ABANDONED");
+        assertThatThrownBy(() -> restarted.lookupGeneration(8L, KEY))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        for (var changed : List.of(new FindingScriptRef(12, ":host", 3, ref.kind(), 7),
+                new FindingScriptRef(1, "2:HOST", 3, ref.kind(), 7),
+                new FindingScriptRef(1, ref.agentId(), 4, ref.kind(), 7),
+                new FindingScriptRef(1, ref.agentId(), 3, HostSecurityScriptKind.REMEDIATE, 7))) {
+            assertThatThrownBy(() -> restarted.submitGeneration(changed, KEY, "ip"))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        }
+        verify(chat).startGenerationRun(any(), anyString(), any());
+        verify(chat, never()).initializeApproval(anyLong(), anyString(), any());
+    }
+
+    @Test void anUnexpectedNewTranscriptCannotBecomeAReviewThroughItsName() {
+        var input = request();
+        input.setInteractiveChat(true);
+        input.setSessionId("ops_incident_original");
+        assertThatThrownBy(() -> service.submit(input, 1L, KEY, "ip"))
+                .isInstanceOf(com.easyshell.server.ai.security.ChatAdmissionRejection.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission", Integer.class)).isZero();
+        assertThat(executed).hasValue(0);
+    }
+
+    @Test void failedPolicyInitializationRollsBackAssociationAndNeverRunsOrRetries() {
+        var submitted = request();
+        submitted.setInteractiveChat(true);
+        submitted.setAutoApprove(new AiAutoApproveService.PolicyRequest("FRONTEND", List.of("MEDIUM"), null));
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_submission", String.class)).isEqualTo("ASSOCIATED");
+            throw new IllegalStateException("Cannot persist opt-in");
+        }).when(chat).initializeApproval(1L, run.sessionId(), submitted.getAutoApprove());
+        assertThat(service.submit(submitted, 1L, KEY, "ip").status()).isEqualTo("UNKNOWN");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_submission", String.class)).isEqualTo("UNKNOWN");
+        assertThat(recreate().submit(submitted, 1L, KEY, "ip").status()).isEqualTo("UNKNOWN");
+        verify(chat, times(1)).initializeApproval(1L, run.sessionId(), submitted.getAutoApprove());
+        assertThat(executed).hasValue(0);
     }
 
     @Test void changedIntentIsRejectedWithoutLeakingKeyOrStartingAgain() {
@@ -90,6 +153,20 @@ class AiChatSubmissionServiceTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409))
                 .hasMessageNotContaining(KEY);
         verify(chat, times(1)).startRun(any(), anyLong(), anyString(), any());
+    }
+
+    @Test void questionDecisionIsFrozenAndBoundToTheExactSubmissionDigest() {
+        var input = request();
+        input.setSessionId("new-session");
+        input.setCancelQuestion(new AiChatRequest.CancelQuestion("first", 7));
+        assertThat(service.submit(input, 1L, KEY, "ip").runId()).isEqualTo("run-1");
+        assertThat(recreate().submit(input, 1L, KEY, "ip").runId()).isEqualTo("run-1");
+        input.setCancelQuestion(new AiChatRequest.CancelQuestion("first", 8));
+        assertThatThrownBy(() -> service.submit(input, 1L, KEY, "ip")).hasMessage("Idempotency request conflict");
+        input.setCancelQuestion(null);
+        assertThatThrownBy(() -> service.submit(input, 1L, KEY, "ip")).hasMessage("Idempotency request conflict");
+        verify(chat).startRun(argThat(frozen -> new AiChatRequest.CancelQuestion("first", 7)
+                .equals(frozen.getCancelQuestion())), eq(1L), anyString(), any());
     }
 
     @Test void deterministicAdmissionRejectionIsSurfacedAndReleasesClaim() {
@@ -256,6 +333,30 @@ class AiChatSubmissionServiceTest {
             assertThatThrownBy(() -> service.abandon(1L, key)).isInstanceOf(BusinessException.class);
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission", Integer.class)).isZero();
+        verifyNoInteractions(chat);
+    }
+
+    @Test void reservedQueueKeysCannotBePreclaimedReadOrRetiredEvenWithACallbackOrQueueFlag() {
+        var key = "chat-queue-0000000000000000042";
+        var input = request();
+        input.setQueuedChat(true);
+        for (boolean existing : List.of(false, true)) {
+            if (existing) {
+                jdbc.update("""
+                        INSERT INTO ai_chat_submission(user_id,key_digest,request_digest,state)
+                        VALUES(1,?,?,'UNKNOWN')
+                        """, AiChatSubmissionService.queueKeyDigest(42), "d".repeat(64));
+                ageClaim();
+            }
+            assertThatThrownBy(() -> service.submit(input, 1L, key, "ip")).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.submit(input, 1L, key, "ip", (run, id) -> {}))
+                    .isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.lookup(1L, key)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.abandon(1L, key)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.retire(1L, key)).isInstanceOf(BusinessException.class);
+            assertThat(jdbc.queryForList("SELECT request_digest FROM ai_chat_submission", String.class))
+                    .isEqualTo(existing ? List.of("d".repeat(64)) : List.of());
+        }
         verifyNoInteractions(chat);
     }
 }

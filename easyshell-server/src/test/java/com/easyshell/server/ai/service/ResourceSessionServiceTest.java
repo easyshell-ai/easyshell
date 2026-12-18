@@ -25,12 +25,14 @@ class ResourceSessionServiceTest {
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final UserRepository accounts = mock(UserRepository.class);
     private final LiteUserAccess users = new LiteUserAccess(accounts);
+    private final ChatBusinessProjection business = mock(ChatBusinessProjection.class);
     private final ResourceSessionService service = new ResourceSessionService(resources, sessions, users,
-            new AiSessionAccess(sessions, users));
+            new AiSessionAccess(sessions, users), business);
     private final Authentication auth = new UsernamePasswordAuthenticationToken(2L, null,
             List.of(new SimpleGrantedAuthority("ROLE_USER")));
 
     @BeforeEach void setUp() {
+        when(business.read(anyString())).thenReturn(ChatBusinessProjection.View.NONE);
         User user = new User(); user.setId(2L); user.setStatus(1);
         when(accounts.findById(2L)).thenReturn(Optional.of(user));
     }
@@ -98,6 +100,8 @@ class ResourceSessionServiceTest {
         AiChatSession session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
         when(sessions.findById("s")).thenReturn(Optional.of(session));
         assertThat(service.detail("s", auth, "ip").resourceAgent()).isNull();
+        when(business.read("s")).thenReturn(new ChatBusinessProjection.View(null, true));
+        assertThat(service.detail("s", auth, "ip").session().getSecurityInvestigation()).isTrue();
         verifyNoInteractions(resources);
     }
 

@@ -1,5 +1,7 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
+import com.easyshell.server.ai.ops.AiOpsIncidentContext;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.resource.*;
 import com.easyshell.server.ai.risk.*;
@@ -33,12 +35,11 @@ import static org.mockito.Mockito.*;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:resource_dispatch;DB_CLOSE_DELAY=-1;MODE=MySQL")
 @Import({TaskServiceImpl.class, TaskCounterService.class, DispatchConfirmationService.class,
         DispatchConfirmationFailureAudit.class, DispatchProvenanceService.class, ClusterMembershipService.class,
         TaskTargetSnapshotRepository.class, ResourceDispatchIntegrationTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class ResourceDispatchIntegrationTest {
+class ResourceDispatchIntegrationTest extends MigratedH2TestSupport {
     @TestConfiguration static class Config {
         @Bean ObjectMapper mapper() { return new ObjectMapper(); }
         @Bean DispatchConfirmationHmac signatures() { return new DispatchConfirmationHmac(Base64.getEncoder().encodeToString(new byte[32])); }
@@ -63,6 +64,7 @@ class ResourceDispatchIntegrationTest {
     @MockitoBean UserSessionAccess userSessions;
     @MockitoBean AgentConnectionFence connectionFence;
     @MockitoBean JobSendLedger sendLedger;
+    @MockitoBean AiOpsIncidentContext incidents;
     String binding, session, host;
     long cluster;
 
@@ -158,12 +160,40 @@ class ResourceDispatchIntegrationTest {
         return proofs;
     }
 
+    @Test void signedIncidentCannotBecomeAnOrdinaryConfirmationAfterItsLinksDisappear() {
+        var proof = hostProofs().get(0);
+        var origin = new DispatchProvenance.Incident(cluster, 2, cluster, "first");
+        var selection = new DispatchSource.Selection(DispatchSource.chatSession(session, "192.0.2.1"), List.of(proof), origin);
+        jdbc.update("""
+                INSERT INTO ai_ops_incident(id,plan_id,probe_id,probe_version,binding_version,actor_id,target,
+                    agent_id,generation,status,session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
+                VALUES(?,?,1,1,1,42,?,?,7,'FIRING',?,'{}','{}','{}',NOW(6),NOW(6))
+                """, cluster, cluster, host, host, session);
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,incident_id,actor_id,status,run_id,trigger_kind)
+                VALUES(?,?,2,?,42,'RUNNING','first','INCIDENT')
+                """, session, cluster, cluster);
+        when(incidents.permitsChatOperation(selection, 42L)).thenReturn(true);
+        var pending = service.submitForConfirmationSelected(request(), 42L, "ai_auto", "192.0.2.1", selection);
+        var saved = confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
+        assertThat(new DispatchProvenanceCodec().decode(saved.getProvenanceJson()).incident()).isEqualTo(origin);
+        jdbc.update("DELETE FROM ai_ops_start WHERE session_id=?", session);
+        jdbc.update("DELETE FROM ai_ops_incident WHERE id=?", cluster);
+        assertThatThrownBy(() -> service.confirmExecution(pending.getId(), 42L)).isInstanceOf(BusinessException.class);
+        var receipt = confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
+        assertThat(receipt.getStatus()).isEqualTo("pending");
+        assertThat(receipt.getConsumedAt()).isNull();
+        assertThat(receipt.getDispatchedTaskId()).isNull();
+        verify(socket, never()).dispatchJobDetailed(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
+    }
+
     @Test void selectedConfirmationUsesUniqueGateRetainsAllProofsAndConsumesOnlyOnce() {
         var proofs = hostProofs();
         var source = DispatchSource.chatSession(session, "192.0.2.1");
-        assertThatThrownBy(() -> service.createAndDispatchSelected(request(), 42L, source, proofs))
+        var selection = new DispatchSource.Selection(source, proofs, null);
+        assertThatThrownBy(() -> service.createAndDispatchSelected(request(), 42L, selection))
                 .isInstanceOf(BusinessException.class);
-        var pending = service.submitForConfirmationSelected(request(), 42L, "ai", "192.0.2.1", source, proofs);
+        var pending = service.submitForConfirmationSelected(request(), 42L, "ai", "192.0.2.1", selection);
         var actual = service.confirmExecution(pending.getId(), 42L);
         var saved = new DispatchProvenanceCodec().decode(actual.getProvenanceJson());
         assertThat(saved.mode()).isEqualTo(DispatchProvenance.Mode.HOST_SELECTION);
@@ -178,7 +208,7 @@ class ResourceDispatchIntegrationTest {
     @Test void changedUnexecutedSelectionGenerationDoesNotConsumeConfirmationOrSend() {
         var proofs = hostProofs();
         var pending = service.submitForConfirmationSelected(request(), 42L, "ai", "192.0.2.1",
-                DispatchSource.chatSession(session, "192.0.2.1"), proofs);
+                new DispatchSource.Selection(DispatchSource.chatSession(session, "192.0.2.1"), proofs, null));
         String second = proofs.get(1).resourceId();
         when(identities.lock(second)).thenReturn(new HostIdentityService.Identity(second, 8, true));
         long count = tasks.count();

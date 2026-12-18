@@ -8,11 +8,14 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.MissingNode;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /** Shared channel HTTP defaults: bounded connect/response time, no per-call client creation. */
@@ -22,7 +25,9 @@ public final class ChannelHttp {
     private static final Duration SEND_TIMEOUT = Duration.ofSeconds(15);
     private static final WebClient TEMPLATE = builder(Duration.ofSeconds(30)).build();
     private static final ObjectReader JSON = new ObjectMapper()
-            .readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+    private static final String STALE = ChannelHttp.class.getName() + ".stale";
 
     static WebClient.Builder builder(Duration responseTimeout) {
         return WebClient.builder().clientConnector(new ReactorClientHttpConnector(HttpClient.create()
@@ -35,12 +40,29 @@ public final class ChannelHttp {
         return TEMPLATE;
     }
 
+    /** Check the credential generation at subscription, after asynchronous request preparation. */
+    static WebClient forGeneration(WebClient client, BooleanSupplier current) {
+        return client.mutate().filter((request, next) -> Mono.defer(() -> {
+            if (current.getAsBoolean()) return next.exchange(request);
+            request.attribute(STALE).ifPresent(flag -> ((AtomicBoolean) flag).set(true));
+            return Mono.empty();
+        })).build();
+    }
+
+    /** Distinguish a withheld send from a lost receipt after dispatch. */
+    static PushOutcome deliver(WebClient.RequestHeadersSpec<?> request, Function<Response, PushOutcome> receipt) {
+        var stale = new AtomicBoolean();
+        var response = exchange(request.attribute(STALE, stale));
+        return stale.get() ? PushOutcome.CHANNEL_NOT_RUNNING : receipt.apply(response);
+    }
+
     static Response exchange(WebClient.RequestHeadersSpec<?> request) {
         try {
-            return request.exchangeToMono(response -> response.bodyToMono(String.class)
+            var result = request.exchangeToMono(response -> response.bodyToMono(String.class)
                             .defaultIfEmpty("")
                             .map(body -> new Response(response.statusCode().value(), body)))
                     .block(SEND_TIMEOUT);
+            return result == null ? new Response(0, "") : result;
         } catch (RuntimeException failed) {
             // A timeout or disconnect may happen after the platform received the request.
             // Do not log the exception: it can include a credential-bearing request URL.

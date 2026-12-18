@@ -1,10 +1,9 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import db.support.ChatContinuationSchema;
-import db.support.ChatQueueDeliverySchema;
-import db.support.ChatQueueSchema;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,8 +11,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.time.Instant;
-import java.util.List;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,26 +21,15 @@ class AiChatDeliverySemanticsTest {
     private AiChatQueueRepository queue;
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                "jdbc:h2:mem:delivery_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-                "sa", "");
-        try (var connection = dataSource.getConnection()) {
-            ChatQueueSchema.install(connection);
-            ChatQueueDeliverySchema.install(connection);
-            ChatContinuationSchema.install(connection);
-            try (var statement = connection.createStatement()) {
-                statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, "
-                        + "session_id VARCHAR(64) NOT NULL, status VARCHAR(32) NOT NULL, "
-                        + "oldest_sequence BIGINT NOT NULL, latest_sequence BIGINT NOT NULL, "
-                        + "content LONGTEXT NOT NULL, content_truncated BOOLEAN NOT NULL, "
-                        + "events_json LONGTEXT NOT NULL, finished BOOLEAN NOT NULL, "
-                        + "assistant_message_id BIGINT NULL)");
-            }
-        }
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(dataSource);
+        SteerRunFixture.start(jdbc, "chat", "run-1", 9L);
         queue = new AiChatQueueRepository(jdbc);
     }
+
+    @AfterEach void close() { jdbc.execute("SHUTDOWN"); }
 
     @Test
     void dueAndQueueClaimsIgnoreSteerRows() {
@@ -54,9 +40,9 @@ class AiChatDeliverySemanticsTest {
                 .extracting(AiChatQueueRepository.Row::id).containsExactly(queueId);
         assertThat(queue.firstQueueForSessionForUpdate("chat", Instant.now().plusSeconds(1), 10))
                 .extracting(AiChatQueueRepository.Row::id).containsExactly(queueId);
-        assertThat(queue.claimQueue(steerId)).isFalse();
+        assertThat(queue.claimQueue(queue.find(steerId, 9).orElseThrow())).isNull();
         assertThat(queue.claimSteer(queueId)).isFalse();
-        assertThat(queue.claimQueue(queueId)).isTrue();
+        assertThat(queue.claimQueue(queue.find(queueId, 9).orElseThrow())).isNotNull();
         assertThat(queue.claimSteer(steerId)).isTrue();
     }
 
@@ -67,8 +53,8 @@ class AiChatDeliverySemanticsTest {
 
         assertThat(queue.take(steerId, 9L)).isFalse();
         assertThat(queue.take(queueId, 9L)).isTrue();
-        assertThat(queue.complete(steerId)).isZero();
-        assertThat(queue.complete(queueId)).isEqualTo(1);
+        assertThat(queue.completeTaken(steerId, 9)).isZero();
+        assertThat(queue.completeTaken(queueId, 9)).isEqualTo(1);
 
         long queue2 = insert("queue", "PENDING");
         long steer2 = insert("steer", "PENDING");
@@ -78,23 +64,30 @@ class AiChatDeliverySemanticsTest {
 
     @Test
     void staleSendingRecoveryOnlyResetsQueueRows() {
-        long queueId = insert("queue", "SENDING");
+        long queueId = insert("queue", "PENDING");
+        assertThat(queue.claimQueue(queue.find(queueId, 9).orElseThrow())).isNotNull();
         long steerId = insert("steer", "SENDING");
         jdbc.update("UPDATE ai_chat_queued_message SET updated_at=DATEADD('HOUR',-2,CURRENT_TIMESTAMP(6))");
 
-        assertThat(queue.recoverStaleSending(Instant.now().minusSeconds(600))).isEqualTo(1);
+        var stale = queue.staleSending();
+        assertThat(stale).hasSize(1);
+        queue.reconcile(stale.get(0), true);
 
         assertThat(queue.find(queueId, 9L).orElseThrow().state()).isEqualTo("PENDING");
         assertThat(queue.find(steerId, 9L).orElseThrow().state()).isEqualTo("SENDING");
     }
 
     @Test
-    void retryConvertsFailedSteerToQueueAndKeepsQueueQueue() {
+    void retryRequiresProofTheFailedSteerWasNotAdmittedToHistory() {
         long queueId = insert("queue", "FAILED");
-        long steerId = insert("steer", "FAILED");
+        long steerId = insert("steer", "PENDING");
+        long uncertain = insert("steer", "FAILED");
+        queue.recoverPendingSteers("chat", "interrupted");
 
         assertThat(queue.retry(queueId, 9L)).isEqualTo(1);
         assertThat(queue.retry(steerId, 9L)).isEqualTo(1);
+        assertThat(queue.retry(uncertain, 9L)).isZero();
+        assertThat(queue.find(uncertain, 9L).orElseThrow().state()).isEqualTo("FAILED");
 
         var queueRow = queue.find(queueId, 9L).orElseThrow();
         var steerRow = queue.find(steerId, 9L).orElseThrow();

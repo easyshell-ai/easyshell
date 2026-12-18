@@ -74,13 +74,14 @@ class AiChatRunEndedEventTest {
         var source = reactor.core.publisher.Sinks.many().unicast()
                 .<com.easyshell.server.ai.orchestrator.AgentEvent>onBackpressureBuffer();
         var started = runs.start("chat", source.asFlux(), new CompletableFuture<>(), () -> null);
-        source.tryEmitNext(com.easyshell.server.ai.orchestrator.AgentEvent.steerApplied(70L, "original secret"));
+        source.tryEmitNext(com.easyshell.server.ai.orchestrator.AgentEvent.steerApplied(70L, "original secret", "user"));
         source.tryEmitComplete();
 
         var replay = runs.events(started.runId(), 0).take(1).collectList().block();
         assertThat(replay).hasSize(1);
         assertThat(replay.get(0).event().path("type").asText()).isEqualTo("STEER_APPLIED");
         assertThat(replay.get(0).event().path("messageId").asLong()).isEqualTo(70L);
+        assertThat(replay.get(0).event().path("messageRole").asText()).isEqualTo("user");
         assertThat(replay.get(0).event().path("content").asText()).isEqualTo("original secret");
     }
 }

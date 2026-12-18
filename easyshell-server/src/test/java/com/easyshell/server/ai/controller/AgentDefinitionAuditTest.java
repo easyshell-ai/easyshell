@@ -7,7 +7,6 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.*;
-import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -44,9 +43,10 @@ class AgentDefinitionAuditTest {
     }
 
     @Test void retiredCrudCannotWriteOrEmitSuccessAuditOrInvalidateCache() throws Exception {
-        var repository=mock(AgentDefinitionRepository.class);var factory=mock(ChatModelFactory.class);
+        var factory=mock(ChatModelFactory.class);
+        var settings=mock(AgentDefinitionSettingsService.class);
         var ctor=AgentDefinitionController.class.getConstructors()[0];Object[] args=new Object[ctor.getParameterCount()];
-        for(int i=0;i<args.length;i++) args[i]=ctor.getParameterTypes()[i]==AgentDefinitionRepository.class ? repository
+        for(int i=0;i<args.length;i++) args[i]=ctor.getParameterTypes()[i]==AgentDefinitionSettingsService.class ? settings
                 : ctor.getParameterTypes()[i]==ChatModelFactory.class ? factory : mock(ctor.getParameterTypes()[i]);
         var controller=(AgentDefinitionController)ctor.newInstance(args);
         var users=mock(LiteUserAccess.class);var audit=mock(AuditLogService.class);
@@ -58,7 +58,7 @@ class AgentDefinitionAuditTest {
             assertThrows(com.easyshell.server.common.exception.BusinessException.class, () -> controller.toggle(7L));
             assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
             for(var sync:TransactionSynchronizationManager.getSynchronizations()) sync.afterCommit();
-            verifyNoInteractions(repository, audit, factory);
+            verifyNoInteractions(settings, audit, factory);
         } finally { TransactionSynchronizationManager.clearSynchronization(); }
     }
 }

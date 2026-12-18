@@ -1,64 +1,326 @@
 package com.easyshell.server.ai.channel;
 
+import com.easyshell.server.ai.orchestrator.InquiryExecution;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.service.AuditLogService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChannelPrivateAudienceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private static final String TELEGRAM_UPDATE = """
+            {"ok":true,"result":[{"update_id":11,"message":{"chat":{"id":123,"type":"private"},
+            "from":{"id":123,"is_bot":false,"username":"mutable"},"text":"hello"}}]}""";
+    private static final String PRIVATE_CHAT = """
+            {"ok":true,"result":{"id":123,"type":"private"}}""";
+    private static final String DISCORD_MESSAGES = """
+            [{"channel_id":"111","id":"10","author":{"id":"222"},"content":"hello"}]""";
+    private static final String DIRECT = """
+            {"id":"111","type":1,"recipients":[{"id":"222"}]}""";
 
-    @Test void telegramRejectsGroupsAndMismatchedSubjectsBeforeRouting() throws Exception {
-        var router = mock(ChannelMessageRouter.class);
-        var bot = new TelegramBotService(router, mapper);
-        ReflectionTestUtils.setField(bot, "allowedChatIds", java.util.Set.of());
-        var requests = new ArrayList<String>();
-        ReflectionTestUtils.setField(bot, "webClient", client(requests, "{}"));
-        for (String chat : List.of("{\"id\":123,\"type\":\"group\"}",
-                "{\"id\":999,\"type\":\"private\"}")) {
-            var update = mapper.readTree("{\"message\":{\"chat\":" + chat
-                    + ",\"from\":{\"id\":123,\"username\":\"mutable\"},\"text\":\"hello\"}}");
-            ReflectionTestUtils.invokeMethod(bot, "handleUpdate", update);
-        }
-        verifyNoInteractions(router);
-        assertTrue(requests.isEmpty());
-        when(router.routeMessage("telegram", "hello", "123")).thenReturn("reply");
-        ReflectionTestUtils.invokeMethod(bot, "handleUpdate", mapper.readTree(
-                "{\"message\":{\"chat\":{\"id\":123,\"type\":\"private\"},"
-                + "\"from\":{\"id\":123,\"username\":\"mutable\"},\"text\":\"hello\"}}"));
-        verify(router).routeMessage("telegram", "hello", "123");
+    private final ChannelMessageRouter router = mock(ChannelMessageRouter.class);
+    private final TelegramBotService telegram = new TelegramBotService(router, new ObjectMapper());
+    private final DiscordBotService discord = new DiscordBotService(router);
+    private final List<String> requests = new ArrayList<>();
+    private final Queue<Runnable> queued = new ArrayDeque<>();
+    private final ExecutorService workers = mock(ExecutorService.class);
+    private final InquiryExecution execution = mock(InquiryExecution.class);
+    private final AuditLogService audit = mock(AuditLogService.class);
+
+    @BeforeEach
+    void configure() {
+        when(router.getConfigValue("ai.channel.telegram.enabled")).thenReturn("true");
+        when(router.getConfigValue("ai.channel.telegram.allowed-chat-ids")).thenReturn("123");
+        when(router.decryptConfig("ai.channel.telegram.bot-token")).thenReturn("token");
+        when(router.getConfigValue("ai.channel.discord.enabled")).thenReturn("true");
+        when(router.getConfigValue("ai.channel.discord.allowed-channel-ids")).thenReturn("111,333");
+        when(router.decryptConfig("ai.channel.discord.bot-token")).thenReturn("token");
+        doAnswer(call -> queued.add(call.getArgument(0, Runnable.class))).when(workers).execute(any());
     }
 
-    @Test void discordRequiresMatchingOneToOneMetadataBeforeRoutingOrSending() {
-        var router = mock(ChannelMessageRouter.class);
-        var bot = new DiscordBotService(router, mapper);
-        for (String metadata : List.of("{\"id\":\"111\",\"type\":0}",
-                "{\"id\":\"111\",\"type\":3}", "{\"id\":\"999\",\"type\":1}", "{}", "invalid")) {
-            var requests = new ArrayList<String>();
-            ReflectionTestUtils.setField(bot, "webClient", client(requests, metadata));
-            ReflectionTestUtils.invokeMethod(bot, "handleDiscordMessage", "111", "hello", "111:222");
-            assertEquals(List.of("GET /channels/111"), requests);
-        }
-        verifyNoInteractions(router);
-        when(router.routeMessage("discord", "hello", "111:222")).thenReturn("reply");
-        var requests = new ArrayList<String>();
-        ReflectionTestUtils.setField(bot, "webClient", client(requests, "{\"id\":\"111\",\"type\":1}"));
-        ReflectionTestUtils.invokeMethod(bot, "handleDiscordMessage", "111", "hello", "111:222");
-        verify(router).routeMessage("discord", "hello", "111:222");
-        assertEquals(List.of("GET /channels/111", "POST /channels/111/messages"), requests);
+    @Test
+    void telegramDestinationRevocationAtInferenceAdmissionPreventsModelUse() throws Exception {
+        bind("telegram", "123");
+        when(execution.channel(anyString(), eq(7L), eq("hello"), any())).thenAnswer(call -> {
+            when(router.getConfigValue("ai.channel.telegram.allowed-chat-ids")).thenReturn("");
+            call.getArgument(3, Runnable.class).run();
+            return fail("Model called after the chat was removed");
+        });
+        telegram.activate("token", client(TELEGRAM_UPDATE), workers).poll();
+        queued.remove().run();
+        verify(execution).channel(anyString(), eq(7L), eq("hello"), notNull());
+        verify(audit).logSync(eq(7L), anyString(), anyString(), anyString(), anyString(), eq("telegram"), isNull(), eq("failed"));
+        assertEquals(1, requests.size());
     }
 
-    private WebClient client(List<String> requests, String body) {
+    @Test
+    void discordRecipientChangeAtInferenceAdmissionPreventsModelUse() {
+        bind("discord", "111:222");
+        when(execution.channel(anyString(), eq(7L), eq("hello"), any())).thenAnswer(call -> {
+            call.getArgument(3, Runnable.class).run();
+            return fail("Model called after the DM recipient changed");
+        });
+        discordMessage(DIRECT, DIRECT.replace("222", "555"));
+        verify(execution).channel(anyString(), eq(7L), eq("hello"), notNull());
+        verify(audit).logSync(eq(7L), anyString(), anyString(), anyString(), anyString(), eq("discord"), isNull(), eq("failed"));
+        assertEquals(4, requests.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "discord"})
+    void actorReboundDuringFinalConfigurationReadCannotReceiveTheReply(String channel) throws Exception {
+        boolean isTelegram = channel.equals("telegram");
+        String subject = isTelegram ? "123" : "111:222";
+        var binding = bind(channel, subject);
+        var answerReady = new AtomicBoolean();
+        var metadataRead = new AtomicBoolean();
+        when(execution.channel(anyString(), eq(7L), eq("hello"), any())).thenAnswer(call -> {
+            call.getArgument(3, Runnable.class).run();
+            answerReady.set(true);
+            return "private answer";
+        });
+        String key = isTelegram ? "ai.channel.telegram.allowed-chat-ids" : "ai.channel.discord.allowed-channel-ids";
+        when(router.getConfigValue(key)).thenAnswer(call -> {
+            if (metadataRead.get()) binding.setUserId(8L);
+            return isTelegram ? "123" : "111";
+        });
+        WebClient client = (isTelegram ? client(TELEGRAM_UPDATE, PRIVATE_CHAT, PRIVATE_CHAT)
+                : client("[]", DISCORD_MESSAGES, DIRECT, DIRECT, DIRECT)).mutate().filter((request, next) ->
+                next.exchange(request).doOnNext(response -> {
+                    if (answerReady.get()) metadataRead.set(true);
+                })).build();
+        if (isTelegram) telegram.activate("token", client, workers).poll();
+        else {
+            var generation = discord.activate("token", client, workers);
+            generation.poll("111");
+            generation.poll("111");
+        }
+        queued.remove().run();
+        verify(audit).logSync(eq(7L), anyString(), anyString(), anyString(), anyString(), eq(channel), isNull(), eq("completed"));
+        assertEquals(8L, binding.getUserId());
+        assertTrue(requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    private ChannelIdentityProperties.Binding bind(String channel, String subject) {
+        var properties = new ChannelIdentityProperties();
+        var binding = new ChannelIdentityProperties.Binding();
+        binding.setUserId(7L);
+        binding.setChannel(channel);
+        binding.setExternalId(subject);
+        properties.setEnabled(true);
+        properties.setBindings(List.of(binding));
+        var users = mock(UserRepository.class);
+        var user = new User();
+        user.setStatus(1);
+        when(users.findById(7L)).thenReturn(Optional.of(user));
+        when(users.findById(8L)).thenReturn(Optional.of(user));
+        var service = new BoundChannelChatService(properties, users, execution, new SensitiveDataFilter(), audit);
+        ReflectionTestUtils.setField(router, "boundChat", service);
+        doCallRealMethod().when(router).routeMessage(any(), any(), any(), any());
+        return binding;
+    }
+
+    @Test
+    void telegramRequiresPrivateSenderAndRechecksTheSameChatAfterRouting() throws Exception {
+        String invalid = """
+                {"ok":true,"result":[
+                 {"update_id":1,"message":{"chat":{"id":123,"type":"group"},"from":{"id":123,"is_bot":false},"text":"hi"}},
+                 {"update_id":2,"message":{"chat":{"id":123,"type":"private"},"from":{"id":999,"is_bot":false},"text":"hi"}},
+                 {"update_id":3,"message":{"chat":{"id":123,"type":"private"},"from":{"id":123,"is_bot":true},"text":"hi"}},
+                 {"update_id":4,"message":{"chat":{"id":999,"type":"private"},"from":{"id":999,"is_bot":false},"text":"hi"}}
+                ]}""";
+        var generation = telegram.activate("token", client(invalid, TELEGRAM_UPDATE, PRIVATE_CHAT, "{}"), workers);
+        generation.poll();
+        assertTrue(queued.isEmpty());
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenReturn(() -> "reply");
+        generation.poll();
+        queued.remove().run();
+        verify(router).routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull());
+        assertEquals(List.of("GET /getUpdates?offset=0&timeout=30", "GET /getUpdates?offset=5&timeout=30",
+                "GET /getChat?chat_id=123", "POST /sendMessage"), requests);
+    }
+
+    @Test
+    void telegramRejectsChangedAudienceAndRevokedDestination() throws Exception {
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenReturn(() -> "private reply");
+        for (String metadata : List.of("{\"ok\":true,\"result\":{\"id\":999,\"type\":\"private\"}}",
+                "{\"ok\":true,\"result\":{\"id\":123,\"type\":\"group\"}}", "{}")) {
+            telegram.activate("token", client(TELEGRAM_UPDATE, metadata), workers).poll();
+            queued.remove().run();
+        }
+        telegram.activate("token", client(TELEGRAM_UPDATE), workers).poll();
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenAnswer(call -> {
+            when(router.getConfigValue("ai.channel.telegram.allowed-chat-ids")).thenReturn("");
+            return (BoundChannelChatService.Reply) () -> "private reply";
+        });
+        queued.remove().run();
+        verify(router, times(4)).routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull());
+        assertEquals(7, requests.size());
+        assertTrue(requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    @Test
+    void stoppedTelegramWorkCannotBorrowAReplacementClientEvenWithTheSameToken() throws Exception {
+        var first = telegram.activate("token", client(TELEGRAM_UPDATE), workers);
+        first.poll();
+        var next = telegram.activate("token", client(TELEGRAM_UPDATE), workers);
+        queued.remove().run();
+        first.poll();
+        verify(router, never()).routeMessage(any(), any(), any(), any());
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenAnswer(call -> {
+            telegram.stop();
+            telegram.activate("token", client(), workers);
+            return (BoundChannelChatService.Reply) () -> "old reply";
+        });
+        next.poll();
+        queued.remove().run();
+        verify(router).routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull());
+        assertTrue(telegram.isRunning());
+        assertEquals(2, requests.size());
+    }
+
+    @Test
+    void telegramRestartDuringFinalAudienceLookupSuppressesThePendingReply() throws Exception {
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenReturn(() -> "old reply");
+        WebClient original = client(TELEGRAM_UPDATE, PRIVATE_CHAT).mutate().filter((request, next) ->
+                next.exchange(request).doOnNext(response -> {
+                    if (request.url().getPath().equals("/getChat")) telegram.activate("token", client(), workers);
+                })).build();
+        telegram.activate("token", original, workers).poll();
+        queued.remove().run();
+        verify(router).routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull());
+        assertTrue(telegram.isRunning());
+        assertEquals(List.of("GET /getUpdates?offset=0&timeout=30", "GET /getChat?chat_id=123"), requests);
+    }
+
+    @Test
+    void interruptedTelegramWorkerDropsResponseWithoutFallback() throws Exception {
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenAnswer(call -> {
+            Thread.currentThread().interrupt();
+            return (BoundChannelChatService.Reply) () -> "late reply";
+        });
+        telegram.activate("token", client(TELEGRAM_UPDATE), workers).poll();
+        try {
+            queued.remove().run();
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void routerDenialAndFailureNeverGenerateFallbackMessages() throws Exception {
+        when(router.routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull())).thenThrow(new IllegalStateException("provider error"));
+        telegram.activate("token", client(TELEGRAM_UPDATE), workers).poll();
+        queued.remove().run();
+        when(router.routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull())).thenReturn(null);
+        discordMessage(DIRECT);
+        verify(router).routeMessage(eq("telegram"), eq("hello"), eq("123"), notNull());
+        verify(router).routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull());
+        assertEquals(4, requests.size());
+        assertTrue(requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    @Test
+    void discordRequiresOneMatchingRecipientBothBeforeAndAfterRouting() {
+        for (String metadata : List.of("{\"id\":\"111\",\"type\":1}", DIRECT.replace("222", "555"),
+                DIRECT.replace("111", "999"), DIRECT.replace(":1,", ":3,"),
+                DIRECT.replace("]", ",{\"id\":\"555\"}]"), "invalid")) {
+            discordMessage(metadata);
+        }
+        verify(router, never()).routeMessage(any(), any(), any(), any());
+        when(router.routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull())).thenReturn(() -> "private reply");
+        discordMessage(DIRECT, DIRECT.replace("222", "555"));
+        discordMessage(DIRECT, DIRECT.replace(":1,", ":3,"));
+        verify(router, times(2)).routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull());
+        assertTrue(requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    @Test
+    void discordDoesNotDeliverWhenReplacedOrDisabledDuringRouting() {
+        when(router.routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull())).thenAnswer(call -> {
+            discord.activate("token", client(), workers);
+            return (BoundChannelChatService.Reply) () -> "old reply";
+        }).thenAnswer(call -> {
+            when(router.getConfigValue("ai.channel.discord.enabled")).thenReturn("false");
+            return (BoundChannelChatService.Reply) () -> "disabled reply";
+        });
+        discordMessage(DIRECT);
+        discordMessage(DIRECT);
+        verify(router, times(2)).routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull());
+        assertEquals(6, requests.size());
+    }
+
+    @Test
+    void discordChecksLiveAllowlistAndCredentialsEvenWithoutRestart() {
+        when(router.routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull())).thenAnswer(call -> {
+            when(router.getConfigValue("ai.channel.discord.allowed-channel-ids")).thenReturn("333");
+            return (BoundChannelChatService.Reply) () -> "revoked reply";
+        }).thenAnswer(call -> {
+            when(router.decryptConfig("ai.channel.discord.bot-token")).thenReturn("replacement");
+            return (BoundChannelChatService.Reply) () -> "old reply";
+        });
+        discordMessage(DIRECT);
+        when(router.getConfigValue("ai.channel.discord.allowed-channel-ids")).thenReturn("111");
+        discordMessage(DIRECT);
+        verify(router, times(2)).routeMessage(eq("discord"), eq("hello"), eq("111:222"), notNull());
+        assertEquals(6, requests.size());
+    }
+
+    @Test
+    void discordSeparatesCursorsAndRejectsMessagesFromAnUnexpectedChannel() {
+        var generation = discord.activate("token", client(
+                "[{\"channel_id\":\"111\",\"id\":\"9\"}]", "[{\"channel_id\":\"333\",\"id\":\"12345\"}]",
+                DISCORD_MESSAGES, DISCORD_MESSAGES.replace("10", "12346"), DISCORD_MESSAGES, "[]"), workers);
+        for (int i = 0; i < 3; i++) {
+            generation.poll("111");
+            generation.poll("333");
+        }
+        assertEquals(1, queued.size());
+        assertEquals(List.of("GET /channels/111/messages?limit=1", "GET /channels/333/messages?limit=1",
+                "GET /channels/111/messages?after=9&limit=50", "GET /channels/333/messages?after=12345&limit=50",
+                "GET /channels/111/messages?after=10&limit=50", "GET /channels/333/messages?after=12345&limit=50"), requests);
+        discord.stop();
+        queued.remove().run();
+        verify(router, never()).routeMessage(any(), any(), any(), any());
+        assertEquals(6, requests.size());
+    }
+
+    private void discordMessage(String... metadata) {
+        List<String> responses = new ArrayList<>(List.of("[]", DISCORD_MESSAGES));
+        responses.addAll(List.of(metadata));
+        var generation = discord.activate("token", client(responses.toArray(String[]::new)), workers);
+        generation.poll("111");
+        generation.poll("111");
+        queued.remove().run();
+    }
+
+    private WebClient client(String... bodies) {
+        Queue<String> responses = new ArrayDeque<>(List.of(bodies));
         return WebClient.builder().exchangeFunction(request -> {
-            requests.add(request.method() + " " + request.url().getPath());
-            return Mono.just(ClientResponse.create(HttpStatus.OK).body(body).build());
+            requests.add(request.method() + " " + request.url());
+            return Mono.just(ClientResponse.create(HttpStatus.OK).body(responses.remove()).build());
         }).build();
     }
 }

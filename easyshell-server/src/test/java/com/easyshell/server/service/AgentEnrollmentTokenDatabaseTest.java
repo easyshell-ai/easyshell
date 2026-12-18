@@ -2,11 +2,10 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.repository.AgentEnrollmentTokenRepository;
 import java.time.Instant;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -17,8 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AgentEnrollmentTokenDatabaseTest {
     @Test
     void revocationIsAgentWideAndRollsBackWithCaller() {
-        String url = "jdbc:h2:mem:enrollment_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl();
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds);
         var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
@@ -51,8 +49,7 @@ class AgentEnrollmentTokenDatabaseTest {
 
     @Test
     void migrationAndAtomicConsumption() throws Exception {
-        String url = "jdbc:h2:mem:enrollment_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl();
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds);
         var tx = new TransactionTemplate(new DataSourceTransactionManager(ds));

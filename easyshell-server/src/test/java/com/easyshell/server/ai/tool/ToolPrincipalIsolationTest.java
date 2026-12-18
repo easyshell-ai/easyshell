@@ -7,6 +7,8 @@ import com.easyshell.server.service.ScriptService;
 import com.easyshell.server.service.TaskService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -19,7 +21,8 @@ class ToolPrincipalIsolationTest {
     @Test
     void concurrentCallbacksKeepTheirBoundIdentityAndSchemaDoesNotExposeIt() throws Exception {
         TaskService service = mock(TaskService.class);
-        when(service.listTasks()).thenReturn(List.of());
+        var page = PageRequest.of(0, 20);
+        when(service.listTasks(null, page)).thenReturn(Page.empty(page));
         var users = mock(com.easyshell.server.security.LiteUserAccess.class);
         TaskManageTool prototype = new TaskManageTool(service, mock(AgentRepository.class), mock(SystemConfigRepository.class));
         org.springframework.test.util.ReflectionTestUtils.setField(prototype, "users", users);
@@ -36,10 +39,9 @@ class ToolPrincipalIsolationTest {
         CompletableFuture.allOf(one, two).get();
         verify(users).requireActive(41L);
         verify(users).requireActive(42L);
-        verifyNoMoreInteractions(users);
-        verify(service, times(2)).listTasks();
-        verify(service, never()).listTasks(anyLong());
+        verify(service, times(2)).listTasks(null, page);
         assertThat(prototype.listRecentTasks()).contains("拒绝");
+        verifyNoMoreInteractions(users, service);
     }
 
     @Test

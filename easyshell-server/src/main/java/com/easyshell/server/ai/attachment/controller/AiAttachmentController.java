@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.attachment.controller;
 
+import com.easyshell.server.ai.attachment.AttachmentLibrary;
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.security.LiteUserAccess;
@@ -20,6 +21,20 @@ import java.nio.charset.StandardCharsets;
 public class AiAttachmentController {
     private final AttachmentService attachments;
     private final LiteUserAccess users;
+    private final AttachmentLibrary library;
+
+    @GetMapping("/mine")
+    public R<AttachmentLibrary.Page> mine(@RequestParam(defaultValue = "") String query,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int limit,
+            Authentication authentication) {
+        return R.ok(library.list(users.requireActive(authentication).getId(), query, page, limit));
+    }
+
+    @DeleteMapping("/mine/{id}")
+    public R<Void> deleteUnused(@PathVariable String id, Authentication authentication) {
+        library.deleteUnused(users.requireActive(authentication).getId(), id);
+        return R.ok();
+    }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public R<AttachmentService.View> upload(@RequestPart("file") MultipartFile file,

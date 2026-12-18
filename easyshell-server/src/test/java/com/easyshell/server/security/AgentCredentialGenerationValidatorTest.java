@@ -4,8 +4,8 @@ import io.jsonwebtoken.Claims;
 import java.time.Instant;
 import java.util.Date;
 import java.util.OptionalLong;
-import java.util.UUID;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -13,11 +13,16 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AgentCredentialGenerationValidatorTest {
+    private final JdbcTemplate jdbc = new JdbcTemplate(
+            new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
+
+    @AfterEach
+    void closeDatabase() {
+        jdbc.execute("SHUTDOWN");
+    }
+
     @Test
     void legacyDenialSurvivesRetirementAndDatabaseFailure() {
-        String url = "jdbc:h2:mem:legacy_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
-        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
         var validator = new AgentCredentialGenerationValidator(mock(JwtUtils.class), jdbc);
         assertTrue(validator.permitsLegacy("host"));
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES ('host', 1, 1)");
@@ -31,9 +36,6 @@ class AgentCredentialGenerationValidatorTest {
 
     @Test
     void unversionedLegacyTokensSurviveOnlyGenerationOneAndTheCutoff() {
-        String url = "jdbc:h2:mem:legacy_window_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
-        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
         var validator = new AgentCredentialGenerationValidator(mock(JwtUtils.class), jdbc);
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES ('host', 1, 1)");
 
@@ -60,9 +62,6 @@ class AgentCredentialGenerationValidatorTest {
 
     @Test
     void validatesOnlyActiveExactIdentityAndCurrentGeneration() {
-        String url = "jdbc:h2:mem:credential_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
-        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
         var jwt = mock(JwtUtils.class);
         var claims = mock(Claims.class);
         when(jwt.parseToken("token")).thenReturn(claims);

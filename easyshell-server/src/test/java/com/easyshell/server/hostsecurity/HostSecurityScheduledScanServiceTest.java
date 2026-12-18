@@ -29,6 +29,8 @@ import static org.mockito.Mockito.*;
 
 @DisplayName("H-3 scheduled scan admission and terminal state")
 class HostSecurityScheduledScanServiceTest {
+    private static final HostSecurityScanAdmissionWriter.ScheduleRef PLAN =
+            new HostSecurityScanAdmissionWriter.ScheduleRef(5, 1, false);
     private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
     private final HostSecurityScanTargetRepository targets = mock(HostSecurityScanTargetRepository.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
@@ -50,9 +52,9 @@ class HostSecurityScheduledScanServiceTest {
         session.setId("scan_5_7");
         session.setUserId(7L);
         when(sessions.findById("scan_5_7")).thenReturn(Optional.of(session));
-        when(writer.admit(any(HostSecurityScan.class), anyList(), eq("alice"), any()))
+        when(writer.admitScheduled(eq(PLAN), any(HostSecurityScan.class), anyList(), eq("alice"), any()))
                 .thenAnswer(invocation -> {
-                    HostSecurityScan admitted = invocation.getArgument(0);
+                    HostSecurityScan admitted = invocation.getArgument(1);
                     admitted.setId(88L);
                     return admitted;
                 });
@@ -61,7 +63,7 @@ class HostSecurityScheduledScanServiceTest {
     @Test
     @DisplayName("scheduled admission is PENDING, freezes occurrence/targets and reserves the plan")
     void scheduledAdmissionFreezesOccurrenceAndReservesPlan() {
-        var admission = service.admitScheduled(7L, "alice", "scan_5_7", 5L, "occ-1",
+        var admission = service.admitScheduled(7L, "alice", "scan_5_7", PLAN, "occ-1",
                 "security:5:1795316400:v1", "{\"objective\":\"check ssh\",\"targetAgentIds\":[\"host-1\"]}",
                 "{\"definitionVersion\":1}",
                 List.of(new HostSecurityScanAdmissionWriter.TargetGeneration("host-1", 9L)), "scheduler");
@@ -90,7 +92,7 @@ class HostSecurityScheduledScanServiceTest {
         when(scans.findByActorUserIdAndSubmissionKeyDigest(eq(7L), anyString()))
                 .thenReturn(Optional.of(existing));
 
-        var admission = service.admitScheduled(7L, "alice", "scan_5_7", 5L, "occ-1",
+        var admission = service.admitScheduled(7L, "alice", "scan_5_7", PLAN, "occ-1",
                 "security:5:1795316400:v1", requestJson, "{}",
                 List.of(), "scheduler");
 
@@ -114,7 +116,8 @@ class HostSecurityScheduledScanServiceTest {
         HostSecurityScanTarget target = new HostSecurityScanTarget(88L, "host-1", 9L);
         when(targets.findByScanId(88L)).thenReturn(List.of(target));
 
-        service.bindInitialRun(88L, 7L, "scan_5_7", "run-1", "scheduler");
+        service.bindInitialRun(88L, 7L, "scan_5_7", "run-1", "scheduler", java.util.Map.of("host-1", 9L));
+        verify(writer).lockGenerations(java.util.Map.of("host-1", 9L));
         assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
 

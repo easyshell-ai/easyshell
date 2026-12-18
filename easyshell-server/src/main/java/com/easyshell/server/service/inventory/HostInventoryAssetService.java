@@ -1,6 +1,7 @@
 package com.easyshell.server.service.inventory;
 
 import com.easyshell.server.ai.model.entity.HostSoftwareInventory;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.repository.HostSoftwareInventoryRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.data.domain.PageRequest;
@@ -16,8 +17,6 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -283,7 +282,7 @@ public class HostInventoryAssetService {
 
     private void save(String agentId, long generation, String action, Current current, Entry entry, boolean chatApproved) {
         var evidence = entry.evidence();
-        var updatedAt = LocalDateTime.ofInstant(entry.updatedAt(), ZoneId.systemDefault());
+        var updatedAt = StorageTime.encode(entry.updatedAt());
         // The identity lock serializes first edits of automatic entries. The persisted update
         // also checks the exact row revision so a stale caller cannot replace a newer edit.
         int affected;

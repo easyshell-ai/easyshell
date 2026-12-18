@@ -74,6 +74,34 @@ public class TaskDispatchQueue {
 
     public record Dispatch(String jobId, int timeoutSeconds, BooleanSupplier execute, Runnable expire) {}
 
+    /** Local to one committed callback. Only a known pre-claim lock conflict may defer it. */
+    public static final class ClaimWindow {
+        private static final int MAX_DEFERRALS = 5;
+        private static final long WINDOW_NANOS = TimeUnit.MILLISECONDS.toNanos(180);
+        private int deferrals;
+        private long deadline;
+
+        public boolean expired() {
+            return deferrals > 0 && System.nanoTime() - deadline >= 0;
+        }
+
+        public boolean defer() {
+            if (deferrals >= MAX_DEFERRALS || TransactionSynchronizationManager.isActualTransactionActive()
+                    || TransactionSynchronizationManager.isSynchronizationActive()) return false;
+            long now = System.nanoTime();
+            if (deferrals == 0) deadline = now + WINDOW_NANOS;
+            long delay = TimeUnit.MILLISECONDS.toNanos(10L * ++deferrals);
+            if (deadline - now <= delay) return false;
+            try {
+                TimeUnit.NANOSECONDS.sleep(delay);
+            } catch (InterruptedException stopping) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            return !expired();
+        }
+    }
+
     public final class Reservation implements TransactionSynchronization {
         private final int count;
         private List<Dispatch> jobs = List.of();

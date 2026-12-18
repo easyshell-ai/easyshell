@@ -98,11 +98,11 @@ class SkillLifecycleServiceTest {
         session("child", READER, "mine");
         session("scan_test", READER, null);
         registry.setSkillPublished(ADMIN, id, 1, true);
-        assertThat(registry.discoverSkills(READER, "mine")).isEmpty(); // The imported hint is not opt-in.
+        assertThat(registry.publishedSkills(READER, "mine")).isEmpty(); // The imported hint is not opt-in.
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, null));
         registry.setSkillDiscovery(ADMIN, id, 1, true);
 
-        assertThat(registry.discoverSkills(READER, "mine")).singleElement().satisfies(item -> {
+        assertThat(registry.skillPage(READER, "mine", 0, 8)).singleElement().satisfies(item -> {
             assertThat(item.id()).isEqualTo(id);
             assertThat(item.name()).isEqualTo(NAME);
             assertThat(item.description()).startsWith("Public checklist ").hasSize(160).doesNotContain("\n");
@@ -112,12 +112,24 @@ class SkillLifecycleServiceTest {
         assertThat(registry.loadDiscoveredSkill(READER, "mine", id, 1, REF)).isEqualTo("Stored reference");
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, "../checks.md"));
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 2, REF));
-        for (String unavailable : List.of("another", "child", "scan_test", "nonexistent")) {
-            assertCode(403, () -> registry.discoverSkills(READER, unavailable));
+        assertThat(registry.publishedSkills(READER, "scan_test")).hasSize(1);
+        jdbc.update("""
+                INSERT INTO host_security_scan(scan_type,actor_user_id,ai_session_id,submission_key_digest,
+                    request_digest,status,request_snapshot_json)
+                VALUES('MANUAL',?,'scan_test',?,?,'COMPLETED','{}')
+                """, READER, "a".repeat(64), "b".repeat(64));
+        session("opaque", READER, null);
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status)
+                VALUES('opaque',1,1,?,'PENDING')
+                """, READER);
+        for (String unavailable : List.of("another", "child", "scan_test", "opaque", "nonexistent")) {
+            assertCode(403, () -> registry.publishedSkills(READER, unavailable));
+            assertCode(403, () -> registry.skillPage(READER, unavailable, 0, 8));
             assertCode(403, () -> registry.loadDiscoveredSkill(READER, unavailable, id, 1, REF));
         }
         registry.setSkillPublished(ADMIN, id, 1, false);
-        assertThat(registry.discoverSkills(READER, "mine")).isEmpty();
+        assertThat(registry.publishedSkills(READER, "mine")).isEmpty();
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, REF));
         registry.setSkillPublished(ADMIN, id, 1, true);
         registry.setSkillDiscovery(ADMIN, id, 1, false);
@@ -155,6 +167,34 @@ class SkillLifecycleServiceTest {
     private void session(String id, long user, String parent) {
         jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count,parent_session_id) VALUES(?,?,?,0,?)",
                 id, user, "fixture", parent);
+    }
+
+    @Test void catalogPagesPastEightAndCannotAdoptAChangedPublication() throws Exception {
+        session("mine", READER, null);
+        for (int i = 0; i < 10; i++) {
+            var input = new ExtensionService.SkillInput("guide-" + i, "Description " + i, null, "Guide " + i, List.of(), "1");
+            var id = atomic(() -> registry.installSkill(ADMIN, input)).id();
+            registry.setSkillPublished(ADMIN, id, 1, true);
+            registry.setSkillDiscovery(ADMIN, id, 1, true);
+        }
+        var catalog = registry.publishedSkills(READER, "mine");
+        assertThat(catalog).hasSize(10);
+        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(READER, null, "mine",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
+        var tool = new com.easyshell.server.ai.extension.SkillChatTool(registry, context, catalog);
+        var json = new ObjectMapper();
+        var first = json.readTree(tool.call("{}"));
+        assertThat(first.path("items")).hasSize(8);
+        var next = json.createObjectNode().set("cursor", first.required("nextCursor")).toString();
+        var last = json.readTree(tool.call(next));
+        assertThat(last.path("items")).hasSize(2);
+        assertThat(last.has("nextCursor")).isFalse();
+        var id = last.at("/items/1/id").asText();
+        var read = json.createObjectNode().put("skillId", id).toString();
+        assertThat(tool.call(read)).isEqualTo("Guide 9");
+        registry.setSkillPublished(ADMIN, id, 1, false);
+        assertCode(404, () -> tool.call(next));
+        assertCode(404, () -> tool.call(read));
     }
 
     private static ExtensionService.SkillInput manual(String body, String version) {

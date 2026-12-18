@@ -3,11 +3,11 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
-import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatQueueItemVO;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.orchestrator.ChatResourceSelection;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.AiLegacySessionWriter;
-import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.service.AiChatQueueRepository.SteerTarget;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -20,15 +20,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Durable steer lifecycle:
  *
  * <ol>
  *   <li><b>Offer</b> inserts a {@code steer PENDING} row only while the top-level run's
- *       delivery state is OPEN and the session row lock is held. Anything else becomes a
- *       queue row in the same transaction.</li>
+ *       delivery state is OPEN, its turn actor matches the sender, and the session row lock
+ *       is held. A changed run invalidates a targeted offer; closing the same run allows
+ *       a queue fallback in the same transaction.</li>
  *   <li><b>Phase A</b> selects steer PENDING rows {@code FOR UPDATE}, writes each original
  *       text through {@link AiLegacySessionWriter#saveUserMessage}, then marks the row
  *       SENDING. The caller appends the filtered text to the model messages after commit.</li>
@@ -47,23 +47,18 @@ public class ChatSteerService {
     static final String RESTART_PENDING_ERROR = "服务重启时运行已结束，消息未送达";
     static final String RESTART_SENDING_ERROR = "服务重启时插话已写入历史但未确认送达；禁止自动重发";
 
-    static boolean isUnretryableSendingFailure(String error) {
-        return SENDING_ENDED_ERROR.equals(error) || RESTART_SENDING_ERROR.equals(error);
-    }
-
     private final AiChatQueueRepository queue;
-    private final AiChatSessionRepository sessions;
     private final AiLegacySessionWriter writer;
     private final SessionDeliveryGate gate;
     private final AiChatRuns runs;
     private final LiteUserAccess users;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.ai.evidence.ChatEvidence chatEvidence;
 
-    public ChatSteerService(AiChatQueueRepository queue, AiChatSessionRepository sessions,
-                            AiLegacySessionWriter writer, SessionDeliveryGate gate,
+    public ChatSteerService(AiChatQueueRepository queue, AiLegacySessionWriter writer, SessionDeliveryGate gate,
                             AiChatRuns runs, LiteUserAccess users, ObjectMapper json) {
         this.queue = queue;
-        this.sessions = sessions;
         this.writer = writer;
         this.gate = gate;
         this.runs = runs;
@@ -71,10 +66,15 @@ public class ChatSteerService {
         this.json = json;
     }
 
-    public record SteerItem(long rowId, long messageId, String text, String createdAt) {
+    /** Only the model receives the envelope. History and both event phases show the same body. */
+    public record SteerItem(long rowId, long messageId, String text, String createdAt, String reportBody) {
         public SteerItem(long rowId, long messageId, String text) {
-            this(rowId, messageId, text, null);
+            this(rowId, messageId, text, null, null);
         }
+
+        public boolean report() { return reportBody != null; }
+        public String role() { return report() ? AiChatMessage.BACKGROUND : "user"; }
+        public String displayText() { return report() ? reportBody : text; }
     }
 
     public record SealedAssistant(Long messageId, String content,
@@ -85,45 +85,89 @@ public class ChatSteerService {
         public boolean isEmpty() { return steers == null || steers.isEmpty(); }
     }
 
-    /** Accept a steer or transparently fall back to a queue row. Always returns 200 to the client. */
-    @Transactional
+    /** Check the transcript before accepting either a steer or a queue fallback. */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public AiChatQueueItemVO offer(String sessionId, AiChatRequest request, Long userId, String sourceIp) {
         users.requireActive(userId);
         if (request == null) throw new BusinessException(400, "消息不能为空");
         String message = request.getMessage();
         if (message == null || message.isBlank()) throw new BusinessException(400, "消息不能为空");
-        message = message.trim();
         if (message.length() > MAX_MESSAGE_CHARS) throw new BusinessException(400, "消息过长");
 
         SessionDeliveryGate.Decision decision = gate.evaluateLocked(sessionId);
-        AiChatSession session = decision.session();
-        if (!Objects.equals(session.getUserId(), userId)) throw new BusinessException(403, "无权操作该会话");
-        if (session.getParentSessionId() != null) throw new BusinessException(400, "子 Agent 会话只读，不能发送插话");
-        AiSessionAccess.requireUserWritable(session);
+        queue.requireUserDelivery(sessionId);
+        AiChatQueueAdmission.requireRoot(decision.session(), sessionId, userId);
+        if (request.getAutoApprove() != null) throw new BusinessException(400, "AUTO_APPROVE_NEW_SUBMISSION_REQUIRED");
+        return AiChatQueueAdmission.admit(queue, json, AiChatQueueRepository.DELIVERY_STEER, sessionId, userId,
+                request, (input, expected) -> insertOffer(decision, sessionId, input, expected, userId, sourceIp));
+    }
+
+    private AiChatQueueItemVO insertOffer(SessionDeliveryGate.Decision decision, String sessionId,
+                                          AiChatRequest request, String expectedRunId, Long userId, String sourceIp) {
+        if (Boolean.TRUE.equals(request.getPlanConfirmed())) throw new BusinessException(409, "CHAT_PLAN_RETIRED");
+        request.setSessionId(sessionId);
+        boolean resourceSelection = separateTurn(request) || queue.requiresReview(sessionId);
+        SteerTarget target = prepareDelivery(request, decision, userId, resourceSelection, expectedRunId);
         if (queue.pendingCount(sessionId, userId) >= AiChatQueueService.MAX_PER_SESSION) {
             throw new BusinessException(429, "单会话排队上限为 " + AiChatQueueService.MAX_PER_SESSION + " 条");
         }
-
-        request.setSessionId(sessionId);
-        request.setMessage(message);
-        boolean resourceSelection = com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(message).selected();
-        // A selected resource belongs to a new turn, not the active run's mode or host scope.
-        if (!resourceSelection) {
-            completeFromRun(request, session, runs == null ? null : runs.deliverySettings(sessionId));
-        }
-        boolean attachments = hasAttachments(request);
-        boolean steer = decision.canSteer() && !attachments && !resourceSelection;
-        String delivery = steer ? AiChatQueueRepository.DELIVERY_STEER : AiChatQueueRepository.DELIVERY_QUEUE;
-        String requestJson = writeRequest(request);
-        if (requestJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                > AiChatQueueService.MAX_REQUEST_BYTES) {
-            throw new BusinessException(400, "插话消息过大");
-        }
+        String requestJson = AiChatQueueAdmission.encode(json, request);
         // A queue fallback was explicitly sent while a run is active or waiting; wake it as
         // soon as the current run ends instead of waiting for the enqueue grace.
         Instant nextAttempt = Instant.now();
-        long id = queue.insert(sessionId, userId, sourceIp, requestJson, nextAttempt, delivery);
+        long id = target != null && decision.canSteer() && !hasAttachments(request)
+                ? queue.insertSteer(target, sourceIp, requestJson, nextAttempt)
+                : queue.enqueueSteer(sessionId, userId, sourceIp, requestJson, nextAttempt);
         return toVO(queue.find(id, userId).orElseThrow(() -> new BusinessException(409, "消息已变化")));
+    }
+
+    static boolean separateTurn(AiChatRequest request) {
+        return (request.getMessage() != null && request.getMessage().length() > MAX_MESSAGE_CHARS)
+                || Boolean.TRUE.equals(request.getPlanConfirmed())
+                || request.getIncidentRef() != null || request.getConnectorId() != null
+                || ChatResourceSelection.parse(request.getMessage()).selected();
+    }
+
+    private SteerTarget prepareDelivery(AiChatRequest request, SessionDeliveryGate.Decision decision,
+                                        long userId, boolean separate, String expected) {
+        if (separate && expected == null) return null;
+        String sessionId = request.getSessionId();
+        String runId = runs == null ? null : runs.activeRunId(sessionId);
+        // Check before reading defaults, including the recent-settings path after a run ends.
+        if (expected != null && !expected.equals(runId)) throw AiChatQueueAdmission.conflict();
+        SteerTarget target = null;
+        AiChatRuns.DeliverySettings settings = null;
+        if (runId != null && decision.unfinishedRun()) {
+            target = queue.activeSteerTarget(sessionId)
+                    .filter(run -> runId.equals(run.runId()) && run.userId() == userId).orElse(null);
+            if (target != null) {
+                if (!separate) settings = runs.isDraftReceipt(runId)
+                        ? recentSettings(sessionId, userId, runId) : runs.deliverySettings(sessionId, runId);
+                if (!runId.equals(runs.activeRunId(sessionId))) {
+                    target = null;
+                    settings = null;
+                }
+            }
+        } else if (runs != null && runId == null && !decision.unfinishedRun() && !decision.canSteer()) {
+            settings = recentSettings(sessionId, userId, null);
+        }
+        if (expected != null && target == null) throw AiChatQueueAdmission.conflict();
+        // A selected resource belongs to a new turn, not the active run's mode or host scope.
+        if (separate) return null;
+        completeFromRun(request, decision.session(), settings);
+        return target;
+    }
+
+    private AiChatRuns.DeliverySettings recentSettings(String sessionId, long userId, String activeReceiptId) {
+        var source = runs.deliverySource(sessionId);
+        if (source == null) return null;
+        if (activeReceiptId != null) {
+            if (!activeReceiptId.equals(source.latestRunId())) return null;
+        } else {
+            var latest = runs.latest(sessionId);
+            if (latest == null || !latest.finalized() || !source.latestRunId().equals(latest.runId())) return null;
+        }
+        return queue.wasRunActor(sessionId, source.runId(), userId) ? source.settings() : null;
     }
 
     /**
@@ -143,14 +187,14 @@ public class ChatSteerService {
      */
     @Transactional
     public ClaimResult claimPending(String sessionId,
-                                    java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return new ClaimResult(null, List.of());
-        return claimLocked(sessionId, preSteerSegment);
+                                    java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+        return claimLocked(sessionId, false, preSteerSegment);
     }
 
-    /** Advisory check used only to decide whether a plan-end model turn is needed. */
+    /** Advisory only. Delivery still requires a locked claim against the active run. */
     public boolean hasPending(String sessionId) {
-        return sessionId != null && queue.hasSteerPending(sessionId);
+        var target = executingTarget(sessionId);
+        return target != null && !queue.pendingSteers(target, false).isEmpty();
     }
 
     /**
@@ -164,24 +208,58 @@ public class ChatSteerService {
 
     @Transactional
     public ClaimResult closeAndClaim(String sessionId,
-                                     java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return new ClaimResult(null, List.of());
-        if (runs == null || !runs.tryBeginClosing(sessionId)) return new ClaimResult(null, List.of());
-        return claimLocked(sessionId, preSteerSegment);
+                                     java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+        return claimLocked(sessionId, true, preSteerSegment);
     }
 
-    private ClaimResult claimLocked(String sessionId,
-                                    java.util.function.Supplier<com.easyshell.server.ai.orchestrator.OrchestrationRun.SegmentSnapshot> preSteerSegment) {
-        List<AiChatQueueRepository.Row> rows = queue.steerPendingForUpdate(sessionId);
-        record ValidSteer(AiChatQueueRepository.Row row, String text) { }
+    // A late callback must not consume or close a successor, even for the same user.
+    private SteerTarget executingTarget(String sessionId) {
+        var execution = OrchestrationRun.current();
+        if (execution == null || runs == null || sessionId == null || !sessionId.equals(execution.sessionId())
+                || execution.runId() == null || !execution.runId().equals(runs.activeRunId(sessionId))
+                || runs.isDraftReceipt(execution.runId())) return null;
+        return queue.activeSteerTarget(sessionId).filter(run -> execution.runId().equals(run.runId())).orElse(null);
+    }
+
+    private ClaimResult claimLocked(String sessionId, boolean close,
+                                    java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
+        var session = queue.lockSession(sessionId).orElse(null);
+        if (session == null || !sessionId.equals(session.id()) || session.generation()) return new ClaimResult(null, List.of());
+        var target = executingTarget(sessionId);
+        if (target == null || (close && !runs.tryBeginClosing(sessionId))) return new ClaimResult(null, List.of());
+        List<AiChatQueueRepository.Row> rows = queue.pendingSteers(target, true);
+        boolean review = rows.stream().anyMatch(row -> !row.reportSteer()) && queue.requiresReview(sessionId);
+        record ValidSteer(AiChatQueueRepository.Row row, String text,
+                          SubagentTerminalNotificationService.Notification report) { }
         List<ValidSteer> valid = new ArrayList<>();
         for (AiChatQueueRepository.Row row : rows) {
-            String text = readMessage(row);
-            if (text == null) {
+            String text;
+            SubagentTerminalNotificationService.Notification report = null;
+            try {
+                if (row.reportSteer()) {
+                    report = queue.report(row).orElseThrow(() -> new BusinessException(400, "Missing report"));
+                    text = SubagentTerminalNotificationService.renderSyntheticMessage(report);
+                } else {
+                    AiChatQueueAdmission.requireRoot(session, row.sessionId(), row.userId());
+                    var payload = json.readValue(row.requestJson(), AiChatRequest.class);
+                    if (review || payload != null && (hasAttachments(payload) || separateTurn(payload))) {
+                        // Recheck rows promoted under an earlier policy before sealing any history.
+                        queue.deferSteer(row.id());
+                        continue;
+                    }
+                    text = payload == null ? null : payload.getMessage();
+                }
+            } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                text = null;
+            } catch (BusinessException rejected) {
+                queue.failSteer(row.id(), rejected.getMessage());
+                continue;
+            }
+            if (text == null || text.isBlank()) {
                 queue.failSteer(row.id(), "插话内容无效");
                 continue;
             }
-            valid.add(new ValidSteer(row, text));
+            valid.add(new ValidSteer(row, text, report));
         }
         if (valid.isEmpty()) return new ClaimResult(null, List.of());
 
@@ -193,6 +271,9 @@ public class ChatSteerService {
                 AiChatMessage assistant = writer.saveRunMessageWithTrustedResults(
                         sessionId, "assistant", snapshot.content() == null ? "" : snapshot.content(),
                         null, null, snapshot.trustedResults(), processData);
+                if (chatEvidence != null) {
+                    chatEvidence.bind(sessionId, target.runId(), assistant.getId(), true);
+                }
                 String createdAt = ChatTimestamps.toOffsetIso(assistant.getCreatedAt());
                 sealed = new SealedAssistant(assistant.getId(), snapshot.content() == null ? "" : snapshot.content(),
                         snapshot.segments(), createdAt);
@@ -203,38 +284,46 @@ public class ChatSteerService {
         for (ValidSteer entry : valid) {
             // The writer locks the same session row in this transaction and appends the
             // active message context. History keeps the original text.
-            AiChatMessage message = writer.saveUserMessage(sessionId, entry.text(), List.of(), entry.row().userId(), null);
-            if (queue.markSteerSending(entry.row().id()) == 1) {
-                String createdAt = ChatTimestamps.toOffsetIso(message.getCreatedAt());
-                items.add(new SteerItem(entry.row().id(), message.getId(), entry.text(), createdAt));
-            }
+            if (!queue.claimSteer(entry.row().id())) throw new IllegalStateException("Steer claim lost");
+            AiChatMessage message = entry.report() == null
+                    ? writer.saveUserMessage(sessionId, entry.text(), List.of(), entry.row().userId(), null)
+                    : writer.saveRunMessageWithTrustedResults(sessionId, AiChatMessage.BACKGROUND, entry.report().resultBody(),
+                            null, null, List.of(), SubagentReportReference.from(entry.report()).encode());
+            queue.recordSteer(target, entry.row(), message, entry.report());
+            String createdAt = ChatTimestamps.toOffsetIso(message.getCreatedAt());
+            items.add(new SteerItem(entry.row().id(), message.getId(), entry.text(), createdAt,
+                    entry.report() == null ? null : entry.report().resultBody()));
         }
         return new ClaimResult(sealed, items);
     }
 
-    /** Phase B: delete rows only after the model confirmed the turn. */
+    /** Phase B: remove delivered rows and acknowledge eligible human inputs in one transaction. */
     @Transactional
     public List<SteerItem> confirmDelivered(List<SteerItem> items) {
         if (items == null || items.isEmpty()) return List.of();
+        var execution = OrchestrationRun.current();
+        if (execution != null && runs != null && runs.isDraftReceipt(execution.runId())) return List.of();
+        var target = execution == null || execution.isDelegated() ? null : executingTarget(execution.sessionId());
         List<SteerItem> applied = new ArrayList<>();
         for (SteerItem item : items) {
-            if (queue.deleteSteerSending(item.rowId()) == 1) applied.add(item);
+            if (queue.confirmSteerSending(target, item)) applied.add(item);
         }
         return applied;
     }
 
     @Transactional
     public void completeRun(String sessionId, String status, boolean stoppedByUser) {
-        if (sessionId == null) return;
-        finishRun(sessionId, status, stoppedByUser);
+        var execution = OrchestrationRun.current();
+        if (execution == null || sessionId == null || !sessionId.equals(execution.sessionId())) return;
+        finishRun(sessionId, execution.runId(), status, stoppedByUser);
     }
 
-    /** Startup policy: PENDING becomes a failed queue retry; SENDING is history and stays failed. */
+    /** Only undelivered reports can be replayed automatically. SENDING already has history. */
     @Transactional
     public void recoverSession(String sessionId) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return;
+        if (queue.lockSession(sessionId).isEmpty()) return;
         queue.failSteerSending(sessionId, RESTART_SENDING_ERROR);
-        queue.steerPendingToQueueFailed(sessionId, RESTART_PENDING_ERROR);
+        queue.recoverPendingSteers(sessionId, RESTART_PENDING_ERROR);
     }
 
     /** Run-end recovery must run before the queue wake listener and outside any run monitor. */
@@ -242,28 +331,28 @@ public class ChatSteerService {
     @Order(0)
     @Transactional
     public void onRunEnded(ChatRunEndedEvent event) {
-        finishRun(event.sessionId(), event.status(), event.stoppedByUser());
+        if (event.draftReceipt()) return;
+        finishRun(event.sessionId(), event.runId(), event.status(), event.stoppedByUser());
     }
 
-    private void finishRun(String sessionId, String status, boolean stoppedByUser) {
-        if (sessions.findByIdForUpdate(sessionId).isEmpty()) return;
-        queue.failSteerSending(sessionId, SENDING_ENDED_ERROR);
+    private void finishRun(String sessionId, String runId, String status, boolean stoppedByUser) {
+        if (sessionId == null || runId == null || runId.isBlank()) return;
+        if (queue.lockSession(sessionId).isEmpty()) return;
         boolean stopRequeue = stoppedByUser && !"FAILED".equals(status) && !"UNKNOWN".equals(status);
-        if (stopRequeue || "WAITING_INPUT".equals(status) || "COMPLETED".equals(status)) {
-            queue.steerPendingToQueuePending(sessionId);
-        } else {
-            queue.steerPendingToQueueFailed(sessionId, PENDING_ENDED_ERROR);
-        }
+        boolean requeue = stopRequeue || "WAITING_INPUT".equals(status) || "COMPLETED".equals(status);
+        queue.finishSteersLocked(sessionId, runId, SENDING_ENDED_ERROR, requeue ? null : PENDING_ENDED_ERROR);
     }
 
-    private void completeFromRun(AiChatRequest request, AiChatSession session,
+    private void completeFromRun(AiChatRequest request, AiChatQueueRepository.DeliverySession session,
                                  AiChatRuns.DeliverySettings settings) {
-        if (request.getProvider() == null || request.getProvider().isBlank()) {
+        boolean inheritProvider = request.getProvider() == null || request.getProvider().isBlank();
+        if (inheritProvider) {
             request.setProvider(settings != null && settings.provider() != null
-                    ? settings.provider() : session.getProvider());
+                    ? settings.provider() : session.provider());
         }
         if (settings != null) {
-            if (request.getModel() == null || request.getModel().isBlank()) request.setModel(settings.model());
+            // An explicit provider, including default, must never inherit another provider's model.
+            if (inheritProvider && (request.getModel() == null || request.getModel().isBlank())) request.setModel(settings.model());
             if (request.getTargetAgentIds() == null) request.setTargetAgentIds(settings.targetAgentIds());
             if (request.getAgentKey() == null) request.setAgentKey(settings.agentKey());
             if (request.getEnableTools() == null) request.setEnableTools(settings.enableTools());
@@ -279,26 +368,18 @@ public class ChatSteerService {
         } else if (request.getExecutionMode() == null) {
             request.setExecutionMode(ChatExecutionMode.BUILD);
         }
-        if (request.getResourceAgentId() == null) request.setResourceAgentId(session.getResourceAgentId());
-        if (request.getWorkspaceClusterId() == null) request.setWorkspaceClusterId(session.getWorkspaceClusterId());
+        if (request.getResourceAgentId() == null) request.setResourceAgentId(session.resourceAgentId());
+        if (request.getWorkspaceClusterId() == null) request.setWorkspaceClusterId(session.workspaceClusterId());
     }
 
-    private boolean hasAttachments(AiChatRequest request) {
+    static boolean hasAttachments(AiChatRequest request) {
         return request.getAttachmentIds() != null && !request.getAttachmentIds().isEmpty();
-    }
-
-    private String writeRequest(AiChatRequest request) {
-        try {
-            return json.writeValueAsString(request);
-        } catch (Exception invalid) {
-            throw new BusinessException(400, "无法保存消息");
-        }
     }
 
     private String readMessage(AiChatQueueRepository.Row row) {
         try {
             String message = json.readTree(row.requestJson()).path("message").asText("");
-            return message.isBlank() ? null : message.trim();
+            return message.isBlank() ? null : message;
         } catch (Exception invalid) {
             return null;
         }

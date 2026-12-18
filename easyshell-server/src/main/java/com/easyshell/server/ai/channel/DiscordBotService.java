@@ -1,48 +1,33 @@
 package com.easyshell.server.ai.channel;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Component
 public class DiscordBotService implements BotChannelService {
-
+    private static final String CONFIG = "ai.channel.discord.";
     private final ChannelMessageRouter router;
-    private final ObjectMapper objectMapper;
+    private volatile Generation active;
 
-    private volatile WebClient webClient;
-    private volatile String botToken;
-    private volatile String guildId;
-    private volatile Set<String> allowedChannelIds;
-    private volatile String botUserId;
-    private final AtomicBoolean running = new AtomicBoolean(false);
-    private volatile ExecutorService pollingExecutor;
-    private volatile ExecutorService messageExecutor;
-    private volatile boolean stopRequested = false;
-    private volatile String lastMessageId;
-
-    private static final String DISCORD_API = "https://discord.com/api/v10";
-
-    public DiscordBotService(@Lazy ChannelMessageRouter router, ObjectMapper objectMapper) {
+    public DiscordBotService(@Lazy ChannelMessageRouter router) {
         this.router = router;
-        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -51,206 +36,189 @@ public class DiscordBotService implements BotChannelService {
     }
 
     @Override
-    public void start() {
-        botToken = router.decryptConfig("ai.channel.discord.bot-token");
-        if (botToken == null || botToken.isBlank()) {
-            log.warn("Discord bot-token not configured, skipping start");
-            return;
+    public synchronized void start() {
+        stop();
+        try {
+            String token = router.decryptConfig(CONFIG + "bot-token");
+            if (token == null || token.isBlank()) return;
+            WebClient client = ChannelHttp.builder(Duration.ofSeconds(40))
+                    .baseUrl("https://discord.com/api/v10")
+                    .defaultHeader("Authorization", "Bot " + token)
+                    .defaultHeader("Content-Type", "application/json").build();
+            Generation generation = activate(token, client, ChannelExecutors.messageExecutor("discord-msg-handler"));
+            generation.poller.submit(generation::pollLoop);
+        } catch (RuntimeException failed) {
+            stop();
+            log.warn("Discord bot startup failed");
         }
+    }
 
-        guildId = router.getConfigValue("ai.channel.discord.guild-id");
-        String channelIdsStr = router.getConfigValue("ai.channel.discord.allowed-channel-ids");
-        allowedChannelIds = parseIds(channelIdsStr);
-
-        webClient = ChannelHttp.builder(Duration.ofSeconds(40))
-                .baseUrl(DISCORD_API)
-                .defaultHeader("Authorization", "Bot " + botToken)
-                .defaultHeader("Content-Type", "application/json")
-                .build();
-
-        botUserId = fetchBotUserId();
-
-        stopRequested = false;
-        running.set(true);
-        pollingExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "discord-polling");
-            t.setDaemon(true);
-            return t;
-        });
-        // Separate thread pool for message handling so polling is never blocked
-        messageExecutor = ChannelExecutors.messageExecutor("discord-msg-handler");
-        pollingExecutor.submit(this::pollLoop);
-        log.info("Discord bot started (REST polling mode, guild={}, async message handling)", guildId);
+    synchronized Generation activate(String token, WebClient client, ExecutorService workers) {
+        stop();
+        active = new Generation(token, client, workers);
+        return active;
     }
 
     @Override
-    public void stop() {
-        stopRequested = true;
-        running.set(false);
-        if (pollingExecutor != null) {
-            pollingExecutor.shutdownNow();
-            pollingExecutor = null;
+    public synchronized void stop() {
+        Generation previous = active;
+        active = null;
+        if (previous != null) {
+            previous.stopped.tryEmitEmpty();
+            previous.poller.shutdownNow();
+            previous.workers.shutdownNow();
         }
-        if (messageExecutor != null) {
-            messageExecutor.shutdownNow();
-            messageExecutor = null;
-        }
-        log.info("Discord bot stopped");
     }
 
     @Override
     public boolean isRunning() {
-        return running.get();
-    }
-
-    private String fetchBotUserId() {
-        try {
-            String response = webClient.get()
-                    .uri("/users/@me")
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-            if (response != null) {
-                JsonNode node = objectMapper.readTree(response);
-                return node.path("id").asText(null);
-            }
-        } catch (Exception e) {
-            log.warn("Failed to fetch Discord bot user info: {}", e.getMessage());
-        }
-        return null;
-    }
-
-    private void pollLoop() {
-        for (String channelId : allowedChannelIds) {
-            initLastMessageId(channelId);
-        }
-
-        while (!stopRequested && running.get()) {
-            try {
-                for (String channelId : allowedChannelIds) {
-                    pollChannel(channelId);
-                }
-                sleepQuietly(2000);
-            } catch (Exception e) {
-                if (!stopRequested) {
-                    log.warn("Discord polling error: {}", e.getMessage());
-                    sleepQuietly(5000);
-                }
-            }
-        }
-    }
-
-    private void initLastMessageId(String channelId) {
-        try {
-            String response = webClient.get()
-                    .uri("/channels/{channelId}/messages?limit=1", channelId)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-
-            if (response != null) {
-                JsonNode messages = objectMapper.readTree(response);
-                if (messages.isArray() && !messages.isEmpty()) {
-                    lastMessageId = messages.get(0).path("id").asText();
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Failed to init last message ID for Discord channel {}: {}", channelId, e.getMessage());
-        }
-    }
-
-    private void pollChannel(String channelId) {
-        try {
-            String url = lastMessageId != null
-                    ? "/channels/" + channelId + "/messages?after=" + lastMessageId + "&limit=50"
-                    : "/channels/" + channelId + "/messages?limit=1";
-
-            String response = webClient.get()
-                    .uri(url)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-
-            if (response == null) return;
-
-            JsonNode messages = objectMapper.readTree(response);
-            if (!messages.isArray()) return;
-
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                JsonNode msg = messages.get(i);
-                String msgId = msg.path("id").asText();
-                String authorId = msg.path("author").path("id").asText();
-                boolean isBot = msg.path("author").path("bot").asBoolean(false);
-
-                if (isBot || (botUserId != null && botUserId.equals(authorId))) continue;
-
-                String content = msg.path("content").asText("");
-                if (content.isBlank()) continue;
-
-                if (lastMessageId == null || msgId.compareTo(lastMessageId) > 0) {
-                    lastMessageId = msgId;
-                }
-
-                // Dispatch to message handler thread pool — never block polling
-                final String cId = channelId;
-                final String c = content;
-                final String u = channelId + ":" + authorId;
-                messageExecutor.submit(() -> handleDiscordMessage(cId, c, u));
-            }
-        } catch (Exception e) {
-            log.warn("Error polling Discord channel {}: {}", channelId, e.getMessage());
-        }
-    }
-
-    private void handleDiscordMessage(String channelId, String content, String subject) {
-        boolean privateAudience = false;
-        try {
-            String metadata=webClient.get().uri("/channels/{channelId}",channelId).retrieve()
-                    .bodyToMono(String.class).block(java.time.Duration.ofSeconds(5));
-            // type=1 is a one-to-one DM. Guild/group replies need separate audience authorization.
-            if (metadata==null) return;
-            JsonNode channel = objectMapper.readTree(metadata);
-            if (channel.path("type").asInt(-1)!=1 || !channelId.equals(channel.path("id").asText())) return;
-            privateAudience = true;
-            String reply = router.routeMessage("discord", content, subject);
-            sendMessage(channelId, reply, false);
-        } catch (Exception e) {
-            log.error("Error handling Discord message: {}", e.getMessage(), e);
-            if (privateAudience) sendMessage(channelId, "处理消息时发生错误，请稍后重试。", false);
-        }
+        return active != null;
     }
 
     @Override
     public PushOutcome pushMessageWithOutcome(String channelId, String message) {
-        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
-        return sendMessage(channelId, message, true);
+        Generation generation = active;
+        if (generation == null) return PushOutcome.CHANNEL_NOT_RUNNING;
+        return generation.send(channelId, () -> message);
     }
 
-    private PushOutcome sendMessage(String channelId, String text, boolean notification) {
-        if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
-        if (channelId == null || !channelId.matches("\\d{1,20}")) return PushOutcome.INVALID_TARGET;
-        String truncated = ChannelHttp.truncateCharacters(text, 2000);
-        Map<String, Object> body = notification
-                ? Map.of("content", truncated, "allowed_mentions", Map.of("parse", List.of()))
-                : Map.of("content", truncated);
-        return ChannelHttp.exchange(webClient.post().uri("/channels/{channelId}/messages", channelId).bodyValue(body))
-                .outcome(response -> ChannelHttp.hasText(response.json().path("id"))
-                        ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
+    private Set<String> allowedChannels() {
+        String ids = router.getConfigValue(CONFIG + "allowed-channel-ids");
+        if (ids == null || ids.isBlank()) return Set.of();
+        return Arrays.stream(ids.split(",")).map(String::strip).filter(DiscordBotService::snowflake)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
-    private Set<String> parseIds(String idsStr) {
-        if (idsStr == null || idsStr.isBlank()) return Set.of();
-        return Arrays.stream(idsStr.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toSet());
+    private static boolean snowflake(String id) {
+        return id != null && id.matches("[1-9][0-9]{0,19}");
     }
 
-    private void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    private static boolean newer(String id, String previous) {
+        return id.length() != previous.length() ? id.length() > previous.length() : id.compareTo(previous) > 0;
+    }
+
+    final class Generation {
+        private final String token;
+        private final WebClient client;
+        private final Sinks.Empty<Void> stopped = Sinks.empty();
+        private final Set<String> allowed = allowedChannels();
+        private final ExecutorService workers;
+        private final ExecutorService poller = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "discord-polling");
+            thread.setDaemon(true);
+            return thread;
+        });
+        // Owned exclusively by this generation's polling thread.
+        private final Map<String, String> cursors = new HashMap<>();
+
+        Generation(String token, WebClient client, ExecutorService workers) {
+            this.token = token;
+            // Fence subscription as well as request construction, including notification callers outside the pool.
+            this.client = client.mutate().filter((request, next) -> Mono.<ClientResponse>defer(() ->
+                    current() ? next.exchange(request) : Mono.empty()).takeUntilOther(stopped.asMono())).build();
+            this.workers = workers;
+        }
+
+        private boolean current() {
+            return active == this && !Thread.currentThread().isInterrupted();
+        }
+
+        private boolean authorized(String channelId) {
+            return current() && allowed.contains(channelId) && "true".equals(router.getConfigValue(CONFIG + "enabled"))
+                    && token.equals(router.decryptConfig(CONFIG + "bot-token")) && allowedChannels().contains(channelId)
+                    && current();
+        }
+
+        private void pollLoop() {
+            while (current()) {
+                for (String channel : allowed) {
+                    if (!current()) return;
+                    try {
+                        poll(channel);
+                    } catch (RuntimeException failed) {
+                        if (current()) log.warn("Discord polling failed");
+                    }
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+
+        void poll(String channelId) {
+            if (!current() || !allowed.contains(channelId)) return;
+            String after = cursors.get(channelId);
+            var request = after == null
+                    ? client.get().uri("/channels/{id}/messages?limit=1", channelId)
+                    : client.get().uri("/channels/{id}/messages?after={cursor}&limit=50", channelId, after);
+            var response = ChannelHttp.exchange(request);
+            if (!current() || !response.successful()) return;
+            JsonNode messages = response.json();
+            if (!messages.isArray()) return;
+            if (after == null) {
+                // Only a successful initial read may establish a new channel's baseline.
+                if (messages.isEmpty()) cursors.put(channelId, "0");
+                else if (messages.size() == 1 && channelId.equals(messages.get(0).path("channel_id").textValue())) {
+                    String id = messages.get(0).path("id").textValue();
+                    if (snowflake(id)) cursors.put(channelId, id);
+                }
+                return;
+            }
+            for (int i = messages.size() - 1; i >= 0; i--) {
+                if (!current()) return;
+                JsonNode message = messages.get(i);
+                String id = message.path("id").textValue();
+                if (!channelId.equals(message.path("channel_id").textValue()) || !snowflake(id)
+                        || !newer(id, cursors.get(channelId))) continue;
+                cursors.put(channelId, id);
+                JsonNode author = message.path("author");
+                String user = author.path("id").textValue();
+                String text = message.path("content").textValue();
+                JsonNode bot = author.path("bot");
+                if (!snowflake(user) || text == null || text.isBlank() || message.has("guild_id")
+                        || message.has("webhook_id") || (author.has("bot") && (!bot.isBoolean() || bot.booleanValue()))) continue;
+                workers.execute(() -> handle(channelId, user, text));
+            }
+        }
+
+        private boolean directMessage(String channelId, String user) {
+            if (!authorized(channelId)) return false;
+            var response = ChannelHttp.exchange(client.get().uri("/channels/{id}", channelId));
+            if (!response.successful()) return false;
+            JsonNode channel = response.json();
+            JsonNode type = channel.path("type");
+            JsonNode recipients = channel.path("recipients");
+            return channelId.equals(channel.path("id").textValue()) && !channel.has("guild_id")
+                    && type.isIntegralNumber() && type.canConvertToInt() && type.intValue() == 1
+                    && recipients.isArray() && recipients.size() == 1
+                    && user.equals(recipients.get(0).path("id").textValue()) && current();
+        }
+
+        private void handle(String channelId, String user, String text) {
+            try {
+                if (!directMessage(channelId, user) || !authorized(channelId)) return;
+                var reply = router.routeMessage(getChannelKey(), text, channelId + ":" + user,
+                        () -> directMessage(channelId, user) && authorized(channelId));
+                if (reply != null && directMessage(channelId, user)) send(channelId, reply);
+            } catch (RuntimeException failed) {
+                log.warn("Discord message handling failed");
+            }
+        }
+
+        private PushOutcome send(String channelId, BoundChannelChatService.Reply reply) {
+            if (!snowflake(channelId)) return PushOutcome.INVALID_TARGET;
+            if (!authorized(channelId)) return current() ? PushOutcome.INVALID_TARGET : PushOutcome.CHANNEL_NOT_RUNNING;
+            String text = reply.authorizedText();
+            if (!current()) return PushOutcome.CHANNEL_NOT_RUNNING;
+            if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
+            String truncated = ChannelHttp.truncateCharacters(text, 2000);
+            var request = client.post().uri("/channels/{id}/messages", channelId).bodyValue(
+                    Map.of("content", truncated, "allowed_mentions", Map.of("parse", List.of())));
+            return ChannelHttp.exchange(request).outcome(response -> ChannelHttp.hasText(response.json().path("id"))
+                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
         }
     }
 }

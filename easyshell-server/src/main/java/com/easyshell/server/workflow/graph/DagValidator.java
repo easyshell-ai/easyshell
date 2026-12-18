@@ -26,8 +26,7 @@ import java.util.regex.Pattern;
 /**
  * Validate the workflow graph before publication.
  *
- * <p>Kahn's topological sort follows {@code ai/orchestrator/DagExecutor.hasCycle}.
- * Unlike the old implementation, this version deduplicates adjacency before counting
+ * <p>Kahn's topological sort deduplicates adjacency before counting
  * indegrees, so duplicate dependencies cannot produce a false cycle (SF-1).
  * Three-color DFS then reports the nodes on a detected cycle.</p>
  *
@@ -82,7 +81,7 @@ public class DagValidator {
     /**
      * Check for cycles without mutating the graph; repeated calls are safe.
      *
-     * <p>Unlike {@code DagExecutor.hasCycle}, count indegrees from deduplicated edges
+     * <p>Count indegrees from deduplicated edges
      * so repeated dependencies do not report a false cycle. Ignore references to
      * missing nodes here; the structural validator reports them separately.</p>
      */

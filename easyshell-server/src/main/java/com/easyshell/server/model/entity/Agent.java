@@ -1,5 +1,6 @@
 package com.easyshell.server.model.entity;
 
+import com.easyshell.server.common.time.StorageTime;
 import jakarta.persistence.*;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -10,7 +11,6 @@ import lombok.Setter;
 
 import java.time.LocalDateTime;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.Duration;
 
 @Getter
@@ -77,7 +77,7 @@ public class Agent extends BaseEntity {
 
     public void observeHeartbeat(Instant receivedAt) {
         lastHeartbeatEpochMs = receivedAt.toEpochMilli();
-        lastHeartbeat = LocalDateTime.ofInstant(receivedAt, ZoneId.systemDefault());
+        lastHeartbeat = StorageTime.encode(receivedAt);
     }
 
     @Transient
@@ -87,7 +87,7 @@ public class Agent extends BaseEntity {
         if (lastHeartbeatEpochMs != null) {
             return Duration.between(Instant.ofEpochMilli(lastHeartbeatEpochMs), Instant.now()).getSeconds();
         }
-        return lastHeartbeat == null ? null : Duration.between(lastHeartbeat, LocalDateTime.now()).getSeconds();
+        return lastHeartbeat == null ? null : Duration.between(lastHeartbeat, StorageTime.now()).getSeconds();
     }
 
     @Column(name = "cpu_usage")
@@ -98,6 +98,23 @@ public class Agent extends BaseEntity {
 
     @Column(name = "disk_usage")
     private Double diskUsage;
+
+    // The three nullable percentages and this envelope form one latest sample, independent of liveness.
+    @JsonIgnore
+    @Column(name = "metric_generation")
+    private Long metricGeneration;
+
+    @JsonIgnore
+    @Column(name = "metric_sample_id", length = 64)
+    private String metricSampleId;
+
+    @JsonIgnore
+    @Column(name = "metric_sampled_at")
+    private LocalDateTime metricSampledAt;
+
+    @JsonIgnore
+    @Column(name = "metric_received_at")
+    private LocalDateTime metricReceivedAt;
 
     @Column(name = "registered_at")
     private LocalDateTime registeredAt;
@@ -114,7 +131,7 @@ public class Agent extends BaseEntity {
     public void observeRegistration(Instant receivedAt) {
         if (registeredAt != null) return;
         registeredEpochMs = receivedAt.toEpochMilli();
-        registeredAt = LocalDateTime.ofInstant(receivedAt, ZoneId.systemDefault());
+        registeredAt = StorageTime.encode(receivedAt);
     }
 
     /** Last bounded diagnostic snapshot from the Agent; never contains credentials. */

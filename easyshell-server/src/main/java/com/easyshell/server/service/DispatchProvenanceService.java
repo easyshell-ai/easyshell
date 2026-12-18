@@ -3,6 +3,7 @@ package com.easyshell.server.service;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.ops.AiOpsIncidentContext;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,15 +47,25 @@ public class DispatchProvenanceService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public DispatchProvenance captureSelected(DispatchSource source, Long actor, List<ResourceScope> expectedProofs) {
-        check(source != null && source.type() == DispatchSource.Type.CHAT_SESSION);
+    public DispatchProvenance captureSelected(DispatchSource.Selection selection, Long actor) {
+        check(selection != null && selection.source().type() == DispatchSource.Type.CHAT_SESSION);
+        var source = selection.source();
         check(session(source.id()).binding() == null);
-        if (source.id().startsWith("ops_incident_")) {
-            check(operationsIncidents != null && operationsIncidents.permitsChatOperation(source.id(), actor, expectedProofs));
+        var links = ChatSessionLinks.read(jdbc, source.id());
+        check(links.reviewRef() == null && !links.configuration());
+        var start = links.operations();
+        var incident = selection.incident();
+        check((start == null) == (incident == null));
+        if (start != null) {
+            check(Objects.equals(actor, start.actorId()) && start.origin().validFor(start.actorId(), start.incidentId())
+                    && start.planId() == incident.planId() && Objects.equals(start.planVersion(), incident.planVersion())
+                    && Objects.equals(start.incidentId(), incident.incidentId())
+                    && incident.firstRunId().equals(start.firstRunId())
+                    && operationsIncidents != null && operationsIncidents.permitsChatOperation(selection, actor));
         }
         try {
-            return new DispatchProvenance(2, DispatchProvenance.Mode.HOST_SELECTION, actor, source,
-                    source.id(), null, null, null, null, 0, 0, null, expectedProofs);
+            return new DispatchProvenance(incident == null ? 2 : 3, DispatchProvenance.Mode.HOST_SELECTION, actor,
+                    source, source.id(), null, null, null, null, 0, 0, null, selection.proofs(), incident);
         } catch (RuntimeException failure) { throw invalid(); }
     }
 
@@ -66,7 +77,8 @@ public class DispatchProvenanceService {
             return;
         }
         if (frozen.mode() == DispatchProvenance.Mode.HOST_SELECTION) {
-            check(frozen.equals(captureSelected(frozen.source(), actor, frozen.hostProofs())));
+            var selection = new DispatchSource.Selection(frozen.source(), frozen.hostProofs(), frozen.incident());
+            check(frozen.equals(captureSelected(selection, actor)));
         } else check(frozen.equals(resolve(frozen.source(), actor, true, frozen.resourceScope())));
     }
 
@@ -177,7 +189,7 @@ public class DispatchProvenanceService {
     private Session session(String id) {
         var rows = jdbc.query("SELECT id,resource_agent_id,archived_at FROM ai_chat_session WHERE id=? FOR UPDATE",
                 (r,n) -> new Session(r.getString(1),r.getString(2),r.getTimestamp(3) != null), id);
-        check(rows.size() == 1 && !rows.get(0).archived());
+        check(rows.size() == 1 && id.equals(rows.get(0).id()) && !rows.get(0).archived());
         return rows.get(0);
     }
 
@@ -188,6 +200,8 @@ public class DispatchProvenanceService {
     }
     private record Session(String id, String binding, boolean archived) { }
     private static void check(boolean valid) { if (!valid) throw invalid(); }
-    public static final String SCOPE_CHANGED = "Dispatch source or resource scope changed or unavailable";
-    private static BusinessException invalid() { return new BusinessException(409, SCOPE_CHANGED); }
+    public static final String SCOPE_CHANGED = "DISPATCH_SCOPE_CHANGED";
+    private static BusinessException invalid() {
+        return new BusinessException(409, SCOPE_CHANGED, "Dispatch source or resource scope changed or unavailable");
+    }
 }

@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.orchestrator;
 
-import com.easyshell.server.ai.adaptive.*;
 import com.easyshell.server.ai.agent.*;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.resource.*;
@@ -27,9 +26,11 @@ class PlanExecutionModeTest {
         var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
         var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
                 .map(type -> mock(type)).toArray());
-        ReflectionTestUtils.setField(engine, "delegateTaskTool", new DelegateTaskTool(mock(AgentDefinitionRepository.class),
-                mock(BackgroundTaskManager.class), engine, mock(ChatModelFactory.class)));
-        ReflectionTestUtils.setField(engine, "getTaskResultTool", new GetTaskResultTool(mock(BackgroundTaskManager.class)));
+        ReflectionTestUtils.setField(engine, "delegateTaskTool", new com.easyshell.server.ai.agent.DelegateTaskTool(
+                mock(com.easyshell.server.ai.agent.AgentExecutionResolver.class),
+                mock(com.easyshell.server.ai.service.AiDelegatedSessionService.class)));
+        ReflectionTestUtils.setField(engine, "getTaskResultTool", new com.easyshell.server.ai.agent.GetTaskResultTool(
+                mock(com.easyshell.server.ai.service.AiDelegatedSessionService.class)));
         return engine;
     }
 
@@ -60,41 +61,34 @@ class PlanExecutionModeTest {
         verify(dispatch, never()).call(anyString()); verify(unknown, never()).call(anyString());
     }
 
-    @Test void planNeverExecutesInjectedPlanOrStartsConfirmation() throws Exception {
+    @Test void planModeDoesNotLaunchAnAutomaticPlannerOrConfirmation() throws Exception {
         var engine = engine(); var context = planContext();
         var model = mock(ChatModel.class);
         var models = (ChatModelFactory) ReflectionTestUtils.getField(engine, "chatModelFactory");
         when(models.resolveModel(any(), any())).thenReturn(new com.easyshell.server.ai.service.ChatModelFactory.ResolvedModel(model, "openai", "test-model"));
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(
                 new Generation(new AssistantMessage("Proposed plan only"))))));
-        var classifier = (TaskClassifier) ReflectionTestUtils.getField(engine, "taskClassifier");
-        var prompts = (AdaptivePromptBuilder) ReflectionTestUtils.getField(engine, "adaptivePromptBuilder");
-        var selector = (ToolSetSelector) ReflectionTestUtils.getField(engine, "toolSetSelector");
-        var type = TaskType.values()[0];
-        when(classifier.classify(anyString())).thenReturn(type);
-        when(prompts.buildPrompt(eq(type), any(), any())).thenReturn("analyze");
-        when(selector.selectTools(eq(type), any())).thenAnswer(call -> call.getArgument(1));
         engine.setScopedToolAccess(mock(ScopedToolAccess.class));
         var request = new OrchestratorRequest();
         request.setSessionId("parent"); request.setUserId(7L); request.setSourceIp("ip");
         request.setToolContext(context); request.setExecutionMode(ChatExecutionMode.PLAN); request.setEnableTools(false);
-        request.setPlanConfirmed(true); request.setExecutionPlan(mock(ExecutionPlan.class));
         request.setHistory(List.of(new UserMessage("execute the pending plan")));
         var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
         assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.CONTENT);
-        verifyNoInteractions(ReflectionTestUtils.getField(engine, "planExecutor"),
-                ReflectionTestUtils.getField(engine, "planConfirmationManager"),
-                ReflectionTestUtils.getField(engine, "sopRetriever"));
+        assertThat(events).extracting(AgentEvent::getType).doesNotContain(AgentEvent.Type.PLAN,
+                AgentEvent.Type.PLAN_AWAIT_CONFIRMATION, AgentEvent.Type.TASK_CLASSIFIED);
+        verify(model).stream(any(Prompt.class));
     }
 
-    @Test void explicitEmptyPlanSelectionExposesNothingAndDoesNotResolveGlobalTools() throws Exception {
+    @Test void emptyPlanSelectionCannotFallBackToGlobalHostAccess() throws Exception {
         var engine = engine();
         engine.setScopedToolAccess(mock(ScopedToolAccess.class));
         var reads = mock(ScopedReadToolFactory.class); var operations = mock(ScopedOperationCallbacks.class);
         engine.setScopedReadTools(reads); engine.setWorkspaceOperations(operations);
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Hosts(new HostSelection(List.of())),
                 ChatExecutionMode.PLAN);
-        assertThat(engine.executionCallbacks(context, true)).isEmpty();
+        assertThat(Arrays.stream(engine.executionCallbacks(context, true)).map(c -> c.getToolDefinition().name()))
+                .doesNotContain("executeScript", "getTaskStatus", "getTaskOutput");
         verifyNoInteractions(reads, operations, ReflectionTestUtils.getField(engine, "hostListTool"),
                 ReflectionTestUtils.getField(engine, "scriptExecuteTool"));
     }
@@ -106,7 +100,6 @@ class PlanExecutionModeTest {
         request.setToolContext(context); // default BUILD deliberately conflicts with the inherited ceiling
         var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
         assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.ERROR);
-        verifyNoInteractions(ReflectionTestUtils.getField(engine, "chatModelFactory"),
-                ReflectionTestUtils.getField(engine, "planExecutor"), ReflectionTestUtils.getField(engine, "planConfirmationManager"));
+        verifyNoInteractions(ReflectionTestUtils.getField(engine, "chatModelFactory"));
     }
 }

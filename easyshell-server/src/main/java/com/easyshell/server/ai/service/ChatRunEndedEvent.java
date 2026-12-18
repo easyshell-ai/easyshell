@@ -9,5 +9,8 @@ package com.easyshell.server.ai.service;
  * queued message may only be sent after the answer resumes and that run finishes.</p>
  */
 public record ChatRunEndedEvent(String sessionId, String runId, String status,
-                                boolean stoppedByUser, boolean waitingInput) {
+                                boolean stoppedByUser, boolean waitingInput, boolean draftReceipt) {
+    public ChatRunEndedEvent(String sessionId, String runId, String status, boolean stoppedByUser, boolean waitingInput) {
+        this(sessionId, runId, status, stoppedByUser, waitingInput, false);
+    }
 }

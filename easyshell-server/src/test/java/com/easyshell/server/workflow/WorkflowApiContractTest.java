@@ -1,59 +1,44 @@
 package com.easyshell.server.workflow;
 
 import com.easyshell.server.model.entity.User;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.config.WebSocketAuthInterceptor;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
-import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.HostIdentityService;
-import com.easyshell.server.service.JobSendLedger;
-import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.security.JwtUtils;
-import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.workflow.controller.WorkflowEndpoints;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.web.socket.CloseStatus;
-import org.springframework.web.socket.TextMessage;
-import org.springframework.web.socket.WebSocketSession;
-import org.springframework.web.socket.adapter.standard.StandardWebSocketSession;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.util.UUID;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -88,24 +73,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "logging.level.org.hibernate.SQL=warn"
 })
 @DisplayName("工作流 REST 契约 — 19 个端点的响应 JSON 形状")
-class WorkflowApiContractTest {
-
-    @DynamicPropertySource
-    static void database(DynamicPropertyRegistry registry) {
-        String url = TemplateH2Database.newUrl();
-        registry.add("spring.datasource.url", () -> url);
-    }
+class WorkflowApiContractTest extends WorkflowAgentTestSupport {
 
     @MockitoBean
     private StringRedisTemplate stringRedisTemplate;
 
-    @Autowired
-    private AgentWebSocketHandler agentTransport;
-    @Autowired private AgentRepository agents;
-    @Autowired private HostIdentityService identities;
-    @Autowired private HostAclService acl;
-    @Autowired private JobSendLedger sendLedger;
-    @Autowired private com.easyshell.server.repository.JobRepository jobs;
     @Autowired private TaskTargetSnapshotRepository targetSnapshots;
 
     @Autowired
@@ -113,7 +85,7 @@ class WorkflowApiContractTest {
     @Autowired
     private UserRepository userRepository;
     @Autowired
-    private PasswordEncoder passwordEncoder;
+    private ObjectMapper json;
     @Autowired
     private JwtUtils jwtUtils;
     @Autowired
@@ -123,23 +95,22 @@ class WorkflowApiContractTest {
     @Autowired
     private WorkflowRunProvenanceService provenanceService;
     @Autowired
-    private org.springframework.jdbc.core.JdbcTemplate jdbc;
-    @Autowired
     private com.easyshell.server.repository.WorkflowRunRepository runRepository;
 
     private String token;
     private Long ownerId;
-    private final List<WebSocketSession> fixtureSockets = new java.util.ArrayList<>();
+
+    @Test
+    void springRoutesAndAuthorizationMatchTheControllerAccessCases(
+            @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings) {
+        WorkflowEndpoints.verify(mappings);
+    }
 
     @org.junit.jupiter.api.AfterEach
     void closeActiveFixtureRuns() throws Exception {
-        try {
-            if (ownerId == null || token == null) return;
-            for (var run : runRepository.findByStatusIn(java.util.List.of("pending", "queued", "running", "waiting"))) {
-                if (ownerId.equals(run.getStartedBy())) cancelFixture(run.getId());
-            }
-        } finally {
-            for (var socket : fixtureSockets) agentTransport.afterConnectionClosed(socket, CloseStatus.NORMAL);
+        if (ownerId == null || token == null) return;
+        for (var run : runRepository.findByStatusIn(List.of("pending", "queued", "running", "waiting"))) {
+            if (ownerId.equals(run.getStartedBy())) cancelFixture(run.getId());
         }
     }
 
@@ -204,18 +175,9 @@ class WorkflowApiContractTest {
     @BeforeEach
     void setUp() throws Exception {
         jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
-        String username = "contract-" + UUID.randomUUID().toString().substring(0, 8);
-        User user = new User();
-        user.setUsername(username);
-        user.setPassword(passwordEncoder.encode("Contract#2026"));
-        user.setEmail(username + "@easyshell.test");
-        user.setStatus(1);
-        userRepository.save(user);
+        User user = createAccount("contract");
         ownerId = user.getId();
-
-        // Issue a token directly with JwtUtils. The login endpoint would write an unrelated refresh token to Redis.
-        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", user.getId());
-        token = "Bearer " + jwtUtils.generateAccessToken(user.getId(), username, 0L);
+        token = tokenFor(user);
     }
 
     // ------------------------------------------------------------------
@@ -308,7 +270,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.id").exists())
                 .andExpect(jsonPath("$.data.name").value("契约工作流"))
                 .andExpect(jsonPath("$.data.status").value("draft"))
-                .andExpect(jsonPath("$.data.createdBy").exists());
+                .andExpect(jsonPath("$.data.createdBy").value(ownerId));
     }
 
     // ------------------------------------------------------------------
@@ -353,8 +315,7 @@ class WorkflowApiContractTest {
     @DisplayName("GET /{id}：另一个有效账号同样可读（资源可见性不按角色或归属收窄）")
     void detail_otherActiveAccount_isAllowed() throws Exception {
         long id = createWorkflow();
-        String otherToken = tokenFor("other-" + UUID.randomUUID().toString().substring(0, 8));
-
+        String otherToken = tokenFor(createAccount("other"));
 
         mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", otherToken))
                 .andExpect(status().isOk());
@@ -453,7 +414,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.isValid").value(false))
                 .andExpect(jsonPath("$.data.definition.nodes.length()").value(3))
                 .andReturn().getResponse().getContentAsString();
-        var firstDraft = new com.fasterxml.jackson.databind.ObjectMapper().readTree(firstSave).path("data");
+        var firstDraft = json.readTree(firstSave).required("data");
 
         // The second save increments the token; the client must echo the new value next time.
         mockMvc.perform(put("/api/v1/workflow/{id}/versions/draft", id)
@@ -669,19 +630,10 @@ class WorkflowApiContractTest {
     void triggerRun_idempotentReplay() throws Exception {
         long id = publishedSimpleWorkflow();
 
-        String first = mockMvc.perform(post("/api/v1/workflow/{id}/runs", id)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"input\":{\"threshold\":85},\"idempotencyKey\":\"contract-idem\"}")
-                        .header("Authorization", token))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String runId = first.replaceAll(".*\"id\":\"(wfr_[^\"]+)\".*", "$1");
-
-        mockMvc.perform(post("/api/v1/workflow/{id}/runs", id)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"input\":{\"threshold\":85},\"idempotencyKey\":\"contract-idem\"}")
-                        .header("Authorization", token))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.id").value(runId));
+        String runId = trigger(id, "contract-idem");
+        assertThat(trigger(id, "contract-idem")).isEqualTo(runId);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE workflow_id=?", Long.class, id))
+                .isEqualTo(1L);
     }
 
     @Test
@@ -893,8 +845,8 @@ class WorkflowApiContractTest {
             String body = mockMvc.perform(get("/api/v1/workflow/approvals/pending")
                             .header("Authorization", token))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-            var approvals = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("data");
-            com.fasterxml.jackson.databind.JsonNode summary = null;
+            var approvals = json.readTree(body).required("data");
+            JsonNode summary = null;
             for (var approval : approvals) {
                 if (approval.path("id").asLong() == approvalId) summary = approval;
             }
@@ -969,7 +921,7 @@ class WorkflowApiContractTest {
             completeHostJob(fixture);
 
             await().atMost(java.time.Duration.ofSeconds(40)).untilAsserted(() -> {
-                com.fasterxml.jackson.databind.JsonNode approval = pendingApprovalNodeFor(runId);
+                JsonNode approval = pendingApprovalNodeFor(runId);
                 assertThat(approval).isNotNull();
                 // The approvals list shows workflow identity from the associated run. The approval entity does not store these fields.
                 assertThat(approval.path("workflowId").asLong()).isEqualTo(id);
@@ -1070,23 +1022,11 @@ class WorkflowApiContractTest {
     // Fixtures
     // ------------------------------------------------------------------
 
-    private record HostApprovalFixture(long workflowId, String runId, String agentId,
-                                       LinkedBlockingQueue<Job> dispatched, WebSocketSession socket) {}
+    private record HostApprovalFixture(long workflowId, String runId, String agentId, BoundAgent remote) {}
 
     private HostApprovalFixture startHostApproval(String key) throws Exception {
         String agentId = "contract-" + UUID.randomUUID();
-        Agent agent = new Agent();
-        agent.setId(agentId);
-        agent.setHostname("contract-host");
-        agent.setIp("127.0.0.1");
-        agent.setStatus(1);
-        agents.saveAndFlush(agent);
-        identities.initializeExisting(List.of(agentId));
-        assertThat(acl.isActiveGeneration(ownerId, agentId, 1L)).isTrue();
-        assertThat(acl.isActiveGeneration(ownerId, agentId, 1L)).isTrue();
-
-        var dispatched = new LinkedBlockingQueue<Job>();
-        WebSocketSession socket = boundSocket(agentId, dispatched);
+        BoundAgent remote = connectAgent(agentId, ownerId);
         String definition = """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
                  "variables":{},"nodes":[
@@ -1099,21 +1039,15 @@ class WorkflowApiContractTest {
                 """.formatted(agentId);
         long workflowId = publishedWorkflowWithDefinition(definition);
         String runId = triggerPure(workflowId, key);
-        return new HostApprovalFixture(workflowId, runId, agentId, dispatched, socket);
+        return new HostApprovalFixture(workflowId, runId, agentId, remote);
     }
 
     private void completeHostJob(HostApprovalFixture fixture) throws Exception {
-        Job job = fixture.dispatched().poll(40, TimeUnit.SECONDS);
-        assertThat(job).as("真实任务经 Agent 传输派发").isNotNull();
+        Job job = fixture.remote().receive("df -h", java.time.Duration.ofSeconds(40));
         assertThat(targetSnapshots.findComplete(job.getTaskId()).orElseThrow().targets())
                 .containsExactly(new TaskTargetSnapshot.Target(fixture.agentId(), 1L));
-        assertThat(jobs.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(1);
-        agentTransport.handleMessage(fixture.socket(), new TextMessage(
-                new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
-                        "type", "result", "jobId", job.getId(), "status", 2, "exitCode", 0, "output", "disk result"))));
-        assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, job.getId()))
-                .isEqualTo("RESULT");
-        assertThat(jobs.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(2);
+        fixture.remote().succeed(job, "disk result");
+        fixture.remote().assertDispatchCount(1);
         await().atMost(java.time.Duration.ofSeconds(40)).untilAsserted(() -> {
             var provenance = provenanceRepository.findComplete(fixture.runId()).orElseThrow();
             assertThat(provenance.kind()).isEqualTo("HOST");
@@ -1121,60 +1055,25 @@ class WorkflowApiContractTest {
         });
     }
 
-    private WebSocketSession boundSocket(String agentId, LinkedBlockingQueue<Job> dispatched) throws Exception {
-        var socket = mock(StandardWebSocketSession.class);
-        var nativeSocket = mock(org.apache.tomcat.websocket.WsSession.class);
-        when(nativeSocket.getUserProperties()).thenReturn(new java.util.HashMap<>());
-        when(socket.getNativeSession()).thenReturn(nativeSocket);
-        var expiry = java.time.Instant.now().plusSeconds(3600);
-        when(socket.getAttributes()).thenReturn(Map.of(
-                WebSocketAuthInterceptor.ATTR_AGENT_ID, agentId,
-                WebSocketAuthInterceptor.ATTR_AGENT_GENERATION, 1L,
-                WebSocketAuthInterceptor.ATTR_AGENT_EXPIRES_AT, expiry,
-                WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.BOUND,
-                WebSocketAuthInterceptor.ATTR_BOUND_AGENT, new WebSocketAuthInterceptor.BoundAgent(agentId, 1L, expiry)));
-        when(socket.getId()).thenReturn("contract-socket-" + agentId);
-        when(socket.isOpen()).thenReturn(true);
-        doAnswer(call -> {
-            TextMessage message = call.getArgument(0);
-            var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(message.getPayload());
-            assertThat(payload.path("type").asText()).isEqualTo("execute");
-            assertThat(payload.path("script").asText()).isEqualTo("df -h");
-            assertThat(payload.path("timeout").asInt()).isEqualTo(60);
-            String jobId = payload.path("jobId").asText();
-            assertThat(sendLedger.hasAttempt(jobId)).isTrue();
-            assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, jobId))
-                    .isEqualTo("SEND_STARTED");
-            assertThat(jdbc.queryForObject("SELECT auth_kind FROM job_send_attempt WHERE job_id=?", String.class, jobId))
-                    .isEqualTo("BOUND");
-            assertThat(jdbc.queryForObject("SELECT generation FROM job_send_attempt WHERE job_id=?", Long.class, jobId))
-                    .isEqualTo(1L);
-            Job job = jobs.findById(jobId).orElseThrow();
-            assertThat(job.getAgentId()).isEqualTo(agentId);
-            assertThat(job.getTaskId()).isEqualTo(payload.path("taskId").asText());
-            dispatched.add(job);
-            return null;
-        }).when(socket).sendMessage(any());
-        fixtureSockets.add(socket);
-        agentTransport.afterConnectionEstablished(socket);
-        assertThat(agentTransport.isAgentConnected(agentId)).isTrue();
-        return socket;
-    }
-
     private void cancelFixture(String runId) throws Exception {
         mockMvc.perform(post("/api/v1/workflow/runs/{runId}/cancel", runId)
                 .header("Authorization", token));
     }
 
-    private String tokenFor(String username) {
+    private User createAccount(String prefix) {
+        String username = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
         User user = new User();
         user.setUsername(username);
-        user.setPassword(passwordEncoder.encode("Contract#2026"));
+        user.setPassword("{noop}unused");
         user.setEmail(username + "@easyshell.test");
         user.setStatus(1);
         user = userRepository.save(user);
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", user.getId());
-        return "Bearer " + jwtUtils.generateAccessToken(user.getId(), username, 0L);
+        return user;
+    }
+
+    private String tokenFor(User user) {
+        return "Bearer " + jwtUtils.generateAccessToken(user.getId(), user.getUsername(), 0L);
     }
 
     private long createWorkflow() throws Exception {
@@ -1184,13 +1083,11 @@ class WorkflowApiContractTest {
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        return Long.parseLong(body.replaceAll(".*\"id\":(\\d+),\"name.*", "$1"));
+        return json.readTree(body).required("data").required("id").asLong();
     }
 
     private String publishBody(long id) throws Exception {
-        String body = mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", token))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        var draft = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("data").path("draft");
+        var draft = currentDraft(id);
         return "{\"draftId\":" + draft.path("id").asLong() + ",\"baseVersion\":"
                 + draft.path("baseVersion").asInt() + ",\"definitionSha256\":\""
                 + draft.path("definitionSha256").asText() + "\"}";
@@ -1221,15 +1118,15 @@ class WorkflowApiContractTest {
                 .andExpect(status().isOk());
     }
 
-    private com.fasterxml.jackson.databind.JsonNode currentDraft(long id) throws Exception {
+    private JsonNode currentDraft(long id) throws Exception {
         String body = mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", token))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        var data = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("data");
+        var data = json.readTree(body).required("data");
         assertThat(data.isObject()).isTrue();
         return data.path("draft");
     }
 
-    private String draftSaveBody(String definition, com.fasterxml.jackson.databind.JsonNode draft) {
+    private String draftSaveBody(String definition, JsonNode draft) {
         if (draft.isMissingNode() || draft.isNull()) {
             return "{\"definition\":" + definition + ",\"baseVersion\":0,\"expectedAbsent\":true}";
         }
@@ -1261,14 +1158,12 @@ class WorkflowApiContractTest {
      * JsonPath filter wraps even a single matching item in an array, affecting
      * the isMap() and value() assertions.
      */
-    private com.fasterxml.jackson.databind.JsonNode pendingApprovalNodeFor(String runId) throws Exception {
+    private JsonNode pendingApprovalNodeFor(String runId) throws Exception {
         String body = mockMvc.perform(get("/api/v1/workflow/approvals/pending")
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper()
-                .readTree(body);
-        for (com.fasterxml.jackson.databind.JsonNode node : root.get("data")) {
+        for (JsonNode node : json.readTree(body).required("data")) {
             if (runId.equals(node.path("detail").path("runId").asText())) {
                 return node;
             }
@@ -1281,18 +1176,11 @@ class WorkflowApiContractTest {
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        return Long.parseLong(body.replaceAll(".*\"id\":(\\d+),\"version.*", "$1"));
+        return json.readTree(body).required("data").required(0).required("id").asLong();
     }
 
     private long publishedWorkflow() throws Exception {
-        long id = createWorkflow();
-        saveDraft(id);
-        mockMvc.perform(post("/api/v1/workflow/{id}/publish", id)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(publishBody(id))
-                        .header("Authorization", token))
-                .andExpect(status().isOk());
-        return id;
+        return publishedWorkflowWithDefinition(DEFINITION);
     }
 
     private long publishedSimpleWorkflow() throws Exception {
@@ -1315,22 +1203,22 @@ class WorkflowApiContractTest {
     }
 
     private String triggerPure(long id, String idempotencyKey) throws Exception {
-        String body = mockMvc.perform(post("/api/v1/workflow/{id}/runs", id)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"input\":{},\"idempotencyKey\":\"" + idempotencyKey + "\"}")
-                        .header("Authorization", token))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        return body.replaceAll(".*\"id\":\"(wfr_[^\"]+)\".*", "$1");
+        return trigger(id, idempotencyKey, Map.of());
     }
 
     private String trigger(long id, String idempotencyKey) throws Exception {
+        return trigger(id, idempotencyKey, Map.of("threshold", 85));
+    }
+
+    private String trigger(long id, String idempotencyKey, Map<String, Integer> input) throws Exception {
         String body = mockMvc.perform(post("/api/v1/workflow/{id}/runs", id)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"input\":{\"threshold\":85},\"idempotencyKey\":\"" + idempotencyKey + "\"}")
+                        .content(json.writeValueAsString(Map.of("input", input, "idempotencyKey", idempotencyKey)))
                         .header("Authorization", token))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        return body.replaceAll(".*\"id\":\"(wfr_[^\"]+)\".*", "$1");
+        String runId = json.readTree(body).required("data").required("id").textValue();
+        assertThat(runId).isNotBlank();
+        return runId;
     }
 }

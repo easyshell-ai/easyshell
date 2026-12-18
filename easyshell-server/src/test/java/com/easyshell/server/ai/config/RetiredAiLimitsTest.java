@@ -20,7 +20,9 @@ class RetiredAiLimitsTest {
         var reader = new AgenticConfigService(repository, new ObjectMapper());
         for (String key : List.of("ai.quota.daily-limit", "ai.quota.max-tokens", "ai.chat.timeout",
                 "ai.orchestrator.max-iterations", "ai.orchestrator.max-tool-calls",
-                "ai.planning.max-iterations", "ai.review.max-iterations")) {
+                "ai.orchestrator.max-consecutive-errors",
+                "ai.planning.max-iterations", "ai.review.max-iterations", "ai.agent.task-timeout-sec",
+                "ai.agent.background-pool-size")) {
             var row = new SystemConfig(); row.setConfigKey(key); row.setConfigValue("17");
             when(repository.findByConfigKey(key)).thenReturn(Optional.of(row));
             assertEquals(17, reader.getInt(key, 100));
@@ -35,15 +37,14 @@ class RetiredAiLimitsTest {
         var json = new ObjectMapper();
         for (String payload : List.of("{\"enabled\":true,\"quota\":{\"dailyLimit\":17}}",
                 "{\"enabled\":true,\"orchestrator\":{\"maxIterations\":17}}",
+                "{\"enabled\":true,\"orchestrator\":{\"maxConsecutiveErrors\":17}}",
                 "{\"enabled\":true,\"orchestrator\":{\"maxToolCalls\":17}}")) {
             assertThrows(Exception.class, () -> json.readValue(payload, AiConfigSaveRequest.class));
         }
     }
 
-    @Test void realOutputContextAndFailureBoundsRemainConfigurable() {
+    @Test void realOutputAndContextBoundsRemainConfigurable() {
         assertDoesNotThrow(() -> SettingCatalog.requireGenericWrite("ai.openai.max-tokens", "4096"));
         assertDoesNotThrow(() -> SettingCatalog.requireGenericWrite("ai.openai.context-window", "128000"));
-        assertDoesNotThrow(() -> SettingCatalog.requireGenericWrite("ai.orchestrator.max-consecutive-errors", "3"));
-        assertDoesNotThrow(() -> SettingCatalog.requireGenericWrite("ai.agent.task-timeout-sec", "300"));
     }
 }

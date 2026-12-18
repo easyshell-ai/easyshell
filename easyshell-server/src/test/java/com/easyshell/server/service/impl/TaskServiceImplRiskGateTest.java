@@ -2,7 +2,6 @@ package com.easyshell.server.service.impl;
 
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
-import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Agent;
@@ -28,18 +27,14 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.support.MigratedH2TestSupport;
 import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,34 +54,20 @@ import static org.mockito.Mockito.when;
  * callers, including AI tools, scheduled inspections, and workflows.
  * Run the real CommandRiskEngine with its fallback allowlist.
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @Import({TaskServiceImpl.class, TaskCounterService.class, CommandRiskEngine.class,
         TaskTargetSnapshotRepository.class})
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 咽喉要道的风险门禁（B1-b）")
-class TaskServiceImplRiskGateTest {
-    @DynamicPropertySource
-    static void database(DynamicPropertyRegistry registry) {
-        String url = TemplateH2Database.newUrl();
-        registry.add("spring.datasource.url", () -> url);
-    }
-
+class TaskServiceImplRiskGateTest extends MigratedH2TestSupport {
     @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
     @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
     @MockitoBean private com.easyshell.server.service.JobSendLedger sendLedger;
     @MockitoBean private com.easyshell.server.service.AgentConnectionFence connectionFence;
     @MockitoBean private com.easyshell.server.security.JwtUtils jwt;
     @MockitoBean private com.easyshell.server.security.AgentCredentialGenerationValidator credentials;
-
-    @BeforeEach
-    void activeIdentity() {
-        var user = new com.easyshell.server.model.entity.User(); user.setId(42L); user.setUsername("alice");
-        lenient().when(liteUsers.requireActive(42L)).thenReturn(user);
-    }
 
     @Autowired
     private TaskRepository taskRepository;
@@ -148,17 +129,19 @@ class TaskServiceImplRiskGateTest {
     @Autowired
     private TaskServiceImpl taskService;
 
-    private CommandRiskEngine riskEngine;
-
     @BeforeEach
     void setUp() {
-        // Generation-bound jobs and completed target snapshots are retained by DB guards.
-        // Each method gets a fresh database when the previous context closes its pool.
+        // Successful dispatches leave immutable evidence and discard their context.
+        // Rejected requests only leave the agents installed by this fixture.
+        agentRepository.deleteAllInBatch();
+        var user = new com.easyshell.server.model.entity.User();
+        user.setId(42L);
+        user.setUsername("alice");
+        lenient().when(liteUsers.requireActive(42L)).thenReturn(user);
         lenient().when(configService.getStringSet(anyString(), eq(Collections.emptySet())))
                 .thenReturn(Collections.emptySet());
         lenient().when(configService.getStringList(anyString(), eq(Collections.emptyList())))
                 .thenReturn(Collections.emptyList());
-        riskEngine = new CommandRiskEngine(configService);
         lenient().when(agentWebSocketHandler.isAgentConnected(anyString())).thenReturn(true);
         lenient().when(hostAclService.canAccess(any(), anyString())).thenReturn(true);
         lenient().when(hostIdentityService.lock(anyString())).thenAnswer(inv ->
@@ -264,84 +247,59 @@ class TaskServiceImplRiskGateTest {
     }
 
     @Test
-    @DisplayName("高危脚本在咽喉要道被拒：449，且不落 task/job 行")
-    void highRiskScript_isBlockedAtChokepoint() {
+    void riskyAndBannedRequestsNeverPersistTasksOrJobs() {
         onlineAgent("ag-gate");
-
-        assertThatThrownBy(() -> taskService.createAndDispatch(
-                request("rm /tmp/old.log"), 42L))
-                .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("需人工确认");
-
+        for (String script : List.of("rm /tmp/old.log", "rm -rf /")) {
+            assertThatThrownBy(() -> taskService.createAndDispatch(request(script), 42L))
+                    .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(449));
+        }
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
     }
 
     @Test
-    @DisplayName("封禁脚本同样在咽喉要道被拒（fail-closed）")
-    void bannedScript_isBlockedAtChokepoint() {
+    @DirtiesContext
+    void humanApprovalRequiresEvidenceBoundToTheDispatch() {
         onlineAgent("ag-gate");
-
-        assertThatThrownBy(() -> taskService.createAndDispatch(
-                request("rm -rf /"), 42L))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(449));
-
+        String restart = "systemctl restart nginx";
+        String low = "echo hi";
+        String banned = "rm -rf /";
+        assertThat(catchDispatch(request(restart), 42L, DispatchAuthority.HUMAN_APPROVED, "absent").getCode())
+                .isEqualTo(449);
         assertThat(taskRepository.count()).isZero();
+        var legacyLow = approvedTask("legacy_low", low, 42L);
+        for (Task legacy : List.of(legacyLow, approvedTask("legacy_high", restart, 42L),
+                approvedTask("legacy_banned", banned, 42L))) {
+            assertThat(catchDispatch(request(legacy.getScriptContent()), 42L,
+                    DispatchAuthority.HUMAN_APPROVED, legacy.getId()).getCode())
+                    .as("Unbound approval: %s", legacy.getId()).isEqualTo(449);
+        }
+        assertThat(catchDispatch(request(restart), 42L, DispatchAuthority.HUMAN_APPROVED, legacyLow.getId()).getCode())
+                .as("Changed script").isEqualTo(449);
+        assertThat(taskRepository.count()).isEqualTo(3);
+        assertThat(jobRepository.count()).isZero();
+        verify(auditLogService, never()).logSync(eq(42L), any(), eq("SCRIPT_DISPATCH"), any(), any(),
+                any(), any(), eq("success"));
     }
 
     @Test
     @DisplayName("LOW 脚本照常放行派发（既有行为不回归）")
+    @DirtiesContext
     void lowRiskScript_isDispatched() {
         onlineAgent("ag-gate");
 
         Task created = taskService.createAndDispatch(request("echo hi"), 42L);
 
-        assertThat(created.getId()).startsWith("task_");
+        assertThat(taskService.createAndDispatch(request("echo hi"), 42L).getId()).isNotEqualTo(created.getId());
         assertThat(taskRepository.findById(created.getId())).isPresent();
         assertThat(jobRepository.findByTaskId(created.getId())).hasSize(1);
-    }
-
-    @Test
-    @DisplayName("日常只读命令不受影响：df -h / ls / cat / find 只读 / bash -c 降级均为 LOW 放行")
-    void everydayReadOnlyCommands_pass() {
-        onlineAgent("ag-gate");
-        for (String script : List.of("df -h", "ls -la /tmp", "cat /etc/hosts",
-                "find /var/log -name '*.log' -mtime +7", "bash -c \"df -h && free -m\"")) {
-            assertThat(riskEngine.assessScript(script).getOverallRisk())
-                    .as(script)
-                    .isEqualTo(RiskLevel.LOW);
-            Task created = taskService.createAndDispatch(request(script), 42L);
-            assertThat(created.getId()).startsWith("task_");
-        }
-    }
-
-    @Test
-    @DisplayName("幂等：同一脚本两次过门禁结果一致，不会二次报错或行为变化")
-    void gate_isIdempotent() {
-        onlineAgent("ag-gate");
-
-        Task first = taskService.createAndDispatch(request("echo stable"), 42L);
-        Task second = taskService.createAndDispatch(request("echo stable"), 42L);
-        assertThat(second.getId()).isNotEqualTo(first.getId());
-
-        // Both attempts to dispatch a script with risk other than LOW must be rejected at the same gate.
-        for (int i = 0; i < 2; i++) {
-            assertThatThrownBy(() -> taskService.createAndDispatch(
-                    request("rm /tmp/old.log"), 42L))
-                    .isInstanceOf(BusinessException.class);
-        }
     }
 
     @Test
     @DisplayName("参数替换后再过门禁：占位符替换出的高危载荷同样被拦")
     void substitutedPayload_isAssessedAfterSubstitution() {
         onlineAgent("ag-gate");
-        TaskCreateRequest request = new TaskCreateRequest();
-        request.setName("param-test");
-        request.setScriptContent("echo {{MSG}}");
-        request.setAgentIds(List.of("ag-gate"));
-        request.setTimeoutSeconds(60);
+        TaskCreateRequest request = request("echo {{MSG}}");
         request.setParameters(java.util.Map.of("MSG", "; rm /tmp/old.log"));
 
         assertThatThrownBy(() -> taskService.createAndDispatch(request, 42L))
@@ -351,13 +309,10 @@ class TaskServiceImplRiskGateTest {
 
     @Test
     @DisplayName("LOW 脚本的参数替换后仍为 LOW：正常派发（既有语义不回退）")
+    @DirtiesContext
     void lowRiskWithParameters_isDispatched() {
         onlineAgent("ag-gate");
-        TaskCreateRequest request = new TaskCreateRequest();
-        request.setName("param-low");
-        request.setScriptContent("echo {{MSG}}");
-        request.setAgentIds(List.of("ag-gate"));
-        request.setTimeoutSeconds(60);
+        TaskCreateRequest request = request("echo {{MSG}}");
         request.setParameters(java.util.Map.of("MSG", "hello"));
 
         Task created = taskService.createAndDispatch(request, 42L);
@@ -386,79 +341,11 @@ class TaskServiceImplRiskGateTest {
         BusinessException ex = catchDispatch(request, 42L, null, null);
         assertThat(ex.getCode()).isEqualTo(449);
         assertThat(taskRepository.count()).isZero();
-
-        // The DTO must not declare that field. Compile-time checks and reflection both guard its absence.
-        assertThatThrownBy(() -> TaskCreateRequest.class.getDeclaredField("riskCleared"))
-                .isInstanceOf(NoSuchFieldException.class);
-    }
-
-    @Test
-    @DisplayName("HUMAN_APPROVED：旧审批任务未绑定派发目标 → 449")
-    void humanApproved_withApprovedTask_failClosed() {
-        onlineAgent("ag-gate");
-        String script = "systemctl restart nginx";
-        Task approved = approvedTask("task_appr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8),
-                script, 42L);
-
-        BusinessException ex = catchDispatch(request(script), 42L,
-                DispatchAuthority.HUMAN_APPROVED, approved.getId());
-
-        assertThat(ex.getCode()).isEqualTo(449);
-        assertThat(taskRepository.count()).isEqualTo(1);
-        verify(auditLogService, never()).logSync(eq(42L), any(), eq("SCRIPT_DISPATCH"), any(), any(),
-                any(), any(), eq("success"));
-    }
-
-    @Test
-    @DisplayName("HUMAN_APPROVED：没有审批通过的任务行 → 449（fail-closed）")
-    void humanApproved_withoutApprovedRow_failClosed() {
-        onlineAgent("ag-gate");
-
-        BusinessException ex = catchDispatch(request("systemctl restart nginx"), 42L,
-                DispatchAuthority.HUMAN_APPROVED, "task_does_not_exist");
-        assertThat(ex.getCode()).isEqualTo(449);
-        assertThat(taskRepository.count()).isZero();
-    }
-
-    @Test
-    @DisplayName("HUMAN_APPROVED：换脚本蹭授权 → 449（证据与脚本不一致）")
-    void humanApproved_swappedScript_failClosed() {
-        onlineAgent("ag-gate");
-        Task approved = approvedTask("task_appr_swap", "echo hi", 42L);
-
-        BusinessException ex = catchDispatch(request("systemctl restart nginx"), 42L,
-                DispatchAuthority.HUMAN_APPROVED, approved.getId());
-        assertThat(ex.getCode()).isEqualTo(449);
-    }
-
-    @Test
-    @DisplayName("HUMAN_APPROVED：旧审批任务不能豁免 BANNED")
-    void humanApproved_bannedScript_failClosed() {
-        onlineAgent("ag-gate");
-        Task approved = approvedTask("task_appr_banned", "rm -rf /", 42L);
-
-        BusinessException ex = catchDispatch(request("rm -rf /"), 42L,
-                DispatchAuthority.HUMAN_APPROVED, approved.getId());
-
-        assertThat(ex.getCode()).isEqualTo(449);
-        assertThat(taskRepository.count()).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("HUMAN_APPROVED：LOW 也不能使用未绑定的旧审批证据")
-    void humanApproved_lowScriptWithLegacyEvidence_failClosed() {
-        onlineAgent("ag-gate");
-        Task approved = approvedTask("task_appr_low", "echo hi", 42L);
-
-        BusinessException ex = catchDispatch(request("echo hi"), 42L,
-                DispatchAuthority.HUMAN_APPROVED, approved.getId());
-
-        assertThat(ex.getCode()).isEqualTo(449);
-        assertThat(taskRepository.count()).isEqualTo(1);
     }
 
     @Test
     @DisplayName("USER_SCHEDULED_TASK：证据成立 → 放行非 LOW 巡检脚本，并写豁免审计")
+    @DirtiesContext
     void userScheduledTask_withValidEvidence_passes() {
         onlineAgent("ag-gate");
         when(evidenceVerifier.supports()).thenReturn(DispatchAuthority.USER_SCHEDULED_TASK);

@@ -29,7 +29,7 @@ public class WorkflowProperties {
         /** Global concurrent-run limit. Defaults to three; excess runs remain queued (§3.9). */
         private int maxConcurrentRuns = 3;
 
-        /** Concurrent nodes per run, with the same default as ai.dag.max-concurrent-steps. */
+        /** Maximum concurrent nodes per workflow run. */
         private int maxConcurrentNodes = 5;
 
         /** Concurrent jobs per agent; keep this below the agent-side limit of eight (§3.9, SF-4). */

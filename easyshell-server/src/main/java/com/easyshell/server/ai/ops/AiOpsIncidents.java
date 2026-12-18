@@ -32,37 +32,67 @@ class AiOpsIncidents {
             return new AiOpsFaultGroups.Key(plan.id(), relatedRuleId == null ? ruleId : relatedRuleId, agent, generation);
         }
     }
-    private record Signal(long planVersion, long bindingVersion, Long probeVersion, Long lastRunId,
+    private record Signal(long planVersion, long bindingVersion, Long probeVersion, long afterRunId, Long lastRunId,
                           LocalDateTime lastObservedAt, Long incidentId) {}
+    private record Previous(String session, LocalDateTime startedAt) {}
 
     List<Incident> list(Long planId, String hostId, int limit) {
         return list(planId, hostId, null, limit);
     }
 
     List<Incident> list(Long planId, String hostId, String repairStatus, int limit) {
-        return store.incidents(planId, hostId, repairStatus, null, Math.min(Math.max(limit, 1), 500), 0).stream()
-                .map(row -> view(row.incident(), row.repairStatus())).toList();
+        return list(null, planId, hostId, repairStatus, limit);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Incident> list(Long viewer, Long planId, String hostId, String repairStatus, int limit) {
+        return views(store.incidents(viewer, planId, hostId, repairStatus, null, Math.min(Math.max(limit, 1), 500), 0));
     }
 
     @Transactional(readOnly = true)
     public IncidentPage page(Long planId, String hostId, String repairStatus, String eventStatus, int page, int size) {
+        return page(null, planId, hostId, repairStatus, eventStatus, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public IncidentPage page(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int page, int size) {
         // Totals reflect the selected scope, independent of page and status tab.
-        var counts = store.incidentCounts(planId, hostId, repairStatus);
+        var counts = store.incidentCounts(viewer, planId, hostId, repairStatus);
         long total = eventStatus == null ? counts.values().stream().mapToLong(Long::longValue).sum()
                 : counts.getOrDefault(eventStatus, 0L);
         int limit = Math.min(Math.max(size, 1), 100);
         int current = (int) Math.max(1, Math.min(page, (total + limit - 1) / limit));
-        var items = store.incidents(planId, hostId, repairStatus, eventStatus, limit, (current - 1L) * limit).stream()
-                .map(row -> view(row.incident(), row.repairStatus())).toList();
+        var items = views(store.incidents(viewer, planId, hostId, repairStatus, eventStatus, limit, (current - 1L) * limit));
         return new IncidentPage(items, counts, current);
     }
 
     Incident detail(long id) {
-        return view(store.incident(id).orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND")), null);
+        return detail(null, id);
     }
 
-    private Incident view(IncidentRow row, String repairStatus) {
-        return row.view(store.start(row.sessionId()).map(StartRow::view).orElse(null), groups.evidence(row), repairStatus);
+    Incident detail(Long viewer, long id) {
+        var row = store.incident(id).filter(i -> viewer == null || i.actorId() == viewer)
+                .orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND"));
+        // A session ID is reserved before admission. Short episodes can recover without ever starting a chat.
+        var available = store.jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_session c JOIN ai_ops_start s ON s.session_id=c.id AND s.actor_id=c.user_id
+                WHERE c.user_id=? AND s.plan_id=? AND s.run_id IS NOT NULL AND s.incident_id IS NOT NULL
+                  AND c.id IN (?,?)
+                """, String.class, row.actorId(), row.planId(), row.sessionId(), row.previousSessionId());
+        var incidents = List.of(row);
+        return row.view(store.incidentStarts(incidents).get(id), groups.evidence(incidents).getOrDefault(id, List.of()),
+                null, available);
+    }
+
+    private List<Incident> views(List<IncidentListRow> rows) {
+        var incidents = rows.stream().map(IncidentListRow::incident).toList();
+        var starts = store.incidentStarts(incidents);
+        var related = groups.evidence(incidents);
+        return rows.stream().map(row -> {
+            var incident = row.incident();
+            return incident.view(starts.get(incident.id()), related.getOrDefault(incident.id(), List.of()),
+                    row.repairStatus(), null);
+        }).toList();
     }
 
     /** Called synchronously inside the monitor completion transaction; failure rolls back the sample and wakeup. */
@@ -73,24 +103,34 @@ class AiOpsIncidents {
         List<Long> plans = store.jdbc.queryForList("""
                 SELECT plan_id FROM ai_ops_signal_state WHERE probe_id=? ORDER BY plan_id
                 """, Long.class, observation.probeId());
-        if (plans.isEmpty() || !contexts.probeCurrent(observation.probeId(), observation.probeVersion())) return;
+        if (plans.isEmpty()) return;
+        var created = contexts.probeCreated(observation.probeId(), observation.probeVersion());
+        if (created == null) return;
         Evidence evidence = evidence(observation);
         if (evidence == null) return;
         for (long planId : plans) {
             Signal state = store.optional("""
                     SELECT * FROM ai_ops_signal_state WHERE plan_id=? AND probe_id=? FOR UPDATE
                     """, (rs, n) -> new Signal(rs.getLong("plan_version"), rs.getLong("binding_version"),
-                    rs.getObject("probe_version", Long.class),
+                    rs.getObject("probe_version", Long.class), rs.getLong("after_run_id"),
                     rs.getObject("last_run_id", Long.class), time(rs, "last_observed_at"),
                     rs.getObject("incident_id", Long.class)), planId, observation.probeId()).orElseThrow();
             Binding binding = binding(planId, observation);
-            if (binding != null && binding.plan().version() == state.planVersion()) advance(binding, state, evidence);
+            if (binding == null || binding.plan().version() != state.planVersion()) continue;
+            LocalDateTime joined = null;
+            if (binding.agent() != null && "cluster".equals(binding.plan().definition().targetType())) {
+                joined = new AiOpsMembership(store.jdbc, binding.plan().definition())
+                        .authoritySince(List.of(binding.agent())).get(binding.agent());
+                if (joined == null || joined.isAfter(evidence.observedAt())
+                        || binding.ruleId() != null && joined.isAfter(created)) continue;
+            }
+            advance(binding, state, evidence, joined);
         }
     }
 
     private Binding binding(long planId, MonitorObservation sample) {
         PlanRow plan = store.plan(planId, false);
-        if (!contexts.eligiblePlan(plan)) return null;
+        if (!plan.enabled() || !targets.actorActive(plan.actorId())) return null;
         if (MonitorObservation.NETWORK_KINDS.contains(sample.kind())) {
             if (!sample.trusted()) return null;
             return contexts.networkBinding(plan, sample.probeId(), sample.probeVersion())
@@ -125,7 +165,7 @@ class AiOpsIncidents {
                 (rs, n) -> contexts.expectedHttpStatus(rs.getString(1)), probeId).orElse(0);
     }
 
-    private void advance(Binding binding, Signal state, Evidence evidence) {
+    private void advance(Binding binding, Signal state, Evidence evidence, LocalDateTime joined) {
         long planId = binding.plan().id();
         if (state.lastRunId() != null && (evidence.runId() <= state.lastRunId()
                 || evidence.observedAt().isBefore(state.lastObservedAt()))) return;
@@ -133,11 +173,37 @@ class AiOpsIncidents {
         var group = key == null ? null : groups.lock(key);
         Long previousId = group == null ? state.incidentId() : group.incidentId();
         IncidentRow incident = previousId == null ? null : store.incident(previousId, true).orElse(null);
+        if (incident != null && (incident.subscriptionId() != null || incident.planId() != planId
+                || incident.actorId() != binding.plan().actorId())) return;
         boolean open = incident != null && "FIRING".equals(incident.status());
+        // Do not rearm, recover or append evidence to an old host episode while reconciliation is pending.
+        if (incident != null && joined != null && joined.isAfter(incident.startedAt())) {
+            if (open) return;
+            incident = null;
+        }
+        boolean wake = binding.plan().wakeEnabled() && evidence.runId() > state.afterRunId();
+        // A pause fences wakeups, not recovery or a related signal's contribution to an open fault.
+        if (!wake && !open) {
+            // The raw sample may be trimmed before resume records its high-water mark.
+            if (evidence.runId() > state.afterRunId()) {
+                store.jdbc.update("UPDATE ai_ops_signal_state SET after_run_id=? WHERE plan_id=? AND probe_id=?",
+                        evidence.runId(), planId, evidence.probeId());
+            }
+            return;
+        }
+        if (wake && open && breach(evidence) && incident.probeId() == evidence.probeId()
+                && (!Objects.equals(incident.wakeVersion(), binding.plan().wakeVersion())
+                    || state.afterRunId() >= incident.latest().runId())
+                && incident.bindingVersion() == binding.version() && incident.trigger().probeVersion() == evidence.probeVersion()
+                && store.rearm(incident, binding.plan())) {
+            store.jdbc.update("""
+                    UPDATE ai_ops_incident SET wake_version=?,latest_json=? WHERE id=? AND subscription_id IS NULL
+                    """, binding.plan().wakeVersion(), store.json(evidence), incident.id());
+        }
         boolean correlated = group != null && (binding.relatedRuleId() != null
                 || open && group.correlated() || groups.hasRelatedRules(key));
         Long incidentId = correlated ? advanceGroup(key, group, binding, incident, open, evidence)
-                : advanceIndependent(binding, state, incident, evidence);
+                : advanceIndependent(binding, state, incident, evidence, wake, joined);
         if (!correlated && key != null && incidentId != null && !Objects.equals(incidentId, previousId)) {
             groups.pointTo(key, incidentId, false);
         }
@@ -148,7 +214,8 @@ class AiOpsIncidents {
                 store.json(evidence), incidentId, planId, evidence.probeId());
     }
 
-    private Long advanceIndependent(Binding binding, Signal state, IncidentRow incident, Evidence evidence) {
+    private Long advanceIndependent(Binding binding, Signal state, IncidentRow incident, Evidence evidence, boolean wake,
+                                    LocalDateTime joined) {
         boolean sameVersion = state.bindingVersion() == binding.version()
                 && Objects.equals(state.probeVersion(), evidence.probeVersion());
         if (!sameVersion && incident != null && "FIRING".equals(incident.status())) {
@@ -157,8 +224,8 @@ class AiOpsIncidents {
         }
         boolean firing = breach(evidence);
         Long incidentId = incident == null ? null : incident.id();
-        if (firing && (incident == null || !"FIRING".equals(incident.status()))) {
-            incidentId = fire(binding, evidence, previousSession(binding, evidence));
+        if (wake && firing && (incident == null || !"FIRING".equals(incident.status()))) {
+            incidentId = fire(binding, evidence, previousSession(binding, evidence, joined));
         } else if (incident != null && "FIRING".equals(incident.status())) {
             if (!firing) {
                 store.jdbc.update("""
@@ -230,26 +297,29 @@ class AiOpsIncidents {
         long incident = store.insert("""
                 INSERT INTO ai_ops_incident(plan_id,rule_id,probe_id,probe_version,binding_version,actor_id,target,agent_id,generation,
                     observation_agent_id,observation_generation,status,session_id,previous_session_id,
-                    trigger_json,latest_json,trend_json,started_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,'FIRING',?,?,?,?,?,?,?)
+                    trigger_json,latest_json,trend_json,started_at,updated_at,wake_version)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,'FIRING',?,?,?,?,?,?,?,?)
                 """, plan.id(), binding.ruleId(), evidence.probeId(), evidence.probeVersion(), binding.version(), plan.actorId(),
                 evidence.target(), binding.agent(), binding.generation(), evidence.observationAgentId(),
                 evidence.observationGeneration(), session, previous, store.json(evidence), store.json(evidence),
-                store.json(trend), evidence.observedAt(), evidence.observedAt());
-        store.queue(plan.id(), plan.version(), plan.actorId(), incident, session);
+                store.json(trend), evidence.observedAt(), evidence.observedAt(), plan.wakeVersion());
+        store.queue(plan, incident, session, OpsStartOrigin.incident());
         return incident;
     }
 
-    private String previousSession(Binding binding, Evidence evidence) {
+    private String previousSession(Binding binding, Evidence evidence, LocalDateTime joined) {
         // Links represent a confirmed recovery and recurrence of the same observed/managed object.
         return store.optional("""
-                SELECT session_id FROM ai_ops_incident
-                WHERE plan_id=? AND probe_id=? AND probe_version=? AND binding_version=? AND target=? AND status='RECOVERED'
+                SELECT session_id,started_at FROM ai_ops_incident
+                WHERE subscription_id IS NULL AND plan_id=? AND probe_id=? AND probe_version=?
+                    AND binding_version=? AND target=? AND status='RECOVERED'
                     AND COALESCE(agent_id,'')=COALESCE(?,'') AND COALESCE(generation,0)=COALESCE(?,0)
                 ORDER BY id DESC LIMIT 1
-                """, (rs, n) -> rs.getString(1), binding.plan().id(), evidence.probeId(), evidence.probeVersion(), binding.version(),
+                """, (rs, n) -> new Previous(rs.getString(1), time(rs, "started_at")),
+                binding.plan().id(), evidence.probeId(), evidence.probeVersion(), binding.version(),
                 evidence.target(), binding.agent(), binding.generation())
-                .orElse(null);
+                .filter(previous -> joined == null || !joined.isAfter(previous.startedAt()))
+                .map(Previous::session).orElse(null);
     }
 
     private Trend trend(Evidence evidence, LocalDateTime from, LocalDateTime startedAt) {
@@ -269,14 +339,18 @@ class AiOpsIncidents {
                 evidence.runId(), evidence.runId());
     }
 
-    private static boolean breach(Evidence evidence) {
-        return switch (evidence.comparator()) {
-            case "GT" -> evidence.value() > evidence.threshold();
-            case "GTE" -> evidence.value() >= evidence.threshold();
-            case "LT" -> evidence.value() < evidence.threshold();
-            case "LTE" -> evidence.value() <= evidence.threshold();
-            case "EQ" -> Double.compare(evidence.value(), evidence.threshold()) == 0;
-            case "NE" -> Double.compare(evidence.value(), evidence.threshold()) != 0;
+    static boolean breach(Evidence evidence) {
+        return breach(evidence.comparator(), evidence.value(), evidence.threshold());
+    }
+
+    static boolean breach(String comparator, double value, double threshold) {
+        return switch (comparator) {
+            case "GT" -> value > threshold;
+            case "GTE" -> value >= threshold;
+            case "LT" -> value < threshold;
+            case "LTE" -> value <= threshold;
+            case "EQ" -> Double.compare(value, threshold) == 0;
+            case "NE" -> Double.compare(value, threshold) != 0;
             default -> false;
         };
     }

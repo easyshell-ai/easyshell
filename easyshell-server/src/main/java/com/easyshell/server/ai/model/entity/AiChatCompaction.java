@@ -12,8 +12,8 @@ import lombok.Setter;
  * <p>This table never replaces or deletes {@code ai_chat_message}. It records which older
  * messages were summarized ({@code coveredFromMessageId}..{@code coveredToMessageId}) and the
  * first message that must still be replayed verbatim ({@code keepFromMessageId}). Only the
- * latest COMPLETED row participates in context reconstruction. {@code nativePayload} is
- * reserved for a future provider-native checkpoint and is intentionally unused.</p>
+ * latest COMPLETED row participates in context reconstruction. The provenance digest
+ * binds the exact ordered, filtered prefix and the retained boundary.</p>
  */
 @Getter
 @Setter
@@ -66,7 +66,7 @@ public class AiChatCompaction extends BaseEntity {
     @Column(length = 128)
     private String model;
 
-    /** Reserved for provider-native replacement windows; summary compaction leaves it null. */
+    /** Versioned provenance digest; legacy checkpoints may lack this field. */
     @Lob
     @Column(name = "native_payload", columnDefinition = "MEDIUMTEXT")
     private String nativePayload;

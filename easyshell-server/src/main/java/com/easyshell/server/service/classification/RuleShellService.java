@@ -9,6 +9,7 @@ import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TaskService;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +50,7 @@ public class RuleShellService {
                 AND (a.auth_kind='BOUND' OR (a.auth_kind='LEGACY' AND j.bound_required=0))
             """;
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate named;
     private final RuleRepository rules;
     private final TaskService tasks;
     private final HostAclService acl;
@@ -58,6 +60,7 @@ public class RuleShellService {
     RuleShellService(JdbcTemplate jdbc, RuleRepository rules, TaskService tasks, HostAclService acl,
                      AgentConnectionProbe connections, LiteUserAccess users) {
         this.jdbc = jdbc;
+        this.named = new NamedParameterJdbcTemplate(jdbc);
         this.rules = rules;
         this.tasks = tasks;
         this.acl = acl;
@@ -110,20 +113,20 @@ public class RuleShellService {
     }
 
     Map<String, Map<String, Run>> previewRuns(long actor, Set<ShellCondition> checks, Instant now) {
+        if (checks.isEmpty()) return Map.of();
+        var hashes = checks.stream().map(check -> hash(check.script())).distinct().toList();
         var result = new HashMap<String, Map<String, Run>>();
-        for (String scriptHash : checks.stream().map(check -> hash(check.script())).distinct().toList()) {
-            jdbc.query(SELECT_RUN + """
-                    JOIN host_identity h ON h.agent_id=r.agent_id AND h.active=1 AND h.generation=r.generation
-                    WHERE r.actor_id=? AND r.batch_id IS NULL AND r.script_hash=? AND r.started_at>=?
-                    AND NOT EXISTS (SELECT 1 FROM cluster_rule_shell_run newer
-                        WHERE newer.actor_id=r.actor_id AND newer.agent_id=r.agent_id AND newer.generation=r.generation
-                        AND newer.batch_id IS NULL AND newer.script_hash=r.script_hash
-                        AND (newer.started_at>r.started_at OR (newer.started_at=r.started_at AND newer.id>r.id)))
-                    """, rs -> {
-                Run run = mapRun(rs, 0);
-                result.computeIfAbsent(rs.getString("host_agent"), ignored -> new HashMap<>()).put(scriptHash, run);
-            }, actor, scriptHash, timestamp(now.minusSeconds(900)));
-        }
+        named.query(SELECT_RUN + """
+                JOIN host_identity h ON h.agent_id=r.agent_id AND h.active=1 AND h.generation=r.generation
+                WHERE r.actor_id=:actor AND r.batch_id IS NULL AND r.script_hash IN (:hashes) AND r.started_at>=:since
+                AND NOT EXISTS (SELECT 1 FROM cluster_rule_shell_run newer
+                    WHERE newer.actor_id=r.actor_id AND newer.agent_id=r.agent_id AND newer.generation=r.generation
+                    AND newer.batch_id IS NULL AND newer.script_hash=r.script_hash
+                    AND (newer.started_at>r.started_at OR (newer.started_at=r.started_at AND newer.id>r.id)))
+                """, Map.of("actor", actor, "hashes", hashes, "since", timestamp(now.minusSeconds(900))), rs -> {
+            Run run = mapRun(rs, 0);
+            result.computeIfAbsent(rs.getString("host_agent"), ignored -> new HashMap<>()).put(run.hash(), run);
+        });
         return result;
     }
 

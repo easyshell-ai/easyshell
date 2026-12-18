@@ -10,6 +10,8 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class AiChatSessionVO {
+    public enum OpsSession { CONFIGURATION, INCIDENT }
+
     private String id;
     private Long workspaceClusterId;
     private String parentSessionId;
@@ -24,4 +26,8 @@ public class AiChatSessionVO {
     private String updatedAt;
     /** True when this transcript belongs to a host-security investigation. */
     private Boolean securityInvestigation;
+    private Boolean findingGeneration;
+    private OpsSession opsSession;
+    /** A separate incident review stays read-only when reopened from the catalog. */
+    private boolean reviewOnly;
 }

@@ -244,6 +244,25 @@ class ClusterRuleControllerTest {
     }
 
     @Test
+    void legacyEditRetainsThePublishedRegionAndBothOffsets() throws Exception {
+        String initial = """
+                {"name":"Eastern","rule":{"operator":"ALL","conditions":[{"type":"UBUNTU"}]},
+                 "schedule":{"frequency":"DAILY","time":"01:30","zone":"America/New_York","overlapPolicy":"BOTH"}}
+                """;
+        long id = publish(null, preview(null, initial).path("previewId").asText()).path("clusterId").asLong();
+        String edit = """
+                {"name":"Eastern","rule":{"operator":"ALL","conditions":[{"type":"UBUNTU"}]},
+                 "schedule":{"frequency":"DAILY","time":"01:45"},"baseRuleVersion":1,"execution":"KEEP"}
+                """;
+        publish(id, preview(id, edit).path("previewId").asText());
+        mvc.perform(get(PATH + "/{id}/rule", id).principal(actor(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.schedule.time").value("01:45"))
+                .andExpect(jsonPath("$.data.schedule.zone").value("America/New_York"))
+                .andExpect(jsonPath("$.data.schedule.overlapPolicy").value("BOTH"));
+    }
+
+    @Test
     void draftEditReconcilesFieldsAtomicallyAndKeepsValuesForUntouchedDefinitions() throws Exception {
         insertHost("existing", "debian");
         String initial = "{\"name\":\"Fields\"," + PROPERTIES + ",\"customFields\":["
@@ -387,7 +406,8 @@ class ClusterRuleControllerTest {
     void aiPublicationUsesStoredActorVersionScopeAndDeadline() throws Exception {
         RuleService rules = context.getBean(RuleService.class);
         var ubuntu = new RuleNode(Operator.ALL, List.of(new RuleNode(null, null, ConditionType.UBUNTU, null)), null, null);
-        var schedule = new Schedule(Frequency.DAILY, "03:00", null, "UTC");
+        var schedule = new Schedule(Frequency.DAILY, "01:30", null, "America/New_York",
+                com.easyshell.server.common.time.ScheduleCalendar.Overlap.BOTH);
         var preview = rules.previewForAi(null, 1, "AI Ubuntu", "Observed", ubuntu, schedule, null).preview();
         assertThat(count("cluster")).isZero();
         Instant deadline = Instant.now().plusSeconds(30);
@@ -413,8 +433,10 @@ class ClusterRuleControllerTest {
         insertHost("newly-visible", null);
         assertThatThrownBy(() -> rules.publishForAi(id, 1, edit.previewId(), deadline))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("preview changed");
-        var renewed = rules.previewForAi(id, 1, "Renamed", null, ubuntu, schedule, 1L).preview();
+        var renewed = rules.previewForAi(id, 1, "Renamed", null, ubuntu,
+                new Schedule(Frequency.DAILY, "01:30", null, null), 1L).preview();
         assertThat(rules.publishForAi(id, 1, renewed.previewId(), deadline).ruleVersion()).isEqualTo(2);
+        assertThat(rules.getForAi(id, 1).schedule()).isEqualTo(schedule);
         assertThat(rules.getForAi(id, 1).description()).isEqualTo("Observed");
         assertThat(rules.getForAi(id, 1).executorId()).isEqualTo(1);
         rules.pause(id, 1);

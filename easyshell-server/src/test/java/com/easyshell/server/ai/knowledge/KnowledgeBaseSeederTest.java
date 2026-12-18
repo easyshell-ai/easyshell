@@ -1,17 +1,65 @@
 package com.easyshell.server.ai.knowledge;
 
+import com.easyshell.server.ai.activity.SiteRecordReader;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import java.util.List;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
 
 class KnowledgeBaseSeederTest {
+    @Test
+    void installingReadersRefreshesOnlyTheLegacyMapAndUsesMetadataWithoutReadingRecords() {
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", ""));
+        var service = new KnowledgeBaseService(jdbc);
+        String base = KnowledgeBaseSeeder.SYSTEM_BASE_ID;
+        new KnowledgeBaseSeeder(jdbc).run(null);
+        var legacy = service.readEntry(7L, base, "kbe_system_overview");
+        var security = service.readEntry(7L, base, "kbe_system_security");
+        assertThat(legacy.content()).isEqualTo(KnowledgeBaseSeeder.guideEntries().get(0).content());
+        assertThat(security.content().replaceAll("\\s+", " "))
+                .contains("`prepareSecurityInvestigation`", "keyed Build", "Only the user can submit",
+                        "do not resubmit").doesNotContain("`startSecurityInvestigation`");
+        assertThat(legacy.content()).contains("`prepareOpsPlan`", "`openManualOpsPlan`");
+        assertThat(service.readEntry(7L, base, "kbe_system_knowledge").content().replaceAll("\\s+", " "))
+                .contains("keyed Build", "Automatic retrieval is off by default", "approved terms",
+                        "local checks only", "never contact the connector");
+
+        var snapshot = reader("INVENTORY", "CURRENT");
+        var dated = reader("CHANGE", "STARTED_IN_PERIOD");
+        var both = reader("DATA", "CURRENT", "STARTED_IN_PERIOD");
+        new KnowledgeBaseSeeder(jdbc, List.of(snapshot, dated, both)).run(null);
+        var updated = service.readEntry(7L, base, legacy.id());
+        assertThat(updated.version()).isEqualTo(legacy.version() + 1);
+        assertThat(updated.content()).startsWith(legacy.content())
+                .contains("- CURRENT: DATA, INVENTORY\n", "- STARTED_IN_PERIOD: CHANGE, DATA\n");
+        new KnowledgeBaseSeeder(jdbc, List.of(both, dated, snapshot)).run(null);
+        assertThat(service.readEntry(7L, base, legacy.id())).isEqualTo(updated);
+        assertThat(service.readEntry(7L, base, security.id())).isEqualTo(security);
+        new KnowledgeBaseSeeder(jdbc, List.of(snapshot)).run(null);
+        assertThat(service.readEntry(7L, base, legacy.id()).content())
+                .contains("- CURRENT: INVENTORY\n").doesNotContain("DATA", "CHANGE");
+        verify(snapshot, times(3)).description();
+        verify(dated, times(2)).description();
+        verify(both, times(2)).description();
+        verifyNoMoreInteractions(snapshot, dated, both);
+    }
+
+    private static SiteRecordReader reader(String name, String... bases) {
+        var reader = mock(SiteRecordReader.class);
+        when(reader.description()).thenReturn(new SiteRecordReader.Domain(name, name.toLowerCase(Locale.ROOT),
+                List.of(bases), List.of(), List.of()));
+        return reader;
+    }
+
     @Test
     void refreshesShippedMetadataAndBodyOnceWhilePreservingOtherEntries() {
         var dataSource = new DriverManagerDataSource(

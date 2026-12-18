@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
@@ -20,7 +21,6 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -35,10 +35,9 @@ import static org.mockito.Mockito.*;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:personal_confirmation;DB_CLOSE_DELAY=-1;MODE=MySQL")
 @Import({DispatchConfirmationService.class, DispatchConfirmationFailureAudit.class, DispatchConfirmationIntegrationTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class DispatchConfirmationIntegrationTest {
+class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
     @org.springframework.data.jpa.repository.config.EnableJpaAuditing
     @TestConfiguration static class Config {
         @Bean ObjectMapper mapper() { return new ObjectMapper(); }
@@ -251,7 +250,9 @@ class DispatchConfirmationIntegrationTest {
         when(filter.filter("echo PRIVATE_VALUE")).thenReturn("echo [REDACTED]");
         var request = new TaskCreateRequest(); request.setName("preview"); request.setScriptContent("echo PRIVATE_VALUE");
         request.setAgentIds(List.of("host")); request.setTimeoutSeconds(45);
-        var pending = service.submit(request, 42L, "scheduled", null);
+        assertThatThrownBy(() -> service.submit(request, 42L, "scheduled", null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("occurrence");
+        var pending = service.submit(request, 42L, "manual", null);
         var summary = service.summary(pending.getId());
         assertThat(summary.scriptPreview()).isEqualTo("echo [REDACTED]");
         assertThat(summary.targets()).containsExactly(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("host", 7));

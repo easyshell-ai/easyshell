@@ -196,6 +196,10 @@ public class ResourceAgentService {
                 : qualify(resources.findById(frozen.resourceAgentId())
                     .orElseThrow(() -> new BusinessException(409, "Resource scope identity unavailable")),
                     users.requireActive(frozen.userId()).getId(), frozen.sourceIp(), false);
+        return exactScope(frozen, qualified);
+    }
+
+    private ResourceScope exactScope(ResourceScope frozen, ResourceAgentResolution qualified) {
         if (qualified.qualification().reason() == TEMPLATE_UNAVAILABLE) {
             throw new BusinessException(409, "Resource scope template unavailable");
         }
@@ -210,6 +214,17 @@ public class ResourceAgentService {
      * Never call the independent revalidateReadScope from inside this boundary. */
     public ResourceScope requireExactReadScopeInCurrentTransaction(ResourceScope frozen) {
         return inCurrentTransaction(() -> revalidate(frozen, true));
+    }
+
+    /** A direct resource conversation requires more than a readable selection. */
+    public ResourceScope requireConversationScopeInCurrentTransaction(ResourceScope frozen) {
+        return inCurrentTransaction(() -> {
+            var current = currentQualification(frozen.resourceAgentId(), frozen.userId(), frozen.sourceIp());
+            if (!current.qualification().conversationAvailable()) {
+                throw new BusinessException(409, "Resource conversation unavailable");
+            }
+            return exactScope(frozen, current);
+        });
     }
 
     /** Local DB work only; no remote calls, REQUIRES_NEW, or reverse existing session/user locks. */

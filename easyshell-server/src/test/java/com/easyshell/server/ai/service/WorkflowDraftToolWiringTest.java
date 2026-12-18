@@ -114,6 +114,7 @@ class WorkflowDraftToolWiringTest {
 
     private AiChatService currentChatFixture() throws Exception {
         var service = (AiChatService) instance(AiChatService.class);
+        ReflectionTestUtils.setField(service, "chatRuns", new AiChatRuns());
         var sessions = (com.easyshell.server.ai.repository.AiChatSessionRepository) dependencies.get(
                 com.easyshell.server.ai.repository.AiChatSessionRepository.class);
         var messages = (com.easyshell.server.ai.repository.AiChatMessageRepository) dependencies.get(

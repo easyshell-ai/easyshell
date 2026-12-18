@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -37,11 +38,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Real application wiring and isolated H2 repositories; no model or host execution. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.datasource.url=jdbc:h2:mem:resource_session_wiring;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
-class ResourceSessionWiringTest {
+class ResourceSessionWiringTest extends MigratedH2TestSupport {
     @MockitoBean StringRedisTemplate redis;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;

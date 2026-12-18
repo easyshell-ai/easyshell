@@ -42,7 +42,6 @@ public class AiConfigSaveRequest extends StrictSettingsFields {
 
     @Data
     public static class OrchestratorConfig extends StrictSettingsFields {
-        private Integer maxConsecutiveErrors;
         private Boolean sopEnabled;
         private Boolean memoryEnabled;
         private String systemPromptOverride;

@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.ops.repair;
 
+import com.easyshell.server.model.dto.DispatchProvenance;
+
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
@@ -9,7 +11,7 @@ import java.util.Set;
 public interface AiOpsRepairScope {
     record Binding(long actorId, String sessionId, long planId, long incidentId, String agentId, long generation) {}
 
-    record Scope(String revision, LocalDateTime startedAt, long triggerProbeId, String triggerMetric,
+    record Scope(DispatchProvenance.Incident incident, String revision, LocalDateTime startedAt, long triggerProbeId, String triggerMetric,
                  Map<Long, Long> probeVersions, Set<Long> clusterIds) {
         public Scope {
             probeVersions = Map.copyOf(probeVersions);

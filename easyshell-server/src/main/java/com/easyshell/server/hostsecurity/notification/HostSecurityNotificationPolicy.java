@@ -10,14 +10,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Typed notification policy from {@code ai_scheduled_task.security_policy_json.notifications}
- * (or {@code notifyPolicy}). Supports both:
+ * Typed notification policy from {@code ai_scheduled_task.security_policy_json.notifyPolicy}
+ * (also accepts {@code notifications} and {@code severityNotifyPolicy}). Supports both:
  * <ul>
  *   <li>Per-severity channel routing: {@code {"channelsBySeverity":{"HIGH":["a","b"],"MEDIUM":["a"],"LOW":[]},"events":[...]}}
- *       (and legacy severity-map {@code {"HIGH":["a","b"],"MEDIUM":["a"]}}), where an empty list
- *       means board-only (no notification delivery) for that severity.</li>
- *   <li>Threshold routing: {@code {"minSeverity":"HIGH|MEDIUM|LOW","channels":[...],"events":[...]}}
- *       ({@code minimumSeverity} accepted as UI alias).</li>
+ *       where an empty list means board-only (no notification delivery) for that severity.</li>
+ *   <li>Threshold routing: {@code {"minimumSeverity":"HIGH|MEDIUM|LOW","channels":[...],"events":[...]}}
+ *       (also accepts {@code minSeverity} or legacy flat threshold maps).</li>
  * </ul>
  */
 public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
@@ -78,8 +77,8 @@ public record HostSecurityNotificationPolicy(HostSecuritySeverity minSeverity,
             return parseLegacyThresholdMap(node);
         }
 
-        JsonNode severityNode = node.has("minSeverity")
-                ? node.get("minSeverity") : node.get("minimumSeverity");
+        JsonNode severityNode = node.hasNonNull("minimumSeverity")
+                ? node.get("minimumSeverity") : node.get("minSeverity");
         HostSecuritySeverity min = parseSeverity(severityNode, HostSecuritySeverity.HIGH);
         Set<String> channels = parseChannels(node.get("channels"));
         Set<String> events = parseEvents(node.get("events"));

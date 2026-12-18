@@ -1,6 +1,7 @@
 package com.easyshell.server.hostsecurity;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
@@ -34,7 +35,7 @@ class HostSecurityReportSnapshotBuilderTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final LocalDateTime GENERATED =
-            LocalDateTime.of(2026, 11, 22, 10, 0, 0, 123_456_000);
+            StorageTime.encode(java.time.Instant.parse("2026-11-22T10:00:00.123456Z"));
     private final HostSecurityReportSnapshotBuilder builder =
             new HostSecurityReportSnapshotBuilder(new SensitiveDataFilter());
 
@@ -48,7 +49,7 @@ class HostSecurityReportSnapshotBuilderTest {
                 finding(100L, HostSecuritySeverity.HIGH, "unauthorized admin"),
                 finding(101L, HostSecuritySeverity.MEDIUM, "weak config"));
         Map<Long, List<HostSecurityObservation>> observations = new LinkedHashMap<>();
-        observations.put(100L, List.of(observation(100L, 1L, "GET /admin returned 200 token=abcdef1234567890")));
+        observations.put(100L, List.of(observation(42L, 100L, 1L, "GET /admin returned 200 token=abcdef1234567890")));
         observations.put(101L, List.of());
         observations.put(102L, List.of());
         Map<Long, List<HostSecurityStateEvent>> events = new LinkedHashMap<>();
@@ -69,7 +70,7 @@ class HostSecurityReportSnapshotBuilderTest {
         JsonNode root = JSON.readTree(first.json());
         assertThat(root.path("report").path("version").asInt()).isEqualTo(1);
         assertThat(root.path("report").path("generatedAt").asText())
-                .isEqualTo("2026-11-22T10:00:00.123456");
+                .isEqualTo("2026-11-22T10:00:00.123456Z");
         assertThat(root.path("report").path("rendererVersion").asText())
                 .isEqualTo(HostSecurityReportSnapshotBuilder.RENDERER_VERSION);
         assertThat(root.path("scan").path("id").asLong()).isEqualTo(42);
@@ -87,6 +88,32 @@ class HostSecurityReportSnapshotBuilderTest {
     }
 
     @Test
+    @DisplayName("foreign and unscoped evidence cannot affect report contents, counts, limits or hashes")
+    void mixedHistoryIsScopedBeforeBuildingSnapshot() throws Exception {
+        HostSecurityScan scan = scan(42L);
+        var findings = List.of(finding(100L, HostSecuritySeverity.HIGH, "shared finding"));
+        var local = observation(42L, 100L, 1L, "local evidence");
+        local.setLate(true);
+        var events = Map.of(100L, List.of(event(100L, HostSecurityDisposition.OPEN,
+                HostSecurityDisposition.ACKNOWLEDGED, "reviewed")));
+        var expected = builder.build(scan, List.of(), findings, Map.of(100L, List.of(local)),
+                events, GENERATED, 1);
+        List<HostSecurityObservation> mixed = new ArrayList<>(List.of(local,
+                observation(42L, 101L, 2L, "different finding"),
+                observation(null, 100L, 3L, "unscoped observation")));
+        for (long id = 4; id <= 30; id++) {
+            mixed.add(observation(43L, 100L, id, "other investigation"));
+        }
+
+        var actual = builder.build(scan, List.of(), findings, Map.of(100L, mixed),
+                events, GENERATED, 1);
+
+        assertThat(actual).isEqualTo(expected);
+        assertThat(actual.json()).contains("local evidence", "\"late\":true", "reviewed");
+        assertThat(JSON.readTree(actual.json()).path("summary").path("observationCount").asInt()).isOne();
+    }
+
+    @Test
     @DisplayName("observations and state events are bounded while counts remain truthful")
     void historyIsBounded() throws Exception {
         HostSecurityScan scan = scan(7L);
@@ -94,7 +121,7 @@ class HostSecurityReportSnapshotBuilderTest {
         HostSecurityFinding finding = finding(100L, HostSecuritySeverity.HIGH, "repeated issue");
         List<HostSecurityObservation> many = new ArrayList<>();
         for (int index = 0; index < 25; index++) {
-            many.add(observation(100L, (long) index + 1, "observation " + index));
+            many.add(observation(7L, 100L, (long) index + 1, "observation " + index));
         }
         Map<Long, List<HostSecurityObservation>> observations = Map.of(100L, many);
         Map<Long, List<HostSecurityStateEvent>> events = Map.of(100L, List.of(
@@ -119,7 +146,7 @@ class HostSecurityReportSnapshotBuilderTest {
         HostSecurityScan scan = scan(9L);
         HostSecurityFinding finding = finding(100L, HostSecuritySeverity.HIGH, "issue");
         Map<Long, List<HostSecurityObservation>> before = Map.of(100L,
-                List.of(observation(100L, 1L, "first observation")));
+                List.of(observation(9L, 100L, 1L, "first observation")));
         Map<Long, List<HostSecurityStateEvent>> events = Map.of(100L, List.of());
 
         HostSecurityReportSnapshot first = builder.build(scan, List.of(), List.of(finding),
@@ -129,8 +156,8 @@ class HostSecurityReportSnapshotBuilderTest {
         String originalSource = first.sourceSha256();
 
         Map<Long, List<HostSecurityObservation>> after = Map.of(100L,
-                List.of(observation(100L, 1L, "first observation"),
-                        observation(100L, 2L, "second observation")));
+                List.of(observation(9L, 100L, 1L, "first observation"),
+                        observation(9L, 100L, 2L, "second observation")));
         HostSecurityReportSnapshot second = builder.build(scan, List.of(), List.of(finding),
                 after, events, GENERATED.plusMinutes(5), 2);
 
@@ -213,11 +240,11 @@ class HostSecurityReportSnapshotBuilderTest {
         return finding;
     }
 
-    private static HostSecurityObservation observation(long findingId, long id, String summary) {
+    private static HostSecurityObservation observation(Long scanId, long findingId, long id, String summary) {
         HostSecurityObservation observation = new HostSecurityObservation();
         observation.setId(id);
         observation.setFindingId(findingId);
-        observation.setScanId(42L);
+        observation.setScanId(scanId);
         observation.setSource(HostSecurityObservationSource.AI);
         observation.setEvidenceSummary(summary);
         observation.setObservedAt(GENERATED.minusMinutes(10).plusSeconds(id));

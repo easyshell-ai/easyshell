@@ -3,8 +3,6 @@ package com.easyshell.server.ai.config;
 import com.easyshell.server.ai.resource.ResourceAgentService;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
-import com.easyshell.server.ai.resourcechat.BoundResourceChatRunner;
-import com.easyshell.server.ai.resourcechat.DefaultBoundResourceChatRunner;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -29,7 +27,6 @@ import static org.mockito.Mockito.*;
 class BoundResourceChatConfigurationTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final ResourceAgentService resources = mock(ResourceAgentService.class);
-    private final ChatModelFactory models = mock(ChatModelFactory.class);
     private final AgentRepository hosts = mock(AgentRepository.class);
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
     private final TagRepository tags = mock(TagRepository.class);
@@ -42,7 +39,6 @@ class BoundResourceChatConfigurationTest {
             .withUserConfiguration(BoundResourceChatConfiguration.class)
             .withBean(LiteUserAccess.class, () -> users)
             .withBean(ResourceAgentService.class, () -> resources)
-            .withBean(ChatModelFactory.class, () -> models)
             .withBean(AgentRepository.class, () -> hosts)
             .withBean(AgentTagRepository.class, () -> hostTags)
             .withBean(TagRepository.class, () -> tags)
@@ -56,21 +52,18 @@ class BoundResourceChatConfigurationTest {
             assertThat(application).hasNotFailed()
                     .hasSingleBean(ScopedToolAccess.class)
                     .hasSingleBean(ScopedReadToolFactory.class)
-                    .hasSingleBean(BoundResourceChatRunner.class)
-                    .hasSingleBean(DefaultBoundResourceChatRunner.class);
+                    .doesNotHaveBean(ChatModelFactory.class);
             var access = application.getBean(ScopedToolAccess.class);
             var factory = application.getBean(ScopedReadToolFactory.class);
-            var runner = application.getBean(BoundResourceChatRunner.class);
             assertThat(ReflectionTestUtils.getField(factory, "access")).isSameAs(access);
             assertThat(ReflectionTestUtils.getField(factory, "hosts")).isSameAs(hosts);
             assertThat(ReflectionTestUtils.getField(factory, "hostTags")).isSameAs(hostTags);
             assertThat(ReflectionTestUtils.getField(factory, "tags")).isSameAs(tags);
             assertThat(ReflectionTestUtils.getField(factory, "clusters")).isSameAs(clusters);
-            assertThat(ReflectionTestUtils.getField(runner, "models")).isSameAs(models);
-            assertThat(ReflectionTestUtils.getField(runner, "tools")).isSameAs(factory);
-            assertThat(ReflectionTestUtils.getField(runner, "access")).isSameAs(access);
-            assertThat(ReflectionTestUtils.getField(runner, "filter")).isSameAs(filter);
-            verifyNoInteractions(users, resources, models, hosts, hostTags, tags, clusters, customFields);
+            assertThat(ReflectionTestUtils.getField(factory, "customFields")).isSameAs(customFields);
+            assertThat(ReflectionTestUtils.getField(ReflectionTestUtils.getField(factory, "output"), "filter"))
+                    .isSameAs(filter);
+            verifyNoInteractions(users, resources, hosts, hostTags, tags, clusters, customFields);
         });
     }
 
@@ -85,7 +78,7 @@ class BoundResourceChatConfigurationTest {
             assertThat(application.getBean(ScopedToolAccess.class).requireReadable(toolContext)).isSameAs(scope);
             verify(users).requireActive(7L);
             verify(resources).revalidateReadScope(scope);
-            verifyNoInteractions(models, hosts, hostTags, tags, clusters, customFields);
+            verifyNoInteractions(hosts, hostTags, tags, clusters, customFields);
         });
     }
 }

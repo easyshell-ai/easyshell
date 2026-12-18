@@ -510,9 +510,9 @@ public class WorkflowDefinitionService {
             int version = reference.version();
             Object hashValue = reference.hash();
             Script script = scripts.get(id);
-            String hash = script.getContent() == null ? "" : sha256Hex(script.getContent());
+            String hash = script.getContentSha256();
             if (!("shell".equals(script.getScriptType()) || "bash".equals(script.getScriptType())) || !java.util.Objects.equals(version, script.getVersion())
-                    || !hash.equals(hashValue)) {
+                    || !hashValue.equals(hash)) {
                 throw new BusinessException(409, "SCRIPT_SOURCE_CHANGED: 脚本不可用或已变更");
             }
             Object supplied = node.getConfig().get("script");

@@ -1,8 +1,8 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository.RunBinding;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,15 +26,12 @@ import java.util.Optional;
 public class AiSecurityScanRunListener {
     private final HostSecurityScanRepository scans;
     private final HostSecurityScanService scanService;
-    private final AiScheduleOccurrenceService occurrences;
     private ChatTurnService chatTurns;
 
     public AiSecurityScanRunListener(HostSecurityScanRepository scans,
-                                     HostSecurityScanService scanService,
-                                     AiScheduleOccurrenceService occurrences) {
+                                     HostSecurityScanService scanService) {
         this.scans = scans;
         this.scanService = scanService;
-        this.occurrences = occurrences;
     }
 
     @Autowired(required = false)
@@ -50,23 +47,23 @@ public class AiSecurityScanRunListener {
         try {
             if (target == HostSecurityScanStatus.RUNNING) {
                 if (event.turnId() == null || event.turnId().isBlank()) return;
-                Optional<HostSecurityScan> bound = scanFor(event.turnId(), event.sessionId(), event.activeRunId());
-                if (bound.isPresent()) {
-                    HostSecurityScan scan = bound.get();
-                    scanService.markTurnRunning(scan.getId(), event.activeRunId(),
-                            event.turnId(), "chat-event");
-                    return;
+                // A new conversation turn is never authority to reopen a terminal investigation.
+                var scan = scanFor(event.turnId(), event.sessionId(), event.activeRunId()).orElse(null);
+                if (scan == null || event.activeRunId() == null) return;
+                if (!event.activeRunId().equals(scan.aiRunId())) {
+                    // Only the current successor of this very same actor's turn may advance a wait.
+                    var active = chatTurns == null ? null : chatTurns.findByRun(event.activeRunId());
+                    if (active == null || !event.turnId().equals(active.id()) || active.waiting() || active.terminal()
+                            || !event.activeRunId().equals(active.activeRunId())
+                            || !event.sessionId().equals(active.sessionId())
+                            || !scan.actorUserId().equals(active.userId())) return;
                 }
-                // Continuing the conversation after a failed investigation resumes its most
-                // recent failed manual scan. Pending/unstarted or scheduled scans never take
-                // this path.
-                scanService.resumeFromSession(event.sessionId(), event.activeRunId(),
-                        event.turnId(), "chat-event");
+                scanService.markTurnRunning(scan.id(), event.activeRunId(), event.turnId(), "chat-event");
                 return;
             }
             scanFor(event.turnId(), event.sessionId(), event.activeRunId())
                     .ifPresent(scan -> project(scan, target, event.activeRunId(), event.turnId(),
-                            reason(event.status(), event.lastError()), event.sessionId()));
+                            event.status(), event.lastError()));
         } catch (RuntimeException failure) {
             log.warn("Security scan turn projection failed session={} turn={} class={}",
                     event.sessionId(), event.turnId(), failure.getClass().getSimpleName());
@@ -86,34 +83,32 @@ public class AiSecurityScanRunListener {
                 turn = null;
             }
         }
+        if (turn != null && !event.sessionId().equals(turn.sessionId())) return;
         String status = turn == null ? event.status() : turn.status();
         HostSecurityScanStatus target = map(status);
         if (target == null) return;
         String turnId = turn == null ? null : turn.id();
-        String reason = turn == null ? "chat-run:" + event.status()
-                : reason(turn.status(), turn.lastError());
+        String errorCode = turn == null ? null : turn.lastError();
         try {
-            Optional<HostSecurityScan> bound = turnId == null ? Optional.empty() : scans.findByAiTurnId(turnId);
-            Optional<HostSecurityScan> scan = bound.isPresent() ? bound
-                    : scans.findByActiveSessionId(event.sessionId()).filter(found -> projectableFallback(found, event.runId()));
-            scan.ifPresent(found -> project(found, target, event.runId(), turnId, reason, event.sessionId()));
+            scanFor(turnId, event.sessionId(), event.runId())
+                    .ifPresent(found -> project(found, target, event.runId(), turnId, status, errorCode));
         } catch (RuntimeException failure) {
             log.warn("Security scan end projection failed session={} run={} class={}",
                     event.sessionId(), event.runId(), failure.getClass().getSimpleName());
         }
     }
 
-    private Optional<HostSecurityScan> scanFor(String turnId, String sessionId, String runId) {
-        if (turnId != null && !turnId.isBlank()) {
-            Optional<HostSecurityScan> bound = scans.findByAiTurnId(turnId);
-            if (bound.isPresent()) return bound.filter(scan -> sessionId.equals(scan.getAiSessionId()));
-        }
-        return scans.findByActiveSessionId(sessionId).filter(scan -> projectableFallback(scan, runId));
-    }
-
-    /** Initial admission binds the exact run before chat registers its turn. */
-    private static boolean projectableFallback(HostSecurityScan scan, String runId) {
-        return runId != null && runId.equals(scan.getAiRunId());
+    private Optional<RunBinding> scanFor(String turnId, String sessionId, String runId) {
+        return scans.findBindingByActiveSessionId(sessionId)
+                .filter(scan -> sessionId.equals(scan.aiSessionId()) && sessionId.equals(scan.activeSessionId())
+                        && !scan.status().terminal())
+                .filter(scan -> {
+                    if (turnId != null && scan.aiTurnId() != null) {
+                        return !turnId.isBlank() && turnId.equals(scan.aiTurnId());
+                    }
+                    // Older admissions may have only a run binding.
+                    return runId != null && !runId.isBlank() && runId.equals(scan.aiRunId());
+                });
     }
 
     private static HostSecurityScanStatus map(String status) {
@@ -128,14 +123,10 @@ public class AiSecurityScanRunListener {
         };
     }
 
-    private void project(HostSecurityScan scan, HostSecurityScanStatus target, String runId,
-                         String turnId, String reason, String sessionId) {
-        if (scan.getStatus() != null && scan.getStatus().terminal()) return;
+    private void project(RunBinding scan, HostSecurityScanStatus target, String runId,
+                         String turnId, String status, String errorCode) {
         if (target == HostSecurityScanStatus.WAITING) {
-            scanService.markWaiting(scan.getId(), runId, turnId, "chat-event");
-            if (scan.getOccurrenceId() != null) {
-                occurrences.waitingScan(scan.getOccurrenceId(), runId);
-            }
+            scanService.markWaiting(scan.id(), runId, turnId, "chat-event");
             return;
         }
         if (target == HostSecurityScanStatus.RUNNING) {
@@ -143,25 +134,15 @@ public class AiSecurityScanRunListener {
             // event must never resurrect a PENDING scan that was not explicitly started.
             return;
         }
-        HostSecurityScan closed = scanService.closeScan(scan.getId(), target, runId, turnId, reason, "chat-event");
-        if (scan.getOccurrenceId() != null) {
-            if (closed != null && !closed.getStatus().terminal()) return;
-            // The scan service may downgrade COMPLETED to PARTIAL/FAILED after per-target
-            // evidence validation. The scheduler must project the stored result, not the
-            // chat turn's optimistic status.
-            HostSecurityScanStatus actual = closed == null ? target : closed.getStatus();
-            String occurrenceState = switch (actual) {
-                case COMPLETED, PARTIAL, CANCELLED -> actual.name();
-                default -> "FAILED";
-            };
-            String occurrenceReason = actual != target || reason == null || reason.isBlank()
-                    ? "scan:" + actual : reason;
-            occurrences.finishScan(scan.getOccurrenceId(), occurrenceState, runId, occurrenceReason);
+        // Terminal turns clear active_run_id. Use the bound attempt for evidence and history.
+        String attempt = runId == null ? scan.aiRunId() : runId;
+        if (target == HostSecurityScanStatus.CANCELLED
+                && ("QUESTION_EXPIRED".equals(errorCode) || "WAIT_EXPIRED".equals(errorCode))) {
+            scanService.expireWait(scan.id(), attempt, turnId, errorCode, "chat-event");
+            return;
         }
-    }
-
-    private static String reason(String status, String lastError) {
-        if (lastError != null && !lastError.isBlank()) return "chat-turn:" + lastError;
-        return "chat-turn:" + status;
+        String reason = turnId == null ? "chat-run:" + status
+                : "chat-turn:" + (errorCode == null || errorCode.isBlank() ? status : errorCode);
+        scanService.closeScan(scan.id(), target, attempt, turnId, reason, "chat-event");
     }
 }

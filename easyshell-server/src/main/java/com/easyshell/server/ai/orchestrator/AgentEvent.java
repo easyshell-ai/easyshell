@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.assistant.GuardedAnswer;
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -43,7 +44,7 @@ public class AgentEvent {
         STEP_COMPLETE,
         /** Agentic loop iteration start */
         ITERATION_START,
-        /** Self-correction reflection injected */
+        /** Historical reflection event retained for replay. */
         REFLECTION,
         /** Sub-task started (delegated to child agent) */
         SUBTASK_STARTED,
@@ -111,6 +112,15 @@ public class AgentEvent {
     private String content;
     private GuardedAnswer.Facts facts;
 
+    public enum Failure {
+        MODEL_STREAM_TIMEOUT, MODEL_REASONING_OUTPUT_LIMIT, MODEL_UNCONSUMED_GENERATION,
+        MODEL_EMPTY_RESPONSE, MODEL_REQUEST_FAILED, MODEL_MEDIA_UNSUPPORTED, MODEL_TOOL_LIMIT_EXCEEDED,
+        MODEL_CONTEXT_WINDOW_EXCEEDED, ATTACHMENT_MATERIAL_UNAVAILABLE,
+        CHAT_CONTINUATION_FAILED
+    }
+
+    private Failure errorCode;
+
     /** Tool name (for TOOL_CALL, TOOL_RESULT) */
     private String toolName;
 
@@ -126,7 +136,7 @@ public class AgentEvent {
     private TrustedWorkflowDraftResult workflowDraftResult;
 
     /** Execution plan (for PLAN event) */
-    private ExecutionPlan plan;
+    private com.fasterxml.jackson.databind.JsonNode plan;
 
     /** Session ID (for SESSION event) */
     private String sessionId;
@@ -143,10 +153,13 @@ public class AgentEvent {
     /** Server-ordered segments for the sealed assistant message on STEER_ADMITTED. */
     private List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segments;
 
-    /** Admitted steer user messages (already persisted in Phase A) for STEER_ADMITTED. */
+    /** Timeline role of the confirmed message on STEER_APPLIED. */
+    private String messageRole;
+
+    /** Already persisted timeline entries on STEER_ADMITTED. */
     private List<AdmittedSteer> admittedSteers;
 
-    public record AdmittedSteer(Long messageId, String content, String createdAt) {}
+    public record AdmittedSteer(Long messageId, String content, String createdAt, String role) {}
 
     /** Suspension facts: QUESTION, RISK_CONFIRMATION, REPEATED_CALL or PLAN_CONFIRMATION. */
     private String waitKind;
@@ -170,6 +183,18 @@ public class AgentEvent {
 
     private Map<String, String> metadata;
 
+    public String getToolArgs() {
+        return ChatMessageServerSegments.displayArgs(toolName, toolArgs);
+    }
+
+    public String getToolResult() {
+        return ChatMessageServerSegments.displayResult(toolName, toolResult);
+    }
+
+    public String getContent() {
+        return ChatMessageServerSegments.privatePayload(toolName, content) ? null : content;
+    }
+
     // -- Factory methods --
 
     public static AgentEvent session(String sessionId) {
@@ -178,14 +203,6 @@ public class AgentEvent {
 
     public static AgentEvent modelReasoning(boolean active) {
         return AgentEvent.builder().type(Type.MODEL_REASONING).reasoningActive(active).build();
-    }
-
-    public static AgentEvent plan(ExecutionPlan plan) {
-        return AgentEvent.builder().type(Type.PLAN).plan(plan).build();
-    }
-
-    public static AgentEvent stepStart(int index, String description, String agent) {
-        return AgentEvent.builder().type(Type.STEP_START).stepIndex(index).stepDescription(description).agent(agent).build();
     }
 
     public static AgentEvent thinking(String text, String agent) {
@@ -220,10 +237,6 @@ public class AgentEvent {
         return AgentEvent.builder().type(Type.CONTENT).content(text).build();
     }
 
-    public static AgentEvent stepComplete(int index, String agent) {
-        return AgentEvent.builder().type(Type.STEP_COMPLETE).stepIndex(index).agent(agent).build();
-    }
-
     public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
         return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
                 .callId(callId).content("Waiting for user input").build();
@@ -244,9 +257,9 @@ public class AgentEvent {
                 .build();
     }
 
-    public static AgentEvent steerApplied(Long messageId, String originalText) {
+    public static AgentEvent steerApplied(Long messageId, String content, String role) {
         return AgentEvent.builder().type(Type.STEER_APPLIED).messageId(messageId)
-                .content(originalText).build();
+                .content(content).messageRole(role).build();
     }
 
     public static AgentEvent done(String sessionId) {
@@ -255,6 +268,10 @@ public class AgentEvent {
 
     public static AgentEvent error(String message) {
         return AgentEvent.builder().type(Type.ERROR).content(message).build();
+    }
+
+    public static AgentEvent failure(Failure code) {
+        return AgentEvent.builder().type(Type.ERROR).errorCode(code).build();
     }
 
     public static AgentEvent approval(String taskId, String description, String scriptContent) {
@@ -283,10 +300,6 @@ public class AgentEvent {
                 .build();
     }
 
-    public static AgentEvent reflection(String reflectionText) {
-        return AgentEvent.builder().type(Type.REFLECTION).content(reflectionText).build();
-    }
-
     public static AgentEvent subtaskStarted(String taskId, String agentName, String description) {
         return AgentEvent.builder()
                 .type(Type.SUBTASK_STARTED)
@@ -301,83 +314,6 @@ public class AgentEvent {
                 .type(Type.SUBTASK_COMPLETED)
                 .content(result != null && result.length() > 500 ? result.substring(0, 500) + "..." : result)
                 .metadata(Map.of("taskId", taskId))
-                .build();
-    }
-
-    public static AgentEvent planAwaitConfirmation(ExecutionPlan plan, String planId) {
-        return AgentEvent.builder()
-                .type(Type.PLAN_AWAIT_CONFIRMATION)
-                .plan(plan)
-                .planId(planId)
-                .build();
-    }
-
-    public static AgentEvent planConfirmed(String sessionId) {
-        return AgentEvent.builder()
-                .type(Type.PLAN_CONFIRMED)
-                .sessionId(sessionId)
-                .build();
-    }
-
-    public static AgentEvent planRejected(String sessionId) {
-        return AgentEvent.builder()
-                .type(Type.PLAN_REJECTED)
-                .sessionId(sessionId)
-                .build();
-    }
-
-    public static AgentEvent stepRetry(int index, String reason) {
-        return AgentEvent.builder()
-                .type(Type.STEP_RETRY)
-                .stepIndex(index)
-                .content(reason)
-                .build();
-    }
-
-    public static AgentEvent planSummary(String summary, ExecutionPlan plan) {
-        return AgentEvent.builder()
-                .type(Type.PLAN_SUMMARY)
-                .content(summary)
-                .plan(plan)
-                .build();
-    }
-
-    public static AgentEvent reviewStart() {
-        return AgentEvent.builder()
-                .type(Type.REVIEW_START)
-                .agent("reviewer")
-                .build();
-    }
-
-    public static AgentEvent reviewComplete(String reviewResult) {
-        return AgentEvent.builder()
-                .type(Type.REVIEW_COMPLETE)
-                .content(reviewResult)
-                .agent("reviewer")
-                .build();
-    }
-
-    public static AgentEvent parallelStart(int parallelGroup, int totalTasks) {
-        return AgentEvent.builder()
-                .type(Type.PARALLEL_START)
-                .parallelGroup(parallelGroup)
-                .totalTasks(totalTasks)
-                .build();
-    }
-
-    public static AgentEvent parallelProgress(int parallelGroup, int completedTasks, int totalTasks) {
-        return AgentEvent.builder()
-                .type(Type.PARALLEL_PROGRESS)
-                .parallelGroup(parallelGroup)
-                .completedTasks(completedTasks)
-                .totalTasks(totalTasks)
-                .build();
-    }
-
-    public static AgentEvent parallelComplete(int parallelGroup) {
-        return AgentEvent.builder()
-                .type(Type.PARALLEL_COMPLETE)
-                .parallelGroup(parallelGroup)
                 .build();
     }
 
@@ -402,35 +338,4 @@ public class AgentEvent {
                 .build();
     }
 
-    public static AgentEvent taskClassified(String taskType) {
-        return AgentEvent.builder()
-                .type(Type.TASK_CLASSIFIED)
-                .content(taskType)
-                .build();
-    }
-
-    public static AgentEvent stepCheckpoint(int stepIndex, String description) {
-        return AgentEvent.builder()
-                .type(Type.STEP_CHECKPOINT)
-                .stepIndex(stepIndex)
-                .stepDescription(description)
-                .build();
-    }
-
-    public static AgentEvent stepConditionEval(int stepIndex, String condition, boolean result) {
-        return AgentEvent.builder()
-                .type(Type.STEP_CONDITION_EVAL)
-                .stepIndex(stepIndex)
-                .content(condition)
-                .metadata(Map.of("result", String.valueOf(result)))
-                .build();
-    }
-
-    public static AgentEvent variableSet(String varName, String value) {
-        return AgentEvent.builder()
-                .type(Type.VARIABLE_SET)
-                .content(value)
-                .metadata(Map.of("varName", varName))
-                .build();
-    }
 }

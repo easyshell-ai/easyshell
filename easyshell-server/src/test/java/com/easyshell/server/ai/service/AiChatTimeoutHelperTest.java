@@ -2,9 +2,9 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -23,17 +23,21 @@ class AiChatTimeoutHelperTest {
     @Test
     void timeoutReturns504AndCancelsTheRun() {
         AtomicBoolean cancelled = new AtomicBoolean();
-        assertThatThrownBy(() -> AiChatService.awaitChat(Flux.never(), Duration.ofMillis(100),
+        var released = new CompletableFuture<Void>();
+        assertThatThrownBy(() -> AiChatService.awaitChat(released, Duration.ofMillis(100),
                 () -> cancelled.set(true)))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(error -> assertThat(((BusinessException) error).getCode()).isEqualTo(504));
         assertThat(cancelled).isTrue();
+        assertThat(released).isNotDone();
+        assertThat(released.complete(null)).isTrue();
     }
 
     @Test
     void otherFailureIsRethrownUnchanged() {
         IllegalStateException failure = new IllegalStateException("Scope revalidator unavailable");
-        assertThatThrownBy(() -> AiChatService.awaitChat(Flux.error(failure), Duration.ofSeconds(1), () -> { }))
+        assertThatThrownBy(() -> AiChatService.awaitChat(CompletableFuture.failedFuture(failure),
+                Duration.ofSeconds(1), () -> { throw new AssertionError("Unexpected cancellation"); }))
                 .isSameAs(failure);
     }
 }

@@ -81,6 +81,12 @@ public class MonitorProbe {
     @Column(nullable = false)
     private boolean managed;
 
+    @Column(name = "collection_revision", nullable = false)
+    private long collectionRevision = 1;
+
+    @Column(name = "trigger_mode", insertable = false, updatable = false)
+    private String triggerMode = "LEGACY";
+
     @Column(name = "retired_at")
     private LocalDateTime retiredAt;
 

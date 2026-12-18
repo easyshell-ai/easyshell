@@ -2,8 +2,9 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.ClusterCustomFieldRequest;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import db.support.ClusterCustomFieldSchema;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,7 +12,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -22,18 +22,16 @@ class ClusterCustomFieldServiceTest {
     private ClusterCustomFieldService service;
 
     @BeforeEach
-    void setUp() throws Exception {
-        var dataSource = new DriverManagerDataSource("jdbc:h2:mem:cluster_fields_" + UUID.randomUUID()
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
-        jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("CREATE TABLE cluster (id BIGINT PRIMARY KEY, name VARCHAR(128) NOT NULL, "
-                + "membership_revision BIGINT NOT NULL)");
-        jdbc.execute("CREATE TABLE cluster_agent (cluster_id BIGINT NOT NULL, agent_id VARCHAR(64) NOT NULL, "
-                + "PRIMARY KEY (cluster_id, agent_id))");
-        ClusterCustomFieldSchema.install(dataSource.getConnection());
+    void setUp() {
+        jdbc = new JdbcTemplate(new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
         jdbc.update("INSERT INTO cluster(id,name,membership_revision) VALUES(1,'prod',1)");
         jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(1,'h1')");
         service = new ClusterCustomFieldService(jdbc, new ObjectMapper());
+    }
+
+    @AfterEach
+    void close() {
+        jdbc.execute("SHUTDOWN");
     }
 
     @Test
@@ -51,7 +49,7 @@ class ClusterCustomFieldServiceTest {
 
         assertThatThrownBy(() -> service.validateValues(1L, Map.of()))
                 .isInstanceOfSatisfying(BusinessException.class,
-                        failure -> assertThat(failure.getMessage()).contains("Environment"));
+                        failure -> assertThat(failure.getCode()).isEqualTo(400));
 
         var normalized = service.validateValues(1L, Map.of(
                 String.valueOf(env), " production ",
@@ -80,9 +78,9 @@ class ClusterCustomFieldServiceTest {
         assertThatThrownBy(() -> service.validateValues(1L, Map.of(String.valueOf(tier), "dev")))
                 .isInstanceOf(BusinessException.class);
 
-        service.validateValues(1L, Map.of(String.valueOf(tier), "prod"))
-                .forEach((key, value) -> service.saveValues(1L, List.of("h1"), Map.of(key, value)));
-        assertThat(service.valuesByAgent(1L).get("h1")).containsKey(String.valueOf(tier));
+        var validated = service.validateValues(1L, Map.of(String.valueOf(tier), "prod"));
+        service.saveValues(1L, List.of("h1"), validated);
+        assertThat(service.valuesByAgent(1L).get("h1")).containsEntry(String.valueOf(tier), "prod");
 
         // Changing the field type clears values that no longer satisfy the new definition.
         service.reconcile(1L, List.of(field(tier, "Tier", "text", List.of(), false, 0)));
@@ -92,14 +90,18 @@ class ClusterCustomFieldServiceTest {
 
     @Test
     void removingADefinitionOrMemberRemovesItsValues() {
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(1,'h2')");
         service.reconcile(1L, List.of(field(null, "Owner", "text", List.of(), false, 0)));
         long owner = service.listFields(1L).get(0).getId();
-        service.saveValues(1L, List.of("h1"), Map.of(owner, "alice"));
+        service.saveValues(1L, List.of("h1", "h2"), Map.of(owner, "alice"));
+        assertThat(service.valuesByAgent(1L)).containsOnlyKeys("h1", "h2");
         service.deleteMember(1L, "h1");
-        assertThat(service.valuesByAgent(1L)).isEmpty();
+        assertThat(service.valuesByAgent(1L)).containsOnlyKeys("h2");
 
         service.reconcile(1L, List.of());
         assertThat(service.listFields(1L)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cluster_agent_field WHERE field_id=?",
+                Integer.class, owner)).isZero();
     }
 
     private static ClusterCustomFieldRequest field(Long id, String label, String type, List<String> options,

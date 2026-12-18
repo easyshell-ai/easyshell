@@ -4,10 +4,10 @@ import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorProbeService;
-import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -37,19 +37,25 @@ class AiOpsNativeMonitors {
     private final AiOpsNativeMonitorAccess nativeAccess;
     private final ObjectProvider<MonitorProbeService> monitors;
     private final TransactionTemplate transactions;
+    private final MonitorSourceDecisions sources;
 
     List<PlanMonitor> list(long planId, AiToolContext context) {
         var scope = scope(planId, context, false);
         var plan = scope.plan();
         boolean eligiblePlan = incidents.eligiblePlan(plan);
-        return store.jdbc.query("""
+        record Listed(PlanMonitor monitor, NetworkRow link, boolean current) {}
+        var listed = store.jdbc.query("""
                 SELECT n.*,p.version,p.name,p.kind,p.target,p.enabled,p.interval_seconds,p.alert_json,p.config_json,
-                    m.endpoint AS owned_endpoint,r.endpoint AS reused_endpoint,s.plan_version AS signal_plan_version
+                    m.endpoint AS owned_endpoint,r.endpoint AS reused_endpoint,s.plan_version AS signal_plan_version,
+                    CASE WHEN p.managed=TRUE AND p.version=m.probe_version AND u.id IS NOT NULL
+                        AND p.target_agent_id IS NULL AND p.target_generation IS NULL
+                        AND n.agent_id IS NULL AND n.generation IS NULL THEN TRUE ELSE FALSE END AS owned_current
                 FROM ai_ops_network_probe n JOIN monitor_probe p ON p.id=n.probe_id
                 LEFT JOIN ai_ops_native_monitor m ON m.probe_id=p.id AND m.plan_id=n.plan_id AND m.retired=FALSE
+                LEFT JOIN sys_user u ON u.id=p.created_by AND u.status=1
                 LEFT JOIN ai_ops_network_reuse r ON r.plan_id=n.plan_id AND r.probe_id=p.id
                 LEFT JOIN ai_ops_signal_state s ON s.plan_id=n.plan_id AND s.probe_id=p.id
-                WHERE n.plan_id=? AND n.linked=TRUE AND p.retired_at IS NULL
+                WHERE n.plan_id=? AND p.created_by=? AND n.linked=TRUE AND p.retired_at IS NULL
                     AND ((p.managed=TRUE AND m.probe_id IS NOT NULL) OR p.managed=FALSE)
                     AND (r.probe_id IS NULL OR r.probe_version=p.version)
                 ORDER BY p.id
@@ -59,24 +65,34 @@ class AiOpsNativeMonitors {
             String reused = rs.getString("reused_endpoint");
             long id = rs.getLong("probe_id");
             if (reused != null && !plan.networkTargets().contains(reused)) return null;
+            if (context != null && !owned) return null;
             var monitor = new PlanMonitor(id, rs.getString("name"), rs.getString("kind"),
                     owned ? endpoint : reused != null ? reused : rs.getString("target"),
                     rs.getBoolean("enabled") && (!(owned || reused != null) || plan.enabled()), owned,
                     rs.getInt("interval_seconds"), rs.getString("alert_json"), rs.getString("config_json"), null);
-            if (context != null && (!scope.allows(id, monitor.target()) || !owned && plan.definition().probeIds().contains(id))) {
+            if (context != null && !scope.allows(id, monitor.target())) {
                 return null;
             }
             boolean currentBinding = eligiblePlan && monitor.enabled()
                     && Objects.equals(rs.getObject("signal_plan_version", Long.class), plan.version())
-                    && incidents.currentNetworkLink(plan, store.mapNetwork(rs, n));
-            return monitor.withTriggerEligibility(triggerEligible(plan, monitor, rs.getLong("version"), currentBinding));
-        }, plan.id()).stream().filter(Objects::nonNull).toList();
+                    && (!owned || rs.getBoolean("owned_current") && nativeAccess.matchesEndpoint(
+                            plan, endpoint, monitor.kind(), rs.getString("target"), monitor.configJson()));
+            return new Listed(monitor, store.mapNetwork(rs, n), currentBinding);
+        }, plan.id(), plan.actorId()).stream().filter(Objects::nonNull).toList();
+        var hosts = listed.stream().filter(Listed::current).map(row -> row.link().agentId())
+                .filter(Objects::nonNull).distinct().toList();
+        var generations = hosts.isEmpty() ? Map.<String, Long>of() : targets.linkedGenerations(plan, hosts);
+        return listed.stream().map(row -> {
+            var link = row.link();
+            boolean current = row.current() && (link.agentId() == null || link.generation() != null
+                    && link.generation().equals(generations.get(link.agentId())));
+            return row.monitor().withTriggerEligibility(triggerEligible(row.monitor(), current));
+        }).toList();
     }
 
-    private Boolean triggerEligible(PlanRow plan, PlanMonitor monitor, long probeVersion, boolean currentBinding) {
+    private Boolean triggerEligible(PlanMonitor monitor, boolean currentBinding) {
         var metrics = METRICS.get(monitor.kind());
-        if (!currentBinding || metrics == null
-                || monitor.owned() && !nativeAccess.permitsForPlan(plan, monitor.probeId(), probeVersion)) return false;
+        if (!currentBinding || metrics == null) return false;
         var condition = incidents.triggerCondition(monitor.kind(), monitor.alertJson(),
                 () -> incidents.expectedHttpStatus(monitor.configJson()));
         // A legacy metric outside the known executor contract cannot be verified from the saved probe.
@@ -91,7 +107,7 @@ class AiOpsNativeMonitors {
         return candidates(scope, null);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ReusableMonitor reuse(AiToolContext context, long probeId, long probeVersion) {
         var scope = configurationScope(context, true);
         var plan = scope.plan();
@@ -99,7 +115,13 @@ class AiOpsNativeMonitors {
         var candidate = candidates(scope, probeId).stream().filter(row -> row.probeVersion() == probeVersion)
                 .findFirst().orElseThrow(AiOpsNativeMonitors::outside);
         var old = store.network(plan.id(), probeId).orElse(null);
-        if (old != null && old.linked() && store.permitsNetworkReuse(plan, probeId, probeVersion)) return candidate;
+        if (old != null && old.linked()) {
+            if (old.agentId() != null || old.generation() != null) throw outside();
+            if (store.optional("""
+                    SELECT probe_version,endpoint FROM ai_ops_network_reuse WHERE plan_id=? AND probe_id=?
+                    """, (rs, n) -> probeVersion == rs.getLong(1) && candidate.target().equals(rs.getString(2)),
+                    plan.id(), probeId).orElse(false)) return candidate;
+        }
         if (store.jdbc.queryForObject("""
                 SELECT COUNT(*) FROM ai_ops_network_reuse r JOIN ai_ops_network_probe n
                 ON n.plan_id=r.plan_id AND n.probe_id=r.probe_id WHERE r.plan_id=? AND n.linked=TRUE
@@ -107,6 +129,11 @@ class AiOpsNativeMonitors {
             throw new BusinessException(409, "AI_OPS_NATIVE_MONITOR_LIMIT");
         }
         store.initializeSignal(plan.id(), plan.version(), probeId);
+        // The source mutex also orders run allocation. A late completion from before attachment is ineligible.
+        store.jdbc.update("""
+                UPDATE ai_ops_signal_state SET plan_version=?,after_run_id=GREATEST(after_run_id,COALESCE(last_run_id,0),?)
+                WHERE plan_id=? AND probe_id=?
+                """, plan.version(), new MonitorBindings(store).boundary(probeId), plan.id(), probeId);
         store.jdbc.update("""
                 INSERT INTO ai_ops_network_reuse(plan_id,probe_id,probe_version,endpoint,source_session_id)
                 VALUES(?,?,?,?,?)
@@ -122,66 +149,32 @@ class AiOpsNativeMonitors {
     }
 
     private NativeScope configurationScope(AiToolContext context, boolean write) {
+        if (context == null) throw outside();
         var scope = scope(0, context, write);
-        if (!scope.context().configuration()) throw outside();
+        if (!scope.context().configuration() || scope.context().bounded()) throw outside();
         return scope;
     }
 
     private List<ReusableMonitor> candidates(NativeScope scope, Long probeId) {
         var endpoints = scope.targets().stream().map(AiOpsNetworkEndpoint::parse).toList();
         var targets = endpoints.stream().map(AiOpsNetworkEndpoint::target).distinct().toList();
-        String placeholders = String.join(",", java.util.Collections.nCopies(targets.size(), "?"));
-        var params = new java.util.ArrayList<Object>();
-        params.add(scope.plan().actorId());
-        params.addAll(targets);
-        String exact = probeId == null ? " ORDER BY id DESC LIMIT 100" : " AND id=? FOR UPDATE";
-        if (probeId != null) params.add(probeId);
-        return store.jdbc.query("""
-                SELECT id,version,name,kind,target,interval_seconds,alert_json,config_json FROM monitor_probe
-                WHERE created_by=? AND enabled=TRUE AND managed=FALSE AND retired_at IS NULL
-                  AND kind IN ('HTTP','TCP','PING','BANDWIDTH') AND target IN (
-                """ + placeholders + ")" + exact, (rs, n) -> {
-            String kind = rs.getString("kind");
-            String target = rs.getString("target");
-            JsonNode config;
-            JsonNode alert;
-            try {
-                config = store.read(rs.getString("config_json"), JsonNode.class);
-                alert = store.read(rs.getString("alert_json"), JsonNode.class);
-            } catch (IllegalStateException malformedSavedMonitor) {
-                return null;
-            }
-            if (config != null && (!config.isObject() || config.has("url"))) return null;
-            var port = config == null ? null : config.path("port");
-            var endpoint = endpoints.stream().filter(e -> e.supports(kind) && e.target().equals(target)
-                    && (e.port() == null || port != null && port.isIntegralNumber()
-                        && port.canConvertToInt() && e.port() == port.intValue())).findFirst().orElse(null);
+        var plan = scope.plan();
+        var matcher = new MonitorSourceMatcher(store);
+        var probes = probeId == null ? matcher.candidates(plan.actorId(), targets, null, 0, null, false)
+                : matcher.lock(plan.actorId(), List.of(probeId));
+        var excluded = new java.util.HashSet<>(plan.definition().probeIds());
+        excluded.addAll(store.jdbc.queryForList("""
+                SELECT t.probe_id FROM monitor_trigger t JOIN monitor_subscription s ON s.trigger_id=t.id
+                WHERE s.plan_id=? AND t.retired=FALSE AND s.retired=FALSE
+                """, Long.class, plan.id()));
+        return probes.stream().filter(p -> "LEGACY".equals(p.mode()) && !excluded.contains(p.id())).map(p -> {
+            var endpoint = endpoints.stream().filter(e -> p.network(e, true)).findFirst().orElse(null);
             if (endpoint == null) return null;
-            var condition = reuseCondition(kind, config, alert);
-            if (condition == null) return null;
-            return new ReusableMonitor(rs.getLong("id"), rs.getLong("version"), rs.getString("name"), kind,
-                    endpoint.value(), rs.getInt("interval_seconds"),
+            var condition = incidents.triggerCondition(p.kind(), p.alert(), () -> p.config().path("expectedStatus").asInt(0));
+            if (condition == null || !METRICS.get(p.kind()).containsKey(condition.metric())) return null;
+            return new ReusableMonitor(p.id(), p.version(), p.name(), p.kind(), endpoint.value(), p.interval(),
                     condition.metric(), condition.comparator(), condition.threshold());
-        }, params.toArray()).stream().filter(java.util.Objects::nonNull).toList();
-    }
-
-    private record ReuseCondition(String metric, String comparator, double threshold) {}
-
-    private static ReuseCondition reuseCondition(String kind, JsonNode config, JsonNode alert) {
-        if (alert == null) {
-            if ("HTTP".equals(kind)) {
-                int expected = config == null ? 0 : config.path("expectedStatus").asInt(0);
-                return new ReuseCondition("status_code", expected > 0 ? "NE" : "GTE", expected > 0 ? expected : 400);
-            }
-            if ("PING".equals(kind)) return new ReuseCondition("packet_loss_percent", "GT", 0);
-            return new ReuseCondition("success_percent", "LT", 100);
-        }
-        String metric = alert.path("metric").asText("");
-        String comparator = alert.path("comparator").asText("GT").toUpperCase(java.util.Locale.ROOT);
-        JsonNode threshold = alert.path("threshold");
-        return METRICS.get(kind).containsKey(metric) && (AiOpsRules.COMPARATORS.contains(comparator) || "NE".equals(comparator))
-                && threshold.isNumber() && Double.isFinite(threshold.asDouble())
-                ? new ReuseCondition(metric, comparator, threshold.asDouble()) : null;
+        }).filter(Objects::nonNull).limit(100).toList();
     }
 
     NativeMonitor detail(long planId, long probeId, AiToolContext context) {
@@ -190,14 +183,21 @@ class AiOpsNativeMonitors {
         return view(scope, row);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public NativeMonitor create(long planId, long actor, NativeMonitorInput input, AiToolContext context) {
         var scope = scope(planId, context, true);
-        if (scope.draftProbeId() != null) throw outside();
-        if (store.nativeMonitors(scope.plan().id()).size() >= MAX_MONITORS) {
+        if (scope.draftProbeId() != null || actor != scope.plan().actorId() || context != null
+                && (context.userId() != actor || planId != 0 && planId != scope.plan().id())) throw outside();
+        var definition = normalize(scope, input, null);
+        var owned = store.nativeMonitors(scope.plan().id());
+        for (var existing : owned) {
+            if (!existing.desiredEnabled() && !existing.monitor().enabled()
+                    && existing.definition().equals(definition)) return view(scope, existing);
+        }
+        sources.guardNative(scope.plan(), scope.context(), definition);
+        if (owned.size() >= MAX_MONITORS) {
             throw new BusinessException(409, "AI_OPS_NATIVE_MONITOR_LIMIT");
         }
-        var definition = normalize(scope, input, null);
         var probe = monitors.getObject().createManaged(scope.plan().actorId(), probeInput(definition, false));
         long id = probe.getId();
         store.jdbc.update("""
@@ -366,7 +366,8 @@ class AiOpsNativeMonitors {
                 && incidents.networkBinding(plan, row.probeId(), row.probeVersion()).isPresent()
                 && store.optional("SELECT plan_version FROM ai_ops_signal_state WHERE plan_id=? AND probe_id=?",
                         (rs, n) -> rs.getLong(1) == plan.version(), plan.id(), row.probeId()).orElse(false);
-        var eligibility = triggerEligible(plan, monitor, row.probeVersion(), currentBinding);
+        var eligibility = triggerEligible(monitor, currentBinding
+                && nativeAccess.permitsForPlan(plan, monitor.probeId(), row.probeVersion()));
         return new NativeMonitor(monitor.withTriggerEligibility(eligibility), row.probeVersion(), row.locked(), row.retired(), sample,
                 trialPassed(row, sample), changes);
     }
@@ -421,7 +422,11 @@ class AiOpsNativeMonitors {
 
     private NativeRow find(NativeScope scope, long probeId) {
         var row = store.nativeMonitor(scope.plan().id(), probeId).orElseThrow(AiOpsNativeMonitors::notFound);
-        if (scope.context() != null && (row.retired() || !scope.allows(probeId, row.endpoint()))) throw outside();
+        if (scope.context() != null && (row.retired() || !scope.allows(probeId, row.endpoint())
+                || store.jdbc.queryForList("""
+                        SELECT id FROM monitor_probe WHERE id=? AND created_by=? AND managed=TRUE
+                        AND retired_at IS NULL AND kind IN ('HTTP','TCP','PING','BANDWIDTH')
+                        """, Long.class, probeId, scope.plan().actorId()).isEmpty())) throw outside();
         return row;
     }
 

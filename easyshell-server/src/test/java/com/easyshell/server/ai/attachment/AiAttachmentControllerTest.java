@@ -25,7 +25,8 @@ class AiAttachmentControllerTest {
     private static final String ID = "123e4567-e89b-42d3-a456-426614174000";
     private final AttachmentService attachments = mock(AttachmentService.class);
     private final UserRepository accounts = mock(UserRepository.class);
-    private final AiAttachmentController controller = new AiAttachmentController(attachments, new LiteUserAccess(accounts));
+    private final AiAttachmentController controller = new AiAttachmentController(attachments, new LiteUserAccess(accounts),
+            mock(AttachmentLibrary.class));
     private MockMvc mvc;
 
     @BeforeEach void setup() {

@@ -1,23 +1,34 @@
 package com.easyshell.server.ai.tool.scope;
 
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 
 import java.util.Objects;
 
 /** Internal, server-created context. Never bind this type from HTTP or model arguments. */
 public record AiToolContext(Long userId, String sourceIp, String sessionId, Scope scope,
-                            com.easyshell.server.ai.context.ChatExecutionMode executionMode) {
+                            ChatExecutionMode executionMode, ChatSessionLinks links) {
     public AiToolContext(Long userId, String sourceIp, String sessionId, Scope scope) {
-        this(userId, sourceIp, sessionId, scope, com.easyshell.server.ai.context.ChatExecutionMode.BUILD);
+        this(userId, sourceIp, sessionId, scope, ChatExecutionMode.BUILD);
     }
 
-    public AiToolContext withExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode mode) {
+    public AiToolContext(Long userId, String sourceIp, String sessionId, Scope scope, ChatExecutionMode mode) {
+        this(userId, sourceIp, sessionId, scope, mode, ChatSessionLinks.NONE);
+    }
+
+    public AiToolContext withLinks(ChatSessionLinks current) {
+        return links.equals(current) ? this : new AiToolContext(userId, sourceIp, sessionId, scope, executionMode, current);
+    }
+
+    public AiToolContext withExecutionMode(ChatExecutionMode mode) {
         Objects.requireNonNull(mode, "Explicit execution mode required");
         if (executionMode == mode) return this;
-        return new AiToolContext(userId, sourceIp, sessionId, scope, executionMode.inherit(mode));
+        return new AiToolContext(userId, sourceIp, sessionId, scope, executionMode.inherit(mode), links);
     }
 
     public AiToolContext {
+        Objects.requireNonNull(links, "Session references required");
         Objects.requireNonNull(executionMode, "Explicit execution mode required");
         if (userId == null || userId <= 0 || sessionId == null || sessionId.isBlank()) {
             throw new IllegalArgumentException("Complete user and session identity required");

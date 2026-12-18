@@ -6,6 +6,9 @@ import com.easyshell.server.ai.repository.AiInspectReportRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.service.AiSchedulerService;
 import com.easyshell.server.ai.service.InspectReportAccessService;
+import com.easyshell.server.ai.service.ScheduledScriptCron;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.repository.UserRepository;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -54,13 +57,15 @@ public class ScheduledTaskTool {
 
         StringBuilder sb = new StringBuilder("定时巡检任务列表:\n");
         for (AiScheduledTask t : tasks) {
-            sb.append(String.format("- [ID:%d] %s | 类型: %s | Cron: %s | 状态: %s | 上次执行: %s\n",
+            sb.append(String.format("- [ID:%d] %s | 类型: %s | Cron: %s | 时区: %s | 回拨: %s | 状态: %s | 上次执行: %s\n",
                     t.getId(),
                     t.getName(),
                     t.getTaskType(),
                     t.getCronExpression(),
+                    ScheduledScriptCron.storedZone(t),
+                    t.getOverlapPolicy(),
                     t.getEnabled() ? "启用" : "禁用",
-                    t.getLastRunAt() != null ? t.getLastRunAt().toString() : "从未执行"));
+                    t.getLastRunAt() != null ? StorageTime.iso(t.getLastRunAt()) : "从未执行"));
         }
         return sb.toString();
     }
@@ -88,7 +93,7 @@ public class ScheduledTaskTool {
                     r.getTaskName(),
                     r.getTaskType(),
                     r.getStatus(),
-                    r.getCreatedAt()));
+                    StorageTime.iso(r.getCreatedAt())));
             if (r.getAiAnalysis() != null && !r.getAiAnalysis().isBlank()) {
                 String analysis = r.getAiAnalysis().length() > 200
                         ? r.getAiAnalysis().substring(0, 200) + "..."
@@ -108,8 +113,11 @@ public class ScheduledTaskTool {
             if (task == null) {
                 return "未找到 ID 为 " + id + " 的定时任务";
             }
-            schedulerService.executeScheduledTaskAsync(id, currentUserId);
-            return String.format("已触发定时任务 [%s] (ID:%d) 立即执行，请稍后查看巡检报告。", task.getName(), id);
+            AiSchedulerService.requireCreator(task, currentUserId);
+            var invocation = ServerToolInvocation.current();
+            schedulerService.executeScheduledTaskAsync(task, currentUserId,
+                    invocation == null ? null : "tool:" + invocation.id());
+            return String.format("已提交定时任务 [%s] (ID:%d) 的运行请求，请在运行记录中查看审批与执行结果。", task.getName(), id);
         } catch (Exception e) {
             return "触发定时任务失败: " + e.getMessage();
         }

@@ -1,16 +1,14 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
-import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
-import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -24,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -38,7 +37,7 @@ import java.util.UUID;
  *   <li>{@code UNIQUE(child_run_id)} guarantees one stable {@code notification_id} per child run;
  *       repeat delivery or restart replay only completes inbox admission and never re-runs the child
  *       or delivers twice.</li>
- *   <li>When the parent session is actively running with an {@code OPEN} steer gate, the synthetic
+ *   <li>When a root parent is actively running with an {@code OPEN} steer gate, the synthetic
  *       {@code <background-result>} is admitted as a {@code steer} row for the next model boundary;
  *       otherwise it enters the parent {@code queue} and wakes the single dispatcher without starting
  *       a second concurrent parent run.</li>
@@ -55,10 +54,10 @@ public class SubagentTerminalNotificationService {
     private final AiChatSessionRepository sessions;
     private final AiChatQueueRepository queue;
     private final SessionDeliveryGate gate;
-    private final AiChatRuns runs;
     private final SensitiveDataFilter filter;
     private final ObjectMapper json;
-    private final TransactionTemplate transaction;
+    private final TransactionTemplate recording;
+    private final TransactionTemplate admission;
     private AiChatQueueService queueService;
     private volatile boolean schemaWarningLogged;
 
@@ -72,7 +71,6 @@ public class SubagentTerminalNotificationService {
             AiChatSessionRepository sessions,
             AiChatQueueRepository queue,
             SessionDeliveryGate gate,
-            AiChatRuns runs,
             SensitiveDataFilter filter,
             ObjectMapper json,
             PlatformTransactionManager transactions) {
@@ -80,11 +78,11 @@ public class SubagentTerminalNotificationService {
         this.sessions = sessions;
         this.queue = queue;
         this.gate = gate;
-        this.runs = runs;
         this.filter = filter;
         this.json = json;
-        this.transaction = new TransactionTemplate(transactions);
-        this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.recording = new TransactionTemplate(transactions);
+        this.admission = new TransactionTemplate(transactions);
+        this.admission.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public record Notification(
@@ -101,43 +99,36 @@ public class SubagentTerminalNotificationService {
             String state,
             Long queueItemId) { }
 
-    /** Record terminal outcome for a child session (used by resumed child finalizers). */
+    /** Resolve the direct parent and record the resumed outcome in the caller's transaction. */
+    String recordForChildSession(String childSessionId, String childRunId,
+                                 String status, String content, Long userId, String sourceIp) {
+        if (!isTerminal(status)) return null;
+        return recording.execute(tx -> {
+            var child = sessions.findById(childSessionId).orElseThrow();
+            if (child.getParentSessionId() == null) return null;
+            if (userId == null || !userId.equals(child.getUserId()) || !childSessionId.equals(child.getId())) {
+                throw new IllegalStateException("Subagent outcome actor or session mismatch");
+            }
+            return record(child.getParentSessionId(), childSessionId, childRunId, userId, sourceIp,
+                    child.getAgentName(), child.getTitle() == null || child.getTitle().isBlank()
+                            ? "subagent task" : child.getTitle(), status, content);
+        });
+    }
+
     public String recordAndDeliverForChildSession(String childSessionId, String childRunId,
                                                   String status, String content, Long userId, String sourceIp) {
-        if (childSessionId == null || childRunId == null || !isTerminal(status)) return null;
-        var childOpt = sessions.findById(childSessionId);
-        if (childOpt.isEmpty()) return null;
-        AiChatSession child = childOpt.get();
-        if (child.getParentSessionId() == null || child.getParentSessionId().isBlank()) return null;
-        Long actorId = userId != null ? userId : child.getUserId();
-        if (actorId == null || actorId <= 0) return null;
-        return recordAndDeliver(
-                child.getParentSessionId(),
-                child.getId(),
-                childRunId,
-                actorId,
-                sourceIp,
-                child.getAgentName() == null || child.getAgentName().isBlank() ? "subagent" : child.getAgentName(),
-                child.getTitle() == null || child.getTitle().isBlank() ? "subagent task" : child.getTitle(),
-                status,
-                content);
+        String id = recordForChildSession(childSessionId, childRunId, status, content, userId, sourceIp);
+        deliverPending(id);
+        return id;
     }
 
     /** Idempotently records one terminal report for {@code childRunId} and delivers it to parent inbox. */
     public String recordAndDeliver(String parentSessionId, String childSessionId, String childRunId,
                                    long userId, String sourceIp, String agentName, String description,
                                    String status, String content) {
-        String normalizedStatus = normalizeTerminalStatus(status);
-        if (normalizedStatus == null || parentSessionId == null || parentSessionId.isBlank()
-                || childSessionId == null || childSessionId.isBlank()
-                || childRunId == null || childRunId.isBlank()) {
-            return null;
-        }
         String notificationId = record(parentSessionId, childSessionId, childRunId, userId, sourceIp,
-                agentName, description, normalizedStatus, content);
-        if (notificationId != null) {
-            deliverPending(notificationId);
-        }
+                agentName, description, status, content);
+        deliverPending(notificationId);
         return notificationId;
     }
 
@@ -147,24 +138,35 @@ public class SubagentTerminalNotificationService {
                          String status, String content) {
         String normalizedStatus = normalizeTerminalStatus(status);
         if (normalizedStatus == null) return null;
+        if (parentSessionId == null || parentSessionId.isBlank() || childSessionId == null || childSessionId.isBlank()
+                || parentSessionId.equals(childSessionId) || childRunId == null || childRunId.isBlank() || userId <= 0) {
+            throw new IllegalArgumentException("Invalid subagent outcome identity");
+        }
+        String ip = trim(sourceIp, 64);
         String safeAgent = trim(filter.filter(agentName == null || agentName.isBlank() ? "subagent" : agentName), 64);
         String safeDesc = trim(filter.filter(description == null || description.isBlank() ? safeAgent : description), 255);
         String body = formatBody(normalizedStatus, content);
         String candidateId = "subnotif_" + UUID.randomUUID().toString().replace("-", "");
 
-        return transaction.execute(tx -> {
-            Optional<Notification> existing = findByChildRunId(childRunId);
-            if (existing.isPresent()) return existing.get().notificationId();
+        return recording.execute(tx -> {
             try {
-                jdbc.update("INSERT INTO ai_chat_subagent_notification "
+                int inserted = jdbc.update("INSERT INTO ai_chat_subagent_notification "
                                 + "(notification_id, parent_session_id, child_session_id, child_run_id, user_id, "
                                 + "source_ip, agent_name, description, terminal_status, result_body, state) "
                                 + "VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING')",
                         candidateId, parentSessionId, childSessionId, childRunId, userId,
-                        trim(sourceIp, 64), safeAgent, safeDesc, normalizedStatus, body);
+                        ip, safeAgent, safeDesc, normalizedStatus, body);
+                if (inserted != 1) throw new IllegalStateException("Subagent outcome was not recorded");
                 return candidateId;
-            } catch (DataIntegrityViolationException duplicate) {
-                return findByChildRunId(childRunId).map(Notification::notificationId).orElse(null);
+            } catch (DuplicateKeyException duplicate) {
+                // A locking read sees the winning insert even under MySQL repeatable read.
+                var existing = jdbc.query("SELECT * FROM ai_chat_subagent_notification WHERE child_run_id=? FOR UPDATE",
+                        this::map, childRunId).stream().findFirst().orElseThrow(() -> duplicate);
+                var expected = new Notification(existing.notificationId(), parentSessionId, childSessionId,
+                        childRunId, userId, ip, safeAgent, safeDesc, normalizedStatus, body,
+                        existing.state(), existing.queueItemId());
+                if (!existing.equals(expected)) throw new IllegalStateException("Conflicting subagent outcome", duplicate);
+                return existing.notificationId();
             }
         });
     }
@@ -175,7 +177,22 @@ public class SubagentTerminalNotificationService {
      */
     public boolean deliverPending(String notificationId) {
         if (notificationId == null || notificationId.isBlank()) return false;
-        Boolean delivered = transaction.execute(tx -> {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            afterCommit(() -> {
+                try {
+                    admit(notificationId);
+                } catch (RuntimeException deferred) {
+                    log.warn("SUBAGENT_NOTIFICATION_DEFERRED notificationId={} exception={}",
+                            notificationId, deferred.getClass().getSimpleName());
+                }
+            });
+            return false;
+        }
+        return admit(notificationId);
+    }
+
+    private boolean admit(String notificationId) {
+        Boolean delivered = admission.execute(tx -> {
             List<Notification> rows = jdbc.query(
                     "SELECT * FROM ai_chat_subagent_notification WHERE notification_id=? FOR UPDATE",
                     this::map, notificationId);
@@ -183,30 +200,13 @@ public class SubagentTerminalNotificationService {
             Notification row = rows.get(0);
             if (!"PENDING".equals(row.state()) || row.queueItemId() != null) return false;
 
-            SessionDeliveryGate.Decision decision;
-            try {
-                decision = gate.evaluateLocked(row.parentSessionId());
-            } catch (RuntimeException missingParent) {
-                jdbc.update("UPDATE ai_chat_subagent_notification SET state='DISCARDED', delivered_at=CURRENT_TIMESTAMP(6) "
-                        + "WHERE notification_id=? AND state='PENDING'", notificationId);
-                return false;
-            }
-            AiChatSession parent = decision.session();
-            if (parent == null || parent.getArchivedAt() != null || parent.getParentSessionId() != null) {
-                jdbc.update("UPDATE ai_chat_subagent_notification SET state='DISCARDED', delivered_at=CURRENT_TIMESTAMP(6) "
-                        + "WHERE notification_id=? AND state='PENDING'", notificationId);
-                return false;
-            }
-            try {
-                AiSessionAccess.requireUserWritable(parent);
-                AiSessionAccess.requireLegacyWritable(parent);
-            } catch (RuntimeException rejected) {
-                jdbc.update("UPDATE ai_chat_subagent_notification SET state='DISCARDED', delivered_at=CURRENT_TIMESTAMP(6) "
-                        + "WHERE notification_id=? AND state='PENDING'", notificationId);
-                return false;
-            }
+            // Only a proven identity or permission failure is permanent. Storage errors roll back to PENDING.
+            if (!activeTarget(row)) return discard(notificationId);
+            var decision = gate.evaluateLocked(row.parentSessionId());
+            var parent = decision.session();
+            if (!directChild(row, parent)) return discard(notificationId);
 
-            AiChatRequest request = buildParentRequest(row, parent);
+            AiChatRequest request = parentRequest(row);
             String requestJson;
             try {
                 requestJson = json.writeValueAsString(request);
@@ -216,7 +216,7 @@ public class SubagentTerminalNotificationService {
                 return false;
             }
 
-            String delivery = decision.canSteer()
+            String delivery = parent.parentId() == null && decision.canSteer()
                     ? AiChatQueueRepository.DELIVERY_STEER
                     : AiChatQueueRepository.DELIVERY_QUEUE;
             long queueId = queue.insert(row.parentSessionId(), row.userId(),
@@ -230,21 +230,47 @@ public class SubagentTerminalNotificationService {
             }
 
             if (AiChatQueueRepository.DELIVERY_QUEUE.equals(delivery) && decision.canDispatch() && queueService != null) {
-                String parentId = row.parentSessionId();
-                if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            queueService.wakeNow(parentId);
-                        }
-                    });
-                } else {
-                    queueService.wakeNow(parentId);
-                }
+                afterCommit(() -> queueService.wakeNow(row.parentSessionId()));
             }
             return true;
         });
         return Boolean.TRUE.equals(delivered);
+    }
+
+    private static void afterCommit(Runnable work) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { work.run(); }
+        });
+    }
+
+    private boolean activeTarget(Notification row) {
+        // A shared root's creator need not be the actor that delegated the child.
+        return row.userId() > 0 && !row.childSessionId().equals(row.parentSessionId()) && jdbc.queryForList("""
+                SELECT p.id FROM ai_chat_session p
+                WHERE p.id=? AND p.archived_at IS NULL AND (p.parent_session_id IS NULL OR p.user_id=?)
+                    AND EXISTS (SELECT 1 FROM sys_user WHERE id=? AND status=1)
+                FOR UPDATE
+                """, String.class, row.parentSessionId(), row.userId(), row.userId()).equals(List.of(row.parentSessionId()));
+    }
+
+    private boolean directChild(Notification row, AiChatQueueRepository.DeliverySession parent) {
+        if (parent.archived() || !row.parentSessionId().equals(parent.id())) return false;
+        var child = queue.lockSession(row.childSessionId()).orElse(null);
+        if (child == null || child.archived() || !row.childSessionId().equals(child.id())
+                || !parent.id().equals(child.parentId()) || row.userId() != child.owner()
+                || !Objects.equals(parent.workspaceClusterId(), child.workspaceClusterId())) return false;
+        if (Objects.equals(parent.resourceAgentId(), child.resourceAgentId())) return true;
+        // Only a workspace root may delegate with a cluster binding it does not itself carry.
+        return parent.parentId() == null && parent.resourceAgentId() == null
+                && parent.workspaceClusterId() != null && !jdbc.queryForList("""
+                SELECT id FROM resource_ai_agent WHERE id=? AND resource_type='CLUSTER' AND resource_id=?
+                """, String.class, child.resourceAgentId(), parent.workspaceClusterId().toString()).isEmpty();
+    }
+
+    private boolean discard(String notificationId) {
+        jdbc.update("UPDATE ai_chat_subagent_notification SET state='DISCARDED', delivered_at=CURRENT_TIMESTAMP(6) "
+                + "WHERE notification_id=? AND state='PENDING'", notificationId);
+        return false;
     }
 
     /** Periodic & restart replay: delivers any PENDING outbox rows without ever re-running children. */
@@ -295,49 +321,16 @@ public class SubagentTerminalNotificationService {
         return TERMINAL_STATUSES.contains(upper) ? upper : null;
     }
 
-    private AiChatRequest buildParentRequest(Notification row, AiChatSession parent) {
+    static AiChatRequest parentRequest(Notification row) {
         AiChatRequest request = new AiChatRequest();
-        request.setSessionId(parent.getId());
+        request.setSessionId(row.parentSessionId());
         request.setMessage(renderSyntheticMessage(row));
-        request.setSkipPlanning(true);
-        AiChatRuns.DeliverySettings settings = runs == null ? null : runs.deliverySettings(parent.getId());
-        if (settings != null) {
-            if (settings.provider() != null && !settings.provider().isBlank()) request.setProvider(settings.provider());
-            if (settings.model() != null && !settings.model().isBlank()) request.setModel(settings.model());
-            if (settings.targetAgentIds() != null) request.setTargetAgentIds(settings.targetAgentIds());
-            if (settings.executionMode() != null && !settings.executionMode().isBlank()) {
-                try {
-                    request.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.valueOf(settings.executionMode()));
-                } catch (IllegalArgumentException ignored) {
-                    // Fall back to default execution mode when a legacy value is unknown.
-                }
-            }
-            if (settings.agentKey() != null && !settings.agentKey().isBlank()) request.setAgentKey(settings.agentKey());
-            if (settings.enableTools() != null) request.setEnableTools(settings.enableTools());
-        } else if (parent.getProvider() != null && !parent.getProvider().isBlank()) {
-            request.setProvider(parent.getProvider());
-        }
+        request.setEnableTools(false);
         return request;
     }
 
     static String renderSyntheticMessage(Notification row) {
-        String state = switch (row.terminalStatus()) {
-            case "COMPLETED" -> "completed";
-            case "FAILED" -> "failed";
-            case "CANCELLED" -> "cancelled";
-            default -> row.terminalStatus().toLowerCase(java.util.Locale.ROOT);
-        };
-        String safeDesc = sanitizeAttr(row.description());
-        String safeAgent = sanitizeAttr(row.agentName());
-        return "<background-result kind=\"subagent\""
-                + " notificationId=\"" + sanitizeAttr(row.notificationId()) + "\""
-                + " childSessionId=\"" + sanitizeAttr(row.childSessionId()) + "\""
-                + " childRunId=\"" + sanitizeAttr(row.childRunId()) + "\""
-                + " agent=\"" + safeAgent + "\""
-                + " state=\"" + state + "\""
-                + " description=\"" + safeDesc + "\">\n"
-                + row.resultBody()
-                + "\n</background-result>";
+        return SubagentReportReference.from(row).render(row.resultBody());
     }
 
     private String formatBody(String normalizedStatus, String rawContent) {
@@ -352,11 +345,6 @@ public class SubagentTerminalNotificationService {
         return filtered.length() > MAX_RESULT_CHARS
                 ? filtered.substring(0, MAX_RESULT_CHARS) + "\n...[truncated]"
                 : filtered;
-    }
-
-    private static String sanitizeAttr(String value) {
-        if (value == null) return "";
-        return value.replace("\"", "'").replace("\n", " ").replace("\r", " ").trim();
     }
 
     private static String trim(String value, int max) {

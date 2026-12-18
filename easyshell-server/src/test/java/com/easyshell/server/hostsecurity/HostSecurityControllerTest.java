@@ -9,6 +9,7 @@ import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
+import com.easyshell.server.hostsecurity.model.dto.HostSecurityScanCreateRequest.AutoApprove;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityOverviewVO;
@@ -92,9 +93,9 @@ class HostSecurityControllerTest {
     @DisplayName("authenticated account can create a scan with Idempotency-Key")
     void createScan() throws Exception {
         HostSecurityScan scan = scan(11L);
-        when(scanService.create(any(), eq("scan-submission-key-0001"), any(ActiveUser.class), anyString()))
+        when(scanService.create(any(), eq("scan-submission-key-0001"), any(ActiveUser.class), anyString(), isNull(), isNull()))
                 .thenReturn(scan);
-        when(queryService.scanDetail(scan)).thenReturn(scanVO(scan));
+        when(queryService.scanDetail(scan, 7L)).thenReturn(scanVO(scan));
 
         mvc.perform(post("/api/v1/security/scans")
                         .header("Idempotency-Key", "scan-submission-key-0001")
@@ -107,13 +108,63 @@ class HostSecurityControllerTest {
                 .andExpect(jsonPath("$.data.aiSessionId").value("session-1"))
                 .andExpect(jsonPath("$.data.status").value("PENDING"));
 
-        verify(scanService).create(any(), eq("scan-submission-key-0001"), any(ActiveUser.class), anyString());
+        verify(scanService).create(any(), eq("scan-submission-key-0001"), any(ActiveUser.class), anyString(), isNull(), isNull());
+    }
+
+    @Test
+    void cardConfirmationAndReceiptLookupUseTheOriginalActorAndScanProjection() throws Exception {
+        var scan = scan(11L);
+        var actor = new ActiveUser(7L, "alice");
+        String key = "scan-submission-key-0001";
+        when(scanService.create(any(), eq(key), eq(actor), anyString(), eq(key), eq(4L))).thenReturn(scan);
+        when(scanService.submitted(key, actor)).thenReturn(scan);
+        when(queryService.scanDetail(scan, 7L)).thenReturn(scanVO(scan));
+        mvc.perform(post("/api/v1/security/scans").header("Idempotency-Key", key)
+                        .header("X-Chat-Draft", key).header("X-Chat-Draft-Version", "4")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"aiSessionId":"session-1","objective":"Investigate","targetAgentIds":["host-1"],
+                                 "autoApprove":{"mode":"FRONTEND","levels":["LOW"]}}
+                                """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(11));
+        verify(scanService).create(argThat(input -> new AutoApprove("FRONTEND", List.of("LOW")).equals(input.getAutoApprove())),
+                eq(key), eq(actor), anyString(), eq(key), eq(4L));
+        mvc.perform(get("/api/v1/security/scans/submission/{key}", key))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(11))
+                .andExpect(jsonPath("$.data.aiSessionId").value("session-1"))
+                .andExpect(jsonPath("$.data.status").value("PENDING"));
+        verify(scanService).submitted(key, actor);
+        verifyNoMoreInteractions(scanService);
+
+        when(scanService.submitted("another-unknown-key", actor)).thenThrow(new BusinessException(404, "SCAN_NOT_FOUND"));
+        mvc.perform(get("/api/v1/security/scans/submission/another-unknown-key"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value(404));
+    }
+
+    @Test
+    void malformedDraftVersionAndPolicyScopeCannotFallBackToAPageSubmission() throws Exception {
+        String key = "scan-submission-key-0001";
+        String body = """
+                {"aiSessionId":"session-1","objective":"Investigate","targetAgentIds":["host-1"],
+                 "autoApprove":{"mode":"BACKEND","levels":["LOW"]%s}}
+                """;
+        for (String version : List.of("", "1.1", "1,2", "9999999999999999999")) {
+            mvc.perform(post("/api/v1/security/scans").header("Idempotency-Key", key)
+                            .header("X-Chat-Draft-Version", version)
+                            .contentType(MediaType.APPLICATION_JSON).content(body.formatted("")))
+                    .andExpect(status().isBadRequest());
+        }
+        for (String extra : List.of(",\"version\":5", ",\"sessionId\":\"other\"", ",\"scanId\":9")) {
+            mvc.perform(post("/api/v1/security/scans").header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON).content(body.formatted(extra)))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(scanService, queryService);
     }
 
     @Test
     @DisplayName("missing Idempotency-Key surfaces the service's 400")
     void missingIdempotencyKey() throws Exception {
-        when(scanService.create(any(), nullable(String.class), any(ActiveUser.class), anyString()))
+        when(scanService.create(any(), nullable(String.class), any(ActiveUser.class), anyString(), isNull(), isNull()))
                 .thenThrow(new BusinessException(400, "A valid Idempotency-Key header is required"));
 
         mvc.perform(post("/api/v1/security/scans")
@@ -172,7 +223,7 @@ class HostSecurityControllerTest {
     @Test
     @DisplayName("scan list returns a bounded summary page to any active account")
     void listScans() throws Exception {
-        when(queryService.scans(null, 0, 20)).thenReturn(new HostSecurityScanPageVO(
+        when(queryService.scans(null, null, 0, 20, 7L)).thenReturn(new HostSecurityScanPageVO(
                 List.of(scanSummary()), 0, 20, 1, 1));
 
         mvc.perform(get("/api/v1/security/scans"))
@@ -183,13 +234,13 @@ class HostSecurityControllerTest {
                 .andExpect(jsonPath("$.data.items[0].findingCount").value(3))
                 .andExpect(jsonPath("$.data.total").value(1));
         verify(access).requireUser(any(ActiveUser.class));
-        verify(queryService).scans(null, 0, 20);
+        verify(queryService).scans(null, null, 0, 20, 7L);
     }
 
     @Test
     @DisplayName("scan list forwards status and paging and accepts an empty page")
     void listScansFiltersAndEmpty() throws Exception {
-        when(queryService.scans("COMPLETED", 2, 500)).thenReturn(new HostSecurityScanPageVO(
+        when(queryService.scans("COMPLETED", null, 2, 500, 7L)).thenReturn(new HostSecurityScanPageVO(
                 List.of(), 2, 200, 0, 0));
 
         mvc.perform(get("/api/v1/security/scans")
@@ -199,13 +250,13 @@ class HostSecurityControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(0))
                 .andExpect(jsonPath("$.data.total").value(0));
-        verify(queryService).scans("COMPLETED", 2, 500);
+        verify(queryService).scans("COMPLETED", null, 2, 500, 7L);
     }
 
     @Test
     @DisplayName("invalid scan status surfaces the query service's 400")
     void listScansInvalidStatus() throws Exception {
-        when(queryService.scans(eq("BOGUS"), anyInt(), anyInt()))
+        when(queryService.scans(eq("BOGUS"), isNull(), anyInt(), anyInt(), eq(7L)))
                 .thenThrow(new BusinessException(400, "Unsupported status filter"));
 
         mvc.perform(get("/api/v1/security/scans").param("status", "BOGUS"))
@@ -218,7 +269,7 @@ class HostSecurityControllerTest {
     void scanDetail() throws Exception {
         HostSecurityScan scan = scan(11L);
         when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan);
-        when(queryService.scanDetail(scan)).thenReturn(scanVO(scan));
+        when(queryService.scanDetail(scan, 7L)).thenReturn(scanVO(scan));
 
         mvc.perform(get("/api/v1/security/scans/11"))
                 .andExpect(status().isOk())
@@ -235,7 +286,7 @@ class HostSecurityControllerTest {
         when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan);
         when(scanService.finish(eq(11L), any(ActiveUser.class), eq(HostSecurityScanStatus.COMPLETED), anyString()))
                 .thenReturn(finished);
-        when(queryService.scanDetail(finished)).thenReturn(scanVO(finished));
+        when(queryService.scanDetail(finished, 7L)).thenReturn(scanVO(finished));
 
         mvc.perform(post("/api/v1/security/scans/11/finish")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -410,12 +461,11 @@ class HostSecurityControllerTest {
     }
 
     @Test
-    @DisplayName("start requires scan actor and fail-closes on target generation mismatch; stop allows any active account")
-    void startActorAndGenerationRulesVsSharedStop() throws Exception {
+    @DisplayName("start, stop and resume report actor denials even for a viewer with read access")
+    void startStopAndResumeRequireActor() throws Exception {
         HostSecurityScan scan = scan(11L);
         when(access.requireScan(eq(11L), any(ActiveUser.class))).thenReturn(scan);
 
-        // Another valid account (bob=8L): rejected on start (403), allowed on stop (200)
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(8L, null,
                         List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER"))));
@@ -425,14 +475,17 @@ class HostSecurityControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(403));
 
-        HostSecurityScan cancelled = scan(11L);
-        cancelled.setStatus(HostSecurityScanStatus.CANCELLED);
         when(scanService.stop(eq(11L), argThat(u -> u != null && u.id().equals(8L)), anyString()))
-                .thenReturn(cancelled);
-        when(queryService.scanDetail(cancelled)).thenReturn(scanVO(cancelled));
+                .thenThrow(new BusinessException(403, "SCAN_ACTOR_MISMATCH"));
         mvc.perform(post("/api/v1/security/scans/11/stop"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+        when(scanService.resume(eq(11L), eq("previous"), argThat(u -> u != null && u.id().equals(8L)), anyString()))
+                .thenThrow(new BusinessException(403, "SCAN_ACTOR_MISMATCH"));
+        mvc.perform(post("/api/v1/security/scans/11/resume").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRunId\":\"previous\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
 
         // Scan actor (alice=7L) with target generation mismatch on start -> 409 fail-closed
         SecurityContextHolder.getContext().setAuthentication(
@@ -443,6 +496,26 @@ class HostSecurityControllerTest {
         mvc.perform(post("/api/v1/security/scans/11/start"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(409));
+    }
+
+    @Test
+    void resumeRequiresAnExplicitFailedRunAndReturnsTheUpdatedScan() throws Exception {
+        var resumed = scan(11L);
+        resumed.setStatus(HostSecurityScanStatus.RUNNING);
+        resumed.setAiRunId("retry");
+        when(access.requireScan(eq(11L), any())).thenReturn(resumed);
+        when(scanService.resume(eq(11L), eq("previous"), argThat(a -> a.id().equals(7L)), anyString()))
+                .thenReturn(resumed);
+        when(queryService.scanDetail(resumed, 7L)).thenReturn(scanVO(resumed));
+        mvc.perform(post("/api/v1/security/scans/11/resume").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(scanService);
+        mvc.perform(post("/api/v1/security/scans/11/resume").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRunId\":\"previous\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RUNNING"))
+                .andExpect(jsonPath("$.data.aiRunId").value("retry"));
+        verify(access).requireScan(eq(11L), any(ActiveUser.class));
     }
 
     private static HostSecurityScanSummaryVO scanSummary() {
@@ -467,6 +540,7 @@ class HostSecurityControllerTest {
     private static HostSecurityScanVO scanVO(HostSecurityScan scan) {
         return HostSecurityScanVO.builder().id(scan.getId()).scanType(scan.getScanType())
                 .actorUserId(scan.getActorUserId()).aiSessionId(scan.getAiSessionId())
+                .aiRunId(scan.getAiRunId())
                 .status(scan.getStatus()).coverage(scan.getCoverage()).targets(List.of())
                 .version(scan.getVersion()).build();
     }

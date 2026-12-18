@@ -36,7 +36,6 @@ public final class AiSettingsRequestPolicy {
         }
         if (request.getOrchestrator() != null) {
             var config = request.getOrchestrator();
-            put(values, "ai.orchestrator.max-consecutive-errors", config.getMaxConsecutiveErrors());
             put(values, "ai.memory.sop-enabled", config.getSopEnabled());
             put(values, "ai.memory.enabled", config.getMemoryEnabled());
             put(values, "ai.orchestrator.system-prompt-override", config.getSystemPromptOverride());
@@ -54,6 +53,12 @@ public final class AiSettingsRequestPolicy {
             String prefix = "ai.channel." + channel + ".";
             put(values, prefix + "enabled", config.getEnabled());
             if (config.getSettings() != null) config.getSettings().forEach((key, value) -> {
+                // Older forms may echo the former guild field, but cannot write it.
+                if ("discord".equals(channel) && "guild-id".equals(key)) {
+                    String stored = repository.findByConfigKey(prefix + key).map(SystemConfig::getConfigValue).orElse("");
+                    if (!stored.equals(value)) SettingCatalog.fail(prefix + key, "read-only setting");
+                    return;
+                }
                 if (!SettingCatalog.CHANNEL_KEYS.get(channel).contains(key)) SettingCatalog.fail(prefix + key, "unknown channel setting");
                 put(values, prefix + key, value);
             });

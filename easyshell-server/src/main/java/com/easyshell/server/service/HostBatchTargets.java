@@ -15,12 +15,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,32 +48,50 @@ class HostBatchTargets {
                       Applicability applicability, String reason, String currentUrl,
                       Map<String, Object> currentValues, String fingerprint) { }
 
+    List<Assessment> preview(Action action, List<Target> targets, Map<String, Object> values, long actor,
+                             String suggested) {
+        var facts = new HostBatchFacts(jdbc);
+        facts.loadCredentials(targets.stream().map(Target::credentialId).filter(Objects::nonNull).toList());
+        facts.loadAgents(actor, targets.stream().map(Target::agentId).filter(Objects::nonNull).toList(), action);
+        var generations = new HashMap<String, Long>();
+        for (var target : targets) {
+            var agent = facts.agents.get(target.agentId());
+            if (agent != null && initialReason(action, agent) == null) {
+                generations.put(agent.getId(), agent.getGeneration());
+            }
+        }
+        facts.loadEvidence(action, generations, true);
+        var configs = action == Action.UPDATE_CONFIG && !generations.isEmpty() ? new HostBatchConfig(json, config) : null;
+        return targets.stream().map(target -> {
+            if (target.agentId() == null) return credential(action, target, facts.credentials.get(target.credentialId()));
+            var agent = facts.agents.get(target.agentId());
+            if (agent == null) return missing(target);
+            return agent(action, values, agent, agent.getGeneration(), facts, true, suggested, configs);
+        }).toList();
+    }
+
     Assessment assess(Action action, Target target, Map<String, Object> values, long actor) {
+        // Admission and each dispatch get independent, fresh evidence under the caller's locks.
+        var facts = new HostBatchFacts(jdbc);
         if (target.agentId() == null) {
-            return credential(action, target);
+            facts.loadCredentials(List.of(target.credentialId()));
+            return credential(action, target, facts.credentials.get(target.credentialId()));
         }
         var generation = acl.activeGeneration(actor, target.agentId());
         var agent = generation.isEmpty() ? null : agents.findById(target.agentId()).orElse(null);
-        if (agent == null || !target.agentId().equals(agent.getId())) {
-            return assessment(target.key(), null, null, null, BLOCKED, "TARGET_NOT_FOUND", null, null);
+        if (agent == null || !target.agentId().equals(agent.getId())) return missing(target);
+        if (initialReason(action, agent) == null) {
+            facts.loadEvidence(action, Map.of(agent.getId(), generation.getAsLong()), false);
         }
-        return agent(action, values, agent, generation.getAsLong());
+        return agent(action, values, agent, generation.getAsLong(), facts, false, null, null);
     }
 
-    private Assessment credential(Action action, Target target) {
-        var rows = jdbc.queryForList("""
-                SELECT c.host_name,c.ip,c.target_revision,(c.archived_at IS NOT NULL) AS archived,
-                       c.active_attempt_id,c.lifecycle_session_id,
-                       (EXISTS(SELECT 1 FROM host_managed_install i JOIN agent a ON a.id=i.agent_id
-                         WHERE i.credential_id=c.id AND i.target_revision=c.target_revision
-                         AND i.lifecycle IN ('INSTALLED','PREPARED','OPERATING','UNKNOWN','UNINSTALLED_RESIDUALS'))
-                       OR EXISTS(SELECT 1 FROM agent a WHERE a.id=c.agent_id)) AS registered
-                FROM host_credential c WHERE c.id=?
-                """, target.credentialId());
-        if (rows.isEmpty()) {
-            return assessment(target.key(), null, null, null, BLOCKED, "TARGET_NOT_FOUND", null, null);
-        }
-        var row = rows.get(0);
+    private Assessment missing(Target target) {
+        return assessment(target.key(), null, null, null, BLOCKED, "TARGET_NOT_FOUND", null, null);
+    }
+
+    private Assessment credential(Action action, Target target, Map<String, Object> row) {
+        if (row == null) return missing(target);
         String reason = switch (action) {
             case ARCHIVE -> truth(row.get("archived")) ? "TARGET_ARCHIVED"
                     : truth(row.get("registered")) ? "REGISTERED_AGENT_REQUIRED"
@@ -87,49 +104,44 @@ class HostBatchTargets {
                 reason == null ? EXECUTABLE : BLOCKED, reason, null, null, row);
     }
 
-    private Assessment agent(Action action, Map<String, Object> values, Agent agent, long generation) {
+    private static String initialReason(Action action, Agent agent) {
+        if (action == Action.ARCHIVE) return "TARGET_TYPE_MISMATCH";
+        if ("DELETING".equals(agent.getLifecycleState())) return "UNINSTALL_IN_PROGRESS";
+        if (action != Action.REMOVE_RECORD && !Agent.hasRegistrationEvidence(agent.getRegisteredAt() != null,
+                agent.getLastHeartbeat() != null, agent.getAgentVersion())) return "AGENT_NOT_REGISTERED";
+        return null;
+    }
+
+    private Assessment agent(Action action, Map<String, Object> values, Agent agent, long generation,
+                             HostBatchFacts facts, boolean preview, String suggested, HostBatchConfig configs) {
         String id = agent.getId();
         var evidence = new ArrayList<>();
-        String reason = null;
+        String reason = initialReason(action, agent);
         Long credential = null;
         boolean manual = false;
         String currentUrl = null;
         Map<String, Object> currentValues = null;
-        if (action == Action.ARCHIVE) {
-            reason = "TARGET_TYPE_MISMATCH";
-        } else if ("DELETING".equals(agent.getLifecycleState())) {
-            reason = "UNINSTALL_IN_PROGRESS";
-        } else if (action != Action.REMOVE_RECORD && !Agent.hasRegistrationEvidence(agent.getRegisteredAt() != null,
-                agent.getLastHeartbeat() != null, agent.getAgentVersion())) {
-            reason = "AGENT_NOT_REGISTERED";
-        } else {
-            var waiting = jdbc.queryForList("SELECT id FROM agent_bootstrap_session WHERE agent_id=? "
-                            + "AND status='WAITING' AND expires_at>? ORDER BY id", String.class,
-                    id, Timestamp.from(Instant.now()));
+        if (reason == null) {
+            var waiting = facts.waiting.getOrDefault(id, List.of());
             evidence.add(waiting);
-            long activeJobs = switch (action) {
-                case REMOVE_RECORD, UNINSTALL, REINSTALL, RESTART_AGENT, MIGRATE_CONNECTION -> lifecycle.activeJobs(id);
-                default -> 0;
-            };
-            evidence.add(activeJobs > 0);
+            boolean activeJobs = action != Action.UPDATE_CONFIG && (preview ? facts.busy.contains(id) : lifecycle.activeJobs(id) > 0);
+            evidence.add(activeJobs);
             if (!waiting.isEmpty()) reason = "LIFECYCLE_SESSION_ACTIVE";
-            else if (activeJobs > 0) reason = "ACTIVE_TASKS";
+            else if (activeJobs) reason = "ACTIVE_TASKS";
 
-            var installs = installations(id);
+            var installs = facts.installs.getOrDefault(id, List.of());
             evidence.add(installs);
             if (action == Action.REMOVE_RECORD) {
-                for (long credentialId : lifecycle.associatedCredentials(id, true)) {
-                    var rows = jdbc.queryForList("SELECT id,target_revision,(archived_at IS NOT NULL) AS archived,"
-                            + "active_attempt_id,lifecycle_session_id "
-                            + "FROM host_credential WHERE id=?", credentialId);
-                    evidence.add(rows);
-                    if (reason == null && !rows.isEmpty()) reason = reservation(rows.get(0));
+                for (var row : facts.removals.getOrDefault(id, List.of())) {
+                    // Preserve the old per-credential result shape, including a missing credential.
+                    evidence.add(row.get("id") == null ? List.of() : List.of(row));
+                    if (reason == null && row.get("id") != null) reason = reservation(row);
                 }
             }
             if (Set.of(Action.REINSTALL, Action.UNINSTALL, Action.MIGRATE_CONNECTION).contains(action)) {
                 if (reason == null) {
                     try {
-                        credential = attempts.reinstallCredentialForAgent(id);
+                        credential = preview ? facts.managedCredential(id) : attempts.reinstallCredentialForAgent(id);
                         if (credential == null) {
                             manual = true;
                             reason = "MANUAL_" + action.name() + "_REQUIRED";
@@ -144,8 +156,7 @@ class HostBatchTargets {
                 }
             }
             if (action == Action.RESTART_AGENT) {
-                var recent = jdbc.queryForList("SELECT id,status FROM host_action WHERE agent_id=? AND generation=? "
-                        + "AND action='RESTART_AGENT' ORDER BY created_at DESC,id DESC LIMIT 1", id, generation);
+                var recent = facts.restarts.getOrDefault(id, List.of());
                 evidence.add(recent);
                 if (reason == null && !recent.isEmpty()) {
                     String status = (String) recent.get(0).get("status");
@@ -161,13 +172,13 @@ class HostBatchTargets {
                 }
             }
             if (action == Action.UPDATE_CONFIG) {
-                currentValues = config.hostConfig(id).desired();
+                currentValues = preview ? configs.view(facts.overrides.get(id)) : config.hostConfig(id).desired();
             }
             if (action == Action.MIGRATE_CONNECTION) {
                 currentUrl = currentUrl(agent, generation);
                 String target = (String) values.get("targetUrl");
-                String suggested = suggestedUrl();
-                boolean bound = bootstrap.isBoundAgent(id);
+                if (!preview) suggested = suggestedUrl();
+                boolean bound = preview ? "bound".equals(agent.getAuthMode()) : bootstrap.isBoundAgent(id);
                 evidence.add(suggested);
                 evidence.add(bound);
                 if (reason == null || manual) {
@@ -175,7 +186,9 @@ class HostBatchTargets {
                     else if (bound && !bootstrap.allowInsecureHttp() && AgentServerUrlService.isPlainHttp(target)) {
                         reason = "BOUND_HTTP_DISABLED";
                     } else if (target.equals(currentUrl)) reason = "CONNECTION_ALREADY_AT_TARGET";
-                    else if (!manual && !managed.canMigrateAutomatically(id)) reason = "MANAGED_SSH_UNAVAILABLE";
+                    else if (!manual && !(preview ? facts.automatic.contains(id) : managed.canMigrateAutomatically(id))) {
+                        reason = "MANAGED_SSH_UNAVAILABLE";
+                    }
                     manual = "MANUAL_MIGRATE_CONNECTION_REQUIRED".equals(reason);
                 }
             }
@@ -186,16 +199,9 @@ class HostBatchTargets {
     }
 
     List<Map<String, Object>> installations(String agentId) {
-        return jdbc.queryForList("""
-                SELECT i.id,i.credential_id,i.lifecycle,i.revision,i.target_revision AS install_target_revision,
-                       i.host_key_sha256 AS install_host_key_sha256, i.arch,
-                       c.target_revision,(c.archived_at IS NOT NULL) AS archived,c.active_attempt_id,
-                       c.lifecycle_session_id,c.host_key_sha256
-                FROM host_managed_install i JOIN host_credential c ON c.id=i.credential_id
-                WHERE i.agent_id=? AND (i.lifecycle IN ('INSTALLED','PREPARED','OPERATING','UNKNOWN')
-                  OR c.active_attempt_id IS NOT NULL OR c.lifecycle_session_id IS NOT NULL)
-                ORDER BY i.id
-                """, agentId);
+        var facts = new HostBatchFacts(jdbc);
+        facts.loadInstallations(List.of(agentId));
+        return facts.installs.getOrDefault(agentId, List.of());
     }
 
     boolean connected(String agentId) {
@@ -252,7 +258,7 @@ class HostBatchTargets {
         }
     }
 
-    private static boolean truth(Object value) {
+    static boolean truth(Object value) {
         return Boolean.TRUE.equals(value) || value instanceof Number number && number.intValue() != 0;
     }
 }

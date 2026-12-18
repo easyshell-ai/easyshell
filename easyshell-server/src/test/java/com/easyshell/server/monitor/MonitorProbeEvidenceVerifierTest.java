@@ -118,6 +118,7 @@ class MonitorProbeEvidenceVerifierTest {
         probe.setId(7L);
         probe.setVersion(2L);
         probe.setKind("SHELL");
+        probe.setTimeoutSeconds(10);
         probe.setEnabled(true);
         probe.setCreatedBy(3L);
         probe.setTargetAgentId("host-a");

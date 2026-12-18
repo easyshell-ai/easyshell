@@ -9,6 +9,7 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptAttempt;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptVersion;
+import com.easyshell.server.hostsecurity.model.FindingScriptRef;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptApplyState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
@@ -73,6 +74,9 @@ public class HostSecurityScriptService {
     @org.springframework.beans.factory.annotation.Autowired
     private HostSecurityEditHistory editHistory;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private FindingGenerations generations;
+
     public HostSecurityScriptService(HostSecurityFindingRepository findings,
                                      HostSecurityScriptVersionRepository versions,
                                      HostSecurityScriptAttemptRepository attempts,
@@ -118,6 +122,20 @@ public class HostSecurityScriptService {
         String fetched = outcome.text() == null ? "" : outcome.text();
         return new HostSecurityScriptFetchVO(bodyOnly(fetched), sourceUrl,
                 fetched.contains("[内容已截断"));
+    }
+
+    @Transactional
+    public HostSecurityScriptVersionVO createGeneratedVersion(FindingScriptRef ref,
+            HostSecurityScriptVersionCreateRequest request, ActiveUser actor, String clientIp,
+            String sessionId, String runId, String invocationId) {
+        if (ref == null || actor == null || actor.id() == null || actor.id() != ref.actorId()
+                || request == null || request.getKind() != ref.kind()) {
+            throw BusinessException.coded(409, "GENERATION_BINDING_CONFLICT");
+        }
+        generations.lockForSave(ref, sessionId, runId, invocationId);
+        var saved = createVersion(ref.findingId(), request, actor, clientIp);
+        generations.record(ref, sessionId, runId, invocationId, saved);
+        return saved;
     }
 
     @Transactional

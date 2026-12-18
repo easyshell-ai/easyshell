@@ -176,7 +176,7 @@ public class ApprovalNodeExecutor implements NodeExecutor {
         detail.put("nodeKey", ctx.node().getKey());
         detail.put("nodeName", ctx.node().getName());
         detail.put("triggeredBy", ctx.run().getStartedBy());
-        detail.put("triggeredAt", java.time.LocalDateTime.now().toString());
+        detail.put("triggeredAt", java.time.Instant.now().toString());
         try {
             return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(detail);
         } catch (Exception e) {

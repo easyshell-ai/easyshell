@@ -13,9 +13,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -28,6 +31,7 @@ import java.util.List;
 @Service
 public class HostSecurityReportService {
     private static final int MAX_ERROR = 500;
+    private static final Duration RENDER_TIMEOUT = Duration.ofMinutes(15);
 
     private final HostSecurityReportTransactionService transactions;
     private final HostSecurityReportRepository reports;
@@ -69,10 +73,35 @@ public class HostSecurityReportService {
                     .orElseThrow(() -> new BusinessException(409, "REPORT_VERSION_CONFLICT"));
         }
         if (report.getStatus() != HostSecurityReportStatus.READY) {
+            LocalDateTime cutoff = LocalDateTime.now().minus(RENDER_TIMEOUT);
+            if (report.renderExpired(cutoff)) expireRender(report.getId(), cutoff);
             renderInPlace(report.getId(), actor, clientIp);
             report = reports.findById(report.getId()).orElse(report);
         }
         return report;
+    }
+
+    // Polling clients disable retry while a report is in flight. Release abandoned claims
+    // in bounded batches, without restarting any rendering work on application startup.
+    @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+    public void recoverAbandonedRenders() {
+        LocalDateTime cutoff = LocalDateTime.now().minus(RENDER_TIMEOUT);
+        List<Long> expired = reports.findExpiredRenderIds(
+                List.of(HostSecurityReportStatus.PENDING, HostSecurityReportStatus.RENDERING),
+                cutoff, PageRequest.of(0, 25));
+        for (Long id : expired) {
+            try {
+                expireRender(id, cutoff);
+            } catch (RuntimeException failure) {
+                log.warn("Cannot expire security report render report={} class={}",
+                        id, failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void expireRender(Long reportId, LocalDateTime cutoff) {
+        String abandonedKey = transactions.expireRender(reportId, cutoff);
+        if (abandonedKey != null) storage.delete(abandonedKey);
     }
 
     public List<HostSecurityReportVO> list(Long scanId) {
@@ -121,9 +150,9 @@ public class HostSecurityReportService {
     }
 
     private void renderInPlace(Long reportId, ActiveUser actor, String clientIp) {
-        if (!transactions.claimRender(reportId)) return;
-        HostSecurityReport report = reports.findById(reportId).orElse(null);
+        HostSecurityReport report = transactions.claimRender(reportId).orElse(null);
         if (report == null) return;
+        String attemptKey = report.getFileKey();
         try {
             String actualHash = HostSecurityReportSnapshotBuilder.sha256(report.getSnapshotJson());
             if (!actualHash.equalsIgnoreCase(report.getSnapshotSha256())) {
@@ -131,13 +160,13 @@ public class HostSecurityReportService {
             }
             byte[] pdf = renderer.render(report.getSnapshotJson());
             storage.cleanupTempFiles();
-            String fileKey = HostSecurityReportStorage.fileKey(
-                    report.getScanId(), report.getReportVersion());
-            HostSecurityReportStorage.Stored stored = storage.write(fileKey, pdf);
+            HostSecurityReportStorage.Stored stored = storage.write(attemptKey, pdf);
             // Read back once so pdf_sha256/size in the row are proven against the bytes on disk.
             storage.read(stored.fileKey(), stored.sizeBytes(), stored.sha256());
-            transactions.markReady(reportId, stored, LocalDateTime.now());
-            report = reports.findById(reportId).orElse(report);
+            if (!transactions.markReady(reportId, stored, LocalDateTime.now())) {
+                storage.delete(attemptKey);
+                return;
+            }
             auditQuietly(actor, "SECURITY_REPORT_GENERATED", report,
                     "scan=" + report.getScanId() + ";version=" + report.getReportVersion()
                             + ";snapshotSha256=" + report.getSnapshotSha256()
@@ -146,7 +175,8 @@ public class HostSecurityReportService {
         } catch (Exception failure) {
             String error = failureMessage(failure);
             try {
-                transactions.markFailed(reportId, error);
+                if (!transactions.markFailed(reportId, attemptKey, error)) return;
+                storage.delete(attemptKey);
             } catch (RuntimeException markFailure) {
                 log.warn("Cannot mark security report FAILED report={} class={}", reportId,
                         markFailure.getClass().getSimpleName());

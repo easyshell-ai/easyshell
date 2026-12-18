@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -39,6 +40,7 @@ class AiOpsRules {
     private final AiOpsSessionAccess sessions;
     private final ObjectProvider<MonitorProbeService> monitors;
     private final AiOpsCollectorApprovals approvals;
+    private final MonitorSourceDecisions sources;
 
     record Sample(long probeId, long probeVersion, long runId, String status, boolean trusted,
                   LocalDateTime observedAt, String errorCode, JsonNode metrics) {}
@@ -51,8 +53,10 @@ class AiOpsRules {
         if (rows.isEmpty()) return List.of();
         var hosts = currentHosts(plan, scope);
         var states = store.ruleInstanceStates(plan, null).stream().collect(Collectors.groupingBy(InstanceState::ruleId));
+        var changes = store.ruleChanges(rows);
         var now = LocalDateTime.now();
-        return rows.stream().map(r -> view(plan, r, scope, hosts, states.getOrDefault(r.id(), List.of()), now)).toList();
+        return rows.stream().map(r -> view(plan, r, scope, hosts, states.getOrDefault(r.id(), List.of()),
+                changes.getOrDefault(r.id(), List.of()), now)).toList();
     }
 
     Rule detail(long planId, long ruleId, AiToolContext context) {
@@ -63,18 +67,28 @@ class AiOpsRules {
         return view(plan, row, scope);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Rule create(long planId, long actor, RuleInput input, AiToolContext context) {
         var scope = context == null ? null : sessions.require(context, true);
         PlanRow plan = scope == null ? plans.requirePlan(planId, true) : scope.plan();
+        if (actor != plan.actorId() || !targets.actorActive(actor)
+                || context != null && (context.userId() != actor || planId != 0 && planId != plan.id())) throw unavailable();
         if (plan.definition().targetType() == null) throw invalid("RULE_HOST_SCOPE_REQUIRED");
-        if (store.rules(plan.id(), true).stream().filter(r -> !r.deleted()).count() >= MAX_RULES) {
-            throw new BusinessException(409, "AI_OPS_RULE_LIMIT");
-        }
         RuleInput normalized = normalize(input, null, scope);
         if (AiOpsCollectors.custom(normalized)) normalized = withEnabled(normalized, false, normalized.reason());
         requireAgent(plan, scope, normalized.agentId());
         validateRelation(plan, null, normalized);
+        var rules = store.rules(plan.id(), true).stream().filter(r -> !r.deleted()).toList();
+        // A repeated request for a draft must find the original approval, trial and user lock.
+        if (!normalized.enabled()) {
+            for (var row : rules) {
+                if (!row.enabled() && readable(row, scope) && sameMonitoring(row.definition(), normalized)) {
+                    return view(plan, row, scope);
+                }
+            }
+        }
+        sources.guardRule(plan, scope, normalized);
+        if (rules.size() >= MAX_RULES) throw new BusinessException(409, "AI_OPS_RULE_LIMIT");
         if (normalized.enabled() && (scope != null || AiOpsCollectors.custom(normalized))) throw trialRequired();
         long ruleId = store.insert("""
                 INSERT INTO ai_ops_rule(plan_id,version,probe_revision,definition_json,enabled,related_rule_id)
@@ -270,7 +284,13 @@ class AiOpsRules {
                 .filter(i -> (requested == null || requested.equals(i.agentId())) && !"RETIRED".equals(i.status())
                         && i.ruleVersion() == rule.probeRevision()).toList();
         if (instances.size() != 1) throw invalid("RULE_AGENT_REQUIRED_OR_UNAVAILABLE");
-        return instances.get(0);
+        var instance = instances.get(0);
+        if (!store.optional("""
+                SELECT target_agent_id FROM monitor_probe WHERE id=? AND created_by=? AND managed=TRUE
+                    AND kind='SHELL' AND target_generation=? AND retired_at IS NULL
+                """, (rs, n) -> instance.agentId().equals(rs.getString(1)), instance.probeId(),
+                plan.actorId(), instance.generation()).orElse(false)) throw unavailable();
+        return instance;
     }
 
     private Map<String, Long> hostsForTrial(PlanRow plan, AiOpsSessionAccess.Scope scope) {
@@ -401,15 +421,16 @@ class AiOpsRules {
     }
 
     private Rule view(PlanRow plan, RuleRow row, AiOpsSessionAccess.Scope scope) {
-        return view(plan, row, scope, currentHosts(plan, scope), store.ruleInstanceStates(plan, row.id()), LocalDateTime.now());
+        return view(plan, row, scope, currentHosts(plan, scope), store.ruleInstanceStates(plan, row.id()),
+                store.changes(row.id()), LocalDateTime.now());
     }
 
     private Rule view(PlanRow plan, RuleRow row, AiOpsSessionAccess.Scope scope, Map<String, Long> hosts,
-                      List<InstanceState> states, LocalDateTime now) {
+                      List<InstanceState> states, List<Change> history, LocalDateTime now) {
         RuleInput d = row.definition();
         var instances = states.stream().map(InstanceState::instance)
                 .filter(i -> scope == null || scope.hosts().containsKey(i.agentId())).toList();
-        var changes = store.changes(row.id()).stream().filter(change -> scope == null
+        var changes = history.stream().filter(change -> scope == null
                 || scope.configuration() && !scope.bounded() || change.definition().agentId() == null
                 || scope.hosts().containsKey(change.definition().agentId())).toList();
         String script = AiOpsCollectors.script(d);

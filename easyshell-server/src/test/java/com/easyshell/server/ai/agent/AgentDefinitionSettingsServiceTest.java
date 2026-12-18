@@ -11,7 +11,6 @@ import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -62,10 +61,11 @@ class AgentDefinitionSettingsServiceTest {
         }
     }
 
-    @Test void mappingIsExplicitAndConfigurationDoesNotExposeIterationLimits() throws Exception {
-        assertThat(AgentDefinitionCatalog.LEGACY_ROLE_MAPPING).containsAllEntriesOf(Map.of(
-                "orchestrator", "expert", "planner", "expert", "analyze", "expert",
-                "explore", "operations", "execute", "operations", "reviewer", "security"));
+    @Test void onlyWorkspaceSlotsAreValidAndConfigurationDoesNotExposeIterationLimits() throws Exception {
+        assertThat(AgentDefinitionCatalog.KEYS).containsExactly("expert", "operations", "security");
+        for (var role : java.util.List.of("orchestrator", "planner", "analyze", "explore", "execute", "reviewer")) {
+            assertThatThrownBy(() -> AgentDefinitionCatalog.requireKey(role)).isInstanceOf(BusinessException.class);
+        }
         var json = new ObjectMapper();
         assertThat(json.writeValueAsString(AgentDefinitionCatalog.defaults("expert"))).doesNotContain("\"maxIterations\":", "\"mode\":", "\"permissions\":");
         assertThat(json.writeValueAsString(new AgentDefinition())).doesNotContain("maxIterations");

@@ -2,6 +2,8 @@ package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.DispatchProvenance;
+import com.easyshell.server.model.dto.DispatchSource;
 import java.util.List;
 
 /** Proof extraction is for revalidation ONLY. Queries and dispatch targets use selectedHosts. */
@@ -28,6 +30,25 @@ public final class ResourceScopes {
     public static List<ResourceScope> parentProofs(AiToolContext.Scope scope) {
         if (scope instanceof AiToolContext.Hosts hosts) return hosts.value().proofs();
         return List.of(parentProof(scope));
+    }
+
+    public static DispatchSource.Selection selection(AiToolContext context) {
+        if (!(context.scope() instanceof AiToolContext.Hosts hosts)) {
+            throw new BusinessException(403, "Host selection required");
+        }
+        return new DispatchSource.Selection(DispatchSource.chatSession(context.sessionId(), context.sourceIp()),
+                hosts.value().proofs(), incident(context));
+    }
+
+    public static DispatchProvenance.Incident incident(AiToolContext context) {
+        var start = context.links().operations();
+        if (start == null) return null;
+        if (start.incidentId() == null || start.planVersion() == null || start.firstRunId() == null
+                || start.actorId() != context.userId() || start.origin() == null
+                || !start.origin().validFor(start.actorId(), start.incidentId())) {
+            throw new BusinessException(403, "Incident source unavailable");
+        }
+        return new DispatchProvenance.Incident(start.planId(), start.planVersion(), start.incidentId(), start.firstRunId());
     }
 
     public static void requireHost(AiToolContext.Scope scope, String hostId) {

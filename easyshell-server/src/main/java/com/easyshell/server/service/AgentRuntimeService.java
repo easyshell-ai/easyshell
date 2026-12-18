@@ -6,13 +6,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
-import java.time.Instant;
 import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Persists bounded Agent diagnostics. The authenticated generation is stored separately
@@ -24,6 +28,8 @@ import java.util.List;
 public class AgentRuntimeService {
 
     private static final int MAX_RUNTIME_JSON_CHARS = 16_384;
+    private static final int READ_BATCH = 1_000;
+    private static final Identity LEGACY = new Identity("legacy", null);
 
     private final ObjectMapper json;
     private final JdbcTemplate jdbc;
@@ -58,9 +64,11 @@ public class AgentRuntimeService {
     @Transactional(readOnly = true)
     public void enrich(Agent agent) {
         if (agent == null) return;
-        Identity identity = identity(agent.getId());
+        apply(agent, identity(agent.getId()), waitingLifecycleMode(agent.getId()));
+    }
+
+    private void apply(Agent agent, Identity identity, String pending) {
         String mode = identity.mode();
-        String pending = waitingLifecycleMode(agent.getId());
         agent.setLifecyclePending(pending != null);
         // A never-registered allocation has no active mode to show yet.
         if (pending != null && !Agent.hasRegistrationEvidence(agent.getRegisteredAt() != null,
@@ -79,7 +87,44 @@ public class AgentRuntimeService {
     }
 
     public void enrich(List<Agent> agents) {
-        for (Agent agent : agents) enrich(agent);
+        var ids = agents.stream().filter(Objects::nonNull).map(Agent::getId)
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+        var identities = new HashMap<String, Identity>();
+        var waiting = new HashMap<String, String>();
+        var named = new NamedParameterJdbcTemplate(jdbc);
+        var now = Timestamp.from(Instant.now());
+        for (int start = 0; start < ids.size(); start += READ_BATCH) {
+            var batch = ids.subList(start, Math.min(start + READ_BATCH, ids.size()));
+            // Older schemas can lack either source independently. Never fall back to per-host reads.
+            try {
+                named.query("""
+                        SELECT i.agent_id,i.generation,
+                               EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id=i.agent_id) AS bound
+                        FROM host_identity i WHERE i.agent_id IN (:ids) AND i.active=1 AND i.generation>0
+                        """, Map.of("ids", batch), rs -> {
+                    identities.put(rs.getString(1), new Identity(rs.getBoolean(3) ? "bound" : "legacy", rs.getLong(2)));
+                });
+            } catch (RuntimeException unavailable) {
+                log.debug("Agent identity metadata unavailable", unavailable);
+            }
+            try {
+                named.query("""
+                        SELECT agent_id,mode FROM (
+                            SELECT agent_id,mode,ROW_NUMBER() OVER (
+                                PARTITION BY agent_id ORDER BY created_at DESC,id DESC) AS rn
+                            FROM agent_bootstrap_session
+                            WHERE agent_id IN (:ids) AND status='WAITING' AND expires_at>:now
+                        ) ranked WHERE rn=1
+                        """, Map.of("ids", batch, "now", now), rs -> {
+                    waiting.put(rs.getString(1), rs.getString(2));
+                });
+            } catch (RuntimeException unavailable) {
+                log.debug("Agent lifecycle metadata unavailable", unavailable);
+            }
+        }
+        for (Agent agent : agents) {
+            if (agent != null) apply(agent, identities.getOrDefault(agent.getId(), LEGACY), waiting.get(agent.getId()));
+        }
     }
 
     public String mode(String agentId) {
@@ -90,7 +135,7 @@ public class AgentRuntimeService {
         try {
             var rows = jdbc.query(
                     "SELECT mode FROM agent_bootstrap_session WHERE agent_id = ? AND status = 'WAITING' "
-                            + "AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+                            + "AND expires_at > ? ORDER BY created_at DESC,id DESC LIMIT 1",
                     (rs, row) -> rs.getString(1), agentId, Timestamp.from(Instant.now()));
             return rows.size() == 1 ? rows.get(0) : null;
         } catch (RuntimeException unavailable) {
@@ -99,7 +144,7 @@ public class AgentRuntimeService {
     }
 
     private Identity identity(String agentId) {
-        if (agentId == null || agentId.isBlank()) return new Identity("legacy", null);
+        if (agentId == null || agentId.isBlank()) return LEGACY;
         try {
             var rows = jdbc.query(
                     "SELECT i.generation, "
@@ -107,9 +152,9 @@ public class AgentRuntimeService {
                             + "FROM host_identity i WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
                     (rs, row) -> new Identity(rs.getBoolean(2) ? "bound" : "legacy",
                             rs.getLong(1)), agentId);
-            return rows.size() == 1 ? rows.get(0) : new Identity("legacy", null);
+            return rows.size() == 1 ? rows.get(0) : LEGACY;
         } catch (RuntimeException unavailable) {
-            return new Identity("legacy", null);
+            return LEGACY;
         }
     }
 

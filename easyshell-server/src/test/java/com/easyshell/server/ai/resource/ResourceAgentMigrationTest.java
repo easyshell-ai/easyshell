@@ -1,17 +1,13 @@
 package com.easyshell.server.ai.resource;
 
+import com.easyshell.server.support.TemplateH2Database;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -55,8 +51,8 @@ class ResourceAgentMigrationTest {
     }
 
     @Test void deletingRealResourcesDoesNotCascadeIdentityOrHistoricalSession() {
-        var source = source();
-        Flyway.configure().dataSource(source).load().migrate();
+        var source = new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         var jdbc = new JdbcTemplate(source);
         jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES('h','host','127.0.0.1',0)");
         jdbc.update("INSERT INTO cluster(id,name) VALUES(7,'cluster')");
@@ -67,41 +63,6 @@ class ResourceAgentMigrationTest {
         jdbc.update("DELETE FROM cluster WHERE id=7");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM resource_ai_agent", Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT resource_agent_id FROM ai_chat_session WHERE id='history'", String.class)).isEqualTo("h-agent");
-    }
-
-    @Test void concurrentHostResolutionUsesSameLedgerLockAndUniqueIdentity() throws Exception {
-        var source = source();
-        Flyway.configure().dataSource(source).load().migrate();
-        var jdbc = new JdbcTemplate(source);
-        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('h',4,true)");
-        var tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-        var locked = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var pool = Executors.newFixedThreadPool(2);
-        try {
-            var first = pool.submit(() -> tx.execute(status -> {
-                jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='h' FOR UPDATE", Long.class);
-                locked.countDown();
-                try {
-                    if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt(); throw new IllegalStateException(e);
-                }
-                insert(jdbc, "winner", "HOST", "h", 4);
-                return "winner";
-            }));
-            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
-            var second = pool.submit(() -> tx.execute(status -> {
-                jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='h' FOR UPDATE", Long.class);
-                return jdbc.queryForObject("SELECT id FROM resource_ai_agent WHERE resource_type='HOST' AND resource_id='h' AND resource_generation=4", String.class);
-            }));
-            release.countDown();
-            assertThat(first.get(15, TimeUnit.SECONDS)).isEqualTo(second.get(15, TimeUnit.SECONDS));
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM resource_ai_agent", Integer.class)).isOne();
-        } finally {
-            release.countDown();
-            pool.shutdownNow();
-        }
     }
 
     private DriverManagerDataSource source() {

@@ -4,10 +4,8 @@ import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
-import com.easyshell.server.ai.model.vo.AiChatResponseVO;
 import com.easyshell.server.ai.model.vo.AiChatSessionVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
-import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
@@ -17,6 +15,7 @@ import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.security.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
@@ -36,10 +35,10 @@ import java.util.List;
 public class AiChatController {
 
     private static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(20);
+    private static final String RELAY_HEADER = "X-EasyShell-Relay";
 
     private final AiChatService aiChatService;
     private final AiExecutionService aiExecutionService;
-    private final PlanConfirmationManager planConfirmationManager;
     private final PlatformOperationConfirmationManager platformOperationConfirmationManager;
     private final AiIterationMessageRepository aiIterationMessageRepository;
     private final AiChatSubmissionService aiChatSubmissionService;
@@ -49,9 +48,6 @@ public class AiChatController {
     private com.easyshell.server.ai.service.AiChatContinuationService continuations;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.easyshell.server.ai.service.AiChatRuns chatRuns;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -59,13 +55,11 @@ public class AiChatController {
 
     @org.springframework.beans.factory.annotation.Autowired
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
-                            PlanConfirmationManager planConfirmationManager,
                             PlatformOperationConfirmationManager platformOperationConfirmationManager,
                             AiIterationMessageRepository iterations, AiChatSubmissionService submissions,
                             AiChatSnapshotService aiChatSnapshotService) {
         this.aiChatService = aiChatService;
         this.aiExecutionService = aiExecutionService;
-        this.planConfirmationManager = planConfirmationManager;
         this.platformOperationConfirmationManager = platformOperationConfirmationManager;
         this.aiIterationMessageRepository = iterations;
         this.aiChatSubmissionService = submissions;
@@ -73,16 +67,15 @@ public class AiChatController {
     }
 
     public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
-                            PlanConfirmationManager planConfirmationManager,
                             PlatformOperationConfirmationManager platformOperationConfirmationManager,
                             AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
-        this(aiChatService, aiExecutionService, planConfirmationManager, platformOperationConfirmationManager,
+        this(aiChatService, aiExecutionService, platformOperationConfirmationManager,
                 iterations, submissions, null);
     }
 
-    public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService, PlanConfirmationManager planConfirmationManager,
+    public AiChatController(AiChatService aiChatService, AiExecutionService aiExecutionService,
                             AiIterationMessageRepository iterations, AiChatSubmissionService submissions) {
-        this(aiChatService, aiExecutionService, planConfirmationManager,
+        this(aiChatService, aiExecutionService,
                 new PlatformOperationConfirmationManager(null), iterations, submissions, null);
     }
     @org.springframework.beans.factory.annotation.Autowired
@@ -100,7 +93,7 @@ public class AiChatController {
                     .body(R.of(409,"USE_RUN_SUBMISSION",null));
         }
         Long userId = (Long) auth.getPrincipal();
-        request.setInteractiveChat(true);
+        request.setInteractiveChat(httpRequest.getHeader(RELAY_HEADER) == null);
         Flux<ServerSentEvent<AgentEvent>> flux = withHeartbeats(
                 aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr()), HEARTBEAT_INTERVAL);
         return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
@@ -124,9 +117,20 @@ public class AiChatController {
             @RequestBody AiChatRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication auth, HttpServletRequest httpRequest) {
-        request.setInteractiveChat(true);
-        return R.ok(aiChatSubmissionService.submit(request, (Long) auth.getPrincipal(), idempotencyKey,
+        Long userId = (Long) auth.getPrincipal();
+        // The header opts an authenticated account out of site interactions. It proves no client identity.
+        request.setInteractiveChat(httpRequest.getHeader(RELAY_HEADER) == null);
+        request.setRelayChat(!request.isInteractiveChat() && auth.isAuthenticated() && userId != null && userId > 0
+                && authenticatedRelayRequest(httpRequest));
+        return R.ok(aiChatSubmissionService.submit(request, userId, idempotencyKey,
                 httpRequest.getRemoteAddr()));
+    }
+
+    private static boolean authenticatedRelayRequest(HttpServletRequest request) {
+        var values = request.getHeaders(RELAY_HEADER);
+        return request.getAttribute(JwtAuthenticationFilter.ATTR_SESSION_GENERATION) instanceof Long generation
+                && generation >= 0 && values != null && values.hasMoreElements()
+                && "mcp".equals(values.nextElement()) && !values.hasMoreElements();
     }
 
     @GetMapping("/runs/submission")
@@ -227,6 +231,7 @@ public class AiChatController {
     public R<com.easyshell.server.ai.model.vo.AiChatQueueItemVO> steer(
             @PathVariable String sessionId, @RequestBody AiChatRequest body,
             Authentication auth, HttpServletRequest httpRequest) {
+        body.setDeliveryGeneration((Long) httpRequest.getAttribute(JwtAuthenticationFilter.ATTR_SESSION_GENERATION));
         return R.ok(aiChatService.steer(sessionId, (Long) auth.getPrincipal(), body,
                 httpRequest.getRemoteAddr()));
     }
@@ -296,14 +301,21 @@ public class AiChatController {
                 : aiExecutionService.getPendingApprovalsForSession(sessionId));
     }
 
-    /** One polling projection for the chat page: approvals, questions and personal work state. */
+    /** Clients that refresh personal work separately can omit the account-wide projection. */
     @GetMapping("/sessions/{sessionId}/snapshot")
     @PreAuthorize("hasRole('USER')")
     public R<AiChatSnapshotService.Snapshot> getSessionSnapshot(
-            @PathVariable String sessionId, Authentication auth) {
+            @PathVariable String sessionId,
+            @RequestParam(defaultValue = "true") boolean includeWork, Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         aiChatService.requireSessionOwner(sessionId, userId);
-        return R.ok(aiChatSnapshotService.snapshot(sessionId, userId));
+        return R.ok(includeWork ? aiChatSnapshotService.snapshot(sessionId, userId)
+                : aiChatSnapshotService.snapshot(sessionId, userId, false));
+    }
+
+    @PreAuthorize("hasRole('USER')")
+    public R<AiChatSnapshotService.Snapshot> getSessionSnapshot(String sessionId, Authentication auth) {
+        return getSessionSnapshot(sessionId, true, auth);
     }
 
     @PostMapping("/approve/{taskId}")
@@ -312,8 +324,9 @@ public class AiChatController {
                                      @RequestBody(required = false) ApprovalDecisionRequest body,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
-        if (body == null || body.decision() == null) aiExecutionService.approveExecution(taskId, userId);
-        else aiExecutionService.approveExecution(taskId, userId, body.decision());
+        // Older pages also posted the empty manual request from their account-wide automatic timer.
+        if (body == null || body.decision() == null) throw new BusinessException(409, "EXPLICIT_APPROVAL_REQUIRED");
+        aiExecutionService.approveExecution(taskId, userId, body.decision());
         return R.ok(riskDecision(taskId));
     }
 
@@ -354,35 +367,12 @@ public class AiChatController {
         return R.ok();
     }
 
-    @PostMapping("/sessions/{sessionId}/plan/confirm")
-    public R<java.util.Map<String, Object>> confirmPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        Long userId = (Long) auth.getPrincipal();
-        aiChatService.requireSessionRunnable(sessionId, userId);
-        requirePlanId(body);
-        if (planConfirmationManager.confirm(sessionId, body.planId(), userId)) {
-            return R.ok(java.util.Map.of("suspended", false));
-        }
-        var ready = continuations == null ? null : continuations.decidePlan(sessionId, body.planId(), userId, true);
-        if (ready == null) throw new BusinessException(409, "Plan is no longer awaiting confirmation");
-        String runId = continuationResumer == null ? null : continuationResumer.tryResume(ready.id());
-        return R.ok(java.util.Map.of("suspended", true, "resumedRunId", runId == null ? "" : runId));
+    @PostMapping({"/sessions/{sessionId}/plan/confirm", "/sessions/{sessionId}/plan/reject",
+            "/sessions/{sessionId}/checkpoint/{stepIndex}/approve", "/sessions/{sessionId}/checkpoint/{stepIndex}/reject"})
+    public R<Void> retiredPlanDecision(@PathVariable String sessionId, Authentication auth) {
+        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
+        throw new BusinessException(409, "CHAT_PLAN_RETIRED");
     }
-
-    @PostMapping("/sessions/{sessionId}/plan/reject")
-    public R<java.util.Map<String, Object>> rejectPlan(@PathVariable String sessionId, @RequestBody(required = false) PlanDecisionRequest body, Authentication auth) {
-        Long userId = (Long) auth.getPrincipal();
-        aiChatService.requireSessionRunnable(sessionId, userId);
-        requirePlanId(body);
-        if (planConfirmationManager.reject(sessionId, body.planId(), userId)) {
-            return R.ok(java.util.Map.of("suspended", false));
-        }
-        var ready = continuations == null ? null : continuations.decidePlan(sessionId, body.planId(), userId, false);
-        if (ready == null) throw new BusinessException(409, "Plan is no longer awaiting confirmation");
-        String runId = continuationResumer == null ? null : continuationResumer.tryResume(ready.id());
-        return R.ok(java.util.Map.of("suspended", true, "resumedRunId", runId == null ? "" : runId));
-    }
-
-    public record PlanDecisionRequest(String planId) {}
 
     @PostMapping("/sessions/{sessionId}/platform-operations/{operationId}/confirm")
     public R<Void> confirmPlatformOperation(@PathVariable String sessionId, @PathVariable String operationId, Authentication auth, HttpServletRequest request) {
@@ -399,30 +389,6 @@ public class AiChatController {
         aiChatService.requireSessionRunnable(sessionId, actor);
         if (!platformOperationConfirmationManager.decide(operationId, sessionId, actor, false, request.getRemoteAddr()))
             throw new BusinessException(409, "PLATFORM_OPERATION_NOT_PENDING", "Platform operation is no longer awaiting confirmation");
-        return R.ok();
-    }
-
-    private void requirePlanId(PlanDecisionRequest body) {
-        if (body == null || body.planId() == null || body.planId().isBlank()) {
-            throw new BusinessException(400, "planId is required");
-        }
-    }
-
-    @PostMapping("/sessions/{sessionId}/checkpoint/{stepIndex}/approve")
-    public R<Void> approveCheckpoint(@PathVariable String sessionId,
-                                      @PathVariable int stepIndex,
-                                      Authentication auth) {
-        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
-        planConfirmationManager.confirmStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
-        return R.ok();
-    }
-
-    @PostMapping("/sessions/{sessionId}/checkpoint/{stepIndex}/reject")
-    public R<Void> rejectCheckpoint(@PathVariable String sessionId,
-                                     @PathVariable int stepIndex,
-                                     Authentication auth) {
-        aiChatService.requireSessionRunnable(sessionId, (Long) auth.getPrincipal());
-        planConfirmationManager.rejectStepCheckpoint(sessionId, stepIndex, (Long) auth.getPrincipal());
         return R.ok();
     }
 

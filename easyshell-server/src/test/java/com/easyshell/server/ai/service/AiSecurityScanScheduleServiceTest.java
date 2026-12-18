@@ -10,6 +10,7 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionRecovery;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import com.easyshell.server.model.entity.Agent;
@@ -18,28 +19,35 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @DisplayName("H-3 scheduled security execution — stable occurrence, overlap and chat admission")
 class AiSecurityScanScheduleServiceTest {
+    private static final Instant PLANNED = Instant.parse("2027-01-01T03:00:00Z");
     private final AiScheduledTaskRepository scheduledTasks = mock(AiScheduledTaskRepository.class);
     private final AiScheduleOccurrenceService occurrences = mock(AiScheduleOccurrenceService.class);
     private final ScheduledTargetResolver targetResolver = mock(ScheduledTargetResolver.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final HostSecurityScanService scans = mock(HostSecurityScanService.class);
+    private final HostSecurityScanAdmissionRecovery recovery = mock(HostSecurityScanAdmissionRecovery.class);
     private final HostSecurityScanRepository scanRepository = mock(HostSecurityScanRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final AiSessionWorkspaceService workspaces = mock(AiSessionWorkspaceService.class);
@@ -47,10 +55,13 @@ class AiSecurityScanScheduleServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final AgentRepository agents = mock(AgentRepository.class);
-    private final AiSecurityScanScheduleService service = new AiSecurityScanScheduleService(
-            scheduledTasks, occurrences, targetResolver, identities, scans, scanRepository,
-            sessions, workspaces, chatService, users, audit,
-            new com.easyshell.server.ai.security.SensitiveDataFilter(), new ObjectMapper());
+    private final AiSecurityScanScheduleService service = serviceWith(occurrences);
+
+    private AiSecurityScanScheduleService serviceWith(AiScheduleOccurrenceService journal) {
+        return new AiSecurityScanScheduleService(scheduledTasks, journal, targetResolver, identities, scans,
+                recovery, scanRepository, sessions, workspaces, chatService, users, audit,
+                new com.easyshell.server.ai.security.SensitiveDataFilter(), new ObjectMapper());
+    }
 
     @BeforeEach
     void setup() {
@@ -67,7 +78,7 @@ class AiSecurityScanScheduleServiceTest {
         when(users.requireActive(7L)).thenReturn(user);
         when(targetResolver.resolve(any())).thenReturn(List.of("host-1"));
         when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(9L));
-        when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString()))
+        when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString(), any()))
                 .thenReturn("occ-1");
         AiChatSession session = new AiChatSession();
         session.setId("scan_occ-1");
@@ -76,14 +87,16 @@ class AiSecurityScanScheduleServiceTest {
         HostSecurityScan scan = new HostSecurityScan();
         scan.setId(88L);
         scan.setScanType(HostSecurityScanType.SCHEDULED);
-        when(scans.admitScheduled(anyLong(), anyString(), anyString(), anyLong(), anyString(), anyString(),
+        when(scans.admitScheduled(anyLong(), anyString(), anyString(), any(), anyString(), anyString(),
                 anyString(), anyString(), anyList(), anyString()))
                 .thenReturn(new HostSecurityScanService.ScheduledAdmission(scan, true));
-        when(chatService.startRun(any(AiChatRequest.class), eq(7L), eq("scheduler"), any()))
+        when(chatService.startInvestigationRun(any(AiChatRequest.class), any(), eq("scheduler"), any()))
                 .thenAnswer(invocation -> {
                     invocation.<java.util.function.BiConsumer<String, String>>getArgument(3)
                             .accept("run-1", "scan_occ-1");
-                    verify(scans).bindInitialRun(88L, 7L, "scan_occ-1", "run-1", "scheduler");
+                    verify(scans).bindInitialRun(88L, 7L, "scan_occ-1", "run-1", "scheduler", Map.of("host-1", 9L));
+                    verify(occurrences).bindScan(eq(invocation.<ChatLaunch.Investigation>getArgument(1)),
+                            anyString(), anyString(), eq("run-1"));
                     return new AiChatRuns.Snapshot("run-1", "scan_occ-1", "RUNNING", 0, 0,
                             "", false, List.of(), "RUN");
                 });
@@ -93,13 +106,13 @@ class AiSecurityScanScheduleServiceTest {
     @DisplayName("one stable occurrence starts exactly one run in its own chat session")
     void startsOneStableOccurrence() {
         AiScheduledTask task = task();
-        service.execute(task, false, null);
+        service.execute(task, PLANNED, null);
 
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> definition = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> targets = ArgumentCaptor.forClass(String.class);
         verify(occurrences).claimSecurity(eq(5L), key.capture(), any(Instant.class), eq(1),
-                definition.capture(), targets.capture());
+                definition.capture(), targets.capture(), eq(ScheduleTrigger.TIMER));
         assertThat(key.getValue()).startsWith("security:5:").endsWith(":v1");
         assertThat(definition.getValue()).contains("HOST_SECURITY_H3", "\"objective\":\"check ssh\"",
                 "\"hostname\":\"prod-sec-01\"", "\"ip\":\"10.10.0.12\"");
@@ -109,7 +122,8 @@ class AiSecurityScanScheduleServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<HostSecurityScanAdmissionWriter.TargetGeneration>> frozen =
                 ArgumentCaptor.forClass(List.class);
-        verify(scans).admitScheduled(eq(7L), eq("alice"), eq("scan_occ-1"), eq(5L), eq("occ-1"),
+        verify(scans).admitScheduled(eq(7L), eq("alice"), eq("scan_occ-1"),
+                eq(new HostSecurityScanAdmissionWriter.ScheduleRef(5, 1, false)), eq("occ-1"),
                 anyString(), anyString(), anyString(), frozen.capture(), eq("scheduler"));
         assertThat(frozen.getValue()).extracting(HostSecurityScanAdmissionWriter.TargetGeneration::agentId)
                 .containsExactly("host-1");
@@ -117,27 +131,118 @@ class AiSecurityScanScheduleServiceTest {
                 .containsExactly(9L);
 
         ArgumentCaptor<AiChatRequest> chat = ArgumentCaptor.forClass(AiChatRequest.class);
-        verify(chatService).startRun(chat.capture(), eq(7L), eq("scheduler"), any());
+        var schedule = new ChatLaunch.Schedule(5, "occ-1", 1, ScheduleTrigger.TIMER);
+        verify(chatService).startInvestigationRun(chat.capture(),
+                eq(new ChatLaunch.Investigation(88, 7, "scan_occ-1", null, schedule)), eq("scheduler"), any());
         assertThat(chat.getValue().getSessionId()).isEqualTo("scan_occ-1");
         assertThat(chat.getValue().getTargetAgentIds()).containsExactly("host-1");
         assertThat(chat.getValue().getProvider()).isEqualTo("provider-a");
         assertThat(chat.getValue().getModel()).isEqualTo("model-a");
+        assertThat(chat.getValue().getReasoningEffort()).isEqualTo("medium");
+        assertThat(definition.getValue()).contains("\"reasoningEffort\":\"medium\"");
         assertThat(chat.getValue().getMessage()).contains("check ssh", "Scope: linux");
-        verify(occurrences).sentScan("occ-1", 88L, null);
-        verify(scans).bindInitialRun(88L, 7L, "scan_occ-1", "run-1", "scheduler");
-        verify(occurrences).attachRun("occ-1", "run-1");
+        verify(occurrences, never()).resumedScan(any(), any());
+        verify(occurrences).bindScan(new ChatLaunch.Investigation(88, 7, "scan_occ-1", null, schedule),
+                key.getValue(), definition.getValue(), "run-1");
+        verifyNoInteractions(recovery);
         assertThat(task.getLastRunAt()).isNotNull();
+    }
+
+    @Test
+    void lostAcknowledgementDoesNotForceTheOccurrenceOrInvestigationToFailed() {
+        doThrow(new IllegalStateException("lost")).when(chatService).startInvestigationRun(any(), any(), any(), any());
+        service.execute(task(), PLANNED, null);
+        var schedule = new ChatLaunch.Schedule(5, "occ-1", 1, ScheduleTrigger.TIMER);
+        verify(recovery).retireUnstarted(new ChatLaunch.Investigation(88, 7, "scan_occ-1", null, schedule));
+        verify(occurrences, never()).finishScan(any(), any(), any(), any());
+        verify(occurrences, never()).failScanClaim(any(), any());
+        verify(scans, never()).closeScheduled(any(), any(), any(), any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void manualPreflightChecksTheLockedVersionAndKindBeforeResolvingTargets() {
+        var locked = task();
+        when(scheduledTasks.lockById(5L)).thenReturn(Optional.of(locked));
+        locked.setDefinitionVersion(2);
+        assertThatThrownBy(() -> service.prepareManual(5, 1, 7L, "intent"))
+                .isInstanceOf(BusinessException.class).hasMessage("SCHEDULE_DEFINITION_CHANGED");
+        locked.setTaskType("custom");
+        assertThatThrownBy(() -> service.prepareManual(5, 2, 7L, "intent"))
+                .isInstanceOf(BusinessException.class).hasMessage("SCHEDULE_DEFINITION_CHANGED");
+        verifyNoInteractions(targetResolver, occurrences, scans, chatService);
+    }
+
+    @Test
+    void manualRunCarriesTheSameOpaqueKeyAndActualInstantThroughScanAdmission() {
+        var task = task();
+        task.setEnabled(false);
+        when(scheduledTasks.lockById(5L)).thenReturn(Optional.of(task));
+        var manual = service.prepareManual(5, 1, 7L, "single-intent");
+        var requested = Instant.parse("2027-01-01T03:00:39.123456Z");
+        service.execute(task, requested, manual);
+        var definition = ArgumentCaptor.forClass(String.class);
+        verify(occurrences).claimSecurity(eq(5L), eq(manual.occurrenceKey()), eq(requested), eq(1),
+                definition.capture(), anyString(), eq(ScheduleTrigger.manual(7L)));
+        assertThat(definition.getValue()).contains("\"manual\":true", requested.toString(), manual.occurrenceKey())
+                .doesNotContain("single-intent");
+        verify(scans).admitScheduled(eq(7L), eq("alice"), eq("scan_occ-1"),
+                eq(new HostSecurityScanAdmissionWriter.ScheduleRef(5, 1, true)), eq("occ-1"),
+                eq(manual.occurrenceKey()), anyString(), eq(definition.getValue()), anyList(), eq("scheduler"));
+        verify(occurrences).bindScan(new ChatLaunch.Investigation(88, 7, "scan_occ-1", null,
+                new ChatLaunch.Schedule(5, "occ-1", 1, ScheduleTrigger.manual(7L))),
+                manual.occurrenceKey(), definition.getValue(), "run-1");
+    }
+
+    @Test
+    void distinctSameMinuteIntentsKeepTheirTimesAndALaterRetryDoesNotReplaceHistory() {
+        var journal = new AiScheduleOccurrenceService(new JdbcTemplate(
+                new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", "")));
+        var security = serviceWith(journal);
+        var task = task();
+        when(scheduledTasks.lockById(5L)).thenReturn(Optional.of(task));
+        var active = new HostSecurityScan();
+        active.setId(99L);
+        when(scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(eq(5L), anyList()))
+                .thenReturn(Optional.of(active));
+        var first = Instant.parse("2027-01-01T03:00:07.123456Z");
+        var second = first.plusSeconds(22);
+        security.execute(task, first, security.prepareManual(5, 1, 7L, "first"));
+        security.execute(task, second, security.prepareManual(5, 1, 7L, "second"));
+        security.execute(task, first.plusSeconds(120), security.prepareManual(5, 1, 7L, "first"));
+
+        var rows = journal.list(5, 10);
+        assertThat(rows).extracting(AiScheduleOccurrenceService.Occurrence::scheduledFor)
+                .containsExactlyInAnyOrder(first.toString(), second.toString());
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.state()).isEqualTo("SKIPPED_OVERLAP");
+            assertThat(row.scanId()).isEqualTo(99L);
+            assertThat(row.triggerKind()).isEqualTo("MANUAL_RUN");
+            assertThat(row.requestedBy()).isEqualTo(7L);
+            assertThat(row.definitionSnapshotJson()).contains(row.scheduledFor(), row.slotKey());
+        });
+        verifyNoInteractions(scans, chatService);
+    }
+
+    @Test
+    void aStopOrEditAtAdmissionIsSkippedWithoutStartingChatOrClaimingAnOverlap() {
+        when(scans.admitScheduled(anyLong(), anyString(), anyString(), any(), anyString(), anyString(),
+                anyString(), anyString(), anyList(), anyString()))
+                .thenThrow(new BusinessException(409, "SCHEDULE_DEFINITION_CHANGED", "SCHEDULE_DEFINITION_CHANGED"));
+        service.execute(task(), PLANNED, null);
+        verify(occurrences).skipped("occ-1", "SCHEDULE_DEFINITION_CHANGED");
+        verifyNoInteractions(chatService);
     }
 
     @Test
     @DisplayName("a duplicate trigger with the already-claimed stable key starts no second run")
     void duplicateTriggerReturnsBeforeAdmission() {
-        when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString()))
+        when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString(), any()))
                 .thenReturn(null);
 
-        service.execute(task(), false, null);
+        service.execute(task(), PLANNED, null);
 
-        verify(occurrences, never()).sentScan(anyString(), anyLong(), anyString());
+        verify(occurrences, never()).bindScan(any(), any(), any(), any());
         verifyNoInteractions(scans, chatService);
     }
 
@@ -150,7 +255,7 @@ class AiSecurityScanScheduleServiceTest {
         when(scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(eq(5L), anyList()))
                 .thenReturn(Optional.of(active));
 
-        service.execute(task(), false, null);
+        service.execute(task(), PLANNED, null);
 
         verify(occurrences).skippedOverlap(eq("occ-1"), contains("PENDING/RUNNING/WAITING"), eq(99L));
         verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_SCHEDULE_SKIPPED"),
@@ -167,7 +272,7 @@ class AiSecurityScanScheduleServiceTest {
         when(scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(eq(5L), anyList()))
                 .thenReturn(Optional.of(active));
 
-        service.execute(task(), false, null);
+        service.execute(task(), PLANNED, null);
 
         verify(occurrences).skippedOverlap(eq("occ-1"), contains("PENDING/RUNNING/WAITING"), eq(100L));
         verifyNoInteractions(scans, chatService);
@@ -178,7 +283,7 @@ class AiSecurityScanScheduleServiceTest {
     void inactiveTargetSkipsWithoutRun() {
         when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.empty());
 
-        service.execute(task(), false, null);
+        service.execute(task(), PLANNED, null);
 
         verify(occurrences).skipped(eq("occ-1"), contains("TARGET_NOT_ACTIVE: host-1"));
         verifyNoInteractions(scans, chatService);
@@ -189,7 +294,7 @@ class AiSecurityScanScheduleServiceTest {
     void disabledActorSkipsWithoutRun() {
         when(users.requireActive(7L)).thenThrow(new BusinessException(403, "inactive"));
 
-        service.execute(task(), false, null);
+        service.execute(task(), PLANNED, null);
 
         verify(occurrences).skipped("occ-1", "EXECUTION_ACCOUNT_DISABLED");
         verifyNoInteractions(scans, chatService);
@@ -201,7 +306,7 @@ class AiSecurityScanScheduleServiceTest {
         AiScheduledTask task = task();
         task.setSecurityPolicyJson("{not-json");
 
-        service.execute(task, false, null);
+        service.execute(task, PLANNED, null);
 
         verify(occurrences).skipped("occ-1", "INVALID_SECURITY_POLICY");
         verifyNoInteractions(scans, chatService);
@@ -220,7 +325,7 @@ class AiSecurityScanScheduleServiceTest {
         task.setCreatedBy(7L);
         task.setDefinitionVersion(1);
         task.setSecurityPolicyJson("{\"objective\":\"check ssh\",\"scope\":\"linux\","
-                + "\"executionMode\":\"BUILD\",\"provider\":\"provider-a\",\"model\":\"model-a\","
+                + "\"executionMode\":\"BUILD\",\"provider\":\"provider-a\",\"model\":\"model-a\",\"reasoningEffort\":\"medium\","
                 + "\"notifyPolicy\":{\"HIGH\":[\"inapp\"]}}");
         return task;
     }

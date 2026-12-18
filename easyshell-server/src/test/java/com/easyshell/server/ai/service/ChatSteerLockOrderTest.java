@@ -1,14 +1,12 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
-import com.easyshell.server.ai.model.entity.AiChatSession;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiLegacySessionWriter;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import db.support.ChatContinuationSchema;
-import db.support.ChatQueueDeliverySchema;
-import db.support.ChatQueueSchema;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -19,8 +17,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
-import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -28,8 +24,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -46,44 +45,63 @@ class ChatSteerLockOrderTest {
     private TransactionTemplate tx;
     private AiChatQueueRepository queue;
     private ChatSteerService service;
+    private AiChatRuns runs;
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                "jdbc:h2:mem:lock_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-                "sa", "");
-        try (var connection = dataSource.getConnection()) {
-            ChatQueueSchema.install(connection);
-            ChatQueueDeliverySchema.install(connection);
-            ChatContinuationSchema.install(connection);
-            try (var statement = connection.createStatement()) {
-                statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, "
-                        + "session_id VARCHAR(64) NOT NULL, status VARCHAR(32) NOT NULL, "
-                        + "oldest_sequence BIGINT NOT NULL, latest_sequence BIGINT NOT NULL, "
-                        + "content LONGTEXT NOT NULL, content_truncated BOOLEAN NOT NULL, "
-                        + "events_json LONGTEXT NOT NULL, finished BOOLEAN NOT NULL, "
-                        + "assistant_message_id BIGINT NULL)");
-                statement.execute("CREATE TABLE ai_chat_session (id VARCHAR(64) PRIMARY KEY, user_id BIGINT)");
-            }
-        }
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(dataSource);
         tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         queue = new AiChatQueueRepository(jdbc);
-        AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
-        when(sessions.findByIdForUpdate(anyString())).thenAnswer(invocation -> {
-            String id = invocation.getArgument(0);
-            jdbc.queryForObject("SELECT id FROM ai_chat_session WHERE id=? FOR UPDATE", String.class, id);
-            AiChatSession session = new AiChatSession();
-            session.setId(id);
-            session.setUserId(9L);
-            session.setProvider("default");
-            session.setTitle("test");
-            return Optional.of(session);
-        });
-        AiChatRuns runs = mock(AiChatRuns.class);
+        runs = mock(AiChatRuns.class);
         when(runs.acceptsSteer(anyString())).thenReturn(true);
-        service = new ChatSteerService(queue, sessions, mock(AiLegacySessionWriter.class),
-                new SessionDeliveryGate(runs, queue, sessions), runs, mock(LiteUserAccess.class), json);
+        when(runs.activeRunId(anyString())).thenAnswer(call -> "run-" + call.getArgument(0));
+        service = new ChatSteerService(queue, mock(AiLegacySessionWriter.class),
+                new SessionDeliveryGate(runs, queue), runs, mock(LiteUserAccess.class), json);
+    }
+
+    @AfterEach
+    void close() {
+        jdbc.execute("SHUTDOWN");
+    }
+
+    @Test
+    @Timeout(20)
+    void firstAdmissionDelayedBehindSuccessorCannotSteerOrInheritThatRun() throws Exception {
+        String sessionId = "delayed";
+        insertSession(sessionId);
+        jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(9,'steer','x','USER',1)");
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES(9,3)");
+        SteerRunFixture.start(jdbc, sessionId, "run-delayed", 9L);
+        var request = request(sessionId, "private follow-up");
+        request.setDeliveryKey(UUID.randomUUID().toString());
+        request.setDeliveryGeneration(3L);
+        request.setExpectedRunId("run-delayed");
+        var locked = new CountDownLatch(1);
+        var offered = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var successor = pool.submit(() -> tx.executeWithoutResult(status -> {
+                lockSession(sessionId);
+                locked.countDown();
+                await(offered);
+                SteerRunFixture.finish(jdbc, "run-delayed");
+                SteerRunFixture.start(jdbc, sessionId, "successor", 9L);
+                when(runs.activeRunId(sessionId)).thenReturn("successor");
+            }));
+            await(locked);
+            assertThatThrownBy(() -> tx.execute(status -> {
+                offered.countDown();
+                return service.offer(sessionId, request, 9L, "ip");
+            })).isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+            successor.get();
+            verify(runs, never()).deliverySettings(anyString(), anyString());
+            assertThat(queue.list(9, sessionId)).isEmpty();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_delivery_receipt", Integer.class)).isZero();
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -93,7 +111,8 @@ class ChatSteerLockOrderTest {
         try {
             for (int i = 0; i < ROUNDS; i++) {
                 String sessionId = "round_" + i;
-                jdbc.update("INSERT INTO ai_chat_session(id,user_id) VALUES(?,9)", sessionId);
+                insertSession(sessionId);
+                SteerRunFixture.start(jdbc, sessionId, "run-" + sessionId, 9L);
                 CountDownLatch ready = new CountDownLatch(2);
                 CountDownLatch go = new CountDownLatch(1);
                 Future<?> offer = pool.submit(() -> {
@@ -107,7 +126,7 @@ class ChatSteerLockOrderTest {
                     ready.countDown();
                     await(go);
                     tx.execute(status -> {
-                        service.completeRun(sessionId, "COMPLETED", false);
+                        service.onRunEnded(new ChatRunEndedEvent(sessionId, "run-" + sessionId, "COMPLETED", false, false));
                         return null;
                     });
                     return null;
@@ -136,7 +155,8 @@ class ChatSteerLockOrderTest {
         try {
             for (int i = 0; i < ROUNDS; i++) {
                 String sessionId = "sendnow_" + i;
-                jdbc.update("INSERT INTO ai_chat_session(id,user_id) VALUES(?,9)", sessionId);
+                insertSession(sessionId);
+                SteerRunFixture.start(jdbc, sessionId, "run-" + sessionId, 9L);
                 long id = queue.insert(sessionId, 9L, "127.0.0.1", requestJson("send once"),
                         Instant.now().minusSeconds(5), AiChatQueueRepository.DELIVERY_QUEUE);
                 CountDownLatch ready = new CountDownLatch(2);
@@ -155,8 +175,7 @@ class ChatSteerLockOrderTest {
                     ready.countDown();
                     await(go);
                     tx.execute(status -> {
-                        lockSession(sessionId);
-                        queue.steerPendingToQueuePending(sessionId);
+                        service.onRunEnded(new ChatRunEndedEvent(sessionId, "run-" + sessionId, "COMPLETED", false, false));
                         return null;
                     });
                     return null;
@@ -175,6 +194,10 @@ class ChatSteerLockOrderTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    private void insertSession(String sessionId) {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES(?,9,'chat',0)", sessionId);
     }
 
     private void lockSession(String sessionId) {

@@ -174,6 +174,7 @@ class AgentControllerTest {
         resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON).content("""
                 {
                   "jobId":"j","agentId":"host","status":2,"exitCode":0,"output":"output",
+                  "outputCoverage":"TRUNCATED",
                   "resultPayload":"{\\"schemaVersion\\":1,\\"resultCode\\":1,\\"result\\":\\"ISSUE_NOT_FOUND\\"}",
                   "futureField":{"a":[1,null]}
                 }
@@ -182,7 +183,7 @@ class AgentControllerTest {
         ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
         verify(taskService).reportJobResult(captor.capture(), eq("host"));
         assertEquals(new JobResultRequest("j", "host", 2, 0, "output",
-                "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\"}"), captor.getValue());
+                "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\"}", "TRUNCATED"), captor.getValue());
     }
 
     @Test void unavailableResultLedgerReturnsARetryableHttpStatus() throws Exception {

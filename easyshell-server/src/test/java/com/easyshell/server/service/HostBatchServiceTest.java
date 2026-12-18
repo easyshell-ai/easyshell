@@ -34,6 +34,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -104,6 +105,196 @@ class HostBatchServiceTest {
     }
 
     @Test
+    void recentScopesTheWholePageToTheActorAndReconcilesInThreeReads() {
+        var confirmed = Timestamp.from(Instant.now());
+        for (int n = 1; n <= 51; n++) {
+            var id = batchId(n);
+            jdbc.update("""
+                    INSERT INTO host_batch_operation(id,actor_id,session_generation,session_token_id,action,
+                        values_json,created_at,expires_at,confirmed_at) VALUES(?,?,0,?,'RESTART_AGENT','{}',?,?,?)
+                    """, id, n == 51 ? 909L : ACTOR.id(), SESSION.tokenId(), confirmed, confirmed, confirmed);
+            jdbc.update("""
+                    INSERT INTO host_batch_target(batch_id,position,target_key,agent_id,label,generation,applicability,
+                        fingerprint,status,reference_type,reference_id) VALUES
+                        (?,1,'agent:b','b','second',3,'EXECUTABLE','fixture','COMPLETED',NULL,NULL),
+                        (?,0,'agent:a','a','first',3,'EXECUTABLE','fixture','COMPLETED','HOST_ACTION',?)
+                    """, id, id, id);
+            jdbc.update("""
+                    INSERT INTO host_action(id,agent_id,generation,action,status,requested_by,created_at)
+                    VALUES(?,'a',?,'RESTART_AGENT','COMPLETED',?,?)
+                    """, id, n == 49 ? 4 : 3, ACTOR.id(), confirmed);
+        }
+        var counter = new HostBatchReadCount(jdbc);
+        for (int size : List.of(1, 10, 50)) {
+            var recent = service.recent(ACTOR, SESSION, size);
+            assertThat(counter.reads()).as("completed batches: %s", size).isEqualTo(3);
+            assertThat(recent).extracting(Receipt::id).containsExactlyElementsOf(
+                    IntStream.range(0, size).mapToObj(i -> batchId(50 - i)).toList());
+            assertThat(recent).allSatisfy(receipt -> assertThat(receipt.targets())
+                    .extracting(ReceiptTarget::label).containsExactly("first", "second"));
+        }
+        jdbc.update("UPDATE host_batch_target SET status='ACCEPTED' WHERE position=0");
+        jdbc.update("UPDATE host_batch_target SET status='PENDING' WHERE position=1 AND batch_id=?", batchId(50));
+        jdbc.update("UPDATE host_batch_target SET status='CLAIMED',claimed_at=? WHERE position=1 AND batch_id=?",
+                Timestamp.from(Instant.now().minusSeconds(600)), batchId(49));
+        var changed = new ApprovalSession(SESSION.generation(), "other", SESSION.expiresAt());
+        var results = service.recent(ACTOR, changed, 50);
+        assertThat(counter.reads()).isEqualTo(3);
+        assertThat(results.get(0).targets()).extracting(ReceiptTarget::status).containsExactly("COMPLETED", "FAILED");
+        assertThat(results.get(0).canResumePending()).isFalse();
+        assertThat(results.get(0).targets().get(1).reason()).isEqualTo("BATCH_APPROVAL_SESSION_CHANGED");
+        assertThat(results.get(1).targets()).extracting(ReceiptTarget::reason)
+                .containsExactly("DOMAIN_REFERENCE_UNAVAILABLE", "DISPATCH_OUTCOME_UNKNOWN");
+        assertThat(service.recent(ACTOR, SESSION, 1).get(0).canResumePending()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT status FROM host_batch_target WHERE batch_id=? AND position=0",
+                String.class, batchId(51))).isEqualTo("ACCEPTED");
+        verifyNoInteractions(socket);
+    }
+
+    @Test
+    void provisionReceiptsKeepCredentialAndWaitForUninstallFinalizationEvenAfterUnknown() {
+        agent("first", 3, true);
+        agent("second", 3, true);
+        managedInstall("first", 901);
+        managedInstall("second", 902);
+        var preview = service.preview(request(Action.UNINSTALL, "second", "first"), ACTOR, SESSION);
+        jdbc.update("UPDATE host_batch_operation SET confirmed_at=CURRENT_TIMESTAMP WHERE id=?", preview.id());
+        jdbc.update("""
+                UPDATE host_batch_target SET status='ACCEPTED',reference_type='PROVISION_ATTEMPT',reference_id=agent_id
+                WHERE batch_id=?
+                """, preview.id());
+        jdbc.update("""
+                INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,owner_id,summary,
+                    stage_log,created_at,updated_at,deadline_at,finalize_state) VALUES
+                ('first',901,501,'operator','FAILED','owner','EXECUTOR_REJECTED','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL),
+                ('second',902,501,'operator','UNINSTALLED','owner','fixture','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'FAILED')
+                """);
+        var receipt = service.recent(ACTOR, SESSION, 50).get(0);
+        assertThat(receipt.targets()).extracting(ReceiptTarget::referenceCredentialId).containsExactly(902L, 901L);
+        assertThat(receipt.targets()).extracting(ReceiptTarget::reason)
+                .containsExactly("UNINSTALL_FINALIZATION_PENDING", "PROVISION_FAILED");
+        assertThat(receipt.targets()).extracting(ReceiptTarget::retryable).containsExactly(false, true);
+        jdbc.update("UPDATE host_provision_attempt SET finalize_state='DONE' WHERE id='second'");
+        assertThat(service.recent(ACTOR, SESSION, 50).get(0).targets()).extracting(ReceiptTarget::status)
+                .containsExactly("COMPLETED", "FAILED");
+        verifyNoInteractions(attempts);
+    }
+
+    @Test
+    void previewReadsStayBoundedAcrossActionsAndPreserveInputOrder() {
+        var all = IntStream.range(0, 100).mapToObj(i -> new Target("host-" + (100 - i), null)).toList();
+        for (var target : all) agent(target.agentId(), 3, true);
+        var counter = new HostBatchReadCount(jdbc);
+        for (var action : Action.values()) {
+            Map<String, Object> values = switch (action) {
+                case MIGRATE_CONNECTION -> Map.of("targetUrl", "https://new.example");
+                case UPDATE_CONFIG -> Map.of("logLevel", "warn");
+                default -> Map.of();
+            };
+            long small = 0;
+            for (int size : List.of(1, 100)) {
+                var scope = all.subList(0, size);
+                var preview = service.preview(new Request(action, scope, values), ACTOR, SESSION);
+                var reads = counter.reads();
+                if (size == 1) small = reads;
+                assertThat(reads).as("%s with %s hosts", action, size).isEqualTo(small).isBetween(3L, 8L);
+                assertThat(preview.targets()).extracting(PreviewTarget::agentId)
+                        .containsExactlyElementsOf(scope.stream().map(Target::agentId).toList());
+                assertThat(preview.targets()).extracting(PreviewTarget::applicability).containsOnly(switch (action) {
+                    case ARCHIVE -> Applicability.BLOCKED;
+                    case MIGRATE_CONNECTION, UNINSTALL, REINSTALL -> Applicability.MANUAL;
+                    default -> Applicability.EXECUTABLE;
+                });
+            }
+        }
+        verifyNoInteractions(agents, attempts, managed, lifecycle);
+    }
+
+    @Test
+    void removalIncludesHistoricalAndBootstrapOnlyCredentialsWithFreshReservationEvidence() {
+        agent("first", 3, true);
+        agent("second", 3, true);
+        managedInstall("first", 901);
+        managedInstall("first", 902);
+        jdbc.update("UPDATE host_managed_install SET lifecycle='UNINSTALLED_RESIDUALS'");
+        jdbc.update("UPDATE host_credential SET active_attempt_id='busy' WHERE id=902");
+        var bootstrap = migrationSession("second", "https://new.example");
+        jdbc.update("UPDATE agent_bootstrap_session SET status='COMPLETED' WHERE id=?", bootstrap.id());
+        jdbc.update("""
+                INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status,bootstrap_session_id,lifecycle_session_id)
+                VALUES(903,'192.0.2.12',22,'fixture','password','SAVED',?,'pending')
+                """, bootstrap.id());
+        var counter = new HostBatchReadCount(jdbc);
+        var preview = service.preview(request(Action.REMOVE_RECORD, "first", "second"), ACTOR, SESSION);
+        assertThat(counter.reads()).isEqualTo(7);
+        assertThat(preview.targets()).extracting(PreviewTarget::reason)
+                .containsExactly("PROVISION_ALREADY_ACTIVE", "LIFECYCLE_SESSION_ACTIVE");
+        jdbc.update("UPDATE host_credential SET target_revision=target_revision+1 WHERE id=901");
+        assertThatThrownBy(() -> service.confirm(preview.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_PREVIEW_STALE"));
+        verify(lifecycle, never()).removeBatchHost(anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    void restartUsesOnlyLatestActionForExactGenerationAndCannotRevealUnavailableHosts() {
+        agent("current", 3, true);
+        agent("stale", 3, true);
+        agent("inactive", 5, true);
+        jdbc.update("UPDATE host_identity SET active=0 WHERE agent_id='inactive'");
+        jdbc.update("""
+                INSERT INTO host_action(id,agent_id,generation,action,status,requested_by,created_at) VALUES
+                ('a','current',3,'RESTART_AGENT','COMPLETED',501,CURRENT_TIMESTAMP),
+                ('b','current',3,'RESTART_AGENT','UNKNOWN',501,CURRENT_TIMESTAMP),
+                ('c','stale',2,'RESTART_AGENT','UNKNOWN',501,CURRENT_TIMESTAMP)
+                """);
+        var request = request(Action.RESTART_AGENT, "stale", "CURRENT", "inactive", "absent", "current-2");
+        var preview = service.preview(request, ACTOR, SESSION);
+        assertThat(preview.targets()).extracting(PreviewTarget::reason)
+                .containsExactly(null, "TARGET_NOT_FOUND", "TARGET_NOT_FOUND", "TARGET_NOT_FOUND", "TARGET_NOT_FOUND");
+        var scope = request(Action.RESTART_AGENT, "current", "stale");
+        var states = targets.preview(scope.action(), scope.targets(), Map.of(), ACTOR.id(), null);
+        assertThat(states.get(0).reason()).isEqualTo("RESTART_OUTCOME_UNKNOWN");
+        for (int i = 0; i < scope.targets().size(); i++) {
+            assertThat(states.get(i)).isEqualTo(targets.assess(scope.action(), scope.targets().get(i), Map.of(), ACTOR.id()));
+        }
+        assertThat(targets.preview(scope.action(), scope.targets(), Map.of(), 909L, null))
+                .extracting(HostBatchTargets.Assessment::reason).containsOnly("TARGET_NOT_FOUND");
+    }
+
+    @Test
+    void configOverridesMatchSingleReadsAndReceiptsFenceReplacedHostsAndHashes() {
+        agent("a", 3, true);
+        agent("b", 4, true);
+        agent("c", 5, false);
+        jdbc.update("""
+                INSERT INTO agent_config_override(agent_id,config_json,updated_by,updated_at) VALUES
+                ('a','{"heartbeatInterval":" 45 ","logLevel":" DEBUG "}',501,CURRENT_TIMESTAMP),
+                ('b','{"heartbeatInterval":5000,"logLevel":"unsupported"}',501,CURRENT_TIMESTAMP),
+                ('c','bad data',501,CURRENT_TIMESTAMP)
+                """);
+        var scope = request(Action.UPDATE_CONFIG, "a", "b", "c").targets();
+        var assessments = targets.preview(Action.UPDATE_CONFIG, scope, Map.of(), ACTOR.id(), null);
+        for (int i = 0; i < scope.size(); i++) {
+            assertThat(assessments.get(i)).isEqualTo(targets.assess(Action.UPDATE_CONFIG, scope.get(i), Map.of(), ACTOR.id()));
+        }
+        var preview = service.preview(new Request(Action.UPDATE_CONFIG, scope, Map.of("logLevel", "warn")), ACTOR, SESSION);
+        service.confirm(preview.id(), ACTOR, SESSION);
+        jdbc.update("UPDATE host_identity SET generation=6 WHERE agent_id='a'");
+        jdbc.update("DELETE FROM agent_config_override WHERE agent_id='b'");
+        var counter = new HostBatchReadCount(jdbc);
+        var recent = service.recent(ACTOR, SESSION, 50);
+        assertThat(counter.reads()).isEqualTo(4);
+        assertThat(recent.get(0).targets()).extracting(ReceiptTarget::reason)
+                .containsExactly("AGENT_GENERATION_CHANGED", "CONFIG_SUPERSEDED", null);
+        assertThat(recent.get(0).targets().get(2).status()).isEqualTo("AWAITING_ONLINE");
+    }
+
+    private static String batchId(long n) {
+        return new UUID(0, n).toString();
+    }
+
+    @Test
     void revokedAccountGenerationRejectsApprovalWithoutDispatch() {
         agent("first", 3, true);
         var preview = service.preview(request(Action.RESTART_AGENT, "first"), ACTOR, SESSION);
@@ -153,6 +344,36 @@ class HostBatchServiceTest {
         assertThat(row.status()).isEqualTo("ACCEPTED");
         assertThat(row.ip()).isEqualTo("192.0.2.10");
         verify(socket, times(1)).sendHostAction("first", row.referenceId(), HostActionService.RESTART_AGENT, 3);
+    }
+
+    @Test
+    void competingReplacementPreviewsNeverDispatchOrReviveTheWithdrawnTarget() throws Exception {
+        agent("pending", 3, true);
+        var original = service.preview(request(Action.RESTART_AGENT, "pending"), ACTOR, SESSION);
+        jdbc.update("UPDATE host_batch_operation SET confirmed_at=CURRENT_TIMESTAMP WHERE id=?", original.id());
+        jdbc.update("UPDATE host_batch_target SET status='PENDING' WHERE batch_id=?", original.id());
+        var replacement = new ApprovalSession(SESSION.generation(), "new", SESSION.expiresAt());
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<String> retry = () -> {
+                try {
+                    return service.retry(original.id(), ACTOR, replacement).targets().get(0).agentId();
+                } catch (BusinessException rejected) {
+                    return rejected.getErrorCode();
+                }
+            };
+            var futures = pool.invokeAll(List.of(retry, retry));
+            // Once withdrawn, a retryable failure may be independently previewed again.
+            assertThat(List.of(futures.get(0).get(), futures.get(1).get()))
+                    .contains("pending").isSubsetOf("pending", "BATCH_NO_SAFE_RETRY");
+        } finally {
+            pool.shutdownNow();
+        }
+        var withdrawn = service.recent(ACTOR, SESSION, 50).get(0).targets().get(0);
+        assertThat(withdrawn.status()).isEqualTo("FAILED");
+        assertThat(withdrawn.reason()).isEqualTo("BATCH_APPROVAL_SESSION_CHANGED");
+        assertThat(withdrawn.referenceId()).isNull();
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -305,7 +526,10 @@ class HostBatchServiceTest {
     }
 
     private Agent agent(String id, long generation, boolean connected) {
-        jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,?)", id, "duplicate", "192.0.2.10", connected ? 1 : 0);
+        jdbc.update("""
+                INSERT INTO agent(id,hostname,ip,status,registered_at,runtime_generation,runtime_updated_at,runtime_json)
+                VALUES(?,?,?,?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP,?)
+                """, id, "duplicate", "192.0.2.10", connected ? 1 : 0, generation, INPUT_RUNTIME);
         jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,?,1)", id, generation);
         var agent = new Agent();
         agent.setId(id);
@@ -321,8 +545,8 @@ class HostBatchServiceTest {
     }
 
     private void managedInstall(String id, long credential) {
-        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status) "
-                + "VALUES(?,'192.0.2.10',22,'fixture','password','INSTALLED')", credential);
+        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status,ssh_password_encrypted) "
+                + "VALUES(?,'192.0.2.10',22,'fixture','password','INSTALLED','fixture')", credential);
         jdbc.update("""
                 INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,
                     arch,host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,created_at,updated_at)

@@ -86,6 +86,12 @@ public class LegacyJobUnknownRecoveryTest {
     private List<Map<String,Object>> counts() {
         return jdbc.queryForList("SELECT id,total_count,success_count,failed_count,finished_at FROM task ORDER BY id");
     }
+    private List<Map<String,Object>> recoveryStatuses() {
+        return jdbc.queryForList("""
+                SELECT j.id, j.status AS job_status, t.status AS task_status
+                FROM job j LEFT JOIN task t ON t.id=j.task_id ORDER BY j.id
+                """);
+    }
     private int attempts() { return jdbc.queryForObject("SELECT count(*) FROM job_send_attempt", Integer.class); }
     private int status(String id) { return jdbc.queryForObject("SELECT status FROM job WHERE id=?", Integer.class, id); }
 
@@ -99,8 +105,10 @@ public class LegacyJobUnknownRecoveryTest {
         }
         for (int n = 0; n < 15; n++) assertThat(status("success-" + n)).isEqualTo(2);
         assertThat(status("failed")).isEqualTo(3);
+        var recovered = recoveryStatuses();
         ledger.recoverUnresolved(); ledger.disconnected("host", "new-connection");
         for (String id : List.of("pending", "running", "old-unknown", "success-0", "failed")) ledger.unknown(id);
+        assertThat(recoveryStatuses()).isEqualTo(recovered);
         assertThat(history()).isEqualTo(original); assertThat(counts()).isEqualTo(originalCounts);
         assertThat(attempts()).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM job WHERE target_generation IS NOT NULL", Integer.class)).isZero();

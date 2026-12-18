@@ -139,7 +139,7 @@ class HostSecurityFindingServiceTest {
     @Test
     void completedInvestigationCanReviseAnExistingFindingAndKeepItsPreviousValue() {
         scan.setStatus(HostSecurityScanStatus.COMPLETED);
-        when(scans.findFirstByAiSessionIdOrderByIdDesc("session-1")).thenReturn(Optional.of(scan));
+        scan.setActiveSessionId(null);
         when(observations.existsByScanIdAndFindingId(11L, 100L)).thenReturn(true);
         var finding = new HostSecurityFinding();
         finding.setId(100L);
@@ -147,12 +147,10 @@ class HostSecurityFindingServiceTest {
         finding.setTitle("Previous title");
         when(findings.findById(100L)).thenReturn(Optional.of(finding));
 
-        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 101L, 2L,
-                "New title", null, null, "Correction")).hasMessage("FINDING_NOT_FOUND");
-        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 100L, 1L,
-                "New title", null, null, "Correction")).hasMessage("FINDING_VERSION_CONFLICT");
-        assertThat(service.reviseFromInvestigation("session-1", 7L, 100L, 2L,
-                "New title", null, null, "Correction").getTitle()).isEqualTo("New title");
+        assertThatThrownBy(() -> revise(12L, 100L, 2L)).hasMessage("SCAN_NOT_FOUND");
+        assertThatThrownBy(() -> revise(11L, 101L, 2L)).hasMessage("FINDING_NOT_FOUND");
+        assertThatThrownBy(() -> revise(11L, 100L, 1L)).hasMessage("FINDING_VERSION_CONFLICT");
+        assertThat(revise(11L, 100L, 2L).getTitle()).isEqualTo("New title");
         verify(observations, never()).save(any());
         verify(history).append(eq(11L), eq(100L), eq(7L), eq("session-1"), isNull(), eq("FINDING"),
                 eq(2L), eq(2L), eq("Correction"), argThat(before -> "Previous title".equals(before.path("title").asText())),
@@ -160,9 +158,14 @@ class HostSecurityFindingServiceTest {
         assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
     }
 
+    private HostSecurityFinding revise(long scanId, long findingId, long version) {
+        return service.reviseFromInvestigation(scanId, "session-1", 7L, findingId, version,
+                "New title", null, null, null, null, null, null, null, "Correction", null);
+    }
+
     @Test
     void investigationRevisionCannotDisposeFinding() {
-        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 100L, 2L,
+        assertThatThrownBy(() -> service.reviseFromInvestigation(11L, "session-1", 7L, 100L, 2L,
                 null, null, null, null, null, HostSecurityDisposition.RESOLVED, null, null,
                 "Verification did not find the issue", "call-2"))
                 .hasMessage("FINDING_DISPOSITION_REQUIRES_HUMAN_REVIEW");

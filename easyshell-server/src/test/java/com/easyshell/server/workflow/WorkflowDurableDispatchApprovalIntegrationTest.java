@@ -1,12 +1,8 @@
 package com.easyshell.server.workflow;
 
-import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.User;
-import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
@@ -16,10 +12,6 @@ import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.security.JwtUtils;
-import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.HostIdentityService;
-import com.easyshell.server.service.TaskService;
-import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.workflow.engine.NodeContext;
 import com.easyshell.server.workflow.engine.NodeFailedException;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
@@ -27,7 +19,6 @@ import com.easyshell.server.workflow.node.ScriptExecNodeExecutor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,9 +26,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -50,22 +39,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -74,19 +54,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Real durable resume and dispatch evidence; executor spies inject scoped recovery faults only.
- * Skipped unless the runner supplies an isolated synthetic EASYSHELL_DISPATCH_HMAC_KEY.
  * Injected executor errors cover conservative uncertainty, not a real host-side timeout or pool rejection.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-@EnabledIfEnvironmentVariable(named = "EASYSHELL_DISPATCH_HMAC_KEY", matches = ".+")
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:workflow_durable_dispatch_approval_integration;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.datasource.driver-class-name=org.h2.Driver",
-        "spring.datasource.username=sa",
-        "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=none",
         "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=warn",
         "easyshell.workflow.approval.dispatch-enabled=true",
@@ -96,7 +70,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "easyshell.workflow.engine.poll-interval-ms=50",
         "easyshell.workflow.engine.max-concurrent-runs=2"
 })
-class WorkflowDurableDispatchApprovalIntegrationTest {
+class WorkflowDurableDispatchApprovalIntegrationTest extends WorkflowAgentTestSupport {
     @org.junit.jupiter.api.BeforeEach
     void completeSetupFixture() {
         jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
@@ -104,18 +78,12 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(40);
 
     @MockitoBean StringRedisTemplate redis;
-    @MockitoBean AgentWebSocketHandler agentTransport;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired UserRepository users;
     @Autowired PasswordEncoder passwords;
     @Autowired JwtUtils jwt;
-    @Autowired AgentRepository agents;
-    @Autowired HostIdentityService identities;
-    @Autowired HostAclService acl;
-    @Autowired TaskService taskService;
     @Autowired TaskRepository tasks;
-    @Autowired JobRepository jobs;
     @Autowired WorkflowNodeRunRepository nodeRuns;
     @Autowired WorkflowRunRepository runs;
     @Autowired WorkflowApprovalRepository approvals;
@@ -123,7 +91,6 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
     @Autowired TaskTargetSnapshotRepository snapshots;
     @Autowired WorkflowRunProvenanceRepository provenance;
     @Autowired PlatformTransactionManager transactions;
-    @Autowired JdbcTemplate jdbc;
     @Autowired WorkflowEngine engine;
     @MockitoSpyBean ScriptExecNodeExecutor scriptExecutor;
 
@@ -140,7 +107,7 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
             assertThat(original.taskId()).isNull();
             assertThat(count("SELECT COUNT(*) FROM task WHERE created_by = ?", fixture.ownerId())).isZero();
             assertThat(count("SELECT COUNT(*) FROM job WHERE agent_id = ?", fixture.agentId())).isZero();
-            verify(agentTransport, never()).dispatchJob(eq(fixture.agentId()), any(Job.class), anyString(), anyInt());
+            fixture.remote().assertDispatchCount(0);
             assertReadableApproval(fixture, approvalId);
 
             decide(fixture, approvalId, "approved");
@@ -216,7 +183,7 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
                         .andExpect(status().isConflict());
                 assertThat(approvals.findById(id).orElseThrow().getStatus()).isEqualTo("pending");
             }
-            assertThat(fixture.dispatched()).isEmpty();
+            fixture.remote().assertDispatchCount(1);
         } finally { cancel(fixture); }
     }
 
@@ -320,8 +287,7 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         assertThat(count("SELECT COUNT(*) FROM task WHERE created_by = ?", fixture.ownerId())).isZero();
         assertThat(count("SELECT COUNT(*) FROM job WHERE agent_id = ?", fixture.agentId())).isZero();
         assertThat(provenance.findComplete(fixture.runId()).orElseThrow().taskIds()).isEmpty();
-        assertThat(fixture.dispatched()).isEmpty();
-        verify(agentTransport, never()).dispatchJob(eq(fixture.agentId()), any(Job.class), anyString(), anyInt());
+        fixture.remote().assertDispatchCount(0);
     }
 
     private void assertClosedRecovery(String runId, String nodeRunId, String state) {
@@ -346,12 +312,11 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         assertThat(snapshots.findComplete(job.getTaskId()).orElseThrow().targets())
                 .containsExactly(new TaskTargetSnapshot.Target(fixture.agentId(), 1L));
         assertThat(provenance.findComplete(fixture.runId()).orElseThrow().taskIds()).containsExactly(job.getTaskId());
-        assertThat(fixture.dispatched()).isEmpty();
-        verify(agentTransport, times(1)).dispatchJob(eq(fixture.agentId()), any(Job.class), eq(fixture.script()), eq(60));
+        fixture.remote().assertDispatchCount(1);
     }
 
     private record Fixture(String runId, Long ownerId, String token, String agentId, String script,
-                           LinkedBlockingQueue<Job> dispatched) { }
+                           BoundAgent remote) { }
 
     private Fixture start(boolean highRisk) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -365,18 +330,8 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", owner.getId());
         String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
         String agentId = "ag-durable-" + suffix;
-        Agent agent = new Agent();
-        agent.setId(agentId);
-        agent.setHostname("durable-approval-host");
-        agent.setIp("127.0.0.1");
-        agent.setStatus(1);
-        agents.saveAndFlush(agent);
-        identities.initializeExisting(List.of(agentId));
-        assertThat(acl.isActiveGeneration(owner.getId(), agentId, 1L)).isTrue();
+        BoundAgent remote = connectAgent(agentId, owner.getId());
         String script = highRisk ? "chmod --help" : "df -h";
-        var dispatched = new LinkedBlockingQueue<Job>();
-        when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq(script), anyInt()))
-                .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });
         String extraNodes = highRisk ? "" : """
                 ,{"key":"review","type":"approval","name":"Review","position":{"x":200,"y":0},
                   "config":{"title":"Durable review","approverRole":"ADMIN","onTimeout":"reject","timeoutSec":120}},
@@ -411,7 +366,7 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
                         .header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content("{\"input\":{}}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
                 .andReturn().getResponse().getContentAsString()).path("id").asText();
-        return new Fixture(runId, owner.getId(), token, agentId, script, dispatched);
+        return new Fixture(runId, owner.getId(), token, agentId, script, remote);
     }
 
     private long waitingApproval(Fixture fixture, String key) {
@@ -448,10 +403,8 @@ class WorkflowDurableDispatchApprovalIntegrationTest {
     }
 
     private Job completeJob(Fixture fixture) throws Exception {
-        Job job = fixture.dispatched().poll(40, TimeUnit.SECONDS);
-        assertThat(job).as("real task reached the simulated agent").isNotNull();
-        taskService.reportJobResult(new JobResultRequest(job.getId(), fixture.agentId(), 2, 0, "simulated result"),
-                fixture.agentId());
+        Job job = fixture.remote().receive(fixture.script(), TIMEOUT);
+        fixture.remote().succeed(job, "simulated result");
         return job;
     }
 

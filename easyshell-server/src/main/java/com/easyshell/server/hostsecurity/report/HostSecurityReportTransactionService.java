@@ -92,7 +92,8 @@ public class HostSecurityReportTransactionService {
         Map<Long, List<HostSecurityStateEvent>> eventMap = new LinkedHashMap<>();
         for (Long findingId : findingIds) {
             observationMap.put(findingId,
-                    observations.findByFindingIdOrderByReceivedAtDescIdDesc(findingId));
+                    observations.findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(scanId, findingId));
+            // Dispositions are finding-wide; unlike observations they have no scan ownership.
             eventMap.put(findingId,
                     stateEvents.findByFindingIdOrderByCreatedAtAscIdAsc(findingId));
         }
@@ -116,50 +117,74 @@ public class HostSecurityReportTransactionService {
     }
 
     @Transactional
-    public boolean claimRender(Long reportId) {
-        if (reportId == null || reportId <= 0) return false;
-        return reports.claimRender(reportId, HostSecurityReportStatus.RENDERING,
-                List.of(HostSecurityReportStatus.PENDING, HostSecurityReportStatus.FAILED)) == 1;
+    public Optional<HostSecurityReport> claimRender(Long reportId) {
+        if (reportId == null || reportId <= 0) return Optional.empty();
+        HostSecurityReport report = reports.lockById(reportId).orElse(null);
+        if (report == null || (report.getStatus() != HostSecurityReportStatus.PENDING
+                && report.getStatus() != HostSecurityReportStatus.FAILED)) {
+            return Optional.empty();
+        }
+        report.setStatus(HostSecurityReportStatus.RENDERING);
+        report.setFileKey(HostSecurityReportStorage.attemptKey(report.getScanId(), report.getReportVersion()));
+        report.setGeneratedAt(LocalDateTime.now());
+        report.setLastError(null);
+        saveState(report);
+        return Optional.of(report);
     }
 
     @Transactional
-    public void markReady(Long reportId, HostSecurityReportStorage.Stored stored,
-                          LocalDateTime generatedAt) {
-        HostSecurityReport report = reports.findById(reportId)
-                .orElseThrow(() -> new BusinessException(404, "REPORT_NOT_FOUND"));
+    public boolean markReady(Long reportId, HostSecurityReportStorage.Stored stored,
+                             LocalDateTime generatedAt) {
+        HostSecurityReport report = lockAttempt(reportId, stored.fileKey());
+        if (report == null) return false;
         report.setStatus(HostSecurityReportStatus.READY);
-        report.setFileKey(stored.fileKey());
         report.setPdfSha256(stored.sha256());
         report.setMime("application/pdf");
         report.setSizeBytes(stored.sizeBytes());
         report.setGeneratedAt(generatedAt);
         report.setLastError(null);
-        reports.saveAndFlush(report);
-        scans.updateReportState(report.getScanId(), "READY");
+        saveState(report);
+        return true;
     }
 
     @Transactional
-    public void markFailed(Long reportId, String error) {
-        HostSecurityReport report = reports.findById(reportId).orElse(null);
-        if (report == null) return;
+    public boolean markFailed(Long reportId, String attemptKey, String error) {
+        HostSecurityReport report = lockAttempt(reportId, attemptKey);
+        if (report == null) return false;
+        fail(report, error);
+        return true;
+    }
+
+    /** Recheck under the claim lock: another worker may have finished or retried since polling. */
+    @Transactional
+    public String expireRender(Long reportId, LocalDateTime cutoff) {
+        HostSecurityReport report = reports.lockById(reportId).orElse(null);
+        if (report == null || !report.renderExpired(cutoff)) return null;
+        String abandonedKey = report.getFileKey();
+        fail(report, "REPORT_RENDER_TIMEOUT");
+        return abandonedKey;
+    }
+
+    private HostSecurityReport lockAttempt(Long reportId, String attemptKey) {
+        return reports.lockById(reportId)
+                .filter(report -> report.getStatus() == HostSecurityReportStatus.RENDERING
+                        && attemptKey != null && attemptKey.equals(report.getFileKey()))
+                .orElse(null);
+    }
+
+    private void fail(HostSecurityReport report, String error) {
         report.setStatus(HostSecurityReportStatus.FAILED);
         report.setFileKey(null);
         report.setPdfSha256(null);
         report.setSizeBytes(null);
         report.setGeneratedAt(null);
         report.setLastError(bounded(error, 500));
-        reports.saveAndFlush(report);
-        scans.updateReportState(report.getScanId(), "FAILED");
+        saveState(report);
     }
 
-    @Transactional
-    public void markUnknown(Long reportId, String error) {
-        HostSecurityReport report = reports.findById(reportId).orElse(null);
-        if (report == null) return;
-        report.setStatus(HostSecurityReportStatus.UNKNOWN);
-        report.setLastError(bounded(error, 500));
+    private void saveState(HostSecurityReport report) {
         reports.saveAndFlush(report);
-        scans.updateReportState(report.getScanId(), "UNKNOWN");
+        scans.updateLatestReportState(report.getScanId(), report.getReportVersion(), report.getStatus().name());
     }
 
     public Optional<HostSecurityReport> latest(Long scanId) {
@@ -176,8 +201,7 @@ public class HostSecurityReportTransactionService {
         report.setRendererVersion(HostSecurityReportSnapshotBuilder.RENDERER_VERSION);
         report.setStatus(HostSecurityReportStatus.PENDING);
         report.setMime("application/pdf");
-        reports.saveAndFlush(report);
-        scans.updateReportState(scan.getId(), "PENDING");
+        saveState(report);
         return report;
     }
 

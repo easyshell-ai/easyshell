@@ -158,6 +158,12 @@ public class GlobalExceptionHandler {
         return R.fail(400, "Invalid parameter: " + e.getName());
     }
 
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public R<Void> handleMalformedBody() {
+        return R.fail(400, "Invalid request body");
+    }
+
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public R<Void> handleException(Exception e) {

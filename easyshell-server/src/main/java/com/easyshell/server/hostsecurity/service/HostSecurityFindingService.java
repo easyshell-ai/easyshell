@@ -252,14 +252,7 @@ public class HostSecurityFindingService {
     }
 
     @Transactional
-    public HostSecurityFinding reviseFromInvestigation(String sessionId, Long actorId, Long findingId,
-            Long expectedVersion, String title, String description, String severityRationale, String reason) {
-        return reviseFromInvestigation(sessionId, actorId, findingId, expectedVersion, title, description,
-                severityRationale, null, null, null, null, null, reason, null);
-    }
-
-    @Transactional
-    public HostSecurityFinding reviseFromInvestigation(String sessionId, Long actorId, Long findingId,
+    public HostSecurityFinding reviseFromInvestigation(Long scanId, String sessionId, Long actorId, Long findingId,
             Long expectedVersion, String title, String description, String severityRationale,
             HostSecuritySeverity severity, HostSecurityConfidence confidence, HostSecurityDisposition disposition,
             HostSecurityFindingType type, String attackScenario, String reason, String toolCallId) {
@@ -271,8 +264,9 @@ public class HostSecurityFindingService {
                 && confidence == null && type == null && attackScenario == null)) {
             throw new BusinessException(400, "Invalid finding revision");
         }
-        var scan = scans.findFirstByAiSessionIdOrderByIdDesc(sessionId)
-                .filter(row -> java.util.Objects.equals(row.getActorUserId(), actorId))
+        var scan = scans.lockById(scanId)
+                .filter(row -> java.util.Objects.equals(row.getActorUserId(), actorId)
+                        && sessionId.equals(row.getAiSessionId()) && row.getActiveSessionId() == null)
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
         if (scan.getStatus() == null || !scan.getStatus().terminal()
                 || !observations.existsByScanIdAndFindingId(scan.getId(), findingId)) {

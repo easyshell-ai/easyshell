@@ -11,6 +11,7 @@ import com.easyshell.server.service.impl.SystemConfigServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -57,6 +58,33 @@ class SettingsPolicyTest {
         var service = new SystemConfigServiceImpl(repository, mock(AiConfigRefreshService.class));
         assertEquals(Map.of("agent.heartbeat.interval", "42"), service.getAgentConfig());
         verify(repository, never()).findByConfigGroup(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ai.planning.enabled, true",
+            "ai.plan.failure-strategy, skip",
+            "ai.plan.max-step-retries, 0",
+            "ai.review.always, true",
+            "ai.dag.max-concurrent-steps, 5",
+            "ai.adaptive.classifier-use-llm, true"
+    })
+    void existingChatAutomationSettingsCannotBeReactivatedOrDeleted(String key, String value) {
+        var repository = mock(SystemConfigRepository.class);
+        var refresh = mock(AiConfigRefreshService.class);
+        var service = new SystemConfigServiceImpl(repository, refresh);
+        var stored = row(key, value);
+        when(repository.findById(1L)).thenReturn(Optional.of(stored));
+        when(repository.findByConfigKey(key)).thenReturn(Optional.of(stored));
+
+        assertEquals(value, service.findByKey(key).getConfigValue());
+        assertThrows(BusinessException.class, () -> service.save(request(key, value)));
+        assertThrows(BusinessException.class, () -> service.update(1L, request("agent.heartbeat.interval", "30")));
+        assertThrows(BusinessException.class, () -> service.delete(1L));
+        assertThrows(BusinessException.class, () -> SettingCatalog.validateDedicated(key, value, value));
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(any());
+        verifyNoInteractions(refresh);
     }
 
     @Test void fullFormReadOnlyEchoIsAcceptedButAttemptedChangeRejectsWholeForm() throws Exception {
@@ -132,7 +160,7 @@ class SettingsPolicyTest {
         assertFalse(json.contains("configValue"));
         assertFalse(SettingCatalog.known("ai.orchestrator.max-iterations"));
         assertEquals("UNSUPPORTED", SettingCatalog.definition("task.default.timeout").supportStatus());
-        assertEquals("SERVER_RESTART", SettingCatalog.definition("ai.dag.max-concurrent-steps").applicationTiming());
+        assertFalse(SettingCatalog.known("ai.agent.background-pool-size"));
         var applicability = SettingCatalog.definition("ai.github-copilot.temperature").applicability();
         assertEquals("ai.github-copilot.model", applicability.modelKey());
         assertTrue(applicability.excludedModels().contains("gpt-5.4"));

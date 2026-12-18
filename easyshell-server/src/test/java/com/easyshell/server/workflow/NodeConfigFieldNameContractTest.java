@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -54,7 +55,6 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -80,7 +80,7 @@ import static org.mockito.Mockito.mock;
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("节点配置字段名契约 — 前端面板写出的键必须能发布（C4）")
-class NodeConfigFieldNameContractTest {
+class NodeConfigFieldNameContractTest extends MigratedH2TestSupport {
 
     private static final Long OWNER = 42L;
 

@@ -47,8 +47,7 @@ public class SoftwareInventoryEvidence {
                   AND j.status=2 AND a.state='RESULT' AND a.result_status=2 AND a.result_exit_code=0
                   AND a.finished_at IS NOT NULL
                   AND a.result_output IS NOT NULL AND LENGTH(TRIM(a.result_output)) > 0
-                  AND a.result_output NOT LIKE '[SYSTEM] Output exceeded limit%'
-                  AND a.result_output NOT LIKE '[AGENT] Output exceeded limit%'
+                  AND a.result_coverage='COMPLETE'
                   AND (a.auth_kind='BOUND' OR (a.auth_kind='LEGACY' AND j.bound_required=0))
                   AND NOT EXISTS (SELECT 1 FROM job other WHERE other.task_id=j.task_id AND other.id<>j.id)
                 """, String.class, taskId, target.hostId(), target.generation());

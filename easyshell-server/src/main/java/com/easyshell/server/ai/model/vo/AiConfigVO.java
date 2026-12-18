@@ -14,7 +14,6 @@ public class AiConfigVO {
     private Map<String, ProviderConfigVO> providers;
     private EmbeddingConfigVO embedding;
     private OrchestratorConfigVO orchestrator;
-    private ChannelContextVO channelContext;
     private Map<String, ChannelConfigVO> channels;
 
     @Data
@@ -41,7 +40,6 @@ public class AiConfigVO {
     @Data
     @Builder
     public static class OrchestratorConfigVO {
-        private int maxConsecutiveErrors;
         private boolean sopEnabled;
         private boolean memoryEnabled;
         private String systemPromptOverride;
@@ -55,12 +53,4 @@ public class AiConfigVO {
         private Map<String, String> settings;
     }
 
-    @Data
-    @Builder
-    public static class ChannelContextVO {
-        private String contextMode;
-        private int sessionTimeout;
-        private String defaultProvider;
-        private String defaultModel;
-    }
 }

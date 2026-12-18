@@ -1,7 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.orchestrator.AgentEvent;
-import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.service.stream.ChatRunRecord;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
@@ -20,9 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,6 +54,7 @@ class ContinuationAdmissionTest {
         var dataSource = new DriverManagerDataSource(
                 TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES(?,1,'test',0)", SESSION);
         var manager = new DataSourceTransactionManager(dataSource);
         decision = new TransactionTemplate(manager);
         var json = new ObjectMapper();
@@ -168,6 +167,7 @@ class ContinuationAdmissionTest {
         String id = waitFor("MAIN", "QUESTION", WAIT_REF);
         ready(WAIT_REF, "QUESTION");
         var claim = continuations.claimReady(id);
+        turns.markRunFailed(SESSION, ORIGIN, "INTERRUPTED");
         turns.onRunStarted(SESSION, 1L, "new-user-run", null, null, true);
 
         assertThatThrownBy(() -> start(claim, runs)).isInstanceOf(ChatTurnService.SupersededResume.class);
@@ -186,20 +186,89 @@ class ContinuationAdmissionTest {
 
         assertThat(continuations.revertToReady(stale)).isFalse();
         assertThat(start(stale, runs)).isNull();
-        assertThat(continuations.cancelActiveBySession(SESSION)).containsExactly(WAIT_REF);
+        continuations.cancelClaim(current);
         assertThat(start(current, runs)).isNull();
         assertThat(continuations.find(id).state()).isEqualTo("CANCELLED");
         assertThat(continuations.find(id).successorRunId()).isNull();
         assertThat(subscriptions).hasValue(0);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"ANSWERED", "SKIPPED", "REJECTED"})
+    void claimedAskRequiresTheSameQuestionAndDecisionAtAdmission(String state) throws Exception {
+        String id = waitFor("MAIN", "QUESTION", WAIT_REF);
+        decision.executeWithoutResult(tx -> QuestionWaitFixture.decide(jdbc, continuations, WAIT_REF, state));
+        var claim = continuations.claimReady(id);
+        var other = "REJECTED".equals(state) ? "SKIPPED" : "REJECTED";
+        for (String change : List.of(
+                "UPDATE ai_chat_question SET state='" + other + "'",
+                "UPDATE ai_chat_question SET requested_by=2",
+                "UPDATE ai_chat_question SET resolved_by=2",
+                "UPDATE ai_chat_question SET resolved_at=NULL",
+                "UPDATE ai_chat_question SET run_id='other'",
+                "UPDATE ai_chat_question SET answer_json='{\"values\":[\"b\"],\"text\":\"detail\"}'",
+                "UPDATE ai_chat_question SET answer_json='{\"values\":[\"a\"],\"text\":\"changed\"}'",
+                "UPDATE ai_chat_input SET decision='" + other + "'",
+                "UPDATE ai_chat_input SET source_ref='other'",
+                "UPDATE ai_chat_input SET execution_user_id=2",
+                "UPDATE ai_chat_input SET requested_by=2",
+                "DELETE FROM ai_chat_input",
+                "DELETE FROM ai_chat_question",
+                "UPDATE ai_chat_continuation SET answer_json='{}'")) {
+            decision.executeWithoutResult(tx -> {
+                assertThat(jdbc.update(change)).isOne();
+                assertThat(continuations.bindSuccessor(claim, "invalid")).as(change).isFalse();
+                tx.setRollbackOnly();
+            });
+        }
+        jdbc.update("UPDATE ai_chat_question SET resolved_by=2");
+        assertThat(start(claim, runs)).isNull();
+        assertThat(continuations.find(id)).isEqualTo(claim);
+        assertThat(subscriptions).hasValue(0);
+        assertThat(turns.attempts(turns.current(SESSION).id())).hasSize(1);
+
+        jdbc.update("UPDATE ai_chat_question SET resolved_by=1");
+        assertThat(start(claim, runs)).isEqualTo(subscribed.get(5, TimeUnit.SECONDS));
+        assertThat(subscriptions).hasValue(1);
+        finalized.complete(null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ANSWERED", "SKIPPED", "REJECTED"})
+    void claimedEnvelopeCannotInventAnAnswerOrChangeTheQuestion(String state) {
+        String id = waitFor("MAIN", "QUESTION", WAIT_REF);
+        QuestionWaitFixture.decide(jdbc, continuations, WAIT_REF, state);
+        String valid = continuations.find(id).answerJson();
+        String prefix = "{\"status\":\"" + state + "\",\"questionId\":\"wait-ref\"";
+        for (String envelope : List.of(valid.replace("wait-ref", "WAIT-REF"), valid + " {}",
+                valid.replace("{\"status\"", "{\"status\":\"other\",\"status\""),
+                prefix + ",\"answer\":{\"values\":[\"b\"],\"text\":\"detail\"}}",
+                prefix + ",\"answer\":null}", prefix + ",\"extra\":true}")) {
+            jdbc.update("UPDATE ai_chat_continuation SET answer_json=? WHERE id=?", envelope, id);
+            var claim = continuations.claimReady(id);
+            assertThat(start(claim, runs)).as(envelope).isNull();
+            assertThat(continuations.revertToReady(claim)).isTrue();
+        }
+        assertThat(subscriptions).hasValue(0);
+        assertThat(continuations.find(id).successorRunId()).isNull();
+    }
+
+    @Test void preLedgerQuestionStillRequiresTheExactResolvingActorAndAnswer() {
+        String id = waitFor("MAIN", "QUESTION", WAIT_REF);
+        ready(WAIT_REF, "QUESTION");
+        jdbc.update("DELETE FROM ai_chat_input");
+        jdbc.update("UPDATE ai_chat_question SET requested_by=NULL,resolved_by=2");
+        var claim = continuations.claimReady(id);
+        assertThat(start(claim, runs)).isNull();
+        jdbc.update("UPDATE ai_chat_question SET resolved_by=1,answer_json='{\"values\":[\"a\"], \"text\":\"detail\"}'");
+        decision.executeWithoutResult(tx -> assertThat(continuations.bindSuccessor(claim, "legacy")).isTrue());
+    }
+
     @Test void successorCanSuspendAgainImmediately() throws Exception {
-        String id = waitFor("MAIN", "REPEATED_CALL", WAIT_REF);
-        ready(WAIT_REF, "REPEATED_CALL");
+        String id = waitFor("MAIN", "QUESTION", WAIT_REF);
+        ready(WAIT_REF, "QUESTION");
         when(chat.resumeChatRun(any(AiChatContinuationService.Row.class))).thenAnswer(call ->
-                start(call.getArgument(0), runs, successor -> continuations.createWaiting(
-                        SESSION, 1L, successor, "MAIN", "RISK_CONFIRMATION", "next-approval",
-                        "call-2", "executeScript", payload(), "fp", expiresAt())));
+                start(call.getArgument(0), runs, successor -> approval(successor, "next-approval", "call-2")));
 
         String successor = resumer.tryResume(id);
         assertThat(subscribed.get(5, TimeUnit.SECONDS)).isEqualTo(successor);
@@ -212,31 +281,17 @@ class ContinuationAdmissionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"RISK_CONFIRMATION", "QUESTION", "PLAN_CONFIRMATION", "DELEGATED_CHILD"})
+    @ValueSource(strings = {"RISK_CONFIRMATION", "QUESTION"})
     void theSourceObservesTheCommittedSuccessorForEveryDecisionPath(String kind) throws Exception {
-        String id;
-        if ("PLAN_CONFIRMATION".equals(kind)) {
-            id = waitFor("PLAN_CONFIRM", kind, WAIT_REF);
-            assertThat(continuations.decidePlan(SESSION, WAIT_REF, 1L, true).id()).isEqualTo(id);
-            resumer.tryResume(id);
-        } else if ("DELEGATED_CHILD".equals(kind)) {
-            String child = continuations.createWaiting("child-session", 1L, "child-run", "SUBAGENT", "QUESTION",
-                    "child-question", "call-1", "askUser", payload(), "fp", expiresAt());
-            id = waitFor("MAIN", "QUESTION", "child:" + child);
-            continuations.linkParent(child, id);
-            assertThat(continuations.childFinished(child, "COMPLETED", "child reply")).isEqualTo(id);
-            resumer.tryResume(id);
-        } else {
-            id = waitFor("MAIN", kind, WAIT_REF);
-            decision.executeWithoutResult(tx -> {
-                assertThat(continuations.markReady(WAIT_REF, kind, "{\"status\":\"ANSWERED\"}")).isNotNull();
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override public void afterCommit() {
-                        assertThat(resumer.tryResume(id)).isNotBlank();
-                    }
-                });
+        String id = waitFor("MAIN", kind, WAIT_REF);
+        decision.executeWithoutResult(tx -> {
+            ready(WAIT_REF, kind);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    assertThat(resumer.tryResume(id)).isNotBlank();
+                }
             });
-        }
+        });
         assertHandoff(id, subscribed.get(5, TimeUnit.SECONDS));
         assertThat(subscriptions).hasValue(1);
         finalized.complete(null);
@@ -280,26 +335,28 @@ class ContinuationAdmissionTest {
     }
 
     private String waitFor(String loopKind, String waitKind, String waitRef) {
-        String id = continuations.createWaiting(SESSION, 1L, ORIGIN, loopKind, waitKind, waitRef, "call-1",
-                "fixture", payload(), "fp", expiresAt());
+        String id = "RISK_CONFIRMATION".equals(waitKind) ? approval(ORIGIN, waitRef, "call-1")
+                : continuations.createWaiting(SESSION, 1L, ORIGIN, loopKind, waitKind, waitRef, "call-1",
+                        "askUser", QuestionWaitFixture.ask("call-1"), "fp", expiresAt());
         turns.onRunEnded(new ChatRunEndedEvent(SESSION, ORIGIN, "WAITING_INPUT", false, true));
         return id;
     }
 
+    private String approval(String run, String task, String call) {
+        ApprovalWaitFixture.pending(jdbc, task, 1L);
+        var invocation = ApprovalWaitFixture.bind(jdbc, task, 1L, SESSION, run);
+        return continuations.createWaiting(SESSION, 1L, run, "MAIN", "RISK_CONFIRMATION", task,
+                call, "executeScript", ApprovalWaitFixture.payload(call, invocation), "fp", null);
+    }
+
     private void ready(String waitRef, String kind) {
-        decision.executeWithoutResult(tx -> continuations.markReady(waitRef, kind, "{\"status\":\"ANSWERED\"}"));
+        decision.executeWithoutResult(tx -> {
+            if ("QUESTION".equals(kind)) QuestionWaitFixture.decide(jdbc, continuations, waitRef, "ANSWERED");
+            else assertThat(continuations.markReady(waitRef, kind, "{\"status\":\"ANSWERED\"}")).isNotNull();
+        });
     }
 
     private static LocalDateTime expiresAt() {
-        return LocalDateTime.now(ZoneOffset.UTC).plusMinutes(5);
-    }
-
-    private static ContinuationPayload payload() {
-        return new ContinuationPayload(ContinuationPayload.CURRENT_VERSION, "ip", "BUILD", "expert",
-                "provider", "model", true, "EXECUTE",
-                new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
-                List.of(), List.of(), List.of(), "call-1", List.of(),
-                new ContinuationPayload.LoopPayload(2, 0, 1, ""),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1, null, null);
+        return StorageTime.now().plusMinutes(5);
     }
 }

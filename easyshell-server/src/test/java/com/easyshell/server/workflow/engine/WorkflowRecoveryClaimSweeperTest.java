@@ -10,6 +10,7 @@ import com.easyshell.server.service.impl.AuditLogServiceImpl;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -48,12 +49,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 
 /** Real Flyway/JPA/JDBC and existing audit service, isolated H2; no executor, Task dispatch or external effects. */
-@DataJpaTest(properties = {"spring.jpa.show-sql=false", "spring.flyway.enabled=true"})
+@DataJpaTest(showSql = false)
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({WorkflowRecoveryClaimService.class, AuditLogServiceImpl.class, WorkflowRecoveryClaimSweeperTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+@DirtiesContext
 class WorkflowRecoveryClaimSweeperTest {
     @TestConfiguration
     static class Config {
@@ -80,6 +81,17 @@ class WorkflowRecoveryClaimSweeperTest {
     @Autowired private PlatformTransactionManager transactionManager;
     @MockitoSpyBean private AuditLogService audit;
     private final WorkflowRecoveryClaimRepository repository = new WorkflowRecoveryClaimRepository(true);
+
+    @BeforeEach
+    void clearRecoveryFixtures() {
+        // Scanners see the entire backlog, including conflicts left by a previous sweep.
+        jdbc.update("DELETE FROM workflow_recovery_member");
+        jdbc.update("DELETE FROM workflow_recovery_batch");
+        jdbc.update("DELETE FROM workflow_recovery_run");
+        jdbc.update("DELETE FROM workflow_node_run");
+        jdbc.update("DELETE FROM workflow_run");
+        jdbc.update("DELETE FROM audit_log");
+    }
 
     @Test
     void restartedServiceUsesPersistedIdentityAndMixedBatchNeverTouchesEnteredNodeOrTask() {

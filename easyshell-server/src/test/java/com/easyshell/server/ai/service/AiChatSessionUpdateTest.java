@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest;
+import com.easyshell.server.ai.context.SessionMutationLease;
 import com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -29,6 +30,7 @@ class AiChatSessionUpdateTest {
     private AuditLogService audit;
     private AiSessionWorkspaceService sessionWorkspaces;
     private final AiChatSession session = new AiChatSession();
+    private final SessionMutationLease leases = new SessionMutationLease();
 
     @BeforeEach void setup() {
         service = mock(AiChatService.class, CALLS_REAL_METHODS);
@@ -38,7 +40,12 @@ class AiChatSessionUpdateTest {
         audit = mock(AuditLogService.class);
         sessionWorkspaces = mock(AiSessionWorkspaceService.class);
         ReflectionTestUtils.setField(service, "sessionRepository", sessions);
+        var business = mock(ChatBusinessProjection.class);
+        when(business.read("session-1")).thenReturn(ChatBusinessProjection.View.NONE);
+        ReflectionTestUtils.setField(service, "business", business);
+        ReflectionTestUtils.setField(service, "sessionAccess", new AiSessionAccess(sessions, users));
         ReflectionTestUtils.setField(service, "chatRuns", runs);
+        ReflectionTestUtils.setField(service, "sessionMutationLease", leases);
         ReflectionTestUtils.setField(service, "liteUsers", users);
         ReflectionTestUtils.setField(service, "auditLogService", audit);
         ReflectionTestUtils.setField(service, "sessionWorkspaces", sessionWorkspaces);
@@ -111,6 +118,16 @@ class AiChatSessionUpdateTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
         assertThat(service.updateSession("session-1", request("During run", null), 1L, "ip").getTitle())
                 .isEqualTo("During run");
+    }
+
+    @Test void admittedFollowUpBlocksArchiveBeforeRunRegistration() {
+        try (var ignored = leases.acquire("session-1")) {
+            assertThatThrownBy(() -> service.updateSession("session-1", request(null, true), 1L, "ip"))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+            assertThat(session.getArchivedAt()).isNull();
+            verifyNoInteractions(audit);
+        }
+        assertThat(service.updateSession("session-1", request(null, true), 1L, "ip").getArchivedAt()).isNotNull();
     }
 
     @Test void childSessionsStayUserReadOnlyAndInvalidTitlesAreRejected() {

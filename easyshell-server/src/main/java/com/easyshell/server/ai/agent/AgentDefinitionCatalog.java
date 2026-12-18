@@ -12,9 +12,6 @@ public final class AgentDefinitionCatalog {
     private AgentDefinitionCatalog() {}
 
     public static final List<String> KEYS = List.of("expert", "operations", "security");
-    public static final Map<String, String> LEGACY_ROLE_MAPPING = Map.of(
-            "orchestrator", "expert", "planner", "expert", "analyze", "expert",
-            "explore", "operations", "execute", "operations", "reviewer", "security");
 
     public record Edit(
             @NotBlank @Size(max = 100) String displayName,

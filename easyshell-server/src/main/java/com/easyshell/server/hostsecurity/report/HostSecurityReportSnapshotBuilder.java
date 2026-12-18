@@ -1,6 +1,7 @@
 package com.easyshell.server.hostsecurity.report;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
@@ -22,10 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -40,7 +41,7 @@ import java.util.Map;
 @Component
 public class HostSecurityReportSnapshotBuilder {
     /** Renderer identity is stored even if rendering later fails; retry never changes it. */
-    public static final String RENDERER_VERSION = "h4-pdfbox-2.0.37-1";
+    public static final String RENDERER_VERSION = "h4-pdfbox-2.0.37-2";
     public static final int SCHEMA_VERSION = 1;
 
     static final int MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -53,7 +54,6 @@ public class HostSecurityReportSnapshotBuilder {
     static final int MAX_REASON = 500;
     static final int MAX_REFERENCE = 500;
 
-    private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -74,8 +74,16 @@ public class HostSecurityReportSnapshotBuilder {
         if (reportVersion < 1) throw new IllegalArgumentException("reportVersion must be positive");
         List<HostSecurityScanTarget> safeTargets = targets == null ? List.of() : targets;
         List<HostSecurityFinding> safeFindings = findings == null ? List.of() : findings;
-        Map<Long, List<HostSecurityObservation>> safeObservations =
-                observations == null ? Map.of() : observations;
+        // Scope before counting, truncating or hashing, even if a caller supplied mixed history.
+        Map<Long, List<HostSecurityObservation>> safeObservations = new HashMap<>();
+        if (observations != null) {
+            for (HostSecurityFinding finding : safeFindings) {
+                Long id = finding.getId();
+                safeObservations.put(id, observations.getOrDefault(id, List.of()).stream()
+                        .filter(o -> scan.getId().equals(o.getScanId()) && id.equals(o.getFindingId()))
+                        .toList());
+            }
+        }
         Map<Long, List<HostSecurityStateEvent>> safeEvents = stateEvents == null ? Map.of() : stateEvents;
 
         ObjectNode source = NODES.objectNode();
@@ -421,7 +429,7 @@ public class HostSecurityReportSnapshotBuilder {
     }
 
     private static String timestamp(LocalDateTime value) {
-        return value == null ? null : value.truncatedTo(ChronoUnit.MICROS).format(TIMESTAMP);
+        return value == null ? null : StorageTime.iso(value.truncatedTo(ChronoUnit.MICROS));
     }
 
     private static String name(Enum<?> value) {

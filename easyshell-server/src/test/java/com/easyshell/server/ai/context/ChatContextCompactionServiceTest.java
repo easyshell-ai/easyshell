@@ -6,18 +6,24 @@ import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatCompactionVO;
 import com.easyshell.server.ai.orchestrator.TokenEstimator;
+import com.easyshell.server.ai.orchestrator.RequestWindow;
 import com.easyshell.server.ai.repository.AiChatCompactionRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.service.ModelCapabilities;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.metadata.FinishReasonCategory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -33,8 +39,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -87,6 +95,7 @@ class ChatContextCompactionServiceTest {
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final AiChatCompactionRepository compactions = mock(AiChatCompactionRepository.class);
     private final AiMessageContextService contextMessages = mock(AiMessageContextService.class);
+    private final ModelHistory modelHistory = mock(ModelHistory.class);
     private final ChatModelFactory chatModels = mock(ChatModelFactory.class);
     private final AgenticConfigService config = mock(AgenticConfigService.class);
     private final AuditLogService audit = mock(AuditLogService.class);
@@ -107,7 +116,7 @@ class ChatContextCompactionServiceTest {
     void setUp() {
         tokenEstimator = new TokenEstimator(config);
         service = new ChatContextCompactionService(sessions, compactions, contextMessages, chatModels,
-                tokenEstimator, config, filter, audit, sessionAccess, users, transactions);
+                tokenEstimator, config, filter, audit, sessionAccess, users, transactions, modelHistory);
 
         session = new AiChatSession();
         session.setId("s");
@@ -132,8 +141,7 @@ class ChatContextCompactionServiceTest {
         when(config.getDouble(eq("ai.context.chars-per-token"), anyDouble())).thenReturn(3.0);
         when(config.getDouble(eq("ai.context.response-reserve-ratio"), anyDouble())).thenReturn(0.3);
 
-        when(chatModels.getChatModel("p", null)).thenReturn(chatModel);
-        when(chatModels.getContextWindowSize("p")).thenReturn(100_000);
+        when(chatModels.resolveModel("p", null)).thenReturn(new ChatModelFactory.ResolvedModel(chatModel, "p", "test"));
         when(chatModel.call(any(Prompt.class))).thenReturn(response(SUMMARY));
 
         when(compactions.save(any())).thenAnswer(call -> {
@@ -153,6 +161,13 @@ class ChatContextCompactionServiceTest {
         when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
     }
 
+    private AiChatCompactionVO compact() {
+        var admitted = contextMessages.activeMessages("s", 1L);
+        var visible = ModelHistory.select(modelHistory, admitted).messages();
+        long tokens = visible.stream().mapToLong(row -> tokenEstimator.estimate(row.getContent()) + 4).sum();
+        return service.compact("s", 1L, "p", null, "ip", admitted, new RequestWindow(tokens, 600, 0, 2_000, 8_000));
+    }
+
     @Test
     void automaticCompactionStoresCheckpointRangeTokensAndFilteredSummary() {
         makeAutomaticCompactionDue();
@@ -163,7 +178,7 @@ class ChatContextCompactionServiceTest {
             return response(SUMMARY + "\n- password=super-secret\n");
         }).when(chatModel).call(any(Prompt.class));
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -187,29 +202,125 @@ class ChatContextCompactionServiceTest {
     }
 
     @Test
-    void missingTemplateHeadingsGetOneNudgeAndThenSucceed() {
-        makeAutomaticCompactionDue();
-        when(chatModel.call(any(Prompt.class))).thenReturn(response("not a structured summary"), response(SUMMARY));
-
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
-
-        assertThat(result).isNotNull();
+    void rollingSummaryCoversEveryExchangeThroughItsLastCharacterBeforePublishing() {
+        twoBatches();
+        when(chatModel.call(any(Prompt.class))).thenReturn(response(SUMMARY + "\n- first-checkpoint"), response(SUMMARY));
+        var result = compact();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
+        assertThat(result.getCoveredToMessageId()).isEqualTo(5L);
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel, times(2)).call(prompts.capture());
+        assertThat(promptText(prompts.getAllValues().get(0))).contains("old-start", "old-end", "tool-result", "old-answer")
+                .doesNotContain("next-start", "current-request");
+        assertThat(promptText(prompts.getAllValues().get(1))).contains("first-checkpoint", "next-start", "next-end", "next-answer")
+                .doesNotContain("old-start", "current-request");
+    }
+
+    @Test
+    void withdrawalBetweenBatchesStopsBeforeSendingADerivedCheckpoint() {
+        twoBatches();
+        doAnswer(call -> {
+            when(modelHistory.excluded(messages)).thenReturn(Set.of(2L));
+            return response(SUMMARY);
+        }).when(chatModel).call(any(Prompt.class));
+        var result = compact();
+        assertThat(result.getStatus()).isEqualTo("FAILED");
+        assertThat(result.getCoveredToMessageId()).isNull();
+        assertThat(result.getSummary()).isNull();
+        verify(chatModel).call(any(Prompt.class));
+    }
+
+    @Test
+    void nextBatchMustFitWithTheRollingSummaryBeforeCallingAgain() {
+        twoBatches();
+        var limits = new ModelCapabilities(null, 6_000, 1000, null, null, null);
+        when(chatModels.resolveModel("p", null)).thenReturn(new ChatModelFactory.ResolvedModel(chatModel, "p", "test", limits));
+        when(chatModel.call(any(Prompt.class))).thenReturn(response(SUMMARY + "- " + "z".repeat(9_000)));
+        var result = compact();
+        assertThat(result.getError()).isEqualTo("MODEL_CONTEXT_WINDOW_EXCEEDED");
+        assertThat(result.getSummary()).isNull();
+        assertThat(result.getCoveredToMessageId()).isNull();
+        verify(chatModel).call(any(Prompt.class));
+    }
+
+    private void twoBatches() {
+        when(config.getInt(eq("ai.compaction.summary-input-max-chars"), anyInt())).thenReturn(12_000);
+        messages = List.of(message(1, "user", "old-start" + "x".repeat(9_000) + "old-end"),
+                message(2, "tool", "tool-result"), message(3, "assistant", "old-answer"),
+                message(4, "user", "next-start" + "x".repeat(9_000) + "next-end"),
+                message(5, "assistant", "next-answer"), message(6, "user", "current-request"));
+        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
+    }
+
+    private static Stream<ChatResponse> invalidResponses() {
+        var truncated = ChatGenerationMetadata.builder().finishReasonCategory(FinishReasonCategory.TRUNCATED).build();
+        var complete = new Generation(new AssistantMessage(SUMMARY));
+        String headingsOnly = String.join("\n", SUMMARY.lines().filter(line -> line.startsWith("#")).toList());
+        return Stream.of(null, response("   "), response("not a structured summary"),
+                response(headingsOnly),
+                response(SUMMARY.replace("- Deploy nginx", "")),
+                response(SUMMARY.replace("- Package installed", "-  \t")),
+                response(SUMMARY.replace("- Verify service", "- ...")),
+                response(SUMMARY.replace("- host id h-123", "")),
+                response(SUMMARY.replace("1. Run `systemctl status nginx`", "1. ")),
+                response(SUMMARY.replace("1. Run", "2. Run")),
+                response(SUMMARY.replace("## Work State", "## Work State\n- misplaced")),
+                response(SUMMARY.replace("### Blocked", "- ### Blocked")),
+                response("preamble\n" + SUMMARY),
+                response("```markdown\n" + SUMMARY + "```"),
+                response("unrelated prose\n~~~\n" + SUMMARY + "~~~\nmore prose"),
+                response(SUMMARY.replace("- Deploy nginx", "- Deploy nginx\nstray text")),
+                response(SUMMARY + "trailing commentary"),
+                new ChatResponse(List.of(new Generation(new AssistantMessage(SUMMARY), truncated))),
+                new ChatResponse(List.of(complete, complete)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidResponses")
+    void invalidResponseStopsBeforeRetryOrNextBatch(ChatResponse invalid) {
+        twoBatches();
+        when(chatModel.call(any(Prompt.class))).thenReturn(invalid, response(SUMMARY));
+
+        AiChatCompactionVO result = compact();
+
+        assertThat(result.getStatus()).isEqualTo("FAILED");
+        assertThat(result.getSummary()).isNull();
+        assertThat(result.getCoveredToMessageId()).isNull();
+        assertThat(result.getKeepFromMessageId()).isNull();
+        assertThat(rows.get(result.getId()).getNativePayload()).isNull();
+        assertThat(result.getError()).doesNotContain("structured summary", "Deploy nginx");
+        verify(chatModel).call(any(Prompt.class));
+    }
+
+    @Test
+    void malformedSecondBatchDoesNotPublishTheFirstBatchOrRetry() {
+        twoBatches();
+        var incomplete = response(SUMMARY.replace("- none", ""));
+        when(chatModel.call(any(Prompt.class))).thenReturn(response(SUMMARY), incomplete, response(SUMMARY));
+
+        AiChatCompactionVO result = compact();
+
+        assertThat(result.getStatus()).isEqualTo("FAILED");
+        assertThat(result.getSummary()).isNull();
+        assertThat(result.getCoveredToMessageId()).isNull();
+        assertThat(result.getError()).contains("template").doesNotContain("Deploy nginx");
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
         verify(chatModel, times(2)).call(any(Prompt.class));
     }
 
     @Test
-    void templateFailureIsPersistedWithoutSummaryAndDoesNotThrow() {
+    void multipleItemsAndNumberedStepsWithCompactSpacingArePreserved() {
         makeAutomaticCompactionDue();
-        when(chatModel.call(any(Prompt.class))).thenReturn(response("still unstructured"));
+        String summary = SUMMARY.replace("- Deploy nginx", "- Deploy nginx\n- Verify deployment")
+                .replace("## Relevant Files", "2. Inspect logs\n## Relevant Files")
+                .replace("\n\n", "\n").replace("\n", "\r\n");
+        when(chatModel.call(any(Prompt.class))).thenReturn(response(summary));
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        var result = compact();
 
-        assertThat(result).isNotNull();
-        assertThat(result.getStatus()).isEqualTo("FAILED");
-        assertThat(result.getSummary()).isNull();
-        assertThat(result.getError()).contains("template");
-        verify(chatModel, times(2)).call(any(Prompt.class));
+        assertThat(result.getStatus()).isEqualTo("COMPLETED");
+        assertThat(result.getSummary()).isEqualTo(summary.trim());
+        verify(chatModel).call(any(Prompt.class));
     }
 
     @Test
@@ -217,7 +328,7 @@ class ChatContextCompactionServiceTest {
         makeAutomaticCompactionDue();
         when(contextMessages.activeMessages("s", 1L)).thenReturn(List.of(message(1, "user", "only turn")));
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNull();
         assertThat(rows).isEmpty();
@@ -226,12 +337,11 @@ class ChatContextCompactionServiceTest {
 
     @Test
     void automaticCompactionSkipsASingleExchange() {
-        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
         when(contextMessages.activeMessages("s", 1L)).thenReturn(List.of(
                 message(1, "user", "x".repeat(20_000)),
                 message(2, "assistant", "done")));
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNull();
         assertThat(rows).isEmpty();
@@ -276,6 +386,62 @@ class ChatContextCompactionServiceTest {
     }
 
     @Test
+    void legacyCheckpointCannotHideAnOmittedInteriorAnswerOrSurviveABranchChange() {
+        rows.put(10L, completed(10, "s", 5L, 1L, 4L, "WITHDRAWN"));
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L));
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+        when(modelHistory.excluded(messages)).thenReturn(Set.of());
+        when(modelHistory.changedBranch("s")).thenReturn(true);
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+    }
+
+    @Test
+    void omittedAnswerDoesNotCountTowardAutomaticCompaction() {
+        messages = List.of(message(1, "user", "small request"),
+                message(2, "assistant", "source".repeat(5_000)),
+                message(3, "user", "current question"));
+        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L));
+
+        assertThat(compact()).isNull();
+        assertThat(rows).isEmpty();
+        verify(chatModel, never()).call(any(Prompt.class));
+    }
+
+    @Test
+    void cleanCompactionOmitsRevocableTextFromBothSummaryInputsAndReplayTail() {
+        when(config.getInt(eq("ai.compaction.keep-tokens"), anyInt())).thenReturn(1000);
+        messages = List.of(message(1, "user", "ordinary request"),
+                message(2, "assistant", "REVOKED_PREFIX"),
+                message(3, "user", "earlier question"),
+                message(4, "assistant", "normal reply " + "x".repeat(20_000)),
+                message(5, "user", "kept question"),
+                message(6, "assistant", "REVOKED_TAIL"),
+                message(7, "user", "current question"));
+        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L, 6L));
+        rows.put(9L, completed(9, "s", 5L, 1L, 4L, "REVOKED_CHECKPOINT"));
+        ids.set(9);
+        var result = compact();
+        assertThat(result.getStatus()).isEqualTo("COMPLETED");
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(prompt.capture());
+        assertThat(promptText(prompt.getValue())).contains("normal reply", "ordinary request")
+                .doesNotContain("REVOKED", "<previous-checkpoint>", "current question");
+        assertThat(rows.get(result.getId()).getNativePayload()).doesNotContain("normal reply", "REVOKED");
+        var checkpoint = service.checkpointContext("s", messages, 1L);
+        assertThat(checkpoint.tail()).extracting(AiChatMessage::getContent)
+                .containsExactly("kept question", "current question");
+        assertThat(checkpoint.checkpointText()).contains("Deploy nginx");
+        // A different covered prefix can have exactly the same endpoints and keep boundary.
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(6L));
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L, 6L));
+        rows.get(result.getId()).setSummary("UNVERIFIED_REPLACEMENT");
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+    }
+
+    @Test
     void staleCheckpointWithMissingCoveredMessageIsIgnored() {
         rows.put(10L, completed(10, "s", 5L, 1L, 99L, "Old objective"));
 
@@ -300,14 +466,13 @@ class ChatContextCompactionServiceTest {
 
     @Test
     void automaticCompactionRunsSynchronouslyAboveTheCeiling() {
-        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
         messages = List.of(
                 message(1, "user", "x".repeat(20_000)),
                 message(2, "assistant", "done"),
                 message(3, "user", "current question"));
         when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -318,14 +483,13 @@ class ChatContextCompactionServiceTest {
 
     @Test
     void automaticCompactionSkipsBelowTheCeiling() {
-        assertThat(service.maybeCompactAutomatically("s", 1L, "p", null, "ip")).isNull();
+        assertThat(compact()).isNull();
         verify(chatModel, never()).call(any(Prompt.class));
         assertThat(rows).isEmpty();
     }
 
     @Test
     void automaticCompactionFailureLeavesASafeFailedRowAndDoesNotThrow() {
-        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
         messages = List.of(
                 message(1, "user", "x".repeat(20_000)),
                 message(2, "assistant", "done"),
@@ -333,7 +497,7 @@ class ChatContextCompactionServiceTest {
         when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
         when(chatModel.call(any(Prompt.class))).thenThrow(new IllegalStateException("provider password=secret"));
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("FAILED");
@@ -342,19 +506,18 @@ class ChatContextCompactionServiceTest {
     }
 
     @Test
-    void automaticCompactionUsesTheHardTrimBudgetWhenItIsLowerThanTheCompactionCeiling() {
-        when(chatModels.getContextWindowSize("p")).thenReturn(100_000);
-        messages = List.of(
-                message(1, "user", "x".repeat(225_000)),
-                message(2, "assistant", "done"),
-                message(3, "user", "current question"));
-        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
-
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
-
-        assertThat(result).isNotNull();
-        assertThat(result.getStatus()).isEqualTo("COMPLETED");
-        assertThat(result.getTokensBefore()).isBetween(70_000, 84_000);
+    void lateSummaryCannotResurrectACheckpointReapedDuringInference() {
+        makeAutomaticCompactionDue();
+        doAnswer(call -> {
+            var row = rows.values().iterator().next();
+            row.setUpdatedAt(LocalDateTime.now().minusMinutes(11));
+            assertThat(service.latest("s", 1L).getStatus()).isEqualTo("FAILED");
+            return response(SUMMARY);
+        }).when(chatModel).call(any(Prompt.class));
+        var result = compact();
+        assertThat(result.getStatus()).isEqualTo("FAILED");
+        assertThat(result.getSummary()).isNull();
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
     }
 
     @Test
@@ -365,7 +528,7 @@ class ChatContextCompactionServiceTest {
         ids.set(9);
         makeAutomaticCompactionDue();
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -384,7 +547,7 @@ class ChatContextCompactionServiceTest {
         ids.set(9);
         makeAutomaticCompactionDue();
 
-        assertThat(service.maybeCompactAutomatically("s", 1L, "p", null, "ip")).isNull();
+        assertThat(compact()).isNull();
         assertThat(rows).hasSize(1);
         verify(chatModel, never()).call(any(Prompt.class));
     }
@@ -399,7 +562,7 @@ class ChatContextCompactionServiceTest {
         ids.set(9);
         makeAutomaticCompactionDue();
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -414,12 +577,12 @@ class ChatContextCompactionServiceTest {
         rows.put(9L, stale);
         ids.set(9);
 
-        assertThat(service.maybeCompactAutomatically("s", 1L, "p", null, "ip")).isNull();
+        assertThat(service.latest("s", 1L).getStatus()).isEqualTo("FAILED");
         assertThat(rows.get(9L).getStatus()).isEqualTo("FAILED");
         assertThat(rows.get(9L).getError()).contains("timed out");
 
         makeAutomaticCompactionDue();
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -436,7 +599,7 @@ class ChatContextCompactionServiceTest {
         ids.set(10);
         makeAutomaticCompactionDue();
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -447,7 +610,8 @@ class ChatContextCompactionServiceTest {
     void automaticCompactionDoesNotStartWhenAnotherCompactionIsAlreadyRunning() {
         rows.put(7L, running(7, "s"));
 
-        assertThat(service.maybeCompactAutomatically("s", 1L, "p", null, "ip")).isNull();
+        makeAutomaticCompactionDue();
+        assertThat(compact()).isNull();
         assertThat(rows.get(7L).getStatus()).isEqualTo("RUNNING");
     }
 
@@ -470,7 +634,7 @@ class ChatContextCompactionServiceTest {
     void allMessagesFitKeepBudgetSoOnlyTheLatestExchangeIsKept() {
         makeAutomaticCompactionDue();
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getKeepFromMessageId()).isEqualTo(3L);
@@ -483,7 +647,7 @@ class ChatContextCompactionServiceTest {
         makeAutomaticCompactionDue();
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -497,7 +661,7 @@ class ChatContextCompactionServiceTest {
         makeAutomaticCompactionDue();
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
 
-        AiChatCompactionVO result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        AiChatCompactionVO result = compact();
 
         assertThat(result).isNotNull();
         assertThat(result.getStatus()).isEqualTo("COMPLETED");
@@ -512,7 +676,6 @@ class ChatContextCompactionServiceTest {
     }
 
     private void makeAutomaticCompactionDue() {
-        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
         messages = List.of(
                 message(1, "user", "x".repeat(20_000)),
                 message(2, "assistant", "done"),

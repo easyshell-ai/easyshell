@@ -15,12 +15,12 @@ import java.util.Map;
  * no second plan store is introduced.
  */
 public record AiSecurityScanPolicy(String objective, String scope, ChatExecutionMode executionMode,
-                                   String provider, String model, JsonNode notifyPolicy) {
+                                   String provider, String model, String reasoningEffort, JsonNode notifyPolicy) {
 
     private static final int MAX_OBJECTIVE = 2000;
     private static final int MAX_SCOPE = 2000;
     private static final int MAX_PROVIDER = 32;
-    private static final int MAX_MODEL = 128;
+    private static final int MAX_MODEL = 256;
     private static final int MAX_POLICY_JSON = 32_000;
     private static final int MAX_NOTIFY_POLICY_JSON = 16_000;
 
@@ -58,6 +58,7 @@ public record AiSecurityScanPolicy(String objective, String scope, ChatExecution
         return new AiSecurityScanPolicy(objective, scope, executionMode,
                 optional(root, "provider", MAX_PROVIDER),
                 optional(root, "model", MAX_MODEL),
+                AiModelSelection.effort(optional(root, "reasoningEffort", 16)),
                 notify);
     }
 
@@ -69,6 +70,7 @@ public record AiSecurityScanPolicy(String objective, String scope, ChatExecution
         snapshot.put("executionMode", executionMode.name());
         snapshot.put("provider", provider);
         snapshot.put("model", model);
+        snapshot.put("reasoningEffort", reasoningEffort);
         snapshot.put("notifyPolicy", notifyPolicy);
         return snapshot;
     }

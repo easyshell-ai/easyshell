@@ -1,5 +1,9 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.resource.ResourceType;
+import com.easyshell.server.model.dto.DispatchProvenance;
+import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.service.impl.TaskCounterService;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +15,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -45,7 +50,7 @@ public class JobSendLedgerTest {
     void setupDataSource(javax.sql.DataSource dataSource) {
         source = dataSource;
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("CREATE TABLE task (id VARCHAR(64) PRIMARY KEY,status INT)");
+        jdbc.execute("CREATE TABLE task (id VARCHAR(64) PRIMARY KEY,status INT,source VARCHAR(32),created_by BIGINT,provenance_json TEXT)");
         jdbc.update("INSERT INTO task (id,status) VALUES ('t',1)");
         jdbc.execute("CREATE TABLE job (id VARCHAR(64) PRIMARY KEY, task_id VARCHAR(64), agent_id VARCHAR(64),status INT,started_at TIMESTAMP,finished_at TIMESTAMP,created_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE task_target_snapshot (task_id VARCHAR(64) PRIMARY KEY,target_count INT,completed TINYINT)");
@@ -54,6 +59,7 @@ public class JobSendLedgerTest {
         jdbc.update("INSERT INTO task_target_snapshot_item VALUES ('t','host',3)");
         new ResourceDatabasePopulator(new FileSystemResource("src/main/resources/db/migration/V1_2_16__job_send_ledger.sql")).execute(dataSource);
         new ResourceDatabasePopulator(new FileSystemResource("src/main/resources/db/migration/V1_2_52__job_result_payload.sql")).execute(dataSource);
+        jdbc.execute("ALTER TABLE job_send_attempt ADD COLUMN result_coverage VARCHAR(16) NULL");
         try (var connection=dataSource.getConnection()) {
             var context=mock(org.flywaydb.core.api.migration.Context.class);
             when(context.getConnection()).thenReturn(connection);
@@ -81,15 +87,38 @@ public class JobSendLedgerTest {
         verifyNoInteractions(counters);
     }
 
+    @Test void incidentWithoutAQualificationServiceCannotClaimEvenAfterApproval() {
+        var host = new ResourceScope("resource", ResourceType.HOST, "host", 3, 42L, null,
+                List.of(new ResourceScope.HostTarget("host", 3)));
+        var proof = new DispatchProvenance(3, DispatchProvenance.Mode.HOST_SELECTION, 42L,
+                DispatchSource.chatSession("session", null), "session", null, null, null, null, 0, 0,
+                null, List.of(host), new DispatchProvenance.Incident(2, 7, 5, "first"));
+        jdbc.update("UPDATE task SET source='ai_auto',created_by=42,provenance_json=? WHERE id='t'",
+                new DispatchProvenanceCodec().encode(proof));
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
+        assertThat(ledger.hasAttempt("j")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
+    }
+
     @Test void monitorRevocationPreventsTheSendClaim() {
         var guard = mock(com.easyshell.server.monitor.service.MonitorDispatchGuard.class);
-        when(guard.allowSend("t", "host", 3)).thenReturn(false);
+        when(guard.allowSend("t", "j", "host", 3, 30)).thenReturn(false);
         ledger.setMonitorDispatch(guard);
 
         assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
         assertThat(ledger.hasAttempt("j")).isFalse();
         assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
-        verify(guard).allowSend("t", "host", 3);
+        verify(guard).allowSend("t", "j", "host", 3, 30);
+    }
+
+    @Test void scheduledJobWithoutWaveServiceFailsClosedAndCannotBecomeAbandonedWork() {
+        jdbc.update("UPDATE task SET source='scheduled' WHERE id='t'");
+        jdbc.update("UPDATE job SET created_at=? WHERE id='j'", LocalDateTime.now().minusMinutes(5));
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
+        ledger.recoverUnresolved();
+        assertThat(ledger.hasAttempt("j")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
+        verifyNoInteractions(counters);
     }
 
     @Test void frozenGenerationAndResourceBoundRequirementArePersistentlyEnforced() {
@@ -122,6 +151,54 @@ public class JobSendLedgerTest {
         assertThat(ledger.result(result, "host", 3, "c1")).isFalse();
         verify(counters, times(1)).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("done"), isNull());
         assertThat(jdbc.queryForObject("SELECT result_output FROM job_send_attempt WHERE job_id='j'", String.class)).isEqualTo("done");
+        assertThat(coverage("j")).isEqualTo("MISSING");
+    }
+
+    private String coverage(String id) {
+        return jdbc.queryForObject("SELECT result_coverage FROM job_send_attempt WHERE job_id=?", String.class, id);
+    }
+
+    @Test void onlyExplicitCompleteEvidenceWithRetainedOutputCanBeComplete() {
+        record Example(String body, String reported, String stored) {}
+        var examples = List.of(
+                new Example("ordinary", "TRUNCATED", "TRUNCATED"),
+                new Example("ordinary", "MISSING", "MISSING"),
+                new Example("ordinary", "complete", "MISSING"),
+                new Example("ordinary", "COMPLETE ", "MISSING"),
+                new Example(null, "COMPLETE", "MISSING"),
+                new Example(" \n", "COMPLETE", "MISSING"),
+                new Example("{\"a\":1}{\"b\":2}", "COMPLETE", "MISSING"),
+                new Example("password=secret", "COMPLETE", "COMPLETE"));
+        int index = 0;
+        for (var example : examples) {
+            String id = "coverage-" + index++;
+            insert(id, 3, false);
+            ledger.start(id, "host", 3, "c1", "LEGACY", false, 30);
+            var result = JobResultRequest.builder().jobId(id).status(2).exitCode(0)
+                    .output(example.body()).outputCoverage(example.reported()).build();
+            assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
+            result.setOutputCoverage("COMPLETE");
+            result.setOutput("replacement");
+            assertThat(ledger.result(result, "host", 3, "c1")).isFalse();
+            assertThat(coverage(id)).isEqualTo(example.stored());
+        }
+    }
+
+    @Test void clippingBeforeOrAfterFilteringOverridesAgentCoverage() {
+        var filter = mock(com.easyshell.server.ai.security.SensitiveDataFilter.class);
+        String oversized = "x".repeat(JobSendLedger.MAX_RESULT_LENGTH + 1);
+        when(filter.evidence("short")).thenReturn(new com.easyshell.server.ai.security.SensitiveDataFilter.Evidence(oversized, true));
+        ledger.setResultProtocol(filter, null, null, null);
+        for (String id : List.of("raw", "expanded")) {
+            insert(id, 3, false);
+            ledger.start(id, "host", 3, "c1", "LEGACY", false, 30);
+            var result = JobResultRequest.builder().jobId(id).status(2).exitCode(0).outputCoverage("COMPLETE")
+                    .output(id.equals("raw") ? oversized : "short").build();
+            assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
+            assertThat(coverage(id)).isEqualTo("TRUNCATED");
+            verify(counters).resolveSentJob(id, "t", 2, 0, "[SYSTEM] Output exceeded limit", null);
+        }
+        verify(filter, never()).evidence(oversized);
     }
 
     @Test void resultAndCounterFailureRollBackTogether() {
@@ -292,6 +369,16 @@ public class JobSendLedgerTest {
         assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
         verify(counters).resolveSentJob("j", "t", 2, null, null, null);
         verifyNoInteractions(audit);
+    }
+
+    @Test void liveDatabaseLeaseSurvivesRecoveryWhenTheApplicationClockIsHoursAhead() {
+        var db = (DriverManagerDataSource) source;
+        db.setUrl(db.getUrl() + ";INIT=SET TIME ZONE '-12:00'");
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNotNull();
+        ledger.recoverUnresolved();
+        assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id='j'", String.class))
+                .isEqualTo("SEND_STARTED");
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isOne();
     }
 
     @Test void restartRecoveryNeverCreatesAResendClaim() {

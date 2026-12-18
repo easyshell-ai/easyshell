@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
@@ -28,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class AttemptAllocatorH2Test {
+class AttemptAllocatorH2Test extends MigratedH2TestSupport {
     @Autowired WorkflowRunRepository runs;
     @Autowired WorkflowNodeRunRepository nodes;
     @Autowired PlatformTransactionManager transactions;

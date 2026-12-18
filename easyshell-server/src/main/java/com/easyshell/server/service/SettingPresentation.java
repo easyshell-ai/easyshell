@@ -67,7 +67,6 @@ public final class SettingPresentation {
             // ai.memory.embedding-base-url: provider/runtime default
             Map.entry("ai.memory.sop-enabled", "false"),
             // ai.orchestrator.system-prompt-override: provider/runtime default
-            Map.entry("ai.orchestrator.max-consecutive-errors", "3"),
             Map.entry("ai.memory.enabled", "true"),
             Map.entry("ai.channel.telegram.enabled", "false"),
             Map.entry("ai.channel.telegram.bot-token", ""),
@@ -125,32 +124,12 @@ public final class SettingPresentation {
             Map.entry("ai.compaction.summary-input-max-chars", "48000"),
             Map.entry("ai.compaction.summary-message-max-chars", "4000"),
             Map.entry("ai.tool.output-max-lines", "200"),
-            Map.entry("ai.planning.min-message-length", "20"),
-            Map.entry("ai.plan.confirmation-timeout", "300"),
-            Map.entry("ai.plan.max-step-retries", "2"),
-            Map.entry("ai.plan.max-parallel-tasks", "5"),
-            Map.entry("ai.planning.enabled", "true"),
-            Map.entry("ai.plan.summary-enabled", "true"),
-            Map.entry("ai.plan.synthesis-enabled", "true"),
-            Map.entry("ai.review.enabled", "true"),
-            Map.entry("ai.review.always", "false"),
             Map.entry("ai.sop.enabled", "true"),
             Map.entry("ai.iteration.persistence.enabled", "true"),
-            Map.entry("ai.plan.failure-strategy", "ask_user"),
-            Map.entry("ai.agent.background-pool-size", "5"),
-            Map.entry("ai.agent.task-timeout-sec", "120"),
-            Map.entry("ai.planning.confirmation-required-risk", "MEDIUM"),
-            Map.entry("ai.plan.parallel-timeout-sec", "300"),
             Map.entry("ai.iteration.persistence.retention-days", "30"),
             Map.entry("ai.iteration.persistence.max-per-session", "500"),
-            Map.entry("ai.dag.step-timeout-sec", "300"),
-            Map.entry("ai.dag.checkpoint-timeout-sec", "600"),
-            Map.entry("ai.dag.max-concurrent-steps", "5"),
-            Map.entry("ai.dag.enabled", "true"),
             Map.entry("ai.memory.max-results", "5"),
             Map.entry("ai.memory.retrieval-top-k", "5"),
-            Map.entry("ai.adaptive.enabled", "true"),
-            Map.entry("ai.adaptive.classifier-use-llm", "false"),
             Map.entry("ai.memory.similarity-threshold", "0.7"),
             Map.entry("ai.memory.token-budget-ratio", "0.15"),
             Map.entry("ai.sop.confidence-threshold", "0.7"),
@@ -164,8 +143,8 @@ public final class SettingPresentation {
     );
 
     private static final Set<String> ADVANCED_PREFIXES = Set.of(
-            "ai.orchestrator.", "ai.context.", "ai.tool.", "ai.planning.", "ai.plan.",
-            "ai.iteration.", "ai.dag.", "ai.adaptive.", "ai.memory.", "ai.sop.", "ai.agent.");
+            "ai.orchestrator.", "ai.context.", "ai.tool.", "ai.iteration.",
+            "ai.memory.", "ai.sop.", "ai.agent.");
 
     /** Core compaction controls; recovery and summarizer internals stay backend-only. */
     private static final Set<String> COMPACTION_EDITORS = Set.of(
@@ -202,9 +181,7 @@ public final class SettingPresentation {
         if (key.startsWith("ai.")) {
             if (key.startsWith("ai.compaction.")
                     || key.startsWith("ai.orchestrator.") || key.startsWith("ai.context.")
-                    || key.startsWith("ai.tool.") || key.startsWith("ai.planning.")
-                    || key.startsWith("ai.plan.") || key.startsWith("ai.iteration.")
-                    || key.startsWith("ai.dag.") || key.startsWith("ai.adaptive.")
+                    || key.startsWith("ai.tool.") || key.startsWith("ai.iteration.")
                     || key.startsWith("ai.agent.")) return "advanced";
             return "ai";
         }
@@ -226,9 +203,7 @@ public final class SettingPresentation {
         if (key.startsWith("ai.compaction.")) return "compaction";
         if (key.startsWith("ai.context.")) return "context";
         if (key.startsWith("ai.tool.")) return "tools";
-        if (key.startsWith("ai.planning.") || key.startsWith("ai.plan.")
-                || key.startsWith("ai.iteration.") || key.startsWith("ai.dag.")) return "orchestration";
-        if (key.startsWith("ai.adaptive.")) return "adaptive";
+        if (key.startsWith("ai.iteration.")) return "orchestration";
         if (key.startsWith("ai.agent.")) return "agents-runtime";
         if (key.startsWith("ai.orchestrator.")) return "runtime";
         if (key.startsWith("ai.")) {
@@ -264,14 +239,7 @@ public final class SettingPresentation {
         // only the operator-facing tool-result cap.
         if (key.equals("ai.context.chars-per-token")
                 || key.equals("ai.context.response-reserve-ratio")) return VISIBILITY_DIAGNOSTIC;
-        // Keep the planning editor to controls with a clear operator decision. Runtime
-        // persistence, DAG, adaptive and review internals use their defaults.
-        if (key.startsWith("ai.review.")
-                || key.startsWith("ai.iteration.persistence.")
-                || key.startsWith("ai.dag.")
-                || key.startsWith("ai.agent.")
-                || key.startsWith("ai.adaptive.")
-                || key.equals("ai.planning.min-message-length")) return VISIBILITY_DIAGNOSTIC;
+        if (key.startsWith("ai.iteration.persistence.") || key.startsWith("ai.agent.")) return VISIBILITY_DIAGNOSTIC;
         if (ADVANCED_PREFIXES.stream().anyMatch(key::startsWith)) return VISIBILITY_ADVANCED;
         return VISIBILITY_NORMAL;
     }

@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Find ready nodes for the next wave, following {@code ai/orchestrator/DagExecutor.findReadySteps}.
+ * Find ready nodes for the next workflow wave.
  * A pending node is ready once every incoming edge's source has reached an outcome.
  *
  * <p>Use the latest persisted {@code workflow_node_run} attempt for each node.

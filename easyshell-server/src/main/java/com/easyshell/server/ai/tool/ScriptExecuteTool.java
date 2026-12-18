@@ -92,7 +92,7 @@ public class ScriptExecuteTool {
         try {
             result = aiExecutionService.execute(request);
         } catch (com.easyshell.server.common.exception.BusinessException failed) {
-            if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getMessage()))
+            if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getErrorCode()))
                 return "当前会话绑定的资源成员已变化，执行范围已失效。请不要重试；请新建会话并重新选择目标主机。";
             return "执行失败: " + failed.getMessage();
         }

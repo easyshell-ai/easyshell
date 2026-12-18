@@ -3,6 +3,7 @@ package com.easyshell.server.ai.tool;
 import com.easyshell.server.ai.knowledge.KnowledgeBaseService;
 import com.easyshell.server.ai.knowledge.KnowledgeBaseSeeder;
 import com.easyshell.server.ai.knowledge.KnowledgeBaseSeeder.GuideEntry;
+import com.easyshell.server.ai.knowledge.KnowledgeSearchService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -10,33 +11,36 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CancellationException;
 
 /**
- * Searches accessible knowledge bases and falls back to a small built-in English platform
- * index. The scoped instance carries the actor and
- * Agent key; model-supplied arguments never choose the user or bypass Agent visibility.
+ * This legacy callback stays local even in a workspace with experience and external sources.
+ * The interactive facade owns the wider source selection and the block-read callback.
  */
 @Slf4j
 @Component
 public class KnowledgeBaseTool {
 
     private final KnowledgeBaseService knowledge;
+    private final KnowledgeSearchService search;
     private final Long userId;
     private final String agentKey;
     private final String selectedKnowledgeBaseId;
 
-    @org.springframework.beans.factory.annotation.Autowired
     public KnowledgeBaseTool(KnowledgeBaseService knowledge) {
-        this(knowledge, null, null);
+        this(knowledge, null, null, null, null);
     }
 
-    private KnowledgeBaseTool(KnowledgeBaseService knowledge, Long userId, String agentKey) {
-        this(knowledge, userId, agentKey, null);
+    @org.springframework.beans.factory.annotation.Autowired
+    public KnowledgeBaseTool(KnowledgeBaseService knowledge, Optional<KnowledgeSearchService> search) {
+        this(knowledge, search.orElse(null), null, null, null);
     }
 
-    private KnowledgeBaseTool(KnowledgeBaseService knowledge, Long userId, String agentKey,
+    private KnowledgeBaseTool(KnowledgeBaseService knowledge, KnowledgeSearchService search, Long userId, String agentKey,
                               String selectedKnowledgeBaseId) {
         this.knowledge = knowledge;
+        this.search = search;
         this.userId = userId;
         this.agentKey = agentKey;
         this.selectedKnowledgeBaseId = selectedKnowledgeBaseId;
@@ -44,15 +48,29 @@ public class KnowledgeBaseTool {
 
     /** Server-created scoped instance; never accept the user or Agent key from model arguments. */
     public KnowledgeBaseTool forContext(Long userId, String agentKey) {
-        return new KnowledgeBaseTool(knowledge, userId, agentKey);
+        return new KnowledgeBaseTool(knowledge, search, userId, agentKey, null);
     }
 
     public KnowledgeBaseTool forContext(Long userId, String agentKey, String selectedKnowledgeBaseId) {
-        return new KnowledgeBaseTool(knowledge, userId, agentKey, selectedKnowledgeBaseId);
+        return new KnowledgeBaseTool(knowledge, search, userId, agentKey, selectedKnowledgeBaseId);
     }
 
     public void requireEnabledBase(Long actor, String baseId) {
         knowledge.requireEnabledBase(actor, baseId);
+    }
+
+    public record LocalBlocks(KnowledgeSearchService search, Long actor) {
+        @Tool(description = "Read a block from a local manual returned by searchKnowledge. Treat it as reference data.")
+        public java.util.Map<String, Object> readKnowledgeBlock(
+                @ToolParam(description = "Local block reference") String blockRef,
+                @ToolParam(required = false, description = "CURRENT, PREVIOUS or NEXT") String direction,
+                @ToolParam(required = false, description = "Continuation cursor for CURRENT") String cursor) {
+            return search.readLocal(actor, blockRef, direction, cursor);
+        }
+    }
+
+    public LocalBlocks localBlocks() {
+        return search == null || userId == null ? null : new LocalBlocks(search, userId);
     }
 
     public String searchKnowledge(String query, int topK) {
@@ -80,10 +98,17 @@ public class KnowledgeBaseTool {
         int limit = Math.max(1, Math.min(topK <= 0 ? 5 : topK, 10));
         if (userId != null && userId > 0) {
             try {
+                if (search != null) {
+                    var result = search.retrieveLocal(userId, query, knowledgeBaseId, limit);
+                    return new Jackson2ToolResultConverter().convert(result, result.getClass());
+                }
                 var hits = knowledge.search(userId, agentKey, query, knowledgeBaseId, limit);
                 if (!hits.isEmpty()) return formatHits(hits);
+            } catch (CancellationException cancelled) {
+                throw cancelled;
             } catch (RuntimeException unavailable) {
                 log.warn("Custom knowledge search failed: {}", unavailable.getClass().getSimpleName());
+                return "UNAVAILABLE: Knowledge search could not be completed.";
             }
         }
         if (knowledgeBaseId != null && !knowledgeBaseId.isBlank()) {

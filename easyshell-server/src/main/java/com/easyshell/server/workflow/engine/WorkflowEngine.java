@@ -62,10 +62,9 @@ import java.util.function.Consumer;
 /**
  * Blocking execution loop for workflows (§3). The original M1 loop ran without Redis or compensation.
  *
- * <p>The engine follows the readiness and concurrent execution loop from
- * {@code ai/orchestrator/DagExecutor.executeDag}: detect cycles, find ready nodes,
- * run them in parallel, join, checkpoint, and decide whether to stop. It adds
- * durable versions, failure policies, attempt tracking, and cancellation.</p>
+ * <p>Detect cycles, find ready nodes, run them in parallel, join, checkpoint,
+ * and decide whether to stop. Track workflow versions and attempts across
+ * failures and cancellation.</p>
  *
  * <p>{@code drive()} and node execution run on the workflow engine pool, away from
  * the HTTP request thread (§3.2). Starting or finishing an attempt and checkpointing

@@ -10,9 +10,13 @@ import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -23,11 +27,13 @@ public class MemoryRetriever {
 
     private final AiSessionSummaryRepository summaryRepository;
     private final AgenticConfigService configService;
+    private final SessionLessonStore lessons;
 
     @Autowired(required = false)
     @Lazy
     private VectorStore vectorStore;
 
+    /** Owner-only material. Shared conversations use the experience knowledge source instead. */
     public String retrieveRelevantMemory(Long userId, String userMessage) {
         if (!configService.getBoolean("ai.memory.enabled", true)) {
             return null;
@@ -37,68 +43,46 @@ public class MemoryRetriever {
             return null;
         }
 
-        if (vectorStore == null) {
-            log.debug("VectorStore not available, skipping memory retrieval");
-            return null;
-        }
-
         try {
             // similaritySearch embeds the query even when this account has no memories.
             if (!summaryRepository.existsByUserId(userId)) {
                 return null;
             }
-            int topK = configService.getInt("ai.memory.retrieval-top-k", 5);
-            double threshold = configService.getDouble("ai.memory.similarity-threshold", 0.7);
-
-            SearchRequest searchRequest = SearchRequest.builder()
-                    .query(userMessage)
-                    .topK(topK)
-                    .similarityThreshold(threshold)
-                    .filterExpression("userId == '" + userId + "'")
-                    .build();
-
-            List<Document> results = vectorStore.similaritySearch(searchRequest);
-
-            if (results == null || results.isEmpty()) {
-                log.debug("No relevant memories found for user {}", userId);
-                return null;
-            }
-
-            double tokenBudgetRatio = configService.getDouble("ai.memory.token-budget-ratio", 0.15);
-            int maxChars = (int) (4000 * tokenBudgetRatio * 4);
-
-            List<String> embeddingIds = results.stream().map(Document::getId).collect(Collectors.toList());
-            Map<String, AiSessionSummary> summaries = summaryRepository
-                    .findByUserIdAndEmbeddingIdIn(userId, embeddingIds).stream()
-                    .collect(Collectors.toMap(AiSessionSummary::getEmbeddingId, s -> s, (first, ignored) -> first));
-
-            StringBuilder memoryContext = new StringBuilder();
-            int charCount = 0;
-            int included = 0;
-
-            for (Document doc : results) {
-                AiSessionSummary summary = summaries.get(doc.getId());
-                // A vector hit without a summary owned by this account is never exposed.
-                if (summary == null) continue;
-                String entry = formatSummaryEntry(summary);
-
-                if (charCount + entry.length() > maxChars) {
-                    break;
+            int topK = Math.min(100, Math.max(1, configService.getInt("ai.memory.retrieval-top-k", 5)));
+            var matches = new LinkedHashMap<String, String>();
+            var terms = java.util.Arrays.stream(userMessage.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}./:_-]+"))
+                    .filter(term -> term.length() >= 2).distinct().limit(16).toList();
+            long after = 0;
+            while (!terms.isEmpty() && matches.size() < topK) {
+                var page = summaryRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(
+                        userId, after, PageRequest.of(0, 32));
+                if (page.isEmpty()) break;
+                for (var summary : page) {
+                    for (var block : lessons.ownerBlocks(summary)) {
+                        String lower = block.toLowerCase(Locale.ROOT);
+                        if (terms.stream().anyMatch(lower::contains)) {
+                            matches.putIfAbsent(summary.getSessionId(), block);
+                            break;
+                        }
+                    }
+                    if (matches.size() == topK) break;
                 }
-
-                memoryContext.append(entry);
-                charCount += entry.length();
-                included++;
+                after = page.get(page.size() - 1).getId();
             }
-
-            if (memoryContext.isEmpty()) {
-                return null;
+            if (matches.isEmpty() && vectorStore != null) {
+                for (var row : semanticMatches(userId, userMessage, topK)) {
+                    var blocks = lessons.ownerBlocks(row);
+                    if (!blocks.isEmpty()) matches.putIfAbsent(row.getSessionId(), blocks.get(0));
+                }
             }
-
-            log.info("Retrieved {} memory entries for user {} ({} chars)",
-                    included, userId, charCount);
-
-            return memoryContext.toString().trim();
+            int maxChars = (int) (16000 * configService.getDouble("ai.memory.token-budget-ratio", 0.15));
+            StringBuilder context = new StringBuilder();
+            for (var entry : matches.entrySet()) {
+                String text = "- **Session**: " + entry.getKey() + "\n" + entry.getValue() + "\n";
+                if (context.length() >= maxChars) break;
+                context.append(text, 0, Math.min(text.length(), maxChars - context.length()));
+            }
+            return context.isEmpty() ? null : context.toString().trim();
 
         } catch (Exception e) {
             AiBackgroundTasks.logFailure("memory-embedding-search", null, e);
@@ -106,27 +90,19 @@ public class MemoryRetriever {
         }
     }
 
-    private String formatSummaryEntry(AiSessionSummary s) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("- **Session**: ").append(s.getSessionId());
-        if (s.getOutcome() != null) {
-            sb.append(" [").append(s.getOutcome()).append("]");
+    private List<AiSessionSummary> semanticMatches(Long userId, String query, int topK) {
+        var request = SearchRequest.builder().query(query).topK(topK)
+                .similarityThreshold(configService.getDouble("ai.memory.similarity-threshold", 0.7))
+                .filterExpression("userId == '" + userId + "'").build();
+        List<Document> results = vectorStore.similaritySearch(request);
+        if (results == null || results.isEmpty()) return List.of();
+        List<String> ids = results.stream().map(Document::getId).toList();
+        Map<String, AiSessionSummary> summaries = summaryRepository.findByUserIdAndEmbeddingIdIn(userId, ids)
+                .stream().collect(Collectors.toMap(AiSessionSummary::getEmbeddingId, s -> s, (first, ignored) -> first));
+        var matches = new ArrayList<AiSessionSummary>();
+        for (var id : ids) {
+            if (summaries.containsKey(id)) matches.add(summaries.get(id));
         }
-        sb.append("\n");
-        if (s.getSummary() != null) {
-            sb.append("  ").append(truncate(s.getSummary(), 300)).append("\n");
-        }
-        if (s.getHostsInvolved() != null) {
-            sb.append("  Hosts: ").append(s.getHostsInvolved()).append("\n");
-        }
-        if (s.getServicesInvolved() != null) {
-            sb.append("  Services: ").append(s.getServicesInvolved()).append("\n");
-        }
-        return sb.toString();
-    }
-
-    private String truncate(String text, int maxLen) {
-        if (text == null) return "";
-        return text.length() <= maxLen ? text : text.substring(0, maxLen) + "...";
+        return matches;
     }
 }

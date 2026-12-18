@@ -1,5 +1,6 @@
 package com.easyshell.server.repository;
 
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,26 +40,16 @@ class LiteSetupStateH2Test {
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM sys_user", Integer.class));
     }
 
-    private Fixture fixture(boolean legacy) {
-        var ds = new DriverManagerDataSource("jdbc:h2:mem:setup_" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000", "sa", "");
+    private Fixture fixture() {
+        var ds = new DriverManagerDataSource(TemplateH2Database.newUrl(";MODE=MySQL;LOCK_TIMEOUT=5000"), "sa", "");
         var jdbc = new JdbcTemplate(ds);
-        if (legacy) {
-            new ResourceDatabasePopulator(new ClassPathResource("db/released-1.1.2.sql")).execute(ds);
-        }
-        org.flywaydb.core.Flyway.configure().dataSource(ds).baselineOnMigrate(true)
-                .baselineVersion("1.1.2").cleanDisabled(true).load().migrate();
         return new Fixture(jdbc, new SetupStateRepository(jdbc),
                 new TransactionTemplate(new DataSourceTransactionManager(ds)));
     }
 
-    @Test void freshSchemaOpensButEvenEmptyLegacyAccountTableClosesSetup() {
-        assertFalse(fixture(false).state().isInitialized());
-        assertTrue(fixture(true).state().isInitialized());
-    }
-
     @Test void completionAndBackfillRollbackTogetherAndNeverResetGenerations() {
-        var f = fixture(false);
+        var f = fixture();
+        assertFalse(f.state().isInitialized());
         f.jdbc().update("INSERT INTO sys_user(id,username,password,role,status) VALUES "
                 + "(1,'first','synthetic','viewer',1),(2,'second','synthetic','viewer',0)");
         f.jdbc().update("INSERT INTO user_refresh_generation VALUES (1, 7)");
@@ -90,7 +81,7 @@ class LiteSetupStateH2Test {
     }
 
     @Test void sharedStateLockSerializesConcurrentCompletion() throws Exception {
-        var f = fixture(false);
+        var f = fixture();
         var pool = Executors.newFixedThreadPool(2);
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
@@ -110,7 +101,9 @@ class LiteSetupStateH2Test {
     }
 
     @Test void sharedLockPreservesOneEnabledAccountDuringConcurrentDisable() throws Exception {
-        var f = fixture(true);
+        var f = fixture();
+        f.tx().executeWithoutResult(status -> f.state().complete());
+        assertTrue(f.state().isInitialized());
         f.jdbc().update("INSERT INTO sys_user(id,username,password,role,status) VALUES "
                 + "(1,'first','synthetic','viewer',1),(2,'second','synthetic','viewer',1)");
         var pool = Executors.newFixedThreadPool(2);

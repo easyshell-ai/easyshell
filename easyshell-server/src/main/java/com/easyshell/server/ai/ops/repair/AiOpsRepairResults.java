@@ -154,7 +154,7 @@ public class AiOpsRepairResults {
 
         var script = new Script();
         script.setName("[AI Ops] " + attempt.intent().title());
-        script.setDescription("Verified repair version " + asset.id() + " (incident " + attempt.binding().incidentId() + ")");
+        script.setDescription("Verified repair version " + asset.id());
         script.setContent(execution.script());
         script.setScriptType(execution.type());
         script.setCreatedBy(attempt.binding().actorId());

@@ -16,6 +16,13 @@ public class AiChatAttachment {
     @Id
     @Column(length = 36)
     private String id;
+    /** Reuses point directly to the uploader's immutable original blob. */
+    @Column(name = "source_id", length = 36)
+    private String sourceId;
+
+    public String storageId() {
+        return sourceId == null ? id : sourceId;
+    }
     @Column(name = "original_name", nullable = false, length = 255)
     private String originalName;
     @Column(name = "media_type", nullable = false, length = 100)

@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.entity.Workflow;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
@@ -44,7 +45,6 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,18 +73,13 @@ import static org.mockito.Mockito.mock;
  * injects malformed successful outputs to exercise the engine's defensive gate;
  * the real classifier normally rejects these before producing an output.
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:workflow_branch_safety;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.jpa.show-sql=false",
-        "logging.level.org.hibernate.SQL=warn"
-})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Timeout(45)
 @DisplayName("工作流分支安全回归（真实引擎 + H2，无真实命令）")
-class WorkflowBranchSafetyRegressionTest {
+class WorkflowBranchSafetyRegressionTest extends MigratedH2TestSupport {
 
     @Autowired
     private WorkflowRepository workflowRepository;

@@ -1,5 +1,6 @@
 package com.easyshell.server.websocket;
 
+import com.easyshell.server.ai.ops.OpsAdmissionBusy;
 import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.entity.Job;
@@ -81,6 +82,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         QUEUE_SATURATED,
         DUPLICATE_ATTEMPT,
         CLAIM_REJECTED,
+        OPS_ADMISSION_BUSY,
         SEND_FAILED,
         SEND_TIMEOUT,
         FENCE_FAILED,
@@ -319,9 +321,9 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                             .jobId(jobId)
                             .status(status)
                             .exitCode(JobResultRequest.readReportedInteger(node.get("exitCode")))
-                            .output(node.has("output") ? node.get("output").asText() : null)
-                            .resultPayload(node.has("resultPayload") && node.get("resultPayload").isTextual()
-                                    ? node.get("resultPayload").asText() : null)
+                            .output(node.path("output").textValue())
+                            .outputCoverage(node.path("outputCoverage").textValue())
+                            .resultPayload(node.path("resultPayload").textValue())
                             .build();
                     Connection connection = connections.get(session);
                     if (connection != null) sendLedger.result(result, agentId, connection.generation(), connection.id());
@@ -481,13 +483,20 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                     // Serialization is known-safe before claiming the irreversible send boundary.
                     String payload = objectMapper.writeValueAsString(Map.of("type", "execute", "jobId", job.getId(),
                             "taskId", job.getTaskId(), "script", scriptContent, "timeout", timeoutSeconds));
-                    String attempt = sendLedger.start(job.getId(), agentId, expectedGeneration, connection.id(),
-                            connection.kind().name(), boundRequired, timeoutSeconds);
+                    String attempt;
+                    DispatchFailure denial = DispatchFailure.CLAIM_REJECTED;
+                    try {
+                        attempt = sendLedger.start(job.getId(), agentId, expectedGeneration, connection.id(),
+                                connection.kind().name(), boundRequired, timeoutSeconds);
+                    } catch (OpsAdmissionBusy busy) {
+                        attempt = null;
+                        denial = DispatchFailure.OPS_ADMISSION_BUSY;
+                    }
                     if (attempt == null) {
                         return sendLedger.hasAttempt(job.getId())
                                 ? DispatchResult.unknown(DispatchFailure.DUPLICATE_ATTEMPT,
                                         expectedGeneration, connection.generation(), connection.kind().name())
-                                : DispatchResult.notSent(DispatchFailure.CLAIM_REJECTED,
+                                : DispatchResult.notSent(denial,
                                         expectedGeneration, connection.generation(), connection.kind().name());
                     }
                     marked.set(true);

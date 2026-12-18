@@ -7,60 +7,97 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.service.MonitorObservation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static com.easyshell.server.ai.ops.AiOpsStore.*;
 
 @Component
 @RequiredArgsConstructor
+@Transactional(isolation = Isolation.READ_COMMITTED)
 class AiOpsSessionAccess {
     private static final Set<String> ADMITTED = Set.of("RUNNING", "WAITING", "COMPLETED");
     private final AiOpsStore store;
     private final AiOpsTargets targets;
     private final AiOpsIncidentContext contexts;
 
-    record Scope(PlanRow plan, IncidentRow incident, Map<String, Long> hosts, boolean mayWrite, boolean bounded,
-                 List<String> networkTargets, boolean mayWriteNetwork, Long draftProbeId) {
-        String pinnedHost() { return incident == null ? null : incident.agentId(); }
+    record Scope(PlanRow plan, IncidentRow incident, ChatExecutionMode mode, boolean bounded,
+                 Map<String, Long> hosts, List<String> networkTargets, Long draftProbeId) {
+        String pinnedHost() { return incident == null || incident.subscriptionId() != null ? null : incident.agentId(); }
         boolean configuration() { return incident == null; }
+        boolean hostWriteEligible() { return !hosts.isEmpty() && (!configuration() || !bounded); }
+        boolean networkWriteEligible() {
+            return !networkTargets.isEmpty() && (configuration() || draftProbeId != null || "FIRING".equals(incident.status()));
+        }
+        boolean mayWrite() { return mode == ChatExecutionMode.BUILD && hostWriteEligible(); }
+        boolean mayWriteNetwork() { return mode == ChatExecutionMode.BUILD && networkWriteEligible(); }
     }
 
     Scope check(AiToolContext context, boolean lock) {
-        StartRow start = store.start(context.sessionId()).orElse(null);
-        if (start == null || start.runId() == null || !Long.valueOf(start.actorId()).equals(context.userId()) || !ADMITTED.contains(start.status())
-                || !targets.actorActive(start.actorId())) return null;
-        PlanRow plan = store.plan(start.planId(), lock);
-        boolean build = context.executionMode() == ChatExecutionMode.BUILD;
+        var expected = context.links().operations();
+        if (expected == null || expected.actorId() != context.userId() || expected.firstRunId() == null
+                || context.links().investigation() || context.links().reviewRef() != null) return null;
+        // Read admission after any wait on the plan. A retained callback cannot adopt a replacement start.
+        var plan = store.findPlan(expected.planId(), lock || context.links().configuration()).orElse(null);
+        if (plan == null || plan.actorId() != expected.actorId()) return null;
+        var start = store.admittedStart(context.sessionId(), expected.actorId(), false)
+                .filter(row -> expected.equals(row.operations()) && ADMITTED.contains(row.status())).orElse(null);
+        if (start == null || !targets.actorActive(start.actorId())) return null;
         boolean bounded = ResourceScopes.isBound(context.scope());
         if (start.incidentId() != null) {
             IncidentRow incident = store.incident(start.incidentId())
-                    .filter(row -> row.sessionId().equals(context.sessionId()) && row.actorId() == start.actorId())
+                    .filter(row -> context.sessionId().equals(row.sessionId()) && row.actorId() == start.actorId()
+                            && row.planId() == plan.id())
                     .orElse(null);
             if (incident == null) return null;
-            var hosts = contexts.current(plan, incident, true) && incident.agentId() != null
+            if (incident.subscriptionId() != null) {
+                // These sessions can read their own frozen metric, never a probe's full output or host tools.
+                return new Scope(plan, incident, context.executionMode(), bounded, Map.of(), List.of(), null);
+            }
+            boolean current = contexts.current(plan, incident, true);
+            var hosts = current && incident.agentId() != null
                     ? Map.of(incident.agentId(), incident.generation()) : Map.<String, Long>of();
             var allowed = restrict(context, hosts);
-            boolean networkIncident = !bounded && plan.enabled() && incident.agentId() == null
+            boolean networkIncident = !bounded && plan.enabled() && plan.wakeEnabled() && incident.agentId() == null
                     && MonitorObservation.NETWORK_KINDS.contains(incident.trigger().kind())
                     && plan.networkTargets().contains(incident.target());
-            boolean currentNetwork = networkIncident && contexts.current(plan, incident, false);
             Long draft = networkIncident ? draftProbe(start, plan, incident) : null;
-            return new Scope(plan, incident, allowed, build && !allowed.isEmpty(), bounded,
-                    currentNetwork || draft != null ? List.of(incident.target()) : List.of(),
-                    build && (draft != null || currentNetwork && "FIRING".equals(incident.status())), draft);
+            var endpoints = networkIncident && (current || draft != null) ? List.of(incident.target()) : List.<String>of();
+            return new Scope(plan, incident, context.executionMode(), bounded, allowed, endpoints, draft);
         }
-        if (!plan.enabled() || plan.version() != start.planVersion()
+        if (!plan.enabled() || !start.configurationAllowed(plan)
                 || store.latestConfiguration(plan.id()).filter(s -> s.sessionId().equals(context.sessionId())).isEmpty()) {
             return null;
         }
         var hosts = targets.generations(plan.definition(), plan.actorId());
         var allowed = restrict(context, hosts);
         var endpoints = bounded ? List.<String>of() : plan.networkTargets();
-        return new Scope(plan, null, allowed, build && !bounded && !allowed.isEmpty(), bounded,
-                endpoints, build && !endpoints.isEmpty(), null);
+        return new Scope(plan, null, context.executionMode(), bounded, allowed, endpoints, null);
+    }
+
+    IncidentRow requireMetric(AiToolContext context, long subscriptionId) {
+        IncidentRow incident;
+        if (context.links().reviewRef() != null) {
+            if (context.executionMode() != ChatExecutionMode.PLAN || context.links().operations() != null
+                    || !Objects.equals(contexts.reviewSubscription(context), subscriptionId)) throw unavailable();
+            incident = store.incident(Long.parseLong(context.links().reviewRef().substring(4))).orElseThrow(AiOpsSessionAccess::unavailable);
+        } else {
+            incident = require(context, false).incident();
+        }
+        if (incident == null || incident.actorId() != context.userId()
+                || !Objects.equals(incident.subscriptionId(), subscriptionId)
+                || ResourceScopes.isBound(context.scope())
+                || !contexts.current(store.plan(incident.planId(), false), incident, true)) throw unavailable();
+        return incident;
+    }
+
+    private static BusinessException unavailable() {
+        return new BusinessException(403, "AI_OPS_SESSION_SCOPE_UNAVAILABLE");
     }
 
     private Long draftProbe(StartRow start, PlanRow plan, IncidentRow incident) {
@@ -83,7 +120,7 @@ class AiOpsSessionAccess {
         if (!ResourceScopes.isBound(context.scope())) return hosts;
         var allowed = new java.util.TreeMap<String, Long>();
         ResourceScopes.selectedHosts(context.scope()).forEach(host -> {
-            if (java.util.Objects.equals(hosts.get(host.hostId()), host.generation())) {
+            if (Objects.equals(hosts.get(host.hostId()), host.generation())) {
                 allowed.put(host.hostId(), host.generation());
             }
         });
@@ -92,17 +129,13 @@ class AiOpsSessionAccess {
 
     Scope require(AiToolContext context, boolean write) {
         Scope scope = check(context, write);
-        if (scope == null || write && !scope.mayWrite()) {
-            throw new BusinessException(403, "AI_OPS_SESSION_SCOPE_UNAVAILABLE");
-        }
+        if (scope == null || write && !scope.mayWrite()) throw unavailable();
         return scope;
     }
 
     Scope requireNetwork(AiToolContext context, boolean write) {
         Scope scope = check(context, write);
-        if (scope == null || scope.networkTargets().isEmpty() || write && !scope.mayWriteNetwork()) {
-            throw new BusinessException(403, "AI_OPS_SESSION_SCOPE_UNAVAILABLE");
-        }
+        if (scope == null || scope.networkTargets().isEmpty() || write && !scope.mayWriteNetwork()) throw unavailable();
         return scope;
     }
 }

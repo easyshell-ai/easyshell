@@ -1,5 +1,6 @@
 package com.easyshell.server.service.impl;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.JobRepository;
@@ -27,7 +28,7 @@ import static org.mockito.Mockito.mock;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class TaskServiceImplTimeoutTest {
+class TaskServiceImplTimeoutTest extends MigratedH2TestSupport {
 
     @Autowired TaskRepository taskRepository;
     @Autowired JobRepository jobRepository;

@@ -1,70 +1,63 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.vo.PendingApprovalVO;
+import com.easyshell.server.ai.model.vo.AiChatSessionVO.OpsSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
-import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
-import org.springframework.data.domain.PageRequest;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /** One read projection for the chat page: approvals, questions and personal work state. */
 @Service
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class AiChatSnapshotService {
-    static final int MAX_SCOPE_SESSIONS = 1000;
+    static final int MAX_SCOPE_SESSIONS = AiChatReadScope.MAX_SESSIONS;
 
     private final AiChatSessionRepository sessions;
     private final AiChatQuestionService questions;
     private final ChatWorkStateService work;
     private final AiExecutionService executions;
-    private final HostSecurityScanRepository securityScans;
+    private final ChatBusinessProjection business;
 
     public record Snapshot(List<PendingApprovalVO> approvals,
                            List<AiChatQuestionService.QuestionView> questions,
                            List<AiChatQuestionService.QuestionView> history,
-                           List<ChatWorkStateService.WorkView> workStates,
-                           boolean securityInvestigation) {}
+                           @JsonInclude(JsonInclude.Include.NON_NULL) List<ChatWorkStateService.WorkView> workStates,
+                           boolean securityInvestigation, OpsSession opsSession, boolean findingGeneration) {}
 
     public AiChatSnapshotService(AiChatSessionRepository sessions, AiChatQuestionService questions,
                                  ChatWorkStateService work, AiExecutionService executions,
-                                 HostSecurityScanRepository securityScans) {
+                                 ChatBusinessProjection business) {
         this.sessions = sessions;
         this.questions = questions;
         this.work = work;
         this.executions = executions;
-        this.securityScans = securityScans;
+        this.business = business;
     }
 
     public Snapshot snapshot(String sessionId, Long userId) {
-        Set<String> scope = sessionScope(sessionId, userId);
+        return snapshot(sessionId, userId, true);
+    }
+
+    public Snapshot snapshot(String sessionId, Long userId, boolean includeWork) {
+        var scope = sessionScope(sessionId, userId);
+        var cards = questions.snapshot(scope);
+        var links = business.read(sessionId);
         return new Snapshot(
-                executions.getPendingApprovalsForSessions(scope),
-                questions.list(sessionId, userId, true),
-                questions.history(sessionId, userId, true),
-                work.list(userId),
-                securityScans.existsByAiSessionIdIn(scope));
+                executions.getPendingApprovalsForSessions(scope.ids()),
+                cards.pending(), cards.history(),
+                includeWork ? work.list(userId) : null,
+                links.securityInvestigation(), links.opsSession(), links.findingGeneration());
     }
 
     public List<PendingApprovalVO> pendingApprovals(String sessionId, Long userId) {
-        return executions.getPendingApprovalsForSessions(sessionScope(sessionId, userId));
+        return executions.getPendingApprovalsForSessions(sessionScope(sessionId, userId).ids());
     }
 
-    /** The session and its same-owner descendants; the visited set also contains parent cycles. */
-    private Set<String> sessionScope(String sessionId, Long userId) {
-        var scope = new LinkedHashSet<String>();
-        scope.add(sessionId);
-        List<String> parents = List.of(sessionId);
-        while (!parents.isEmpty()) {
-            int remaining = MAX_SCOPE_SESSIONS - scope.size();
-            parents = sessions.findActiveChildIds(userId, parents, scope, PageRequest.of(0, remaining + 1));
-            if (parents.size() > remaining) {
-                throw new BusinessException(400, "CHAT_SNAPSHOT_SCOPE_TOO_LARGE");
-            }
-            scope.addAll(parents);
-        }
-        return scope;
+    private AiChatReadScope sessionScope(String sessionId, Long userId) {
+        return AiChatReadScope.tree(sessionId, userId, sessions::findActiveChildIds, "CHAT_SNAPSHOT_SCOPE_TOO_LARGE");
     }
 }

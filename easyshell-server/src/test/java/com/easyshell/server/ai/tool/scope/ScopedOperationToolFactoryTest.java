@@ -2,7 +2,9 @@ package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.*;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.ops.OpsStartOrigin;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence;
 import com.easyshell.server.model.dto.*;
@@ -46,15 +48,15 @@ class ScopedOperationToolFactoryTest {
         });
     }
 
-    @Test void registersOnlyThreeOperationsAndRejectsGlobalContext() {
-        assertEquals(Set.of("executeScript", "getTaskStatus", "getTaskOutput"), Arrays.stream(factory.callbacks(context))
+    @Test void registersOnlyScopedOperationsAndRejectsGlobalContext() {
+        assertEquals(Set.of("executeScript", "getTaskDetail", "getTaskStatus", "getTaskOutput"), Arrays.stream(factory.callbacks(context))
                 .map(c -> c.getToolDefinition().name()).collect(java.util.stream.Collectors.toSet()));
         assertThrows(BusinessException.class, () -> factory.callbacks(new AiToolContext(7L, "ip", "session", new AiToolContext.Global())));
     }
 
     @Test void planRegistersOnlyTaskReadsAndDoesNotTouchDispatchOrConfirmationLedger() {
         var plan = context.withExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
-        assertEquals(Set.of("getTaskStatus", "getTaskOutput"), Arrays.stream(factory.callbacks(plan))
+        assertEquals(Set.of("getTaskDetail", "getTaskStatus", "getTaskOutput"), Arrays.stream(factory.callbacks(plan))
                 .map(c -> c.getToolDefinition().name()).collect(java.util.stream.Collectors.toSet()));
         verifyNoInteractions(tasks, calls, snapshots);
         assertEquals(com.easyshell.server.ai.context.ChatExecutionMode.PLAN,
@@ -87,14 +89,15 @@ class ScopedOperationToolFactoryTest {
         var selected = new AiToolContext(7L, "ip", "session", new AiToolContext.Hosts(new HostSelection(List.of(other, scope))));
         var proofs = ResourceScopes.parentProofs(selected.scope());
         var task = new Task(); task.setId("task");
-        when(tasks.createAndDispatchSelected(any(), eq(7L), any(), eq(proofs))).thenReturn(task);
+        var selection = new DispatchSource.Selection(DispatchSource.chatSession("session", "ip"), proofs, null);
+        when(tasks.createAndDispatchSelected(any(), eq(7L), eq(selection))).thenReturn(task);
         var callback = Arrays.stream(factory.callbacks(selected)).filter(c -> c.getToolDefinition().name().equals("executeScript")).findFirst().orElseThrow();
         assertTrue(invoke(callback, script()).contains("DISPATCHED"));
-        verify(tasks).createAndDispatchSelected(any(), eq(7L), eq(DispatchSource.chatSession("session", "ip")), eq(proofs));
+        verify(tasks).createAndDispatchSelected(any(), eq(7L), eq(selection));
         assertThrows(RuntimeException.class, () -> invoke(callback, script().replace("host", "outside")));
         when(revalidator.revalidateReadScope(other)).thenReturn(null);
         assertThrows(RuntimeException.class, () -> invoke(callback, script()));
-        verify(tasks, times(1)).createAndDispatchSelected(any(), anyLong(), any(), anyList());
+        verify(tasks, times(1)).createAndDispatchSelected(any(), anyLong(), any());
         verify(tasks, never()).createAndDispatch(any(), anyLong());
     }
 
@@ -106,14 +109,42 @@ class ScopedOperationToolFactoryTest {
 
     @Test void selectedHostConfirmationUsesExistingGateAndFullFrozenProofs() {
         var selected = new AiToolContext(7L, "ip", "session", new AiToolContext.Hosts(new HostSelection(List.of(scope))));
-        when(tasks.createAndDispatchSelected(any(), eq(7L), any(), eq(List.of(scope))))
+        var selection = new DispatchSource.Selection(DispatchSource.chatSession("session", "ip"), List.of(scope), null);
+        when(tasks.createAndDispatchSelected(any(), eq(7L), eq(selection)))
                 .thenThrow(new BusinessException(449, "confirm"));
         var pending = new Task(); pending.setId("pending");
-        when(tasks.submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"), any(), eq(List.of(scope))))
+        when(tasks.submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"), eq(selection)))
                 .thenReturn(pending);
         assertTrue(invoke(tool(selected, "executeScript"), script()).contains("WAITING_CONFIRMATION"));
-        verify(tasks).submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"),
-                eq(DispatchSource.chatSession("session", "ip")), eq(List.of(scope)));
+        verify(tasks).submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"), eq(selection));
+    }
+
+    @Test void incidentIdentityIsPreservedThroughTheRiskGateAndBoundToInvocationReplay() {
+        var selected = new AiToolContext(7L, "ip", "session", new AiToolContext.Hosts(new HostSelection(List.of(scope))));
+        var proof = new DispatchProvenance.Incident(4, 2, 6, "first");
+        var origin = new OpsStartOrigin(OpsStartOrigin.Kind.INCIDENT, null, null);
+        var links = new ChatSessionLinks(new ChatSessionLinks.Operations(4, 2L, 7, 6L, "first", origin), null, false);
+        var expected = new DispatchSource.Selection(DispatchSource.chatSession("session", "ip"), List.of(scope), proof);
+        var pending = new Task(); pending.setId("pending");
+        when(tasks.createAndDispatchSelected(any(), eq(7L), eq(expected))).thenThrow(new BusinessException(449, "confirm"));
+        when(tasks.submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"), eq(expected))).thenReturn(pending);
+        assertTrue(invoke(tool(selected.withLinks(links), "executeScript"), script()).contains("WAITING_CONFIRMATION"));
+        var ordinary = new DispatchSource.Selection(expected.source(), expected.proofs(), null);
+        when(tasks.createAndDispatchSelected(any(), eq(7L), eq(ordinary))).thenReturn(pending);
+        assertTrue(invoke(tool(selected, "executeScript"), script()).contains("DISPATCHED"));
+        var digests = ArgumentCaptor.forClass(String.class);
+        verify(calls, times(2)).execute(eq("server-call"), digests.capture(), any(), any());
+        assertNotEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
+    }
+
+    @Test void scopeChangeIsIdentifiedByTheDispatchCodeOnly() {
+        when(tasks.createAndDispatch(any(), eq(7L), any(), eq(scope)))
+                .thenThrow(new BusinessException(409, DispatchProvenanceService.SCOPE_CHANGED, "Changed"))
+                .thenThrow(new BusinessException(409, "Dispatch source or resource scope changed or unavailable"));
+        var callback = tool("executeScript");
+        assertTrue(invoke(callback, script()).contains("SCOPE_CHANGED"));
+        assertThrows(RuntimeException.class, () -> invoke(callback, script()));
+        verify(tasks, never()).submitForConfirmation(any(), any(), any(), any(), any(), any());
     }
 
     @Test void investigationReceiptUsesExecutingRunAndExistingTask() {
@@ -216,12 +247,14 @@ class ScopedOperationToolFactoryTest {
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",
                 List.of(new TaskTargetSnapshot.Target("host", 6L)))));
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskOutput"), "{\"taskId\":\"task\"}"));
+        assertThrows(RuntimeException.class, () -> invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}"));
         verify(tasks, never()).getTaskDetail(anyString());
     }
 
     @Test void matchingTaskStatusAndOutputArePurposeBuiltAndMasked() {
         readableTask("session");
         String result = invoke(tool("getTaskOutput"), "{\"taskId\":\"task\"}");
+        assertEquals(result, invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}"));
         assertTrue(result.contains("host"));
         assertFalse(result.contains("synthetic-password"));
         assertFalse(result.contains("scriptContent"));
@@ -290,7 +323,7 @@ class ScopedOperationToolFactoryTest {
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",
                 List.of(new TaskTargetSnapshot.Target("host", 5L), new TaskTargetSnapshot.Target("other", 8L)))));
         var actor = selected(clusterProof(), List.of("host"));
-        for (String name : List.of("getTaskStatus", "getTaskOutput")) {
+        for (String name : List.of("getTaskDetail", "getTaskStatus", "getTaskOutput")) {
             assertThrows(RuntimeException.class, () -> invoke(tool(actor, name), "{\"taskId\":\"task\"}"));
         }
         verifyNoInteractions(tasks);

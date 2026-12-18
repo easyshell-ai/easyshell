@@ -44,7 +44,7 @@ import static org.mockito.Mockito.*;
  * EASYSHELL_LITE_MYSQL_PASSWORD_FILE / NONCE_FILE (preferred) or PASSWORD / NONCE env values.
  * Before each run create only easyshell_proof_guard(nonce VARCHAR(64)) with one matching row,
  * using a dedicated proof account with direct schema SELECT and fixture DDL/trigger privileges.
- * EASYSHELL_LITE_MYSQL_SCENARIO=fresh (default) or legacy; each needs a new guard-only database.
+ * EASYSHELL_LITE_MYSQL_SCENARIO=fresh (default), legacy or existinglite; each needs a new guard-only database.
  * Failed runs deliberately leave evidence intact. Never point this at a deployed database.
  */
 @EnabledIfEnvironmentVariable(named = "EASYSHELL_LITE_MYSQL_URL", matches = "(?s).+")
@@ -107,7 +107,8 @@ class LiteIdentityMySqlTest {
                 jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status,provision_log) VALUES('synthetic-existing-lite',22,'root','password','PENDING','preserved historical evidence')");
                 var upgrade=Flyway.configure().dataSource(source).cleanDisabled(true).load();
                 // The two migrations through 1.2.0 are already applied.
-                assertEquals(66,upgrade.migrate().migrationsExecuted);assertEquals("1.2.56",upgrade.info().current().getVersion().getVersion());
+                assertEquals(124, upgrade.migrate().migrationsExecuted);
+                assertEquals("1.2.127", upgrade.info().current().getVersion().getVersion());
                 assertEquals("PENDING",jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
                 assertEquals("preserved historical evidence",jdbc.queryForObject("SELECT provision_log FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
                 assertEquals(0,count(jdbc,"host_provision_attempt"));assertEquals(0,upgrade.migrate().migrationsExecuted);
@@ -131,14 +132,14 @@ class LiteIdentityMySqlTest {
                             ? new org.flywaydb.core.api.callback.Callback[]{new com.easyshell.server.config.ReleasedSchemaBaselineGuard(true)}
                             : new org.flywaydb.core.api.callback.Callback[0])
                     .cleanDisabled(true).load();
-            // Fresh includes the directed routing, durable tools, provenance and send/delegation ledgers.
-            assertEquals(scenario.equals("legacy") ? 67 : 68, latest.migrate().migrationsExecuted);
+            // The 1.1.2 baseline already contains the first SQL migration.
+            assertEquals(scenario.equals("legacy") ? 125 : 126, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.info().pending().length);
             latest.validate();
-            assertEquals(scenario.equals("legacy") ? 37 : 38, java.util.Arrays.stream(latest.info().applied())
+            assertEquals(scenario.equals("legacy") ? 52 : 53, java.util.Arrays.stream(latest.info().applied())
                     .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL).count());
-            assertEquals("1.2.56", latest.info().current().getVersion().getVersion());
+            assertEquals("1.2.127", latest.info().current().getVersion().getVersion());
             provisionSchemaProof(jdbc,source);
             assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
                     + "AND table_name IN ('host_acl_state','host_acl_grant','workflow_run_v3_birth')", Integer.class));
@@ -274,6 +275,8 @@ class LiteIdentityMySqlTest {
         assertEquals(101L, jdbc.queryForObject("SELECT created_by FROM ai_scheduled_task WHERE id=201", Long.class));
         assertEquals("preserved schedule", jdbc.queryForObject("SELECT name FROM ai_scheduled_task WHERE id=201", String.class));
         assertEquals("echo synthetic", jdbc.queryForObject("SELECT script_template FROM ai_scheduled_task WHERE id=201", String.class));
+        assertNull(jdbc.queryForObject("SELECT script_due_epoch FROM ai_scheduled_task WHERE id=201", Long.class));
+        assertEquals(0, count(jdbc, "ai_schedule_occurrence"));
         assertEquals(1, count(jdbc, "ai_scheduled_task"));
         assertEquals(1, count(jdbc, "ai_inspect_report"));
         assertEquals(101L, jdbc.queryForObject("SELECT created_by FROM ai_inspect_report WHERE id=301", Long.class));

@@ -52,14 +52,20 @@ public class AiOpsNativeMonitorAccess {
                 && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
         var plan = projectedPlan != null ? projectedPlan
                 : (writeTransaction ? store.lockPlanForSend(probe.planId()) : store.findPlan(probe.planId(), false)).orElse(null);
-        if (plan == null || plan.id() != probe.planId() || !plan.enabled() || !Objects.equals(probe.actorId(), plan.actorId())
-                || !plan.networkTargets().contains(probe.endpoint())) return false;
+        if (plan == null || plan.id() != probe.planId() || !plan.enabled() || !Objects.equals(probe.actorId(), plan.actorId())) {
+            return false;
+        }
         if (store.optional("SELECT id FROM sys_user WHERE id=? AND status=1",
                 (rs, n) -> rs.getLong(1), plan.actorId()).isEmpty()) return false;
+        return matchesEndpoint(plan, probe.endpoint(), probe.kind(), probe.target(), probe.config());
+    }
+
+    boolean matchesEndpoint(PlanRow plan, String selection, String kind, String target, String configJson) {
+        if (!plan.networkTargets().contains(selection)) return false;
         try {
-            var endpoint = AiOpsNetworkEndpoint.parse(probe.endpoint());
-            if (!endpoint.supports(probe.kind()) || !endpoint.target().equals(probe.target())) return false;
-            JsonNode config = store.read(probe.config(), JsonNode.class);
+            var endpoint = AiOpsNetworkEndpoint.parse(selection);
+            if (!endpoint.supports(kind) || !endpoint.target().equals(target)) return false;
+            JsonNode config = store.read(configJson, JsonNode.class);
             if (config != null && !config.isObject()) return false;
             return endpoint.port() == null ? config == null || config.isEmpty()
                     : config != null && config.size() == 1 && config.path("port").isIntegralNumber()

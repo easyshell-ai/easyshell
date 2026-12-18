@@ -32,7 +32,7 @@ import java.util.*;
 public final class ScopedOperationToolFactory implements ScopedOperationCallbacks {
     private static final Map<String, Set<String>> ARGUMENTS = Map.of(
             "executeScript", Set.of("scriptContent", "agentIds", "description", "timeoutSeconds"),
-            "getTaskStatus", Set.of("taskId"), "getTaskOutput", Set.of("taskId"));
+            "getTaskStatus", Set.of("taskId"), "getTaskOutput", Set.of("taskId"), "getTaskDetail", Set.of("taskId"));
     private final ScopedToolAccess access;
     private final TaskService tasks;
     private final TaskTargetSnapshotRepository snapshots;
@@ -77,6 +77,16 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 return result;
             }
         }).toArray(ToolCallback[]::new);
+    }
+
+    @Override public ToolCallback[] catalog(AiToolContext context) {
+        var allowed = callbacks(context);
+        if (context.executionMode() != com.easyshell.server.ai.context.ChatExecutionMode.PLAN
+                || ResourceScopes.selectedHosts(context.scope()).isEmpty()) return allowed;
+        var definitions = Arrays.stream(ToolCallbacks.from(new Bound(context))).map(ToolCallback::getToolDefinition)
+                .filter(definition -> definition.name().equals("executeScript"))
+                .map(com.easyshell.server.ai.capability.CapabilityRegistry.RequiresBuild::new);
+        return java.util.stream.Stream.concat(Arrays.stream(allowed), definitions).toArray(ToolCallback[]::new);
     }
 
     private void validateArguments(String name, String input) {
@@ -132,7 +142,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                     var binding = investigationBinding();
                     var pending = context.scope() instanceof AiToolContext.Hosts
                             ? tasks.submitForConfirmationSelected(request, context.userId(), "ai_auto",
-                                context.sourceIp(), source, ResourceScopes.parentProofs(context.scope()))
+                                context.sourceIp(), ResourceScopes.selection(context))
                             : tasks.submitForConfirmation(request, context.userId(), "ai_auto",
                                 context.sourceIp(), source, ResourceScopes.parentProof(context.scope()));
                     String pendingId = Objects.requireNonNull(pending.getId());
@@ -141,7 +151,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 });
                 return result;
             } catch (BusinessException failed) {
-                if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getMessage())) {
+                if (com.easyshell.server.service.DispatchProvenanceService.SCOPE_CHANGED.equals(failed.getErrorCode())) {
                     return output.encode(Map.of("status", "SCOPE_CHANGED",
                             "message", "当前会话绑定的资源成员已变化，执行范围已失效。请新建会话并重新选择目标主机；不要重试当前操作。"));
                 }
@@ -153,7 +163,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             access.requireBoundReadable(context);
             var binding = investigationBinding();
             var task = context.scope() instanceof AiToolContext.Hosts
-                    ? tasks.createAndDispatchSelected(request, context.userId(), source, ResourceScopes.parentProofs(context.scope()))
+                    ? tasks.createAndDispatchSelected(request, context.userId(), ResourceScopes.selection(context))
                     : tasks.createAndDispatch(request, context.userId(), source, ResourceScopes.parentProof(context.scope()));
             String taskId = Objects.requireNonNull(task.getId());
             if (binding != null) investigationEvidence.append(binding, ServerToolInvocation.currentId(), taskId, false);
@@ -176,6 +186,11 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             return read(taskId, true);
         }
 
+        @Tool(description = "Read task status and masked job output only for this resource session and fixed host generations.")
+        public String getTaskDetail(String taskId) {
+            return read(taskId, true);
+        }
+
         private String read(String taskId, boolean includeOutput) {
             ServerToolInvocation.currentId();
             return access.readBound(context, () -> {
@@ -189,6 +204,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 catch (RuntimeException invalid) { throw outsideTask(); }
                 if (!saved.resourceBound() || !context.sessionId().equals(saved.sessionId())
                         || saved.source().type() != DispatchSource.Type.CHAT_SESSION
+                        || !Objects.equals(ResourceScopes.incident(context), saved.incident())
                         || !ResourceScopes.parentProofs(context.scope()).equals(saved.resourceProofs())
                         || !context.userId().equals(saved.actorUserId())) throw outsideTask();
                 var jobs = detail.getJobs() == null ? List.<com.easyshell.server.model.entity.Job>of() : detail.getJobs();
@@ -218,6 +234,8 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                     .digest(mapper.writeValueAsBytes(ResourceScopes.selectedHosts(context.scope()))));
             String identity = mapper.writeValueAsString(List.of(context.userId(), context.sessionId(),
                     context.scope().getClass().getSimpleName(), ResourceScopes.parentProofs(context.scope())));
+            var incident = ResourceScopes.incident(context);
+            if (incident != null) identity += "incident.v1:" + mapper.writeValueAsString(incident);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest((identity + "selection.v1:" + selectionDigest + mapper.writeValueAsString(request))
                             .getBytes(StandardCharsets.UTF_8)));

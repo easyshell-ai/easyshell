@@ -7,6 +7,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -14,9 +15,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.context.junit.jupiter.SpringJUnitConfig(ScriptDashboardCountTest.Config.class)
 @org.springframework.transaction.annotation.Transactional
 @TestPropertySource(properties={"spring.flyway.enabled=false","spring.jpa.hibernate.ddl-auto=create-drop",
-        "spring.datasource.url=jdbc:h2:mem:script_dashboard_proof;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:testdb;MODE=MySQL",
         "spring.datasource.driver-class-name=org.h2.Driver","spring.datasource.username=sa","spring.datasource.password=",
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect"})
+@DirtiesContext
 class ScriptDashboardCountTest {
     @org.springframework.context.annotation.Configuration
     @org.springframework.boot.autoconfigure.ImportAutoConfiguration({
@@ -39,6 +41,24 @@ class ScriptDashboardCountTest {
         assertEquals(2,scripts.countReadable(2L,false));
         assertEquals(1,scripts.countReadable(3L,false));
         assertEquals(3,scripts.countReadable(3L,true));
+    }
+
+    @Test
+    void retainedLegacyTemplatesRemainReadableButAreNotLibraryEntries() {
+        var legacy = new Script();
+        legacy.setName("Legacy");
+        legacy.setContent("true");
+        legacy.setIsTemplate(true);
+        scripts.saveAndFlush(legacy);
+        save("Imported", 1L, true);
+        save("Custom", 1L, false);
+        entityManager.clear();
+
+        assertEquals(List.of("Custom", "Imported"), scriptService.findLibrarySummaries().stream()
+                .map(summary -> summary.name()).toList());
+        assertEquals(2, scripts.countByIsTemplateFalse());
+        assertEquals(2, scripts.countReadable(1L, true));
+        assertEquals("true", scriptService.findById(legacy.getId()).orElseThrow().getContent());
     }
 
     @Test

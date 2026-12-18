@@ -11,6 +11,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /** JDBC repository for the Flyway-owned provider connection and model catalog. */
 @Repository
@@ -72,6 +73,38 @@ public class ProviderConnectionRepository {
     public int archiveConnection(String id, long expectedRevision) {
         return jdbc.update("UPDATE ai_provider_connection SET enabled=FALSE,archived_at=CURRENT_TIMESTAMP(6),"
                 + "revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND revision=?", id, expectedRevision);
+    }
+
+    public boolean hasPlanReference(String connectionId, String modelId, Predicate<String> matchesDefinition) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM ai_scheduled_task WHERE UPPER(task_type)<>'SECURITY_SCAN'
+                    AND ai_provider=? AND (? IS NULL OR ai_model=?))
+                """, Boolean.class, connectionId, modelId, modelId))) return true;
+
+        // Raw policies may encode characters in the connection id as JSON Unicode escapes.
+        return anyDefinitionMatches("""
+                SELECT id,security_policy_json FROM ai_scheduled_task WHERE id>? AND UPPER(task_type)='SECURITY_SCAN'
+                    AND (LOCATE(?,security_policy_json)>0 OR LOCATE(?,security_policy_json)>0)
+                """, connectionId, matchesDefinition)
+                || anyDefinitionMatches("""
+                SELECT id,definition_json FROM ai_ops_plan WHERE id>? AND deleted=FALSE
+                    AND (LOCATE(?,definition_json)>0 OR LOCATE(?,definition_json)>0)
+                """, connectionId, matchesDefinition);
+    }
+
+    private boolean anyDefinitionMatches(String sql, String connectionId, Predicate<String> matches) {
+        record Definition(long id, String json) {}
+        int batchSize = 64;
+        long after = 0;
+        while (true) {
+            var batch = jdbc.query(sql + " ORDER BY id LIMIT ?",
+                    (rs, row) -> new Definition(rs.getLong(1), rs.getString(2)), after, connectionId, "\\u", batchSize);
+            for (var definition : batch) {
+                if (matches.test(definition.json())) return true;
+                after = definition.id();
+            }
+            if (batch.size() < batchSize) return false;
+        }
     }
 
     public void setDiscovery(String id, String status, String error) {

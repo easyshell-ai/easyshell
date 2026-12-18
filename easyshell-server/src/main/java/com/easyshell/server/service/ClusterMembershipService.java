@@ -2,6 +2,8 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.ClusterAgent;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -19,9 +21,18 @@ import java.util.Optional;
 @Service
 public class ClusterMembershipService {
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher events;
+
+    public record MembershipChanged(long clusterId, long revision) {}
 
     public ClusterMembershipService(JdbcTemplate jdbc) {
+        this(jdbc, event -> {});
+    }
+
+    @Autowired
+    public ClusterMembershipService(JdbcTemplate jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.events = events;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -195,7 +206,7 @@ public class ClusterMembershipService {
     }
 
     private void insertMember(long clusterId, String hostId) {
-        jdbc.update("INSERT INTO cluster_agent(cluster_id, agent_id, created_at) VALUES(?,?,CURRENT_TIMESTAMP)", clusterId, hostId);
+        jdbc.update("INSERT INTO cluster_agent(cluster_id, agent_id, created_at) VALUES(?,?,CURRENT_TIMESTAMP(6))", clusterId, hostId);
     }
 
     private long advance(Long clusterId, long revision) {
@@ -204,6 +215,7 @@ public class ClusterMembershipService {
                 next, clusterId, revision) != 1) {
             throw new BusinessException(409, "Cluster membership changed");
         }
+        events.publishEvent(new MembershipChanged(clusterId, next));
         return next;
     }
 

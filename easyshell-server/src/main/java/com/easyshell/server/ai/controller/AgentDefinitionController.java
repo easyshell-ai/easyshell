@@ -1,7 +1,6 @@
 package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.ai.agent.AgentDefinition;
-import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.model.dto.AgentDefinitionRequest;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.*;
@@ -23,11 +22,6 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AgentDefinitionController {
 
-    private static final Set<String> BUILT_IN_AGENTS = Set.of(
-            "orchestrator", "explore", "execute", "analyze", "planner", "reviewer"
-    );
-
-    private final AgentDefinitionRepository agentDefinitionRepository;
     private final HostListTool hostListTool;
     private final HostTagTool hostTagTool;
     private final ScriptExecuteTool scriptExecuteTool;
@@ -38,7 +32,6 @@ public class AgentDefinitionController {
     private final MonitoringTool monitoringTool;
     private final AuditQueryTool auditQueryTool;
     private final ScheduledTaskTool scheduledTaskTool;
-    private final SubAgentTool subAgentTool;
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
     private final ChatModelFactory chatModelFactory;
@@ -148,118 +141,47 @@ public class AgentDefinitionController {
 
     @GetMapping
     public R<List<AgentDefinition>> listAll() {
-        requireLegacyCrud();
-        return R.ok(agentDefinitionRepository.findAllByOrderByIdAsc());
+        throw retiredCrud();
     }
 
     @GetMapping("/{id}")
     public R<AgentDefinition> getById(@PathVariable Long id) {
-        requireLegacyCrud();
-        return agentDefinitionRepository.findById(id)
-                .map(R::ok)
-                .orElse(R.fail(404, "Agent not found"));
+        throw retiredCrud();
     }
 
     @PostMapping
-    @org.springframework.transaction.annotation.Transactional
     @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> create(@Valid @RequestBody AgentDefinitionRequest request) {
-        requireLegacyCrud();
-        if (agentDefinitionRepository.existsByName(request.getName())) {
-            return R.fail("Agent name already exists: " + request.getName());
-        }
-
-        AgentDefinition agent = new AgentDefinition();
-        agent.setName(request.getName());
-        agent.setDisplayName(request.getDisplayName());
-        agent.setMode(request.getMode());
-        agent.setPermissions(request.getPermissions());
-        agent.setModelProvider(request.getModelProvider());
-        agent.setModelName(request.getModelName());
-        agent.setSystemPrompt(request.getSystemPrompt());
-        agent.setEnabled(request.getEnabled() != null ? request.getEnabled() : true);
-        agent.setDescription(request.getDescription());
-
-        AgentDefinition saved = agentDefinitionRepository.save(agent);
-        auditChange("CREATE_AI_AGENT",saved.getId());
-        invalidateAfterCommit();
-        return R.ok(saved);
+        throw retiredCrud();
     }
 
     @PutMapping("/{id}")
-    @org.springframework.transaction.annotation.Transactional
     @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> update(@PathVariable Long id, @Valid @RequestBody AgentDefinitionRequest request) {
-        requireLegacyCrud();
-        return agentDefinitionRepository.findById(id)
-                .map(agent -> {
-                    agent.setDisplayName(request.getDisplayName());
-                    agent.setMode(request.getMode());
-                    agent.setPermissions(request.getPermissions());
-                    agent.setModelProvider(request.getModelProvider());
-                    agent.setModelName(request.getModelName());
-                    agent.setSystemPrompt(request.getSystemPrompt());
-                    if (request.getEnabled() != null) agent.setEnabled(request.getEnabled());
-                    agent.setDescription(request.getDescription());
-                    AgentDefinition saved = agentDefinitionRepository.save(agent);
-                    auditChange("UPDATE_AI_AGENT",id);
-                    invalidateAfterCommit();
-                    return R.ok(saved);
-                })
-                .orElse(R.fail(404, "Agent not found"));
+        throw retiredCrud();
     }
 
     @PatchMapping("/{id}/toggle")
-    @org.springframework.transaction.annotation.Transactional
     @PreAuthorize("hasRole('USER')")
     public R<AgentDefinition> toggle(@PathVariable Long id) {
-        requireLegacyCrud();
-        return agentDefinitionRepository.findById(id)
-                .map(agent -> {
-                    agent.setEnabled(!agent.getEnabled());
-                    AgentDefinition saved = agentDefinitionRepository.save(agent);
-                    auditChange("TOGGLE_AI_AGENT",id);
-                    invalidateAfterCommit();
-                    return R.ok(saved);
-                })
-                .orElse(R.fail(404, "Agent not found"));
+        throw retiredCrud();
     }
 
     @DeleteMapping("/{id}")
-    @org.springframework.transaction.annotation.Transactional
     @PreAuthorize("hasRole('USER')")
     public R<Void> delete(@PathVariable Long id) {
-        requireLegacyCrud();
-        return agentDefinitionRepository.findById(id)
-                .map(agent -> {
-                    if (BUILT_IN_AGENTS.contains(agent.getName())) {
-                        return R.<Void>fail("Cannot delete built-in agent: " + agent.getName());
-                    }
-                    agentDefinitionRepository.deleteById(id);
-                    auditChange("DELETE_AI_AGENT",id);
-                    invalidateAfterCommit();
-                    return R.<Void>ok();
-                })
-                .orElse(R.fail(404, "Agent not found"));
+        throw retiredCrud();
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AuditLogService audit;
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.core.env.Environment environment = new org.springframework.core.env.StandardEnvironment();
 
     /** All deployments edit only the three settings slots; migration profiles grant no CRUD capability. */
-    private void requireLegacyCrud() {
-        throw new com.easyshell.server.common.exception.BusinessException(409,
+    private static com.easyshell.server.common.exception.BusinessException retiredCrud() {
+        return new com.easyshell.server.common.exception.BusinessException(409,
                 "LEGACY_AGENT_CRUD_RETIRED_USE_DEFAULT_SLOTS");
-    }
-
-    private void auditChange(String action,Long id) {
-        var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        var actor=users.requireActive(auth);
-        audit.logSync(actor.getId(),actor.getUsername(),action,"ai_agent",String.valueOf(id),null,null,"success");
     }
 
     private void invalidateAfterCommit() {

@@ -1,7 +1,9 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiExecutionRequest;
+import com.easyshell.server.ai.model.vo.AiChatSessionVO.OpsSession;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
+import com.easyshell.server.ai.model.vo.PendingApprovalVO;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
@@ -115,23 +117,18 @@ public class AiExecutionService {
     }
 
     /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
-    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
+    public List<PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) return List.of();
-        return approvalCandidates(Set.of(sessionId)).stream()
-                .map(candidate -> approvalView(candidate.task(), sessionId))
-                .toList();
+        return getPendingApprovalsForSessions(Set.of(sessionId));
     }
 
     /** Pending/expired approvals for a session tree, resolved once from the frozen provenance. */
-    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSessions(
-            java.util.Collection<String> sessionIds) {
+    public List<PendingApprovalVO> getPendingApprovalsForSessions(java.util.Collection<String> sessionIds) {
         if (sessionIds == null || sessionIds.isEmpty()) return List.of();
-        return approvalCandidates(sessionIds).stream()
-                .map(candidate -> approvalView(candidate.task(), candidate.sessionId()))
-                .toList();
+        return approvalCandidates(sessionIds).stream().map(this::approvalView).toList();
     }
 
-    private record ApprovalCandidate(Task task, String sessionId) {}
+    private record ApprovalCandidate(Task task, String sessionId, OpsSession opsSession) {}
 
     private List<ApprovalCandidate> approvalCandidates(java.util.Collection<String> sessionIds) {
         var scope = new java.util.HashSet<>(sessionIds);
@@ -143,12 +140,11 @@ public class AiExecutionService {
                     && !task.getCreatedAt().isAfter(cutoff)) continue;
             try {
                 var provenance = provenanceCodec.decode(task.getProvenanceJson());
-                String matched = provenance.sessionId();
-                if (matched == null || !scope.contains(matched)) {
-                    matched = provenance.source() == null ? null : provenance.source().id();
-                    if (matched == null || !scope.contains(matched)) continue;
-                }
-                result.add(new ApprovalCandidate(task, matched));
+                // A team work ID belongs to a different namespace than its chat session ID.
+                String session = provenance.sessionId();
+                if (session == null || !scope.contains(session)) continue;
+                boolean incident = provenance.incident() != null || AiOpsRepairService.SOURCE.equals(task.getSource());
+                result.add(new ApprovalCandidate(task, session, incident ? OpsSession.INCIDENT : null));
             } catch (RuntimeException invalidOrLegacy) {
                 // Invalid or legacy provenance never authorizes an approval projection.
             }
@@ -156,20 +152,21 @@ public class AiExecutionService {
         return result;
     }
 
-    private com.easyshell.server.ai.model.vo.PendingApprovalVO approvalView(Task task, String sessionId) {
+    private PendingApprovalVO approvalView(ApprovalCandidate candidate) {
+        Task task = candidate.task();
         var confirmation = confirmationSummary(task.getId());
         var repair = AiOpsRepairService.SOURCE.equals(task.getSource()) && opsRepairs != null
                 ? opsRepairs.review(task.getId(), task.getCreatedBy(), task.getRiskLevel()) : null;
-        return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
+        return new PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
-                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
+                ChatTimestamps.toOffsetIso(task.getCreatedAt()), candidate.sessionId(),
                 confirmation == null ? null : confirmation.id(),
                 confirmation == null ? task.getApprovalStatus() : confirmation.status(),
-                confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
+                confirmation == null ? null : ChatTimestamps.toOffsetIso(confirmation.expiresAt()),
                 confirmation != null && confirmation.confirmable(),
                 confirmation == null ? null : confirmation.dispatchedTaskId(),
                 task.getSource(), confirmation != null && confirmation.confirmable() && repair != null && repair.eligible(),
-                repair == null ? null : repair.repairEvidence());
+                repair == null ? null : repair.repairEvidence(), candidate.opsSession());
     }
 
     private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {

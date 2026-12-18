@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.ops.repair;
 
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Condition;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Scope;
@@ -75,10 +76,9 @@ public class AiOpsRepairService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Admission propose(AiToolContext context, Binding binding, String invocation, Proposal proposal) {
-        requireBinding(context, binding);
-        var scope = requireScope(binding, true);
+        var scope = requireToolScope(context, binding, true);
         var existing = store.byInvocation(invocation).orElse(null);
-        if (existing != null) return replay(existing, binding);
+        if (existing != null) return replay(existing, binding, scope);
         if (proposal == null) throw unavailable("Repair proposal required");
         String title = text(proposal.title(), 108, "Repair title");
         String cause = text(proposal.cause(), 512, "Repair cause");
@@ -90,8 +90,8 @@ public class AiOpsRepairService {
         var source = DispatchSource.chatSession(context.sessionId(), context.sourceIp());
         var request = request(binding, intent);
         var pending = context.scope() instanceof AiToolContext.Hosts
-                ? tasks.submitForConfirmationSelected(request, context.userId(), SOURCE, context.sourceIp(), source,
-                    ResourceScopes.parentProofs(context.scope()))
+                ? tasks.submitForConfirmationSelected(request, context.userId(), SOURCE, context.sourceIp(),
+                    ResourceScopes.selection(context))
                 : tasks.submitForConfirmation(request, context.userId(), SOURCE, context.sourceIp(), source,
                     ResourceScopes.isBound(context.scope()) ? ResourceScopes.parentProof(context.scope()) : null);
         store.jdbc.update("UPDATE ai_ops_repair_attempt SET state='PENDING',pending_task_id=? WHERE id=?",
@@ -100,11 +100,21 @@ public class AiOpsRepairService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Admission reuseExperience(AiToolContext context, Binding binding, String invocation, long experienceId) {
+        var scope = requireToolScope(context, binding, true);
+        long grant = store.grantForExperience(binding, experienceId)
+                .orElseThrow(() -> unavailable("Host experience is not eligible for reuse"));
+        return reuse(context, binding, invocation, grant, scope);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Admission reuse(AiToolContext context, Binding binding, String invocation, long authorizationId) {
-        requireBinding(context, binding);
-        var scope = requireScope(binding, true);
+        return reuse(context, binding, invocation, authorizationId, requireToolScope(context, binding, true));
+    }
+
+    private Admission reuse(AiToolContext context, Binding binding, String invocation, long authorizationId, Scope scope) {
         var old = store.byInvocation(invocation).orElse(null);
-        if (old != null) return replay(old, binding);
+        if (old != null) return replay(old, binding, scope);
         var grant = requireActiveGrant(binding, authorizationId, false);
         var origin = store.attempt(grant.originId(), false).orElseThrow(() -> unavailable("Repair origin unavailable"));
         var asset = store.asset(grant.assetId()).orElseThrow(() -> unavailable("Repair asset unavailable"));
@@ -118,7 +128,7 @@ public class AiOpsRepairService {
                 grant.id(), asset.id(), attemptId);
         var source = DispatchSource.chatSession(context.sessionId(), context.sourceIp());
         var proof = context.scope() instanceof AiToolContext.Hosts
-                ? provenance.captureSelected(source, context.userId(), ResourceScopes.parentProofs(context.scope()))
+                ? provenance.captureSelected(ResourceScopes.selection(context), context.userId())
                 : provenance.capture(source, context.userId(), ResourceScopes.isBound(context.scope())
                     ? ResourceScopes.parentProof(context.scope()) : null);
         var task = tasks.createAndDispatch(request(binding, intent), binding.actorId(),
@@ -134,20 +144,31 @@ public class AiOpsRepairService {
         }
     }
 
-    private void requireBinding(AiToolContext context, Binding binding) {
-        if (!Objects.equals(context.userId(), binding.actorId()) || !context.sessionId().equals(binding.sessionId())
-                || context.executionMode() != com.easyshell.server.ai.context.ChatExecutionMode.BUILD) {
-            throw unavailable("Repair context mismatch");
-        }
+    Scope requireToolScope(AiToolContext context, Binding binding, boolean requireFiring) {
+        if (context.executionMode() != ChatExecutionMode.BUILD) throw unavailable("Repair context mismatch");
+        return requireCatalogScope(context, binding, requireFiring);
     }
 
-    private Admission replay(Attempt attempt, Binding binding) {
-        if (!attempt.binding().equals(binding)) throw unavailable("Repair invocation mismatch");
+    Scope requireCatalogScope(AiToolContext context, Binding binding, boolean requireFiring) {
+        var expected = ResourceScopes.incident(context);
+        if (!Objects.equals(context.userId(), binding.actorId()) || !context.sessionId().equals(binding.sessionId())
+                || expected == null || expected.incidentId() != binding.incidentId() || expected.planId() != binding.planId()) {
+            throw unavailable("Repair context mismatch");
+        }
+        var scope = requireScope(binding, requireFiring);
+        if (!expected.equals(scope.incident())) throw unavailable("Repair admission changed");
+        return scope;
+    }
+
+    private Admission replay(Attempt attempt, Binding binding, Scope scope) {
+        if (!attempt.binding().equals(binding) || !attempt.revision().equals(scope.revision())) {
+            throw unavailable("Repair invocation mismatch");
+        }
         String state = "PENDING".equals(attempt.state()) ? "WAITING_CONFIRMATION" : attempt.state();
         return new Admission(state, attempt.id(), attempt.pendingTask(), attempt.dispatchedTask());
     }
 
-    /** Invoked only by the personal confirmation path, before the signed intent is consumed. */
+    /** Invoked before the signed intent is consumed. Plan auto-approval only permits ONCE. */
     public void decide(String pendingTaskId, long actor, Decision decision, String initialRisk) {
         var attempt = pending(pendingTaskId, actor);
         if (decision == Decision.ALWAYS) {
@@ -225,7 +246,8 @@ public class AiOpsRepairService {
     }
 
     boolean canActivate(Attempt attempt, Asset asset) {
-        return attempt.reuseEligibleAtSend() && attempt.intent().evidence().hasIndependentCause()
+        return store.authorization(attempt.authorizationId(), true).filter(Authorization::currentConsent).isPresent()
+                && attempt.reuseEligibleAtSend() && attempt.intent().evidence().hasIndependentCause()
                 && reusableRisk(risks.assessScript(asset.execution().script()).getOverallRisk())
                 && assetCurrent(attempt.binding().actorId(), asset);
     }
@@ -258,9 +280,7 @@ public class AiOpsRepairService {
     }
 
     /** Called inside the durable job send claim (READ COMMITTED), before the socket is touched. */
-    public boolean allowTaskSend(String taskId, String agentId, long generation) {
-        String source = store.jdbc.queryForObject("SELECT source FROM task WHERE id=?", String.class, taskId);
-        if (!SOURCE.equals(source)) return true;
+    public boolean allowRepairSend(String taskId, String agentId, long generation) {
         var attempt = store.byDispatched(taskId).orElse(null);
         if (attempt == null || !"DISPATCHED".equals(attempt.state())
                 || !agentId.equals(attempt.binding().agentId()) || generation != attempt.binding().generation()) return false;
@@ -373,7 +393,7 @@ public class AiOpsRepairService {
     private Authorization requireActiveGrant(Binding binding, Long id, boolean lock) {
         if (id == null) throw unavailable("Repair authorization required");
         var grant = store.authorization(id, lock).orElseThrow(() -> unavailable("Repair authorization unavailable"));
-        if (!"ACTIVE".equals(grant.state()) || grant.assetId() == null || grant.actorId() != binding.actorId()
+        if (!grant.currentConsent() || !"ACTIVE".equals(grant.state()) || grant.assetId() == null || grant.actorId() != binding.actorId()
                 || !binding.agentId().equals(grant.agentId()) || binding.generation() != grant.generation()) {
             throw unavailable("Repair authorization is inactive or does not apply to this host");
         }
@@ -406,7 +426,7 @@ public class AiOpsRepairService {
                     || (proposal.parameters() != null && !proposal.parameters().isEmpty())) {
                 throw unavailable("A repair version reference already contains its exact execution parameters");
             }
-            var snapshot = store.asset(proposal.scriptVersionId())
+            var snapshot = store.experienceAsset(proposal.scriptVersionId())
                     .orElseThrow(() -> unavailable("Verified repair version unavailable"));
             var copied = snapshot.execution();
             return new Execution(copied.script(), copied.type(), copied.parameters(), null, null);

@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.ai.service.AiChatContinuationService.RiskDecision;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision;
 import com.easyshell.server.ai.ops.AiOpsCollectorApprovals;
@@ -8,6 +9,8 @@ import com.easyshell.server.ai.ops.AiOpsAutoApproval;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ScheduledExecutionBinding;
+import com.easyshell.server.ai.service.ScopedApprovalPolicies;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
@@ -28,6 +31,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -36,6 +40,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /** Personal intent persistence. Only the TaskService chokepoint may consume this evidence. */
 @Service
@@ -68,9 +74,17 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private AiOpsRepairService opsRepairs;
     private AiOpsCollectorApprovals collectorApprovals;
     private AiOpsAutoApproval opsAutoApproval;
+    private ScopedApprovalPolicies scopedApprovals;
+    private ScheduledExecutionBinding scheduled;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setScheduledExecution(ScheduledExecutionBinding scheduled) { this.scheduled = scheduled; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setOpsAutoApproval(AiOpsAutoApproval opsAutoApproval) { this.opsAutoApproval = opsAutoApproval; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setScopedApprovals(ScopedApprovalPolicies policies) { this.scopedApprovals = policies; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setCollectorApprovals(@Lazy AiOpsCollectorApprovals collectorApprovals) {
@@ -133,6 +147,16 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         return submitIntent(request, actor, source, ip, DispatchProvenance.global(actor));
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Task submitScheduled(ScheduledExecutionBinding.Locked locked) {
+        var scope = locked.scope();
+        if (locked.reportId() != null || !scope.matches(locked.schedule()))
+            throw invalid("Scheduled occurrence evidence invalid");
+        long actor = scope.intent().actor();
+        return submitIntent(locked.request(), actor, ScheduledExecutionBinding.SOURCE, null,
+                DispatchProvenance.global(actor), scope);
+    }
+
     @Transactional
     public Task submit(TaskCreateRequest request, Long actor, String source, String ip,
                        DispatchSource dispatchSource, ResourceScope expectedScope) {
@@ -145,15 +169,21 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     @Transactional
     public Task submitSelected(TaskCreateRequest request, Long actor, String source, String ip,
-            DispatchSource dispatchSource, List<ResourceScope> expectedProofs) {
-        if (dispatchSource == null || !Objects.equals(ip, dispatchSource.sourceIp()))
+            DispatchSource.Selection selection) {
+        if (selection == null || !Objects.equals(ip, selection.source().sourceIp()))
             throw new BusinessException(409, "Dispatch source mismatch");
         users.requireActive(actor);
         if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
-        return submitIntent(request, actor, source, ip, provenanceService.captureSelected(dispatchSource, actor, expectedProofs));
+        return submitIntent(request, actor, source, ip, provenanceService.captureSelected(selection, actor));
     }
 
     private Task submitIntent(TaskCreateRequest request, Long actor, String source, String ip, DispatchProvenance provenance) {
+        if (ScheduledExecutionBinding.SOURCE.equals(source)) throw invalid("Scheduled occurrence required");
+        return submitIntent(request, actor, source, ip, provenance, null);
+    }
+
+    private Task submitIntent(TaskCreateRequest request, Long actor, String source, String ip, DispatchProvenance provenance,
+                              ScheduledExecutionBinding.Scope scope) {
         var user = users.requireActive(actor);
         String script = request.getScriptContent();
         String type = request.getScriptType() == null ? "shell" : request.getScriptType();
@@ -199,6 +229,9 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
         int timeout = request.getTimeoutSeconds() == null ? 3600 : request.getTimeoutSeconds();
         if (timeout <= 0) throw new BusinessException(400, "Invalid timeout");
+        if (scope != null && (!scope.snapshot().targets().equals(targets)
+                || !scope.intent().interpreter().equals(type) || scope.intent().timeoutSeconds() != timeout))
+            throw new BusinessException(409, "Scheduled confirmation scope changed");
         Task pending = new Task();
         pending.setId("task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         pending.setName(request.getName()); pending.setScriptContent(script); pending.setScriptType(type);
@@ -212,7 +245,9 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         DispatchConfirmation c = new DispatchConfirmation();
         c.setId(UUID.randomUUID().toString()); c.setPendingTaskId(pending.getId());
         c.setSubmittedBy(actor); c.setSubmittedUsername(user.getUsername()); c.setSource(source);
-        c.setScriptType(type); c.setFinalScript(script); c.setTargetsJson(json(targets));
+        c.setScriptType(type); c.setFinalScript(script);
+        // The existing HMAC covers this entire field. Equal scripts and hosts do not make slots interchangeable.
+        c.setTargetsJson(json(scope == null ? targets : scope));
         c.setScriptPreview(filter.filter(script)); c.setTimeoutSeconds(timeout);
         c.setRiskLevel(risk.getOverallRisk().name()); c.setStatus("pending");
         c.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
@@ -233,7 +268,18 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         return pending;
     }
 
-    private enum ApprovalMode { PERSONAL, ACCOUNT, OPS_PLAN }
+    private enum ApprovalMode {
+        PERSONAL, FRONTEND, BACKEND, OPS_PLAN;
+
+        RiskDecision input(Decision decision) {
+            return switch (this) {
+                case PERSONAL -> decision == Decision.ALWAYS ? RiskDecision.ALWAYS : RiskDecision.ONCE;
+                case FRONTEND -> RiskDecision.AUTO_FRONTEND;
+                case BACKEND -> RiskDecision.AUTO_BACKEND;
+                case OPS_PLAN -> RiskDecision.AUTO_OPS_PLAN;
+            };
+        }
+    }
 
     @Transactional
     public Task confirm(String pendingTaskId, Long actor) {
@@ -245,9 +291,35 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         return confirmDecision(pendingTaskId, actor, decision == null ? Decision.ONCE : decision, ApprovalMode.PERSONAL);
     }
 
-    @Transactional
-    public Task confirmAutomatically(String pendingTaskId, Long actor) {
-        return confirmDecision(pendingTaskId, actor, Decision.ONCE, ApprovalMode.ACCOUNT);
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public Task confirmAutomatically(String pendingTaskId, Long actor, String sessionId, long version) {
+        return confirmScoped(pendingTaskId, actor, sessionId, version, ApprovalMode.BACKEND);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public Task confirmFromPage(String pendingTaskId, Long actor, String sessionId, long version) {
+        return confirmScoped(pendingTaskId, actor, sessionId, version, ApprovalMode.FRONTEND);
+    }
+
+    private Task confirmScoped(String pendingTaskId, Long actor, String sessionId, long version, ApprovalMode mode) {
+        return withPending(pendingTaskId, actor, "DISPATCH_CONFIRMATION_AUTO_APPROVE", (c, username) -> {
+            if (scopedApprovals == null || continuations == null || !"ai_auto".equals(c.getSource())
+                    || c.getDecidedAt() != null || c.getDecidedBy() != null || c.getDispatchedTaskId() != null) {
+                throw invalid("Confirmation requires a personal decision");
+            }
+            requireMatchingTask(c, tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing")));
+            var signedTargets = targets(c);
+            var frozen = snapshots.findComplete(pendingTaskId).orElseThrow(() -> invalid("Pending targets missing"));
+            if (signedTargets.size() != frozen.targets().size()
+                    || !new HashSet<>(signedTargets).equals(new HashSet<>(frozen.targets()))) {
+                throw invalid("Pending targets changed");
+            }
+            scopedApprovals.requireDecision(c, provenance(c), signedTargets, continuations, mode.name(), sessionId, version);
+            if (!risks.assessScript(c.getFinalScript()).getOverallRisk().name().equals(c.getRiskLevel())) {
+                throw new BusinessException(409, "AUTO_APPROVE_RISK_CHANGED");
+            }
+            return confirmInTransaction(c, pendingTaskId, actor, username, Decision.ONCE, mode);
+        });
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -256,19 +328,67 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     }
 
     private Task confirmDecision(String pendingTaskId, Long actor, Decision decision, ApprovalMode mode) {
-        var user = users.requireActive(actor);
+        return withPending(pendingTaskId, actor, "DISPATCH_CONFIRMATION_APPROVE",
+                (c, username) -> confirmInTransaction(c, pendingTaskId, actor, username, decision, mode));
+    }
+
+    private <T> T withPending(String pendingTaskId, Long actor, String action, BiFunction<DispatchConfirmation, String, T> decide) {
+        String username = users.requireActive(actor).getUsername();
+        DispatchConfirmation c = null;
         try {
-            return confirmInTransaction(pendingTaskId, actor, user.getUsername(), decision, mode);
+            c = confirmations.findByPendingTaskId(pendingTaskId)
+                    .orElseThrow(() -> invalid("Confirmation evidence missing; resubmit the operation"));
+            String scanTurn = null;
+            if (ScheduledExecutionBinding.SOURCE.equals(c.getSource())) {
+                // Reject replays without locking the consumed evidence needed by a concurrent send.
+                // A second decision must not queue behind the winner and take its lock after commit.
+                requirePending(c, actor);
+                if (confirmations.tryLockScheduledDecision(c.getId(), pendingTaskId, c.getExpiresAt()).isEmpty())
+                    throw new BusinessException(409, "Confirmation already decided or in progress");
+            } else if (continuations != null) {
+                requirePending(c, actor);
+                scanTurn = continuations.lockTurnForWait(provenance(c).sessionId(), pendingTaskId, actor);
+            }
+            entityManager.refresh(c, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            if (!pendingTaskId.equals(c.getPendingTaskId())) throw invalid("Confirmation task changed");
+            requirePending(c, actor);
+            if (!c.getExpiresAt().isAfter(LocalDateTime.now()))
+                throw new BusinessException(409, "Confirmation expired; resubmit the operation");
+            if (!signatures.valid(c)) throw invalid("Confirmation intent invalid");
+            if (scanTurn != null) {
+                continuations.requireRiskDecision(scanTurn, provenance(c).sessionId(), pendingTaskId, actor);
+            }
+            return decide.apply(c, username);
         } catch (BusinessException e) {
-            failureAudit.record(actor, user.getUsername(), pendingTaskId, "DISPATCH_CONFIRMATION_APPROVE", e.getCode());
+            Runnable record = () -> failureAudit.record(actor, username, pendingTaskId, action, e.getCode());
+            if (c != null && ScheduledExecutionBinding.SOURCE.equals(c.getSource())
+                    && TransactionSynchronizationManager.isSynchronizationActive()) {
+                // The failure audit uses REQUIRES_NEW. Release schedule and target locks first.
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int status) { record.run(); }
+                });
+            } else record.run();
             throw e;
         }
     }
 
-    private Task confirmInTransaction(String pendingTaskId, Long actor, String username, Decision decision, ApprovalMode mode) {
-        var c = pending(pendingTaskId, actor);
+    private static void requirePending(DispatchConfirmation c, Long actor) {
+        if (!Objects.equals(c.getSubmittedBy(), actor)) throw new BusinessException(403, "Personal confirmation required");
+        if (!"pending".equals(c.getStatus()) || c.getConsumedAt() != null)
+            throw new BusinessException(409, "Confirmation already decided");
+    }
+
+    private Task confirmInTransaction(DispatchConfirmation c, String pendingTaskId, Long actor, String username,
+                                      Decision decision, ApprovalMode mode) {
+        ScheduledExecutionBinding.Locked occurrence = null;
+        if (ScheduledExecutionBinding.SOURCE.equals(c.getSource())) {
+            if (mode != ApprovalMode.PERSONAL || decision != Decision.ONCE || scheduled == null
+                    || !pendingTaskId.equals(c.getPendingTaskId()) || !Integer.valueOf(2).equals(c.getSignatureVersion())
+                    || !DispatchProvenance.global(actor).equals(provenance(c)))
+                throw invalid("Scheduled confirmation requires a personal decision");
+            occurrence = scheduled.waiting(c, scheduledScope(c));
+        }
         boolean repair = AiOpsRepairService.SOURCE.equals(c.getSource());
-        if (mode == ApprovalMode.ACCOUNT && !"ai_auto".equals(c.getSource())) throw invalid("Confirmation requires a personal decision");
         if (mode == ApprovalMode.OPS_PLAN) {
             if (opsAutoApproval == null || !opsAutoApproval.allows(c, provenance(c).source())
                     || !risks.assessScript(c.getFinalScript()).getOverallRisk().name().equals(c.getRiskLevel())) {
@@ -279,7 +399,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
         if (AiOpsCollectorApprovals.SOURCE.equals(c.getSource())) {
             if (collectorApprovals == null || decision != Decision.ONCE) throw invalid("Collector confirmation unavailable");
-            return confirmCollector(c, actor, username);
+            return confirmCollector(c, actor, username, mode);
         }
         if (repair) {
             if (opsRepairs == null) throw invalid("Repair confirmation unavailable");
@@ -298,6 +418,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
         TaskCreateRequest request = new TaskCreateRequest();
         var pending = tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing"));
+        if (occurrence != null) {
+            requireMatchingTask(c, pending);
+            TransactionSynchronizationManager.registerSynchronization(new ScheduledDecision(c.getId()));
+        }
         request.setName(pending.getName()); request.setScriptContent(c.getFinalScript());
         request.setScriptType(c.getScriptType());
         request.setTimeoutSeconds(c.getTimeoutSeconds());
@@ -305,10 +429,11 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         // Frozen content: never re-read a script, re-expand selectors, or substitute parameters here.
         DispatchProvenance provenance = provenance(c);
         // Legacy GLOBAL confirmations keep their original dispatch overload for compatibility.
-        Task executed = provenance.source() == null
+        Supplier<Task> dispatch = () -> provenance.source() == null
                 ? dispatcher.createAndDispatch(request, actor, DispatchAuthority.HUMAN_APPROVED, "dispatch_confirmation:" + c.getId())
                 : dispatcher.createAndDispatch(request, actor, DispatchAuthority.HUMAN_APPROVED,
                     "dispatch_confirmation:" + c.getId(), provenance);
+        Task executed = occurrence == null ? dispatch.get() : scheduled.dispatch(occurrence.scope(), dispatch);
         // Counter updates may use bulk SQL; return the persisted status, including all-offline failure.
         entityManager.flush();
         // save() merges assigned-ID tasks; the dispatcher may return its original detached
@@ -317,6 +442,13 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         entityManager.refresh(executed);
         executed.setSource(c.getSource()); executed.setRiskLevel(c.getRiskLevel());
         tasks.save(executed);
+        if (occurrence != null) {
+            var consumed = confirmations.lockById(c.getId()).orElseThrow(() -> invalid("Scheduled confirmation missing"));
+            entityManager.refresh(consumed, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            if (consumed.getConsumedAt() == null || !executed.getId().equals(consumed.getDispatchedTaskId()))
+                throw invalid("Scheduled confirmation was not consumed");
+            scheduled.confirmed(occurrence, pendingTaskId, executed.getId());
+        }
         pending.setApprovalStatus("approved"); pending.setStatus(0); pending.setFinishedAt(LocalDateTime.now());
         tasks.save(pending);
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_APPROVE", "task", pendingTaskId,
@@ -324,14 +456,30 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                         + (repair ? ", decision=" + decision : ""), null, "success");
         String answerJson = "{\"status\":\"DISPATCHED\",\"taskId\":\""
                 + executed.getId() + "\",\"confirmationTaskId\":\"" + pendingTaskId + "\"}";
-        resumeRiskAfterCommit(pendingTaskId, answerJson);
+        resumeRiskAfterCommit(pendingTaskId, answerJson, actor, mode.input(decision));
         patchApprovalOutcome(pendingTaskId, answerJson);
         if (notifications != null) notifications.resolveRequest(c.getId());
         return executed;
     }
 
-    private Task confirmCollector(DispatchConfirmation confirmation, long actor, String username) {
+    private void requireMatchingTask(DispatchConfirmation c, Task pending) {
+        entityManager.refresh(pending, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        if (!c.getPendingTaskId().equals(pending.getId()) || !Objects.equals(c.getSubmittedBy(), pending.getCreatedBy())
+                || !Objects.equals(c.getSource(), pending.getSource())
+                || !Integer.valueOf(6).equals(pending.getStatus()) || !"pending".equals(pending.getApprovalStatus())
+                || pending.getStartedAt() != null || pending.getFinishedAt() != null
+                || !Objects.equals(c.getRiskLevel(), pending.getRiskLevel())
+                || !Objects.equals(c.getProvenanceJson(), pending.getProvenanceJson())
+                || !Objects.equals(c.getFinalScript(), pending.getScriptContent())
+                || !Objects.equals(c.getScriptType(), pending.getScriptType())
+                || !Objects.equals(c.getTimeoutSeconds(), pending.getTimeoutSeconds())) {
+            throw invalid("Pending task changed");
+        }
+    }
+
+    private Task confirmCollector(DispatchConfirmation confirmation, long actor, String username, ApprovalMode mode) {
         long ruleId = collectorApprovals.confirm(confirmation, actor);
+        confirmation.setApprovedCollectorRuleId(ruleId);
         confirmation.setStatus("approved");
         confirmation.setDecidedBy(actor);
         confirmation.setDecidedAt(LocalDateTime.now());
@@ -345,7 +493,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         audit.logSync(actor, username, "DISPATCH_CONFIRMATION_APPROVE", "task", pendingTaskId,
                 "confirmation=" + confirmation.getId() + ", recurringCollectorRule=" + ruleId, null, "success");
         String answer = json(Map.of("status", "COLLECTOR_APPROVED", "ruleId", ruleId, "confirmationTaskId", pendingTaskId));
-        resumeRiskAfterCommit(pendingTaskId, answer);
+        resumeRiskAfterCommit(pendingTaskId, answer, actor, mode.input(Decision.ONCE));
         patchApprovalOutcome(pendingTaskId, answer);
         if (notifications != null) notifications.resolveRequest(confirmation.getId());
         return task;
@@ -353,17 +501,40 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     @Transactional
     public void reject(String pendingTaskId, Long actor) {
-        var user = users.requireActive(actor);
-        try {
-            rejectInTransaction(pendingTaskId, actor, user.getUsername());
-        } catch (BusinessException e) {
-            failureAudit.record(actor, user.getUsername(), pendingTaskId, "DISPATCH_CONFIRMATION_REJECT", e.getCode());
-            throw e;
-        }
+        withPending(pendingTaskId, actor, "DISPATCH_CONFIRMATION_REJECT", (c, username) -> {
+            rejectInTransaction(c, pendingTaskId, actor, username);
+            return null;
+        });
     }
 
-    private void rejectInTransaction(String pendingTaskId, Long actor, String username) {
-        var c = pending(pendingTaskId, actor);
+    /** Stop owns only the exact scan attempt. Lock in the same order as an approval decision. */
+    @Transactional
+    public boolean cancelScanApproval(String pendingTaskId, Long actor, String sessionId, String runId,
+                                      boolean expired) {
+        var c = confirmations.lockByPendingTaskId(pendingTaskId).orElse(null);
+        var wait = continuations.lockedByWaitRef(pendingTaskId);
+        if (wait == null || !"RISK_CONFIRMATION".equals(wait.waitKind())
+                || !Objects.equals(actor, wait.userId()) || !Objects.equals(sessionId, wait.sessionId())
+                || !Objects.equals(runId, wait.suspendedRunId())) return false;
+        if (c != null && "pending".equals(c.getStatus())) {
+            requirePending(c, actor);
+            if (!"ai_auto".equals(c.getSource()) && !"ai-chat".equals(c.getSource()))
+                throw invalid("Not a chat confirmation");
+            if (!signatures.valid(c)) throw invalid("Confirmation intent invalid");
+            DispatchSource source = provenance(c).source();
+            if (source != null && (source.type() != DispatchSource.Type.CHAT_SESSION || !sessionId.equals(source.id())))
+                throw invalid("Confirmation session mismatch");
+        }
+        // Retire the unique wait before reusing rejection bookkeeping. markRiskReady can only
+        // transition WAITING, so it cannot enqueue a successor, even after a process restart.
+        if (!continuations.finishScanWait(wait, expired)) return false;
+        if (c != null && "pending".equals(c.getStatus()) && c.getExpiresAt().isAfter(LocalDateTime.now())) {
+            rejectInTransaction(c, pendingTaskId, actor, c.getSubmittedUsername());
+        }
+        return true;
+    }
+
+    private void rejectInTransaction(DispatchConfirmation c, String pendingTaskId, Long actor, String username) {
         c.setStatus("rejected"); c.setDecidedBy(actor); c.setDecidedAt(LocalDateTime.now());
         try {
             confirmations.saveAndFlush(c);
@@ -380,7 +551,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                 "confirmation=" + c.getId(), null, "success");
         String answerJson = "{\"status\":\"REJECTED\",\"confirmationTaskId\":\""
                 + pendingTaskId + "\"}";
-        resumeRiskAfterCommit(pendingTaskId, answerJson);
+        resumeRiskAfterCommit(pendingTaskId, answerJson, actor, RiskDecision.REJECTED);
         patchApprovalOutcome(pendingTaskId, answerJson);
         if (notifications != null) notifications.resolveRequest(c.getId());
     }
@@ -404,7 +575,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                     c.getPendingTaskId(), "confirmation=" + c.getId() + ", source=system_expiry", null, "expired");
             String answerJson = "{\"status\":\"EXPIRED\",\"confirmationTaskId\":\""
                     + c.getPendingTaskId() + "\"}";
-            resumeRiskAfterCommit(c.getPendingTaskId(), answerJson);
+            resumeRiskAfterCommit(c.getPendingTaskId(), answerJson, c.getSubmittedBy(), RiskDecision.EXPIRED);
             patchApprovalOutcome(c.getPendingTaskId(), answerJson);
             if (notifications != null) notifications.resolveRequest(c.getId());
         }
@@ -415,9 +586,9 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     }
 
     /** Same transaction marks the suspended run READY; the new run starts only after commit. */
-    private void resumeRiskAfterCommit(String pendingTaskId, String answerJson) {
-        if (continuations == null) return;
-        var ready = continuations.markRiskReady(pendingTaskId, answerJson);
+    private void resumeRiskAfterCommit(String pendingTaskId, String answerJson, long actor, RiskDecision decision) {
+        var ready = continuations == null ? null : continuations.markRiskReady(pendingTaskId, answerJson, actor, decision);
+        if (decision.automatic() && ready == null) throw new BusinessException(409, "AUTO_APPROVE_WAIT_CHANGED");
         if (ready == null || continuationResumer == null) return;
         String continuationId = ready.id();
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -429,24 +600,14 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
     }
 
-    private DispatchConfirmation pending(String taskId, Long actor) {
-        var c = confirmations.lockByPendingTaskId(taskId)
-                .orElseThrow(() -> invalid("Confirmation evidence missing; resubmit the operation"));
-        entityManager.refresh(c, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
-        if (!Objects.equals(c.getSubmittedBy(), actor)) throw new BusinessException(403, "Personal confirmation required");
-        if (!"pending".equals(c.getStatus()) || c.getConsumedAt() != null) throw new BusinessException(409, "Confirmation already decided");
-        if (!c.getExpiresAt().isAfter(LocalDateTime.now())) throw new BusinessException(409, "Confirmation expired; resubmit the operation");
-        if (!signatures.valid(c)) throw invalid("Confirmation intent invalid");
-        return c;
-    }
-
     @Transactional(readOnly = true)
     public com.easyshell.server.model.vo.TaskDetailVO.Confirmation summary(String pendingTaskId) {
         return confirmations.findByPendingTaskId(pendingTaskId).map(c -> {
             String status = c.getConsumedAt() != null ? "confirmed" : c.getStatus();
             boolean expired = c.getExpiresAt() == null || !c.getExpiresAt().isAfter(LocalDateTime.now());
             boolean valid = signatures.valid(c);
-            boolean confirmable = "pending".equals(status) && !expired && valid;
+            boolean confirmable = "pending".equals(status) && !expired && valid
+                    && (!ScheduledExecutionBinding.SOURCE.equals(c.getSource()) || hasScheduledScope(c));
             if (!valid) status = "invalid";
             else if ("pending".equals(status) && expired) status = "expired";
             return new com.easyshell.server.model.vo.TaskDetailVO.Confirmation(c.getId(), status,
@@ -457,6 +618,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     }
 
     private record Prepared(String id, Object transactionMarker) implements PreparedEvidence { }
+    // A previously approved row alone must never let a direct HUMAN_APPROVED call bypass wave admission.
+    private record ScheduledDecision(String id) implements TransactionSynchronization { }
 
     @Override public DispatchAuthority supports() { return DispatchAuthority.HUMAN_APPROVED; }
     @Override public boolean acceptsEvidence(String ref) {
@@ -500,6 +663,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     private boolean validApproved(DispatchConfirmation c, Long actor) {
         return c != null && !AiOpsCollectorApprovals.SOURCE.equals(c.getSource())
+                && (!ScheduledExecutionBinding.SOURCE.equals(c.getSource())
+                    || TransactionSynchronizationManager.getSynchronizations().contains(new ScheduledDecision(c.getId())))
                 && Objects.equals(c.getSubmittedBy(), actor) && Objects.equals(c.getDecidedBy(), actor)
                 && c.getDecidedAt() != null && "approved".equals(c.getStatus()) && c.getConsumedAt() == null
                 && c.getDispatchedTaskId() == null && c.getExpiresAt().isAfter(LocalDateTime.now())
@@ -508,7 +673,22 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     @Override public String verify(String ref, String script, Long actor) { return null; }
 
+    private boolean hasScheduledScope(DispatchConfirmation c) {
+        return c.getTargetsJson() != null && c.getTargetsJson().stripLeading().startsWith("{");
+    }
+
+    private ScheduledExecutionBinding.Scope scheduledScope(DispatchConfirmation c) {
+        if (!hasScheduledScope(c)) throw invalid("Scheduled occurrence evidence missing");
+        try {
+            return mapper.readValue(c.getTargetsJson(), ScheduledExecutionBinding.Scope.class);
+        } catch (Exception malformed) {
+            throw invalid("Scheduled occurrence evidence invalid");
+        }
+    }
+
     private List<TaskTargetSnapshot.Target> targets(DispatchConfirmation c) {
+        if (ScheduledExecutionBinding.SOURCE.equals(c.getSource()) && hasScheduledScope(c))
+            return scheduledScope(c).snapshot().targets();
         try {
             return mapper.readValue(c.getTargetsJson(), new TypeReference<List<TaskTargetSnapshot.Target>>() { });
         } catch (Exception e) { throw invalid("Confirmation targets invalid"); }

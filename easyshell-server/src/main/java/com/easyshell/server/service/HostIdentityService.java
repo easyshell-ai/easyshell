@@ -1,6 +1,8 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.repository.AgentRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -14,10 +16,19 @@ import java.util.List;
 public class HostIdentityService {
     private final JdbcTemplate jdbc;
     private final AgentRepository agents;
+    private final ApplicationEventPublisher events;
+
+    public record IdentityChanged(String agentId) {}
 
     public HostIdentityService(JdbcTemplate jdbc, AgentRepository agents) {
+        this(jdbc, agents, event -> {});
+    }
+
+    @Autowired
+    public HostIdentityService(JdbcTemplate jdbc, AgentRepository agents, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.agents = agents;
+        this.events = events;
     }
 
     /** Acquire before reading or changing an agent; retained until the caller commits. */
@@ -39,17 +50,20 @@ public class HostIdentityService {
         if (locked == null || locked.generation() <= 0) {
             throw new IllegalArgumentException("Cannot rotate an identity that was never active");
         }
-        long next = Math.addExact(locked.generation(), 1);
-        jdbc.update("UPDATE host_identity SET generation = ?, active = 1 WHERE agent_id = ?", next, locked.agentId());
-        return new Identity(locked.agentId(), next, true);
+        return nextGeneration(locked);
     }
 
     /** Called under lock when an agent is present or is being created. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Identity activate(Identity locked) {
         if (locked.active()) return locked;
+        return nextGeneration(locked);
+    }
+
+    private Identity nextGeneration(Identity locked) {
         long next = Math.addExact(locked.generation(), 1);
         jdbc.update("UPDATE host_identity SET generation = ?, active = 1 WHERE agent_id = ?", next, locked.agentId());
+        events.publishEvent(new IdentityChanged(locked.agentId()));
         return new Identity(locked.agentId(), next, true);
     }
 
@@ -66,6 +80,7 @@ public class HostIdentityService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void retire(Identity locked) {
         jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = ?", locked.agentId());
+        if (locked.active()) events.publishEvent(new IdentityChanged(locked.agentId()));
     }
 
     /**

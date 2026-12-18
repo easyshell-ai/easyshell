@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.model.vo;
 
 import com.easyshell.server.ai.assistant.GuardedAnswer;
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -33,4 +34,16 @@ public class AiChatSegmentVO {
     private String questionId;
     /** RUNNING, WAITING_APPROVAL, COMPLETED, FAILED or CANCELLED; server-owned. */
     private String partStatus;
+
+    public String getToolArgs() {
+        return ChatMessageServerSegments.displayArgs(toolName, toolArgs);
+    }
+
+    public String getToolResult() {
+        return ChatMessageServerSegments.displayResult(toolName, toolResult);
+    }
+
+    public String getText() {
+        return ChatMessageServerSegments.privatePayload(toolName, text) ? null : text;
+    }
 }

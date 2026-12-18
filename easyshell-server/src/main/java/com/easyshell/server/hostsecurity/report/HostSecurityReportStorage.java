@@ -21,14 +21,16 @@ import java.util.regex.Pattern;
 
 /**
  * Immutable PDF files beneath the configured report directory. File keys are server-generated
- * on the form scan-{id}-v{version}.pdf; any other value (including path traversal) is rejected
+ * with an attempt suffix for new renders; legacy scan-{id}-v{version}.pdf keys remain readable.
+ * Any other value (including path traversal) is rejected
  * before touching the filesystem. Writes are temp-file + fsync + atomic rename, so a failed
  * render can never leave a partial PDF behind its READY row.
  */
 @Component
 public class HostSecurityReportStorage {
     public static final long MAX_PDF_BYTES = 64L * 1024 * 1024;
-    private static final Pattern FILE_KEY = Pattern.compile("scan-[1-9][0-9]{0,18}-v[1-9][0-9]{0,8}\\.pdf");
+    private static final Pattern FILE_KEY = Pattern.compile(
+            "scan-[1-9][0-9]{0,18}-v[1-9][0-9]{0,8}(?:-[0-9a-f]{32})?\\.pdf");
     private static final Pattern TEMP_NAME = Pattern.compile("\\.report-[0-9a-f-]{36}\\.tmp");
 
     private final Path configuredRoot;
@@ -39,10 +41,19 @@ public class HostSecurityReportStorage {
     }
 
     public static String fileKey(long scanId, int reportVersion) {
+        return fileStem(scanId, reportVersion) + ".pdf";
+    }
+
+    // Each claim writes a different path even if a timed-out renderer resumes after a retry.
+    static String attemptKey(long scanId, int reportVersion) {
+        return fileStem(scanId, reportVersion) + "-" + UUID.randomUUID().toString().replace("-", "") + ".pdf";
+    }
+
+    private static String fileStem(long scanId, int reportVersion) {
         if (scanId <= 0 || reportVersion <= 0) {
             throw new IllegalArgumentException("Invalid report identity");
         }
-        return "scan-" + scanId + "-v" + reportVersion + ".pdf";
+        return "scan-" + scanId + "-v" + reportVersion;
     }
 
     public static String downloadName(long scanId, int reportVersion) {

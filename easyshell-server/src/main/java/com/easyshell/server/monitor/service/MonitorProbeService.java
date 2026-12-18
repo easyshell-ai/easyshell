@@ -4,6 +4,7 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.ops.AiOpsManagedProbeAccess;
 import com.easyshell.server.ai.ops.AiOpsNativeMonitorAccess;
+import com.easyshell.server.ai.ops.MonitorSourceFence;
 import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.repository.MonitorProbeRepository;
@@ -25,32 +26,40 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
-import java.sql.PreparedStatement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 @Service
 public class MonitorProbeService {
     private static final Logger log = LoggerFactory.getLogger(MonitorProbeService.class);
-    private static final Set<String> KINDS = Set.of("PING", "TCP", "HTTP", "BANDWIDTH", "SHELL");
+    private static final List<String> KINDS = List.of("PING", "TCP", "HTTP", "BANDWIDTH", "SHELL");
+    // One first-row seek per active kind on (kind, enabled, retired_at, next_run_at, id).
+    // A null date is due now; a missing row leaves the scalar subquery null.
+    private static final String LOOKAHEAD = "SELECT CURRENT_TIMESTAMP(6), " + String.join(", ",
+            Collections.nCopies(KINDS.size(), """
+                    (SELECT COALESCE(next_run_at, CURRENT_TIMESTAMP(6)) FROM monitor_probe
+                     WHERE kind=? AND enabled=TRUE AND retired_at IS NULL ORDER BY next_run_at,id LIMIT 1)
+                    """));
     private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._:\\-]{1,255}");
     private static final Pattern NUMBER = Pattern.compile("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
     private static final int WORKER_COUNT = 4;
@@ -66,6 +75,8 @@ public class MonitorProbeService {
     private final ChatNotificationService notifications;
     private final ChannelMessageRouter channels;
     private final MonitorProbeHistory history;
+    private final MonitorSourceGuard changes;
+    private final MonitorRunAdmission admission;
     private final ApplicationEventPublisher events;
     private final TransactionTemplate transaction;
     private AiOpsNativeMonitorAccess nativeAccess;
@@ -79,11 +90,18 @@ public class MonitorProbeService {
                 thread.setDaemon(true);
                 return thread;
             });
-    private final Set<Long> running = ConcurrentHashMap.newKeySet();
+    private final MonitorRunWindow running = new MonitorRunWindow(this::enqueueNetworkFollowUp);
+    private final AtomicLong nextWake = new AtomicLong();
+    private final ThreadPoolExecutor shellWorkers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(MonitorRunAdmission.SHELL_LIMIT), task -> {
+                Thread thread = new Thread(task, "monitor-shell-dispatch");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     public MonitorProbeService(MonitorProbeRepository probes, JdbcTemplate jdbc, ObjectMapper json,
                                MonitorProbeExecutor executor, TaskService tasks,
-                               HostIdentityService identities, MonitorProbeHistory history,
+                               HostIdentityService identities, MonitorProbeHistory history, MonitorSourceFence sourceFence,
                                ApplicationEventPublisher events, PlatformTransactionManager transactions,
                                @org.springframework.beans.factory.annotation.Autowired(required = false)
                                ChatNotificationService notifications,
@@ -96,6 +114,8 @@ public class MonitorProbeService {
         this.tasks = tasks;
         this.identities = identities;
         this.history = history;
+        this.changes = new MonitorSourceGuard(jdbc, sourceFence);
+        this.admission = new MonitorRunAdmission(jdbc, history, events);
         this.events = events;
         this.transaction = new TransactionTemplate(transactions);
         // The probe row serializes its own runs. In MySQL, locking a missing run
@@ -125,11 +145,12 @@ public class MonitorProbeService {
     }
 
     private boolean scopeAllows(MonitorProbe probe, boolean completing) {
+        if ("SHELL".equals(probe.getKind()) && jdbc.queryForList(
+                "SELECT id FROM sys_user WHERE id=? AND status=1", Long.class, probe.getCreatedBy()).isEmpty()) return false;
         if (!probe.isManaged()) return true;
         if (MonitorObservation.NETWORK_KINDS.contains(probe.getKind())) {
             return nativeAccess != null && nativeAccess.permits(probe.getId(), probe.getVersion());
         }
-        if (!customCollector(probe)) return true;
         if (managedAccess == null) return false;
         long id = probe.getId();
         long version = probe.getVersion();
@@ -138,7 +159,8 @@ public class MonitorProbeService {
         long generation = probe.getTargetGeneration();
         boolean inScope = completing ? managedAccess.permitsAtSend(id, version, actor, agent, generation)
                 : managedAccess.permits(id, version, actor, agent, generation);
-        return inScope && (MonitorCustomReadOnlyScript.accepts(probe.getScriptContent())
+        return inScope && (MonitorReadOnlyProbeScripts.contains(probe.getScriptContent())
+                || MonitorCustomReadOnlyScript.accepts(probe.getScriptContent())
                 || evidenceVerifier != null && evidenceVerifier.permitsCollector(probe));
     }
 
@@ -195,8 +217,9 @@ public class MonitorProbeService {
         probe.setManaged(managed);
         probe.setRetentionEnabled(true);
         apply(probe, input);
-        probe.setNextRunAt(LocalDateTime.now());
-        return probes.save(probe);
+        MonitorProbe saved = probes.save(probe);
+        if (probe.isEnabled()) wakeAfterCommit();
+        return saved;
     }
 
     @Transactional
@@ -211,11 +234,38 @@ public class MonitorProbeService {
         return update(requireManaged(activeLocked(id)), input);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void setEnabled(long actor, long id, long version, boolean enabled) {
+        var probe = activeLocked(id);
+        if (!changes.switchCollection(probe, actor, version, enabled)) return;
+        // The version change invalidates old dispatch evidence and stale completion writes. Never
+        // promote a revision-pinned legacy network grant, or release a possibly executed remote job.
+        probe.setEnabled(enabled);
+        probe.setNextRunAt(enabled ? databaseTime() : null);
+        probes.saveAndFlush(probe);
+        if (enabled) wakeAfterCommit();
+    }
+
     private MonitorProbe update(MonitorProbe probe, ProbeInput input) {
+        var before = MonitorSourceGuard.Sampling.of(probe);
+        boolean enabled = probe.isEnabled();
+        String alert = probe.getAlertJson();
         apply(probe, input);
-        probe.setAlertState(null);
-        probe.setNextRunAt(LocalDateTime.now());
-        return probes.saveAndFlush(probe);
+        boolean configuration = changes.checkUpdate(probe, before, enabled, alert);
+        if (!configuration && !probe.isManaged()) {
+            // Like retention, a display edit must not revoke a queued job or a legacy network association.
+            jdbc.update("""
+                    UPDATE monitor_probe SET name=?,retention_enabled=?,retention_days=?,updated_at=CURRENT_TIMESTAMP(6)
+                    WHERE id=?
+                    """, probe.getName(), probe.isRetentionEnabled(), probe.getRetentionDays(), probe.getId());
+            entityManager.refresh(probe);
+            return probe;
+        }
+        if (configuration) probe.setAlertState(null);
+        probe.setNextRunAt(databaseTime());
+        MonitorProbe saved = probes.saveAndFlush(probe);
+        if (probe.isEnabled()) wakeAfterCommit();
+        return saved;
     }
 
     @Transactional
@@ -225,6 +275,7 @@ public class MonitorProbeService {
 
     private void retire(MonitorProbe probe) {
         if (probe.getRetiredAt() != null) return;
+        changes.requireUnshared(probe);
         probe.setRetiredAt(LocalDateTime.now());
         probe.setEnabled(false);
         probe.setNextRunAt(null);
@@ -236,11 +287,7 @@ public class MonitorProbeService {
     public void delete(Long id) {
         MonitorProbe probe = locked(id);
         requireManual(probe);
-        probes.delete(probe);
-        jdbc.update("DELETE FROM monitor_metric_point WHERE probe_id=?", id);
-        jdbc.update("DELETE FROM monitor_probe_run WHERE probe_id=?", id);
-        jdbc.update("DELETE FROM monitor_probe_observation WHERE probe_id=?", id);
-        jdbc.update("DELETE FROM monitor_probe_trend WHERE probe_id=?", id);
+        retire(probe);
     }
 
     public void runNow(Long id) {
@@ -248,23 +295,90 @@ public class MonitorProbeService {
     }
 
     public void runNow(Long id, Long expectedVersion) {
-        MonitorProbe probe = get(id);
-        if (probe.getRetiredAt() != null) throw notFound();
+        runNow(id, expectedVersion, null);
+    }
+
+    public void runNow(Long id, Long expectedVersion, String requestKey) {
+        String key = MonitorRunAdmission.manualKey(requestKey);
+        transaction.executeWithoutResult(status -> requestRun(activeLocked(id), expectedVersion, key));
+    }
+
+    private void requestRun(MonitorProbe probe, Long expectedVersion, String key) {
+        long id = probe.getId();
+        if (!probe.isEnabled() && !probe.isManaged()) throw new BusinessException(409, "MONITOR_PROBE_DISABLED");
         if (!scopeAllows(probe) || expectedVersion != null && !expectedVersion.equals(probe.getVersion())) {
             throw new BusinessException(409, "MONITOR_PLAN_SCOPE_CHANGED");
         }
-        if (!submit(id, true, expectedVersion, null, false)) throw new BusinessException(429, "MONITOR_WORKERS_BUSY");
+        if (!KINDS.contains(probe.getKind())) throw new BusinessException(409, "MONITOR_PASSIVE_SOURCE");
+        boolean shell = "SHELL".equals(probe.getKind());
+        if (!shell && key == null) {
+            if (!submit(id, true, probe.getVersion(), null, false, false)) throw workersBusy();
+            return;
+        }
+        var window = admission.inspect(probe, key);
+        if (window.replay()) return;
+        if (admission.busy(probe, window)) throw new BusinessException(429, "MONITOR_PROBE_BUSY");
+        Long runId = admission.claim(probe, window, true, false, null, key);
+        if (runId == null) throw workersBusy();
+        long version = probe.getVersion();
+        if (!shell && !running.add(id)) throw new BusinessException(429, "MONITOR_PROBE_BUSY");
+        try {
+            // Queue rejection rolls back the admission and key. The worker crosses the source mutex
+            // before reading the claim, so even a failed commit cannot hand work to a remote agent.
+            (shell ? shellWorkers : workers).execute(() -> executeClaim(id, runId, version, shell));
+        } catch (RejectedExecutionException busy) {
+            if (!shell) running.remove(id);
+            throw workersBusy();
+        }
+    }
+
+    private static BusinessException workersBusy() {
+        return new BusinessException(429, "MONITOR_WORKERS_BUSY");
+    }
+
+    private void executeClaim(long id, long runId, long version, boolean shell) {
+        boolean deferred = false;
+        try {
+            Run run = transaction.execute(status -> {
+                var current = probes.findLocked(id).orElse(null);
+                if (current == null || jdbc.queryForList("""
+                        SELECT id FROM monitor_probe_run WHERE id=? AND probe_id=? AND probe_version=?
+                          AND status='RUNNING' AND (dispatch_state IS NULL OR dispatch_state='UNBOUND')
+                        """, Long.class, runId, id, version).isEmpty()) return null;
+                if (current.getVersion() != version || current.getRetiredAt() != null
+                        || !current.isEnabled() && !current.isManaged()) {
+                    if (jdbc.update("""
+                            UPDATE monitor_probe_run SET status='UNKNOWN',error_code='PROBE_CHANGED',
+                                finished_at=CURRENT_TIMESTAMP(6),lease_until=NULL
+                            WHERE id=? AND status='RUNNING' AND dispatch_state IS NULL
+                            """, runId) == 1) history.trimRaw(id);
+                    return null;
+                }
+                return new Run(runId, current, null);
+            });
+            if (run != null) deferred = execute(run);
+        } catch (RuntimeException failure) {
+            log.warn("MONITOR_RUN_FAILED probe={} run={}", id, runId, failure);
+        } finally {
+            if (!shell && !deferred) running.remove(id);
+        }
     }
 
     /** Queue only the first trial for this disabled revision. A durable, even unknown, start is never replayed. */
     public void runApprovedTrial(long id, long expectedVersion) {
-        if (!submit(id, true, expectedVersion, null, true)) throw new BusinessException(429, "MONITOR_WORKERS_BUSY");
+        if (!submit(id, true, expectedVersion, null, true, true)) throw new BusinessException(429, "MONITOR_WORKERS_BUSY");
     }
 
     /** A verified job requests fresh data from the exact monitored revision used in its approval. */
     public void requestRetest(long probeId, long version, LocalDateTime after) {
         var retest = new Retest(version, after);
-        if (retestDue(probeId, retest, LocalDateTime.now())) submit(probeId, true, version, retest, false);
+        if (!retestDue(probeId, retest, databaseTime())) return;
+        var kinds = jdbc.queryForList("""
+                SELECT kind FROM monitor_probe WHERE id=? AND version=? AND enabled=TRUE AND retired_at IS NULL
+                """, String.class, probeId, version);
+        if (!kinds.isEmpty() && KINDS.contains(kinds.get(0))) {
+            submit(probeId, true, version, retest, false, "SHELL".equals(kinds.get(0)));
+        }
     }
 
     @Transactional
@@ -354,71 +468,173 @@ public class MonitorProbeService {
                         readMetrics(rs.getString(3)), true), id, probe.getVersion()).stream().findFirst();
     }
 
-    @Scheduled(fixedDelay = 5000)
+    private LocalDateTime databaseTime() {
+        return jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", LocalDateTime.class);
+    }
+
+    private void wakeAfterCommit() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            nextWake.set(0);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                nextWake.set(0);
+            }
+        });
+    }
+
+    @Scheduled(fixedDelay = 1000)
+    void scheduledTick() {
+        long wake = nextWake.get();
+        if (wake == 0 || System.nanoTime() - wake >= 0) tick();
+    }
+
+    private record Lookahead(LocalDateTime now, boolean network, boolean shell, long delaySeconds) { }
+
     public void tick() {
-        for (Long id : probes.findDue(LocalDateTime.now(), PageRequest.of(0, WORKER_COUNT + QUEUE_CAPACITY))) {
-            if (!submit(id, false, null, null, false)) break;
+        long start = System.nanoTime();
+        nextWake.set(start);
+        var plan = jdbc.queryForObject(LOOKAHEAD, (rs, row) -> {
+            LocalDateTime now = rs.getObject(1, LocalDateTime.class);
+            boolean network = false;
+            boolean shell = false;
+            long delay = 5;
+            for (int i = 0; i < KINDS.size(); i++) {
+                LocalDateTime next = rs.getObject(i + 2, LocalDateTime.class);
+                if (next == null) continue;
+                if (next.isAfter(now)) delay = Math.min(delay, ChronoUnit.SECONDS.between(now, next));
+                else if ("SHELL".equals(KINDS.get(i))) shell = true;
+                else network = true;
+            }
+            return new Lookahead(now, network, shell, Math.max(1, delay));
+        }, KINDS.toArray());
+        if (!plan.network() && !plan.shell()) {
+            // Do not overwrite a post-commit wake or a newer poll that raced this snapshot.
+            nextWake.compareAndSet(start, start + TimeUnit.SECONDS.toNanos(plan.delaySeconds()));
+            return;
+        }
+        if (plan.network()) {
+            schedule(plan.now(), false, WORKER_COUNT + workers.getQueue().remainingCapacity() - workers.getActiveCount());
+        }
+        if (plan.shell()) {
+            int space = shellWorkers.getQueue().remainingCapacity();
+            if (space > 0) schedule(plan.now(), true, Math.min(admission.available(), space));
         }
     }
 
-    private boolean submit(Long id, boolean manual, Long expectedVersion, Retest retest, boolean firstTrial) {
-        if (!running.add(id)) return true;
+    private void schedule(LocalDateTime now, boolean shell, int capacity) {
+        if (capacity < 1) return;
+        var due = probes.findDue(now, shell, MonitorRunAdmission.TARGET_LIMIT, PageRequest.of(0, capacity));
+        for (Long id : due) {
+            if (!submit(id, false, null, null, false, shell)) break;
+        }
+    }
+
+    private boolean submit(Long id, boolean manual, Long expectedVersion, Retest retest, boolean firstTrial, boolean shell) {
+        Long requested = manual && !shell && retest == null && !firstTrial ? expectedVersion : null;
+        if (!running.add(id, shell, requested)) return true;
+        if (enqueue(id, manual, expectedVersion, retest, firstTrial, shell, false)) return true;
+        running.remove(id);
+        return false;
+    }
+
+    private boolean enqueueNetworkFollowUp(Long id, Long version) {
+        if (workers.isShutdown()) return false;
+        if (enqueue(id, true, version, null, false, false, true)) return true;
+        log.warn("MONITOR_FOLLOW_UP_BUSY probe={}", id);
+        return false;
+    }
+
+    private boolean enqueue(Long id, boolean manual, Long expectedVersion, Retest retest, boolean firstTrial,
+                            boolean shell, boolean followUp) {
         try {
-            workers.execute(() -> {
+            (shell ? shellWorkers : workers).execute(() -> {
+                boolean deferred = false;
                 try {
-                    Run run = transaction.execute(status -> startRun(id, manual, expectedVersion, retest, firstTrial));
-                    if (run != null) execute(run);
+                    running.starting(id);
+                    Run run = transaction.execute(status -> {
+                        if (followUp && (workers.isShutdown() || jdbc.queryForList("""
+                                SELECT p.id FROM monitor_probe p JOIN sys_user u ON u.id=p.created_by
+                                WHERE p.id=? AND p.version=? AND p.retired_at IS NULL AND u.status=1
+                                """, Long.class, id, expectedVersion).isEmpty())) return null;
+                        return startRun(id, manual, expectedVersion, retest, firstTrial, shell);
+                    });
+                    if (run != null) deferred = execute(run);
                 } catch (RuntimeException failure) {
                     log.warn("MONITOR_RUN_FAILED probe={}", id, failure);
                 } finally {
-                    running.remove(id);
+                    if (!deferred) running.remove(id);
                 }
             });
             return true;
         } catch (RejectedExecutionException busy) {
-            running.remove(id);
             return false;
         }
     }
 
-    private record Run(long id, MonitorProbe probe) { }
+    private record Run(long id, MonitorProbe probe, MonitorShellReconciler.Receipt receipt) { }
     private record Retest(long version, LocalDateTime after) { }
 
-    private void execute(Run run) {
+    /** True when asynchronous completion owns the running marker. */
+    private boolean execute(Run run) {
         MonitorProbe probe = run.probe();
         long started = System.nanoTime();
         Outcome outcome;
         try {
             if (!scopeAllows(probe)) {
                 outcome = scopeChanged();
+            } else if ("SHELL".equals(probe.getKind())) {
+                outcome = dispatchShell(run);
+                if (outcome == null) return false;
             } else {
-                outcome = "SHELL".equals(probe.getKind())
-                        ? executeShell(probe) : executor.execute(probe);
+                outcome = MonitorProbeExecutor.executeForWorker(executor, probe, reading -> {
+                    try {
+                        finishRun(run, reading.outcome(), reading.observedAt(), reading.durationMs());
+                    } catch (RuntimeException failure) {
+                        log.warn("MONITOR_RUN_FAILED probe={}", probe.getId(), failure);
+                    }
+                }, () -> running.remove(probe.getId()));
+                if (outcome == null) return true;
             }
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             log.warn("MONITOR_PROBE_FAILED probe={} kind={} exception={}", probe.getId(), probe.getKind(),
                     failure.getClass().getSimpleName());
+            // A lost commit acknowledgement must not race the durable binding or be interpreted as non-execution.
+            if ("SHELL".equals(probe.getKind())) return false;
             outcome = new Outcome("FAILED", failure.getClass().getSimpleName(), "EXECUTION_FAILED", Map.of());
         }
-        if (!validMetrics(outcome.metrics())) outcome = new Outcome("FAILED", "Invalid metrics", "INVALID_METRICS", Map.of());
         LocalDateTime observedAt = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
         long duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        finishRun(run, outcome, observedAt, duration);
+        return false;
+    }
+
+    private void finishRun(Run run, Outcome outcome, LocalDateTime observedAt, long duration) {
         try {
             persistCompletion(run, outcome, observedAt, duration);
         } catch (RuntimeException failure) {
-            log.warn("MONITOR_COMPLETION_FAILED probe={} run={}", probe.getId(), run.id(), failure);
+            log.warn("MONITOR_COMPLETION_FAILED probe={} run={}", run.probe().getId(), run.id(), failure);
             persistCompletion(run, new Outcome("UNKNOWN", "Observation transaction failed", "COMPLETION_FAILED", Map.of()),
                     observedAt, duration);
         }
     }
 
-    private Run startRun(Long id, boolean manual, Long expectedVersion, Retest retest, boolean firstTrial) {
+    private Run startRun(Long id, boolean manual, Long expectedVersion, Retest retest, boolean firstTrial, boolean shell) {
         MonitorProbe probe = probes.findLocked(id).orElse(null);
-        LocalDateTime now = LocalDateTime.now();
-        if (probe == null || probe.getRetiredAt() != null || (!manual && (!probe.isEnabled()
-                || (probe.getNextRunAt() != null && probe.getNextRunAt().isAfter(now))))) return null;
-        if (!scopeAllows(probe) || expectedVersion != null && !expectedVersion.equals(probe.getVersion())) return null;
+        if (probe == null || probe.getRetiredAt() != null || !KINDS.contains(probe.getKind())
+                || !probe.isEnabled() && !probe.isManaged()
+                || shell != "SHELL".equals(probe.getKind()) || !manual && !probe.isEnabled()) return null;
+        if (expectedVersion != null && !expectedVersion.equals(probe.getVersion())) return null;
+        var window = admission.inspect(probe, null);
+        LocalDateTime now = window.now();
+        if (!manual && probe.getNextRunAt() != null && probe.getNextRunAt().isAfter(now)) return null;
+        if (admission.busy(probe, window)) return null;
+        if (!scopeAllows(probe)) {
+            if (!manual) admission.backoff(probe, now);
+            return null;
+        }
         if (firstTrial && (probe.isEnabled() || !customCollector(probe) || !jdbc.queryForList("""
                 SELECT id FROM monitor_probe_run WHERE probe_id=? AND probe_version=? LIMIT 1
                 """, Long.class, id, expectedVersion).isEmpty())) return null;
@@ -426,28 +642,8 @@ public class MonitorProbeService {
             return null;
         }
 
-        jdbc.update("UPDATE monitor_probe_run SET status='UNKNOWN',finished_at=?,error_code='RUN_LEASE_EXPIRED',lease_until=NULL "
-                + "WHERE probe_id=? AND status='RUNNING' AND (lease_until IS NULL OR lease_until<=?)", now, id, now);
-        if (!jdbc.queryForList("SELECT id FROM monitor_probe_run WHERE probe_id=? AND status='RUNNING' LIMIT 1", Long.class, id)
-                .isEmpty()) return null;
-
-        if (!manual) {
-            jdbc.update("UPDATE monitor_probe SET next_run_at=? WHERE id=?", now.plusSeconds(probe.getIntervalSeconds()), id);
-        }
-        long timeout = ("TCP".equals(probe.getKind()) ? 10L : 1L) * probe.getTimeoutSeconds() + 60;
-        KeyHolder key = new GeneratedKeyHolder();
-        jdbc.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement(
-                    "INSERT INTO monitor_probe_run(probe_id,probe_version,status,started_at,lease_until) "
-                            + "VALUES(?,?,'RUNNING',?,?)",
-                    new String[]{"id"});
-            ps.setLong(1, id);
-            ps.setLong(2, probe.getVersion());
-            ps.setObject(3, now);
-            ps.setObject(4, now.plusSeconds(timeout));
-            return ps;
-        }, key);
-        return new Run(Objects.requireNonNull(key.getKey()).longValue(), probe);
+        Long runId = admission.claim(probe, window, manual, firstTrial, retest == null ? null : retest.after(), null);
+        return runId == null ? null : new Run(runId, probe, null);
     }
 
     private boolean retestDue(long probeId, Retest retest, LocalDateTime now) {
@@ -460,6 +656,24 @@ public class MonitorProbeService {
                 ORDER BY id DESC LIMIT 3
                 """, (rs, row) -> rs.getObject(1, LocalDateTime.class), probeId, retest.version(), retest.after());
         return started.size() < 3 && (started.isEmpty() || !started.get(0).plusMinutes(1).isAfter(now));
+    }
+
+    void settleShell(MonitorShellReconciler.Receipt receipt, Outcome failure) {
+        var sampled = probes.findById(receipt.probeId()).orElse(null);
+        if (sampled == null) return;
+        var run = new Run(receipt.id(), sampled, receipt);
+        var at = receipt.finishedAt() == null ? receipt.now() : receipt.finishedAt();
+        long duration = Math.max(0, Duration.between(receipt.started(), at).toMillis());
+        try {
+            persistCompletion(run, failure, at, duration);
+        } catch (RuntimeException error) {
+            // Legacy synchronous observers retain their rollback contract. A new consumer must retry instead.
+            if (!"LEGACY".equals(sampled.getTriggerMode()) || !jdbc.queryForList(
+                    "SELECT id FROM monitor_trigger WHERE probe_id=? AND retired=FALSE LIMIT 1",
+                    Long.class, sampled.getId()).isEmpty()) throw error;
+            log.warn("MONITOR_COMPLETION_FAILED probe={} run={}", sampled.getId(), run.id(), error);
+            persistCompletion(run, MonitorShellReconciler.invalid("COMPLETION_FAILED"), at, duration);
+        }
     }
 
     private void persistCompletion(Run run, Outcome outcome, LocalDateTime observedAt, long duration) {
@@ -476,56 +690,78 @@ public class MonitorProbeService {
 
     private Alert complete(Run run, Outcome outcome, LocalDateTime observedAt, long duration) {
         MonitorProbe sampled = run.probe();
-        boolean shell = "SHELL".equals(sampled.getKind());
-        boolean measured = !outcome.metrics().isEmpty() && ("HEALTHY".equals(outcome.status())
-                || (MonitorObservation.NETWORK_KINDS.contains(sampled.getKind()) && "UNHEALTHY".equals(outcome.status())));
+        var receipt = run.receipt();
+        boolean shell = receipt != null || "SHELL".equals(sampled.getKind());
         // Task dispatch also locks the target identity before the probe row.
-        if (shell && measured && sampled.isManaged()) {
-            var identity = identities.lock(sampled.getTargetAgentId());
-            if (!identity.active() || !Objects.equals(identity.generation(), sampled.getTargetGeneration())) {
+        if (receipt != null && outcome == null) {
+            var identity = identities.lock(receipt.agent());
+            if (!identity.active() || identity.generation() != receipt.generation()) {
                 outcome = new Outcome("UNKNOWN", "Target generation changed", "TARGET_GENERATION_CHANGED", Map.of());
-                measured = false;
             }
         }
         MonitorProbe current = probes.findLocked(sampled.getId()).orElse(null);
         if (current == null) return null;
-        boolean currentVersion = current.getRetiredAt() == null && current.getVersion().equals(sampled.getVersion());
+        if (shell) {
+            // A task may have committed while the unbound expiry scan (or a dispatch exception) was in flight.
+            boolean unbound = receipt == null || receipt.unbound();
+            String condition = unbound
+                    ? "dispatch_state='UNBOUND' AND bound_task_id IS NULL AND NOT EXISTS "
+                    + "(SELECT 1 FROM monitor_probe_dispatch d WHERE d.run_id=monitor_probe_run.id)"
+                    : "dispatch_state IN ('BOUND','UNKNOWN') AND bound_task_id=?";
+            Object[] args = unbound ? new Object[]{run.id()} : new Object[]{run.id(), receipt.taskId()};
+            if (jdbc.queryForList("SELECT id FROM monitor_probe_run WHERE id=? AND status='RUNNING' AND " + condition,
+                    Long.class, args).isEmpty()) return null;
+        }
+        boolean currentVersion = current.getRetiredAt() == null && current.getVersion().equals(sampled.getVersion())
+                && current.getCollectionRevision() == sampled.getCollectionRevision()
+                && (receipt == null || receipt.matches(current));
         if (!currentVersion) {
             outcome = new Outcome("UNKNOWN", "Probe changed while sampling", "PROBE_CHANGED", Map.of());
-            measured = false;
         } else if (!scopeAllows(current, true)) {
             outcome = scopeChanged();
-            measured = false;
+        } else if (outcome == null) {
+            outcome = parseShellOutput(current, receipt.output());
         }
+        if (!validMetrics(outcome.metrics())) outcome = new Outcome("FAILED", "Invalid metrics", "INVALID_METRICS", Map.of());
+        boolean measured = !outcome.metrics().isEmpty() && ("HEALTHY".equals(outcome.status())
+                || (MonitorObservation.NETWORK_KINDS.contains(sampled.getKind()) && "UNHEALTHY".equals(outcome.status())));
         boolean trusted = measured && current.isEnabled()
                 && (!shell || (current.isManaged() && MonitorReadOnlyProbeScripts.contains(current.getScriptContent())));
         boolean customWakeup = measured && current.isEnabled() && customCollector(current);
 
         String result = writeMetrics(outcome.metrics());
         if (jdbc.update("UPDATE monitor_probe_run SET status=?,finished_at=?,duration_ms=?,error_code=?,message=?,"
-                        + "result_json=?,trusted=?,lease_until=NULL WHERE id=? AND status='RUNNING'",
+                        + "result_json=?,trusted=?,reading_valid=?,lease_until=NULL,next_check_at=NULL,"
+                        + "dispatch_state=CASE WHEN dispatch_state IS NULL THEN NULL ELSE 'SETTLED' END "
+                        + "WHERE id=? AND status='RUNNING'",
                 outcome.status(), observedAt, duration, truncate(outcome.errorCode(), 64), truncate(outcome.message(), 1024),
-                result, trusted, run.id()) != 1) return null;
+                result, trusted, measured, run.id()) != 1) return null;
         long probeId = current.getId();
-        for (Metric metric : outcome.metrics().values()) {
-            jdbc.update("INSERT INTO monitor_metric_point(probe_id,run_id,metric_key,value_double,unit,recorded_at) "
-                            + "VALUES(?,?,?,?,?,?)", probeId, run.id(), metric.key(), metric.value(), metric.unit(), observedAt);
-            if (measured) history.recordTrend(probeId, current.getVersion(), observedAt, metric);
+        history.recordMetrics(probeId, current.getVersion(), run.id(), observedAt, outcome.metrics(), measured);
+        if (currentVersion && current.isEnabled()) {
+            events.publishEvent(new MonitorRunCompleted(probeId, current.getVersion(), run.id(), measured));
         }
         history.trimRaw(probeId);
         if (!currentVersion) return null;
 
-        jdbc.update("UPDATE monitor_probe SET last_run_at=?,last_status=?,updated_at=? WHERE id=?",
-                observedAt, outcome.status(), observedAt, probeId);
+        // The list summarizes the last measurement separately from the latest attempt.
+        jdbc.update("""
+                UPDATE monitor_probe SET last_run_at=?,last_status=?,updated_at=?,
+                    sample_at=CASE WHEN ? THEN ? ELSE sample_at END,
+                    sample_revision=CASE WHEN ? THEN collection_revision ELSE sample_revision END,
+                    sample_trusted=CASE WHEN ? THEN ? ELSE sample_trusted END
+                WHERE id=?
+                """, observedAt, outcome.status(), observedAt, measured, observedAt, measured, measured, trusted, probeId);
         // Managed draft trials supply measurements for validation, without notifying or waking AI.
-        Alert alert = measured && (!current.isManaged() || current.isEnabled()) ? applyAlert(current, outcome) : null;
+        boolean legacy = !"ACTIVE".equals(current.getTriggerMode());
+        Alert alert = legacy && measured && (!current.isManaged() || current.isEnabled()) ? applyAlert(current, outcome) : null;
         if (trusted) {
             jdbc.update("INSERT INTO monitor_probe_observation(probe_id,probe_version,run_id,observed_at,metrics_json) "
                             + "VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE probe_version=?,run_id=?,observed_at=?,metrics_json=?",
                     probeId, current.getVersion(), run.id(), observedAt, result, current.getVersion(), run.id(), observedAt, result);
         }
         // Custom Shell is useful for investigation, but its readings are never repair evidence.
-        if (trusted || customWakeup) {
+        if (legacy && (trusted || customWakeup)) {
             events.publishEvent(observation(current, run.id(), observedAt, outcome.metrics(), trusted));
         }
         return alert;
@@ -654,62 +890,31 @@ public class MonitorProbeService {
         return currentGeneration.isPresent() && Objects.equals(currentGeneration.getAsLong(), probe.getTargetGeneration());
     }
 
-    private Outcome executeShell(MonitorProbe probe) throws Exception {
+    private Outcome dispatchShell(Run run) {
+        MonitorProbe probe = run.probe();
         if (!activeGenerationMatches(probe)) {
             return new Outcome("FAILED", "Target generation changed; re-authorize the probe",
                     "TARGET_GENERATION_CHANGED", Map.of());
         }
         TaskCreateRequest request = new TaskCreateRequest();
-        request.setName("[monitor] " + probe.getName());
+        request.setName(truncate("[monitor] " + probe.getName(), 128));
         request.setScriptContent(probe.getScriptContent());
         request.setScriptType("shell");
         request.setAgentIds(List.of(probe.getTargetAgentId()));
         request.setTimeoutSeconds(Math.max(5, probe.getTimeoutSeconds()));
-        String evidence = MonitorProbeEvidenceVerifier.reference(probe);
-        String taskId;
+        String evidence = MonitorProbeEvidenceVerifier.reference(probe, run.id());
         try {
-            var task = tasks.createAndDispatch(request, probe.getCreatedBy(),
-                    DispatchAuthority.MONITOR_PROBE, evidence);
-            taskId = task.getId();
+            tasks.createAndDispatch(request, probe.getCreatedBy(), DispatchAuthority.MONITOR_PROBE, evidence);
+            return null;
         } catch (BusinessException blocked) {
             return new Outcome("FAILED",
                     blocked.getMessage(), "DISPATCH_BLOCKED", Map.of());
         }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(request.getTimeoutSeconds() + 15L);
-        List<com.easyshell.server.model.entity.Job> jobs = List.of();
-        while (System.nanoTime() < deadline) {
-            var detail = tasks.getTaskDetail(taskId);
-            jobs = detail.getJobs() == null ? List.of() : detail.getJobs();
-            if (detail.getTask() != null && detail.getTask().getStatus() != null
-                    && detail.getTask().getStatus() >= 2
-                    && jobs.stream().allMatch(job -> job.getStatus() != null && job.getStatus() >= 2)) {
-                break;
-            }
-            Thread.sleep(1000);
-        }
-        if (jobs.size() != 1) {
-            return new Outcome("UNKNOWN", "Monitor task did not return one result",
-                    "TASK_TIMEOUT", Map.of());
-        }
-        var job = jobs.get(0);
-        if (!probe.getTargetAgentId().equals(job.getAgentId())
-                || !Objects.equals(probe.getTargetGeneration(), job.getTargetGeneration())) {
-            return new Outcome("UNKNOWN", "Monitor result was not for the expected target", "JOB_TARGET_CHANGED", Map.of());
-        }
-        if (!Objects.equals(job.getStatus(), 2)) {
-            String status = job.getStatus() == null || Set.of(0, 1, 4, 6).contains(job.getStatus()) ? "UNKNOWN" : "FAILED";
-            return new Outcome(status, "Monitor task ended with status " + job.getStatus(),
-                    "TASK_" + job.getStatus(), Map.of());
-        }
-        return parseShellOutput(probe, job);
     }
 
-    private Outcome parseShellOutput(MonitorProbe probe, com.easyshell.server.model.entity.Job job) {
-        String output = job.getOutput() == null ? "" : job.getOutput().trim();
+    private Outcome parseShellOutput(MonitorProbe probe, String raw) {
+        String output = raw == null ? "" : raw.trim();
         if (probe.isManaged()) {
-            if (!Objects.equals(job.getExitCode(), 0)) {
-                return new Outcome("FAILED", "Collector did not report exit code zero", "EXIT_CODE", Map.of());
-            }
             if (output.length() > 128 || !NUMBER.matcher(output).matches()) {
                 return new Outcome("FAILED", "Collector result must be a single number", "INVALID_RESULT", Map.of());
             }
@@ -721,7 +926,8 @@ public class MonitorProbeService {
         try {
             JsonNode contract = json.readTree(probe.getResultContractJson() == null ? "{}" : probe.getResultContractJson());
             JsonNode documented = contract.path("metrics");
-            JsonNode parsed = json.readTree(output);
+            JsonNode parsed = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(output);
             if (documented.isArray() && !documented.isEmpty()) {
                 for (JsonNode item : documented) {
                     String key = item.path("key").asText("");
@@ -756,9 +962,7 @@ public class MonitorProbeService {
             return new Outcome("UNHEALTHY", "Shell returned no declared numeric metrics",
                     "MISSING_METRIC", Map.of());
         }
-        boolean healthy = job.getExitCode() == null || job.getExitCode() == 0;
-        return new Outcome(healthy ? "HEALTHY" : "UNHEALTHY",
-                "Shell monitor executed", healthy ? null : "EXIT_CODE", metrics);
+        return new Outcome("HEALTHY", "Shell monitor executed", null, metrics);
     }
 
     private record MetricSpec(String key, String unit) { }
@@ -878,7 +1082,7 @@ public class MonitorProbeService {
     }
 
     private static String time(Timestamp timestamp) {
-        return timestamp == null ? null : timestamp.toLocalDateTime().toString();
+        return timestamp == null ? null : timestamp.toInstant().toString();
     }
 
     private static String truncate(String value, int max) {
@@ -888,5 +1092,6 @@ public class MonitorProbeService {
     @PreDestroy
     void shutdown() {
         workers.shutdownNow();
+        shellWorkers.shutdownNow();
     }
 }

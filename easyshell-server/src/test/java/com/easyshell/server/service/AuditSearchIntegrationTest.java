@@ -2,22 +2,46 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.repository.AuditLogRepository;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@DataJpaTest
+@DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=none")
 @ActiveProfiles("test")
 @org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase(
         replace = org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace.NONE)
-@org.springframework.test.context.TestPropertySource(properties =
-        "spring.datasource.url=jdbc:h2:mem:lite-audit-search;DB_CLOSE_DELAY=-1;MODE=MySQL")
 class AuditSearchIntegrationTest {
     @Autowired AuditLogRepository repository;
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        registry.add("spring.datasource.url", () -> url);
+    }
+
+    @Test
+    void adjacentRangesCountTheLastMicrosecondAndMidnightExactlyOnce(@Autowired JdbcTemplate jdbc) {
+        var midnight = LocalDateTime.of(2027, 11, 8, 0, 0);
+        jdbc.update("INSERT INTO audit_log(action,created_at) VALUES('LATE',?),('NEXT',?)",
+                midnight.minusNanos(1_000), midnight);
+        var page = PageRequest.of(0, 10);
+        var before = repository.searchAdvanced(null, null, null, null, null, midnight.minusDays(1), midnight, page);
+        var after = repository.searchAdvanced(null, null, null, null, null, midnight, midnight.plusDays(1), page);
+        assertEquals(1, before.getTotalElements());
+        assertEquals("LATE", before.getContent().get(0).getAction());
+        assertEquals(1, after.getTotalElements());
+        assertEquals("NEXT", after.getContent().get(0).getAction());
+    }
 
     @Test
     void actorResourceAndActionFiltersAreCombinedRatherThanSilentlyIgnored() {

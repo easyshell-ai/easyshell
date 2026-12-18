@@ -109,7 +109,6 @@ public class WorkflowEngineConfig {
         return scheduler;
     }
 
-    /** Daemon thread factory matching the shape of DagExecutor's dag-executor threads. */
     private static java.util.concurrent.ThreadFactory daemonFactory(String prefix) {
         AtomicInteger counter = new AtomicInteger(1);
         return runnable -> {

@@ -4,6 +4,8 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -200,6 +202,7 @@ public class ProviderConnectionService {
         if (embedding != null && id.equals(embedding.connectionId())) {
             throw new BusinessException(409, "该连接是默认 Embedding，请先切换默认 Embedding");
         }
+        requireNoPlanReference(connection.id(), null);
         if (referencedByAgentConfig(id)) {
             throw new BusinessException(409, "该连接仍被 Agent 配置引用，请先修改对应 Agent 模型覆盖");
         }
@@ -279,6 +282,7 @@ public class ProviderConnectionService {
                 && model.modelId().equals(defaultEmbedding.modelId())) {
             throw new BusinessException(409, "该模型是默认 Embedding，请先切换");
         }
+        requireNoPlanReference(connectionId, model.modelId());
         repository.deleteModel(modelRecordId);
     }
 
@@ -605,6 +609,28 @@ public class ProviderConnectionService {
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
                 modelId, null, null, null, ModelCapabilities.UNKNOWN);
+    }
+
+    private void requireNoPlanReference(String connectionId, String modelId) {
+        var reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        boolean referenced = repository.hasPlanReference(connectionId, modelId, definition -> {
+            try {
+                JsonNode root = reader.readTree(definition);
+                if (root == null || !root.isObject()) return false;
+                String provider = root.path("provider").textValue();
+                if (provider == null || !connectionId.equals(provider.trim())) return false;
+                if (!root.hasNonNull("model")) return modelId == null;
+                String model = root.get("model").textValue();
+                return model != null && (modelId == null || modelId.equals(model.trim()));
+            } catch (JsonProcessingException malformed) {
+                // A malformed definition must not hide references in later rows.
+                return false;
+            }
+        });
+        if (referenced) {
+            String subject = modelId == null ? "该连接" : "该模型";
+            throw new BusinessException(409, "MODEL_IN_USE_BY_PLAN", subject + "仍被定时任务或运维计划引用，请先修改对应模型配置");
+        }
     }
 
     private boolean referencedByWorkflow(String connectionId) {

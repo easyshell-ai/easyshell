@@ -43,12 +43,28 @@ class AgentWebSocketResultPayloadTest {
         String payload = "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\","
                 + "\"summary\":\"not found\",\"evidence\":{}}";
         handleResult(ledger, websocketResult("\"jobId\":\"job-1\",\"status\":2,\"exitCode\":0,"
-                + "\"output\":\"ordinary output\",\"resultPayload\":" + quote(payload)));
+                + "\"output\":\"ordinary output\",\"outputCoverage\":\"COMPLETE\",\"resultPayload\":" + quote(payload)));
 
         ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
         verify(ledger).result(captor.capture(), eq("host"), eq(3L), eq("c1"));
         assertThat(captor.getValue().getResultPayload()).isEqualTo(payload);
         assertThat(captor.getValue().getOutput()).isEqualTo("ordinary output");
+        assertThat(captor.getValue().getOutputCoverage()).isEqualTo("COMPLETE");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"null", "false", "42", "[]", "{}"})
+    void bothTransportsRequireTextForOutputAndItsProof(String input) throws Exception {
+        String fields = resultFieldsWithExitCode("0") + (input == null ? ""
+                : ",\"output\":" + input + ",\"outputCoverage\":" + input);
+        JobSendLedger ledger = mock(JobSendLedger.class);
+        handleResult(ledger, websocketResult(fields));
+        var ws = captureResult(ledger);
+        var http = new ObjectMapper().readValue("{" + fields + "}", JobResultRequest.class);
+        assertThat(ws.getOutput()).isNull();
+        assertThat(ws.getOutputCoverage()).isNull();
+        assertThat(http).isEqualTo(ws);
     }
 
     @Test

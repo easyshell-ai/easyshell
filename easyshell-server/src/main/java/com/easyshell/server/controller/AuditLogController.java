@@ -1,6 +1,7 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.model.vo.AuditLogStatsVO;
 import com.easyshell.server.service.AuditLogService;
@@ -16,15 +17,6 @@ import org.springframework.web.bind.annotation.*;
 public class AuditLogController {
 
     private static final int MAX_PAGE_SIZE = 200;
-
-    private java.time.LocalDateTime parseTime(String value) {
-        if (value == null || value.isBlank()) return null;
-        try { return java.time.OffsetDateTime.parse(value).toLocalDateTime(); }
-        catch (RuntimeException invalid) {
-            try { return java.time.LocalDateTime.parse(value); }
-            catch (RuntimeException ignored) { return null; }
-        }
-    }
 
     private final AuditLogService auditLogService;
 
@@ -51,8 +43,8 @@ public class AuditLogController {
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
         PageRequest pageRequest = PageRequest.of(safePage, safeSize);
 
-        java.time.LocalDateTime fromTime = parseTime(from);
-        java.time.LocalDateTime toTime = parseTime(to);
+        var fromTime = StorageTime.parse(from);
+        var toTime = StorageTime.parse(to);
         return R.ok(auditLogService.searchAdvanced(userId, resourceType, action, result, keyword,
                 fromTime, toTime, pageRequest));
     }

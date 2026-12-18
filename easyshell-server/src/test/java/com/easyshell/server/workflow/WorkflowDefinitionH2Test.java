@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -10,7 +11,6 @@ import com.easyshell.server.common.exception.WorkflowVersionConflictException;
 import com.easyshell.server.model.dto.WorkflowCreateRequest;
 import com.easyshell.server.model.dto.WorkflowDraftSaveRequest;
 import com.easyshell.server.model.entity.Workflow;
-import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.model.vo.WorkflowVersionConflictVO;
@@ -79,13 +79,13 @@ import static org.mockito.Mockito.verify;
  * publication rejection (422 with issues[] and risk levels/patterns only),
  * and ownership-filtered pagination, including null JPQL filter arguments.</p>
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("WorkflowDefinitionService — 草稿乐观锁 / 发布门禁 / 历史分页查询（真实 H2）")
-class WorkflowDefinitionH2Test {
+class WorkflowDefinitionH2Test extends MigratedH2TestSupport {
 
     private static final Long OWNER = 42L;
     private static final Long OTHER = 99L;

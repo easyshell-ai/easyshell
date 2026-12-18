@@ -1,45 +1,38 @@
 package com.easyshell.server.ai.channel;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Component
 public class TelegramBotService implements BotChannelService {
-
+    private static final String CONFIG = "ai.channel.telegram.";
     private final ChannelMessageRouter router;
-    private final ObjectMapper objectMapper;
-
-    private volatile WebClient webClient;
-    private volatile String botToken;
-    private volatile Set<String> allowedChatIds;
-    private final AtomicBoolean running = new AtomicBoolean(false);
-    private volatile ExecutorService pollingExecutor;
-    private volatile ExecutorService messageExecutor;
-    private volatile boolean stopRequested = false;
-    private volatile long lastUpdateId = 0;
+    private final ObjectReader json;
+    private volatile Generation active;
 
     public TelegramBotService(@Lazy ChannelMessageRouter router, ObjectMapper objectMapper) {
         this.router = router;
-        this.objectMapper = objectMapper;
+        this.json = objectMapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     @Override
@@ -48,188 +41,187 @@ public class TelegramBotService implements BotChannelService {
     }
 
     @Override
-    public void start() {
-        botToken = router.decryptConfig("ai.channel.telegram.bot-token");
-        if (botToken == null || botToken.isBlank()) {
-            log.warn("Telegram bot-token not configured, skipping start");
-            return;
+    public synchronized void start() {
+        stop();
+        try {
+            String token = router.decryptConfig(CONFIG + "bot-token");
+            if (token == null || token.isBlank()) return;
+            WebClient client = ChannelHttp.builder(Duration.ofSeconds(40))
+                    .baseUrl("https://api.telegram.org/bot" + token).build();
+            Generation generation = activate(token, client, ChannelExecutors.messageExecutor("telegram-msg-handler"));
+            generation.poller.submit(generation::pollLoop);
+        } catch (RuntimeException failed) {
+            stop();
+            log.warn("Telegram bot startup failed");
         }
+    }
 
-        String chatIdsStr = router.getConfigValue("ai.channel.telegram.allowed-chat-ids");
-        allowedChatIds = parseChatIds(chatIdsStr);
-
-        webClient = ChannelHttp.builder(Duration.ofSeconds(40))
-                .baseUrl("https://api.telegram.org/bot" + botToken)
-                .build();
-
-        stopRequested = false;
-        running.set(true);
-        pollingExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "telegram-polling");
-            t.setDaemon(true);
-            return t;
-        });
-        // Separate thread pool for message handling so polling is never blocked
-        messageExecutor = ChannelExecutors.messageExecutor("telegram-msg-handler");
-        pollingExecutor.submit(this::pollLoop);
-        log.info("Telegram bot started (long-polling mode, async message handling)");
+    synchronized Generation activate(String token, WebClient client, ExecutorService workers) {
+        stop();
+        active = new Generation(token, client, workers);
+        return active;
     }
 
     @Override
-    public void stop() {
-        stopRequested = true;
-        running.set(false);
-        if (pollingExecutor != null) {
-            pollingExecutor.shutdownNow();
-            pollingExecutor = null;
+    public synchronized void stop() {
+        Generation previous = active;
+        active = null;
+        if (previous != null) {
+            previous.stopped.tryEmitEmpty();
+            previous.poller.shutdownNow();
+            previous.workers.shutdownNow();
         }
-        if (messageExecutor != null) {
-            messageExecutor.shutdownNow();
-            messageExecutor = null;
-        }
-        log.info("Telegram bot stopped");
     }
 
     @Override
     public boolean isRunning() {
-        return running.get();
-    }
-
-    private void pollLoop() {
-        while (!stopRequested && running.get()) {
-            try {
-                String response = webClient.get()
-                        .uri(uri -> uri.path("/getUpdates")
-                                .queryParam("offset", lastUpdateId + 1)
-                                .queryParam("timeout", 30)
-                                .build())
-                        .retrieve()
-                        .bodyToMono(String.class)
-                        .block();
-
-                if (response == null) continue;
-
-                JsonNode root = objectMapper.readTree(response);
-                if (!root.path("ok").asBoolean(false)) continue;
-
-                JsonNode results = root.path("result");
-                for (JsonNode update : results) {
-                    long updateId = update.path("update_id").asLong();
-                    if (updateId > lastUpdateId) {
-                        lastUpdateId = updateId;
-                    }
-                    // Dispatch to message handler thread pool — never block polling
-                    final JsonNode updateCopy = update;
-                    messageExecutor.submit(() -> handleUpdate(updateCopy));
-                }
-            } catch (Exception e) {
-                if (!stopRequested) {
-                    log.warn("Telegram polling error: {}", e.getMessage());
-                    sleepQuietly(5000);
-                }
-            }
-        }
-    }
-
-    private void handleUpdate(JsonNode update) {
-        JsonNode message = update.path("message");
-        if (message.isMissingNode()) return;
-        String chatId = message.path("chat").path("id").asText();
-        String text = message.path("text").asText("");
-        String fromUser = message.path("from").path("id").asText("");
-        if (text.isBlank()) return;
-
-        log.debug("Telegram received authenticated provider message");
-        if (!allowedChatIds.isEmpty() && !allowedChatIds.contains(chatId)) {
-            log.warn("Telegram message from unauthorized chat: {} (user: {}). Configure allowed-chat-ids or leave empty to allow all.", chatId, fromUser);
-            return;
-        }
-        // A user binding must not cause a private AI reply to leak into a group chat.
-        if (!"private".equals(message.path("chat").path("type").asText()) || !chatId.equals(fromUser)) return;
-
-        try {
-            // Send typing indicator so user knows we're processing
-            sendChatAction(chatId, "typing");
-            log.info("Routing Telegram message to AI for chat {}", chatId);
-            String reply = router.routeMessage("telegram", text, fromUser);
-            log.info("AI replied for chat {} ({} chars)", chatId, reply != null ? reply.length() : 0);
-            sendMessage(chatId, reply);
-        } catch (Exception e) {
-            log.error("Error handling Telegram message from chat {}: {}", chatId, e.getMessage(), e);
-            sendMessage(chatId, "处理消息时发生错误，请稍后重试。");
-        }
+        return active != null;
     }
 
     @Override
     public PushOutcome pushMessageWithOutcome(String chatId, String message) {
-        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
-        return sendMessage(chatId, message);
+        Generation generation = active;
+        if (generation == null) return PushOutcome.CHANNEL_NOT_RUNNING;
+        return generation.send(chatId, () -> message);
     }
 
-    private void sendChatAction(String chatId, String action) {
+    private Set<String> allowedChats() {
+        String ids = router.getConfigValue(CONFIG + "allowed-chat-ids");
+        if (ids == null || ids.isBlank()) return Set.of();
+        return Arrays.stream(ids.split(",")).map(String::strip).filter(id -> !id.isEmpty())
+                .map(TelegramBotService::target).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static String target(String id) {
+        if (id.startsWith("@")) return id.toLowerCase(Locale.ROOT);
         try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("chat_id", chatId);
-            body.put("action", action);
-            webClient.post()
-                    .uri("/sendChatAction")
-                    .bodyValue(body)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-        } catch (Exception e) {
-            log.debug("Failed to send chat action to {}: {}", chatId, e.getMessage());
+            return Long.toString(Long.parseLong(id));
+        } catch (NumberFormatException invalid) {
+            return "";
         }
     }
 
-    private PushOutcome sendMessage(String chatId, String text) {
-        if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
-        if (chatId == null || !chatId.matches("-?\\d+|@[a-zA-Z0-9_]+")) return PushOutcome.INVALID_TARGET;
-        Object recipient = chatId;
-        if (!chatId.startsWith("@")) {
-            try {
-                recipient = Long.parseLong(chatId);
-            } catch (NumberFormatException invalid) {
-                return PushOutcome.INVALID_TARGET;
+    private static boolean privateChat(JsonNode chat, long userId) {
+        JsonNode id = chat.path("id");
+        return "private".equals(chat.path("type").textValue()) && id.isIntegralNumber()
+                && id.canConvertToLong() && id.longValue() == userId;
+    }
+
+    // Queued work keeps the client, audience and cursor of the poll that admitted it.
+    final class Generation {
+        private final String token;
+        private final WebClient client;
+        private final Sinks.Empty<Void> stopped = Sinks.empty();
+        private final Set<String> allowed = allowedChats();
+        private final ExecutorService workers;
+        private final ExecutorService poller = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "telegram-polling");
+            thread.setDaemon(true);
+            return thread;
+        });
+        private long offset;
+
+        Generation(String token, WebClient client, ExecutorService workers) {
+            this.token = token;
+            // Fence subscription as well as request construction, including notification callers outside the pool.
+            this.client = client.mutate().filter((request, next) -> Mono.<ClientResponse>defer(() ->
+                    current() ? next.exchange(request) : Mono.empty()).takeUntilOther(stopped.asMono())).build();
+            this.workers = workers;
+        }
+
+        private boolean current() {
+            return active == this && !Thread.currentThread().isInterrupted();
+        }
+
+        private boolean authorized(String chatId) {
+            return current() && allowed.contains(chatId) && "true".equals(router.getConfigValue(CONFIG + "enabled"))
+                    && token.equals(router.decryptConfig(CONFIG + "bot-token")) && allowedChats().contains(chatId)
+                    && current();
+        }
+
+        private void pollLoop() {
+            while (current()) {
+                try {
+                    poll();
+                } catch (Exception failed) {
+                    if (!current()) return;
+                    log.warn("Telegram polling failed");
+                    try {
+                        Thread.sleep(5000);
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
             }
         }
-        WebClient client = webClient;
-        String truncated = ChannelHttp.truncateCharacters(text, 4096);
-        var response = ChannelHttp.exchange(client.post().uri("/sendMessage")
-                .bodyValue(Map.of("chat_id", recipient, "text", truncated, "parse_mode", "Markdown")));
-        JsonNode error = response.json();
-        // Telegram has no separate formatting error code; require its explicit entity-parse rejection.
-        if ((response.successful() || response.status() == 400)
-                && error.path("ok").isBoolean() && !error.path("ok").booleanValue()
-                && error.path("error_code").isIntegralNumber() && error.path("error_code").asInt() == 400
-                && error.path("description").asText("").toLowerCase(Locale.ROOT)
-                        .startsWith("bad request: can't parse entities")) {
-            response = ChannelHttp.exchange(client.post().uri("/sendMessage")
-                    .bodyValue(Map.of("chat_id", recipient, "text", truncated)));
+
+        void poll() throws IOException {
+            if (!current()) return;
+            String response = client.get().uri(uri -> uri.path("/getUpdates")
+                            .queryParam("offset", offset).queryParam("timeout", 30).build())
+                    .retrieve().bodyToMono(String.class).block(Duration.ofSeconds(45));
+            if (!current() || response == null) return;
+            JsonNode root = json.readValue(response);
+            if (!root.path("ok").booleanValue() || !root.path("result").isArray()) return;
+            for (JsonNode update : root.path("result")) {
+                if (!current()) return;
+                JsonNode id = update.path("update_id");
+                if (!id.isIntegralNumber() || !id.canConvertToInt() || id.longValue() < offset) continue;
+                offset = id.longValue() + 1;
+                JsonNode message = update.path("message");
+                JsonNode user = message.path("from").path("id");
+                JsonNode bot = message.path("from").path("is_bot");
+                if (!user.isIntegralNumber() || !user.canConvertToLong() || user.longValue() <= 0
+                        || !bot.isBoolean() || bot.booleanValue() || message.has("sender_chat")
+                        || !privateChat(message.path("chat"), user.longValue())) continue;
+                long userId = user.longValue();
+                String text = message.path("text").textValue();
+                if (text != null && !text.isBlank() && allowed.contains(Long.toString(userId))) {
+                    workers.execute(() -> handle(userId, text));
+                }
+            }
         }
-        return response.outcome(result -> {
-            JsonNode body = result.json();
-            JsonNode ok = body.path("ok");
-            if (!ok.isBoolean()) return PushOutcome.UNKNOWN;
-            if (!ok.booleanValue()) return PushOutcome.PUSH_FAILED;
-            return body.path("result").path("message_id").isIntegralNumber()
-                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
-        });
-    }
 
-    private Set<String> parseChatIds(String chatIdsStr) {
-        if (chatIdsStr == null || chatIdsStr.isBlank()) return Set.of();
-        return Arrays.stream(chatIdsStr.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toSet());
-    }
+        private boolean directMessage(long userId) {
+            if (!authorized(Long.toString(userId))) return false;
+            var response = ChannelHttp.exchange(client.get().uri("/getChat?chat_id={id}", userId));
+            JsonNode body = response.json();
+            return response.successful() && body.path("ok").booleanValue()
+                    && privateChat(body.path("result"), userId) && current();
+        }
 
-    private void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        private void handle(long userId, String text) {
+            try {
+                String chatId = Long.toString(userId);
+                if (!authorized(chatId)) return;
+                var reply = router.routeMessage(getChannelKey(), text, chatId,
+                        () -> directMessage(userId) && authorized(chatId));
+                if (reply != null && directMessage(userId)) send(chatId, reply);
+            } catch (RuntimeException failed) {
+                log.warn("Telegram message handling failed");
+            }
+        }
+
+        private PushOutcome send(String chatId, BoundChannelChatService.Reply reply) {
+            if (chatId == null || !chatId.matches("-?\\d+|@[a-zA-Z0-9_]+")) return PushOutcome.INVALID_TARGET;
+            String id = target(chatId);
+            if (id.isEmpty()) return PushOutcome.INVALID_TARGET;
+            Object recipient = id.startsWith("@") ? id : Long.valueOf(id);
+            if (!authorized(id)) return current() ? PushOutcome.INVALID_TARGET : PushOutcome.CHANNEL_NOT_RUNNING;
+            String text = reply.authorizedText();
+            if (!current()) return PushOutcome.CHANNEL_NOT_RUNNING;
+            if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
+            String truncated = ChannelHttp.truncateCharacters(text, 4096);
+            var request = client.post().uri("/sendMessage").bodyValue(Map.of("chat_id", recipient, "text", truncated));
+            return ChannelHttp.exchange(request).outcome(result -> {
+                JsonNode body = result.json();
+                JsonNode ok = body.path("ok");
+                if (!ok.isBoolean()) return PushOutcome.UNKNOWN;
+                if (!ok.booleanValue()) return PushOutcome.PUSH_FAILED;
+                return body.path("result").path("message_id").isIntegralNumber()
+                        ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
+            });
         }
     }
 }

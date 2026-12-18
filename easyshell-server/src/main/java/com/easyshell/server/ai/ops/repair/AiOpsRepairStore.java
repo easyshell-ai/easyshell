@@ -3,6 +3,7 @@ package com.easyshell.server.ai.ops.repair;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Frozen;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Sample;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
+import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -35,7 +36,8 @@ class AiOpsRepairStore {
     record Attempt(long id, Binding binding, String invocation, String revision, String state, Intent intent,
                    String pendingTask, String dispatchedTask, Long authorizationId, Long assetId,
                    String jobId, LocalDateTime receiptAt, LocalDateTime createdAt, boolean reuseEligibleAtSend) {}
-    record Authorization(long id, long originId, long actorId, String agentId, long generation, String state, Long assetId) {}
+    record Authorization(long id, long originId, long actorId, String agentId, long generation, String state,
+                         Long assetId, boolean currentConsent) {}
     record Asset(long id, Long scriptId, Integer libraryVersion, Execution execution) {}
     record Receipt(String jobId, int jobStatus, String sendState, Integer resultStatus, Integer exitCode, LocalDateTime finishedAt) {
         boolean success() {
@@ -60,9 +62,17 @@ class AiOpsRepairStore {
         return one("SELECT * FROM ai_ops_repair_attempt WHERE dispatched_task_id=? FOR UPDATE", this::attempt, task);
     }
 
-    List<Attempt> byIncident(long incidentId) {
-        return jdbc.query("SELECT * FROM ai_ops_repair_attempt WHERE incident_id=? ORDER BY id DESC LIMIT 20",
-                this::attempt, incidentId);
+    Optional<Attempt> latestForOwner(long actor, long incidentId) {
+        // An owned incident without a repair has an empty detail. A missing or foreign incident has none.
+        return jdbc.query("""
+                SELECT a.* FROM ai_ops_incident i
+                  LEFT JOIN ai_ops_repair_attempt a ON a.incident_id=i.id AND a.actor_id=i.actor_id
+                    AND a.plan_id=i.plan_id AND a.session_id=i.session_id
+                 WHERE i.id=? AND i.actor_id=? ORDER BY a.id DESC LIMIT 1
+                """, rs -> {
+            if (!rs.next()) throw new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND");
+            return rs.getObject("id") == null ? Optional.empty() : Optional.of(attempt(rs, 0));
+        }, incidentId, actor);
     }
 
     long create(Binding binding, String invocation, String revision, Intent intent) {
@@ -87,18 +97,59 @@ class AiOpsRepairStore {
                 rs.getBoolean("reuse_eligible_at_send"));
     }
 
+    // A missing cutover must never make pre-upgrade authorizations eligible.
+    private static final String CURRENT_CONSENT =
+            "g.id > (SELECT last_legacy_id FROM ai_ops_repair_consent_cutover WHERE id=1)";
+
     Optional<Authorization> authorization(long id, boolean lock) {
-        return one("SELECT * FROM ai_ops_repair_authorization WHERE id=?" + (lock ? " FOR UPDATE" : ""),
-                this::authorization, id);
+        return one("SELECT g.*, " + CURRENT_CONSENT + " AS current_consent FROM ai_ops_repair_authorization g "
+                + "WHERE g.id=?" + (lock ? " FOR UPDATE" : ""), this::authorization, id);
+    }
+
+    /** A shared script version can have many independent approvals. Only follow the exact original host proof. */
+    Optional<Long> grantForExperience(Binding binding, long experienceId) {
+        var ids = jdbc.queryForList("""
+                SELECT g.id FROM ai_ops_repair_experience e
+                  JOIN ai_ops_repair_attempt a ON a.id=e.origin_attempt_id AND a.id=e.verified_attempt_id
+                  JOIN ai_ops_repair_authorization g ON g.originating_attempt_id=a.id AND g.id=a.authorization_id
+                    AND g.actor_id=a.actor_id AND g.agent_id=a.agent_id AND g.generation=a.generation
+                    AND g.asset_id=a.asset_id
+                 WHERE e.id=? AND e.scope_kind='HOST' AND a.state='VERIFIED' AND g.state='ACTIVE'
+                   AND a.actor_id=? AND a.agent_id=? AND a.generation=? AND a.incident_id<>?
+                   AND a.pending_task_id IS NOT NULL AND a.reuse_eligible_at_send=TRUE
+                """ + " AND " + CURRENT_CONSENT + " FOR UPDATE", Long.class, experienceId, binding.actorId(),
+                binding.agentId(), binding.generation(), binding.incidentId());
+        return ids.size() == 1 ? Optional.of(ids.get(0)) : Optional.empty();
     }
 
     private Authorization authorization(ResultSet rs, int row) throws SQLException {
         return new Authorization(rs.getLong("id"), rs.getLong("originating_attempt_id"), rs.getLong("actor_id"),
-                rs.getString("agent_id"), rs.getLong("generation"), rs.getString("state"), rs.getObject("asset_id", Long.class));
+                rs.getString("agent_id"), rs.getLong("generation"), rs.getString("state"),
+                rs.getObject("asset_id", Long.class), rs.getBoolean("current_consent"));
     }
 
     Optional<Asset> asset(long id) {
         return one("SELECT * FROM ai_ops_repair_asset WHERE id=?", this::asset, id);
+    }
+
+    // All three knowledge scopes share verified snapshots. A bare asset ID is not a publication.
+    static final String VERIFIED_EXPERIENCES = """
+              FROM ai_ops_repair_experience e
+              JOIN ai_ops_repair_attempt a ON a.id=e.origin_attempt_id AND a.state='VERIFIED'
+                AND e.scope_kind IN ('HOST','CLUSTER','GENERAL')
+              LEFT JOIN ai_ops_repair_asset v ON v.id=a.asset_id
+              LEFT JOIN script s ON s.id=v.script_id
+            """;
+
+    Long experienceVersion(Long id) {
+        if (id == null) return null;
+        return one("SELECT v.id " + VERIFIED_EXPERIENCES + " WHERE v.id=? LIMIT 1",
+                (rs, n) -> rs.getLong(1), id).orElse(null);
+    }
+
+    Optional<Asset> experienceAsset(long id) {
+        return one("SELECT v.id,s.id AS script_id,v.library_version,v.execution_json " + VERIFIED_EXPERIENCES
+                + " WHERE v.id=? LIMIT 1", this::asset, id);
     }
 
     Optional<Asset> latestAsset(String executionDigest) {

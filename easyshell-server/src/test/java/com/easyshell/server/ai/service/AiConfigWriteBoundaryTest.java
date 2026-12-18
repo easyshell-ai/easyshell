@@ -29,11 +29,35 @@ class AiConfigWriteBoundaryTest {
         assertFalse(json.contains("\"quota\""));
         assertFalse(json.contains("\"maxIterations\""));
         assertFalse(json.contains("\"maxToolCalls\""));
-        assertTrue(json.contains("\"maxConsecutiveErrors\":17"));
+        assertFalse(json.contains("\"maxConsecutiveErrors\""));
+        assertFalse(json.contains("\"channelContext\""));
+        assertFalse(json.contains("\"guild-id\""));
         assertTrue(json.contains("\"maxTokens\":17"));
         verify(repository, never()).findByConfigKey("ai.quota.daily-limit");
         verify(repository, never()).findByConfigKey("ai.orchestrator.max-iterations");
         verify(repository, never()).findByConfigKey("ai.orchestrator.max-tool-calls");
+        verify(repository, never()).findByConfigKey("ai.orchestrator.max-consecutive-errors");
+    }
+
+    @Test void legacyDiscordGuildMayOnlyBeEchoedAndIsNeverWritten() {
+        var repository = mock(SystemConfigRepository.class);
+        var stored = new com.easyshell.server.model.entity.SystemConfig();
+        stored.setConfigValue("123");
+        when(repository.findByConfigKey("ai.channel.discord.guild-id")).thenReturn(java.util.Optional.of(stored));
+        var controller = controller(repository, mock(CryptoUtils.class), mock(ChatModelFactory.class), mock(CopilotAuthService.class));
+        var request = new AiConfigSaveRequest();
+        request.setEnabled(true);
+        var discord = new AiConfigSaveRequest.ChannelConfig();
+        request.setChannels(Map.of("discord", discord));
+        var auth = mock(Authentication.class);
+        when(auth.getPrincipal()).thenReturn(1L);
+        discord.setSettings(Map.of("guild-id", "0123"));
+        assertThrows(BusinessException.class, () -> controller.saveConfig(request, auth, mock(HttpServletRequest.class)));
+        verify(repository, never()).save(any());
+        discord.setSettings(Map.of("guild-id", "123"));
+        controller.saveConfig(request, auth, mock(HttpServletRequest.class));
+        verify(repository, times(1)).save(argThat(row -> "ai.enabled".equals(row.getConfigKey())));
+        verify(repository, never()).save(same(stored));
     }
 
     @Test void literalAsterisksInNewCredentialsAndNonsecretChannelStringsArePersisted() {
@@ -125,11 +149,10 @@ class AiConfigWriteBoundaryTest {
         var request = new AiConfigSaveRequest(); request.setEnabled(true);
         var provider = new AiConfigSaveRequest.ProviderConfig(); provider.setApiKey("synthetic-only-key");
         request.setProviders(Map.of("openai", provider));
-        var orchestrator = new AiConfigSaveRequest.OrchestratorConfig(); orchestrator.setMaxConsecutiveErrors(0);
-        request.setOrchestrator(orchestrator);
+        provider.setMaxTokens(0);
         var auth = mock(Authentication.class); when(auth.getPrincipal()).thenReturn(1L);
         assertTrue(assertThrows(BusinessException.class,
-                () -> controller.saveConfig(request, auth, mock(HttpServletRequest.class))).getMessage().contains("ai.orchestrator.max-consecutive-errors"));
+                () -> controller.saveConfig(request, auth, mock(HttpServletRequest.class))).getMessage().contains("ai.openai.max-tokens"));
         verifyNoInteractions(crypto);
         verify(repository, never()).save(any());
     }

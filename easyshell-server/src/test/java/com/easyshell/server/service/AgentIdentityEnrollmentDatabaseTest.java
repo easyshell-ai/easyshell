@@ -7,7 +7,7 @@ import com.easyshell.server.repository.*;
 import com.easyshell.server.security.*;
 import java.security.*;
 import java.util.*;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
@@ -21,8 +21,7 @@ import static org.mockito.Mockito.*;
 /** Runnable H2 wiring/rollback evidence, not a substitute for MySQL lock tests. */
 class AgentIdentityEnrollmentDatabaseTest {
     @Test void explicitEnrollmentProofRecoveryReplayExpiryAndNoLegacyDowngrade() throws Exception {
-        String url = "jdbc:h2:mem:identity_product_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl();
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds); var manager = new DataSourceTransactionManager(ds);
         var tx = new TransactionTemplate(manager);

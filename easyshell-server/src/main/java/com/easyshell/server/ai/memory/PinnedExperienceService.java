@@ -60,8 +60,10 @@ public class PinnedExperienceService {
                 .orElseThrow(() -> new BusinessException(404, "EXPERIENCE_NOT_FOUND", "Experience not found"));
     }
 
+    /** Owner-only view. Never use this material as a prompt for a shared or automated conversation. */
     public String recentContext(Long userId) {
         if (userId == null || userId <= 0 || !enabled()) return "";
+        users.requireActive(userId);
         StringBuilder context = new StringBuilder();
         for (var summary : summaries.findTop8ByUserIdAndPinnedAtIsNotNullOrderByPinnedAtDescIdDesc(userId)) {
             String text = summary.getSummary();

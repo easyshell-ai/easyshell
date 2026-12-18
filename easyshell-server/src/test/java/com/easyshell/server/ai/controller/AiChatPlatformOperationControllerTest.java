@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.controller;
 
-import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
@@ -20,8 +19,7 @@ import static org.mockito.Mockito.*;
 
 class AiChatPlatformOperationControllerTest {
     private static AiChatController controller(PlatformOperationConfirmationManager operations, AiChatService chat) {
-        return new AiChatController(chat, mock(AiExecutionService.class), mock(PlanConfirmationManager.class),
-                operations, mock(AiIterationMessageRepository.class), mock(AiChatSubmissionService.class));
+        return new AiChatController(chat, mock(AiExecutionService.class), operations, mock(AiIterationMessageRepository.class), mock(AiChatSubmissionService.class));
     }
 
     private static Authentication actor(long id) {

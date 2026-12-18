@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.gate;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.config.WorkflowSchemaConsistencyChecker;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowDispatchApprovalBinding;
@@ -21,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-class WorkflowDispatchApprovalBindingTest {
+class WorkflowDispatchApprovalBindingTest extends MigratedH2TestSupport {
     @Autowired private EntityManager entityManager;
     @Autowired private DataSource dataSource;
     @Autowired private JdbcTemplate jdbc;

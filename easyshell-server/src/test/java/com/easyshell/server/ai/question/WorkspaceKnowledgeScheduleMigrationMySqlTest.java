@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.question;
 
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -16,13 +15,7 @@ class WorkspaceKnowledgeScheduleMigrationMySqlTest {
         String url = System.getenv("EASYSHELL_KNOWLEDGE_PROOF_URL");
         String user = System.getenv("EASYSHELL_KNOWLEDGE_PROOF_USER");
         String password = System.getenv("EASYSHELL_KNOWLEDGE_PROOF_PASSWORD");
-        assertThat(user).isNotBlank();
-        assertThat(password).isNotNull();
-        var flyway = Flyway.configure().dataSource(url, user, password)
-                .locations("classpath:db/migration")
-                .cleanDisabled(true).validateOnMigrate(true).baselineOnMigrate(false).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(6);
-        assertThat(flyway.migrate().migrationsExecuted).isZero();
+        ChatMigrationProof.migrate(url, user, password, "1.2.35", "1.2.41", 6);
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             for (String version : new String[]{"1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41"}) {

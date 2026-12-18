@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.capability.SessionToolBindings;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.service.AiSessionWorkspaceService;
@@ -14,6 +15,13 @@ import java.util.Objects;
 class AiOpsChatSessions {
     private final AiChatSessionRepository sessions;
     private final AiSessionWorkspaceService workspaces;
+    private final SessionToolBindings bindings;
+
+    void reserveConfiguration(String session, AiOpsStore.PlanRow plan, OpsStartOrigin origin,
+                              boolean hosts, boolean probes) {
+        ensure(session, plan.actorId(), plan.definition().name(), false);
+        bindings.open(session, ConfigurationTools.initial(plan, origin, hosts, probes));
+    }
 
     void ensure(String id, long actorId, String planName, boolean investigation) {
         var existing = sessions.findById(id).orElse(null);

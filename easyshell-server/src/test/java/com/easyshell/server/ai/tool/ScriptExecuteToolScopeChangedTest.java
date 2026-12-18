@@ -19,11 +19,14 @@ class ScriptExecuteToolScopeChangedTest {
         AiExecutionService execution = mock(AiExecutionService.class);
         AgentRepository agents = mock(AgentRepository.class);
         when(agents.existsById("h")).thenReturn(true);
-        when(execution.execute(any())).thenThrow(new BusinessException(409, DispatchProvenanceService.SCOPE_CHANGED));
+        when(execution.execute(any()))
+                .thenThrow(new BusinessException(409, DispatchProvenanceService.SCOPE_CHANGED, "Dispatch source retired"))
+                .thenThrow(new BusinessException(409, "Dispatch source or resource scope changed or unavailable"));
         var tool = new ScriptExecuteTool(execution, agents).forUser(1L, "127.0.0.1");
 
         String result = tool.executeScript("df -h", List.of("h"), "disk check", null);
 
         assertThat(result).contains("资源成员已变化", "新建会话").doesNotContain("Dispatch source");
+        assertThat(tool.executeScript("df -h", List.of("h"), "disk check", null)).doesNotContain("新建会话");
     }
 }

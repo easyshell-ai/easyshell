@@ -5,6 +5,7 @@ import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
 import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -35,6 +36,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private static final Set<String> NATIVE_READ = Set.of("listOpsNetworkMonitors", "inspectOpsNetworkMonitor");
     private static final Set<String> REUSE_READ = Set.of("findReusableOpsNetworkMonitors");
     private static final Set<String> REUSE_WRITE = Set.of("reuseOpsNetworkMonitor");
+    private static final Set<String> SOURCE_READ = Set.of("findOpsMonitorSources");
+    private static final Set<String> SOURCE_WRITE = Set.of("subscribeOpsMonitorSource");
     private static final Set<String> NATIVE_WRITE = Set.of("updateOpsNetworkMonitor", "setOpsNetworkMonitorEnabled",
             "tryOpsNetworkMonitor");
     private static final Set<String> NATIVE_MANAGE = Set.of("createOpsNetworkMonitor", "deleteOpsNetworkMonitor");
@@ -44,23 +47,23 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private final AiOpsIncidents incidents;
     private final AiOpsIncidentContext contexts;
     private final AiOpsNativeMonitors nativeMonitors;
+    private final MonitorSourceDecisions sources;
+
+    private static final String CONFIGURATION = configurationInstructions();
+
+    private static String configurationInstructions() {
+        var resource = new org.springframework.core.io.ClassPathResource("ai/prompts/operations/configuration.txt");
+        try {
+            return resource.getContentAsString(java.nio.charset.StandardCharsets.UTF_8).strip();
+        } catch (java.io.IOException unavailable) {
+            throw new IllegalStateException("Missing operations configuration instructions", unavailable);
+        }
+    }
 
     @Override
     public String operationsInstructions(AiToolContext context) {
-        if (context.sessionId() == null || !context.sessionId().startsWith("ops_config_")) return "";
-        return """
-                Configure this operations plan with the user. First use describeOpsPlan to check the selected scope and review existing rules to avoid duplicates.
-                Briefly explain what you are configuring in the user's language. When there is real progress, report which monitors were reused, created, trialed, or are awaiting approval.
-                Use only the hosts and endpoints selected by the user. For network monitoring, first check for suitable rules with findReusableOpsNetworkMonitors.
-                Reuse a suitable rule with reuseOpsNetworkMonitor; otherwise use createOpsNetworkMonitor and copy the endpoint exactly from networkTargets.
-                Use HTTP or BANDWIDTH for an HTTP URL, TCP for host:port, and PING for a host.
-                Create new rules disabled, then enable them only after a trial produces a valid reading. For network rules, use tryOpsNetworkMonitor, inspectOpsNetworkMonitor, and setOpsNetworkMonitorEnabled.
-                If the built-in host metrics are insufficient, use CUSTOM_SHELL with a read-only script that outputs a single number. The server assesses risk and requests built-in approval when necessary.
-                Wait for the user's decision instead of submitting a separate execution request. COLLECTOR_APPROVED means the server will run a trial and enable the rule only after a valid reading.
-                Use relatedRuleId only when rules clearly observe the same fault. Custom readings can trigger an investigation, but cannot serve as remediation or verification evidence and must not be used to group faults with other rules.
-                If ambiguity affects the configuration, use the existing question tool to ask the user. Do not describe rules awaiting approval, being trialed, or still disabled as active.
-                End this round with a concise overview of what is monitored, metrics and thresholds, sampling frequency, when an investigation starts, and what still needs attention.
-                """;
+        return context.links().configuration() && context.links().operations().actorId() == context.userId()
+                ? CONFIGURATION : "";
     }
 
     @Override
@@ -69,36 +72,62 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     }
 
     public Optional<ToolCallback[]> callbacks(AiToolContext context) {
-        if (!isOpsSessionId(context.sessionId())) return Optional.empty();
+        return callbacks(context, false);
+    }
+
+    /** Include reviewed write definitions for PLAN without handing out the underlying actions. */
+    @Override
+    public ToolCallback[] catalog(AiToolContext context) {
+        return callbacks(context, true).orElseGet(() -> new ToolCallback[0]);
+    }
+
+    private Optional<ToolCallback[]> callbacks(AiToolContext context, boolean catalog) {
         AiOpsSessionAccess.Scope scope;
         try {
             scope = sessions.check(context, false);
         } catch (BusinessException revoked) {
             return Optional.of(new ToolCallback[0]);
         }
-        if (scope == null) return Optional.of(new ToolCallback[0]);
+        if (scope == null) {
+            if (context.links().operations() == null && store.start(context.sessionId()).isEmpty()
+                    && store.jdbc.queryForList("SELECT id FROM ai_ops_incident WHERE session_id=?",
+                            Long.class, context.sessionId()).isEmpty()) return Optional.empty();
+            return Optional.of(new ToolCallback[0]);
+        }
         var callbacks = new ArrayList<ToolCallback>();
+        boolean describeWrites = catalog && context.executionMode() == com.easyshell.server.ai.context.ChatExecutionMode.PLAN;
+        boolean hostWrite = describeWrites ? scope.hostWriteEligible() : scope.mayWrite();
+        boolean networkWrite = describeWrites ? scope.networkWriteEligible() : scope.mayWriteNetwork();
+        var writes = new ArrayList<ToolCallback>();
         if (scope.configuration()) {
             add(callbacks, new ConfigRead(context), CONFIG_READ);
+            if (catalog && visibleNetworkProbes(scope).isEmpty()) {
+                if (scope.hosts().isEmpty() && scope.networkTargets().isEmpty()) return Optional.of(new ToolCallback[0]);
+                callbacks.removeIf(tool -> "readOpsNetworkProbe".equals(tool.getToolDefinition().name()));
+            }
+            if (!scope.hosts().isEmpty() || !scope.networkTargets().isEmpty()) {
+                add(callbacks, new SourceRead(context), SOURCE_READ);
+                if (hostWrite || networkWrite) add(writes, new SourceWrite(context), SOURCE_WRITE);
+            }
+        } else if (scope.incident().subscriptionId() != null) {
+            return Optional.of(metricCallbacks(context, scope.incident().subscriptionId()));
         } else {
             add(callbacks, new IncidentRead(context), INCIDENT_READ);
         }
         if (!scope.hosts().isEmpty()) add(callbacks, new RuleRead(context), RULE_READ);
-        if (scope.mayWrite()) add(callbacks, new RuleWrite(context), RULE_WRITE);
+        if (hostWrite) add(writes, new RuleWrite(context), RULE_WRITE);
         if (!scope.networkTargets().isEmpty()) add(callbacks, new NativeRead(context), NATIVE_READ);
         if (scope.configuration() && !scope.networkTargets().isEmpty()) {
             add(callbacks, new ReuseRead(context), REUSE_READ);
-            if (scope.mayWriteNetwork()) add(callbacks, new ReuseWrite(context), REUSE_WRITE);
+            if (networkWrite) add(writes, new ReuseWrite(context), REUSE_WRITE);
         }
-        if (scope.mayWriteNetwork()) {
-            add(callbacks, new NativeWrite(context), NATIVE_WRITE);
-            if (scope.draftProbeId() == null) add(callbacks, new NativeManage(context), NATIVE_MANAGE);
+        if (networkWrite) {
+            add(writes, new NativeWrite(context), NATIVE_WRITE);
+            if (scope.draftProbeId() == null) add(writes, new NativeManage(context), NATIVE_MANAGE);
         }
+        for (var write : writes) callbacks.add(describeWrites
+                ? new com.easyshell.server.ai.capability.CapabilityRegistry.RequiresBuild(write.getToolDefinition()) : write);
         return Optional.of(callbacks.toArray(ToolCallback[]::new));
-    }
-
-    public static boolean isOpsSessionId(String sessionId) {
-        return sessionId != null && (sessionId.startsWith("ops_incident_") || sessionId.startsWith("ops_config_"));
     }
 
     private static void add(List<ToolCallback> output, Object bound, Set<String> approved) {
@@ -112,8 +141,33 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
 
     public record PlanScope(long planId, String objective, Map<String, Long> hosts, List<Long> linkedProbeIds,
                             List<String> networkTargets, Map<String, Map<String, String>> networkMetrics,
-                            List<String> collectors, Map<String, String> collectorUnits) {}
+                            List<String> collectors, Map<String, String> collectorUnits, List<String> clusterIds) {}
     public record IncidentReadout(Incident incident, Evidence latestValid, List<Long> linkedProbeIds) {}
+
+    public ToolCallback[] metricCallbacks(AiToolContext context, long subscriptionId) {
+        return ToolCallbacks.from(new MetricRead(context, subscriptionId));
+    }
+
+    public record Measurement(String metric, double value, String unit, java.time.LocalDateTime observedAt) {
+        static Measurement from(Evidence sample) {
+            return new Measurement(sample.metric(), sample.value(), sample.unit(), sample.observedAt());
+        }
+    }
+
+    @RequiredArgsConstructor
+    public class MetricRead {
+        private final AiToolContext context;
+        private final long subscriptionId;
+
+        @Tool(description = "Read only the subscribed numeric measurement at trigger time and the latest valid point.")
+        public Map<String, Measurement> readOpsIncident() {
+            var incident = sessions.requireMetric(context, subscriptionId);
+            var latest = store.latest(incident).orElse(incident.latest());
+            var trigger = incident.trigger();
+            if (!Objects.equals(trigger.metric(), latest.metric()) || !Objects.equals(trigger.unit(), latest.unit())) throw outside();
+            return Map.of("trigger", Measurement.from(trigger), "latestValid", Measurement.from(latest));
+        }
+    }
 
     @RequiredArgsConstructor
     public class ConfigRead {
@@ -128,36 +182,102 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
                     visibleNetworkProbes(scope), scope.networkTargets(), AiOpsNativeMonitors.METRICS,
                     collectors.stream().map(MonitorReadOnlyProbeScripts.Definition::id).toList(),
                     collectors.stream().collect(Collectors.toUnmodifiableMap(
-                            MonitorReadOnlyProbeScripts.Definition::id, MonitorReadOnlyProbeScripts.Definition::unit)));
+                            MonitorReadOnlyProbeScripts.Definition::id, MonitorReadOnlyProbeScripts.Definition::unit)),
+                    !scope.bounded() && "cluster".equals(scope.plan().definition().targetType())
+                            ? scope.plan().definition().targetIds() : List.of());
         }
 
-        @Tool(description = "Read the latest recorded result of a network probe already linked to this plan. This does not send traffic.")
+        @Tool(description = "Read the latest trigger metric of a network probe explicitly linked to this plan. This does not send traffic.")
         public AiOpsRules.Sample readOpsNetworkProbe(@ToolParam(description = "Existing linked probe ID") long probeId) {
             return networkSample(context, probeId);
         }
     }
 
-    private boolean networkVisible(AiOpsSessionAccess.Scope scope, long probeId) {
-        var incident = scope.incident();
-        if (incident != null && incident.agentId() == null) {
-            return !scope.bounded() && incident.probeId() == probeId && contexts.current(scope.plan(), incident, false);
+    private static final String SOURCE_FIELDS = """
+            requestKey (stable per intent), targetType (agent, cluster or network), targetId (one authorized ID,
+            '*' for all plan hosts with targetType agent, or exact networkTargets entry), kind (HEARTBEAT, CLUSTER,
+            SHELL, HTTP, TCP, PING or BANDWIDTH), intervalSeconds (exact, 10–86400 for passive, otherwise 5–86400),
+            name, metric, comparator (GT/GTE/LT/LTE/EQ/NE), threshold, consecutive, recoveryConsecutive, enabled.
+            Passive: cpu_percent or memory_percent, unit %, aggregation HOST for HEARTBEAT or ANY/AVERAGE for CLUSTER.
+            Optional unit, timeoutSeconds, recoveryThreshold. SHELL: supply collector for a known single value
+            ('value'), or a declared field. Only send scriptContent to match a specific requested script.
+            To select one existing source supply both probeId and probeVersion. No plan, consent or execution fields.
+            """;
+
+    @RequiredArgsConstructor
+    public class SourceRead {
+        private final AiToolContext context;
+
+        @Tool(description = "Preview compatible metric sources for this configuration session, per target, with expected additional tasks/day. Does not create, execute or reveal script or sample contents.")
+        public MonitorSourceDecisions.Result findOpsMonitorSources(
+                @ToolParam(description = SOURCE_FIELDS) MonitorSourceDecisions.Input source) {
+            return sources.search(context, source);
         }
-        if (!scope.plan().definition().probeIds().contains(probeId)) return false;
-        return store.network(scope.plan().id(), probeId).filter(AiOpsStore.NetworkRow::linked).filter(link -> {
-            if (scope.configuration() && !scope.bounded()) return true;
-            return link.agentId() != null && link.generation() != null
-                    && Objects.equals(scope.hosts().get(link.agentId()), link.generation());
-        }).isPresent();
+    }
+
+    @RequiredArgsConstructor
+    public class SourceWrite {
+        private final AiToolContext context;
+
+        @Tool(description = "Apply the preview to this plan only, rechecking all grants. Subscribe only to eligible fields and create missing passive sources. TRIAL_REQUIRED needs a separate private draft only for those targets.")
+        public MonitorSourceDecisions.Result subscribeOpsMonitorSource(
+                @ToolParam(description = SOURCE_FIELDS) MonitorSourceDecisions.Input source) {
+            return sources.subscribe(context, source);
+        }
     }
 
     private List<Long> visibleNetworkProbes(AiOpsSessionAccess.Scope scope) {
-        return scope.plan().definition().probeIds().stream().filter(id -> networkVisible(scope, id)).toList();
+        return visibleNetworkProbes(scope, scope.plan().definition().probeIds());
+    }
+
+    private List<Long> visibleNetworkProbes(AiOpsSessionAccess.Scope scope, List<Long> requested) {
+        var incident = scope.incident();
+        if (incident != null && incident.subscriptionId() != null) return List.of();
+        if (incident != null && incident.agentId() == null) {
+            return !scope.bounded() && requested.contains(incident.probeId()) && contexts.current(scope.plan(), incident, true)
+                    ? List.of(incident.probeId()) : List.of();
+        }
+        var selected = Set.copyOf(scope.plan().definition().probeIds());
+        var ids = requested.stream().filter(selected::contains).toList();
+        var visible = store.linkedNetwork(scope.plan().id(), ids).stream().filter(link -> {
+            if (scope.configuration() && !scope.bounded()) return true;
+            return link.agentId() != null && link.generation() != null
+                    && Objects.equals(scope.hosts().get(link.agentId()), link.generation());
+        }).map(AiOpsStore.NetworkRow::probeId).collect(Collectors.toSet());
+        return ids.stream().filter(visible::contains).toList();
     }
 
     private AiOpsRules.Sample networkSample(AiToolContext context, long probeId) {
         var scope = sessions.require(context, false);
-        if (!networkVisible(scope, probeId)) throw outside();
-        return rules.sample(probeId);
+        if (visibleNetworkProbes(scope, List.of(probeId)).isEmpty()) throw outside();
+        record Reading(long version, String metric, String unit) {}
+        var reading = store.optional("""
+                SELECT version,kind,alert_json,config_json FROM monitor_probe
+                WHERE id=? AND created_by=? AND retired_at IS NULL
+                """, (rs, n) -> {
+            String kind = rs.getString("kind");
+            String config = rs.getString("config_json");
+            var metrics = AiOpsNativeMonitors.METRICS.get(kind);
+            var condition = contexts.triggerCondition(kind, rs.getString("alert_json"),
+                    () -> contexts.expectedHttpStatus(config));
+            if (condition == null || metrics == null || !metrics.containsKey(condition.metric())) throw outside();
+            return new Reading(rs.getLong("version"), condition.metric(), metrics.get(condition.metric()));
+        }, probeId, context.userId()).orElseThrow(AiOpsSessionTools::outside);
+        var sample = rules.sample(probeId);
+        if (sample == null) return null;
+        if (sample.probeVersion() != reading.version()) throw outside();
+        var metrics = JsonNodeFactory.instance.objectNode();
+        if (sample.metrics() != null) {
+            var metric = sample.metrics().path(reading.metric());
+            var value = metric.path("value");
+            if (value.isNumber() && Double.isFinite(value.doubleValue())
+                    && reading.unit().equals(metric.path("unit").textValue())) {
+                metrics.putObject(reading.metric()).put("key", reading.metric())
+                        .put("unit", reading.unit()).put("value", value.doubleValue());
+            }
+        }
+        return new AiOpsRules.Sample(probeId, reading.version(), sample.runId(), sample.status(), sample.trusted(),
+                sample.observedAt(), sample.errorCode(), metrics);
     }
 
     @RequiredArgsConstructor
@@ -167,10 +287,11 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         @Tool(description = "Read this incident's trigger, latest valid observation, related rule evidence, recovery evidence, trend and IDs of linked network probes you can inspect. Use during investigation or an approval wait.")
         public IncidentReadout readOpsIncident() {
             var scope = sessions.require(context, false);
-            if (scope.incident() == null) throw outside();
-            return new IncidentReadout(incidents.detail(scope.incident().id()),
-                    contexts.findBySession(context.sessionId()).orElseThrow(AiOpsSessionTools::outside).latest(),
-                    visibleNetworkProbes(scope));
+            if (scope.incident() == null || scope.incident().subscriptionId() != null) throw outside();
+            var incident = scope.incident();
+            var latest = contexts.current(scope.plan(), incident, true)
+                    ? store.latest(incident).orElse(incident.latest()) : incident.latest();
+            return new IncidentReadout(incidents.detail(incident.id()), latest, visibleNetworkProbes(scope));
         }
 
         @Tool(description = "Read the latest recorded result of a network probe explicitly mapped to this incident's current host. If the incident has no execution host, only its triggering probe can be read. This does not send traffic.")

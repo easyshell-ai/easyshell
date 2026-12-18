@@ -35,6 +35,9 @@ public class AiInspectReport extends BaseEntity {
     @Column(name = "script_output", columnDefinition = "MEDIUMTEXT")
     private String scriptOutput;
 
+    @Column(name = "output_coverage", length = 16)
+    private String outputCoverage;
+
     @Lob
     @Column(name = "ai_analysis", columnDefinition = "MEDIUMTEXT")
     private String aiAnalysis;

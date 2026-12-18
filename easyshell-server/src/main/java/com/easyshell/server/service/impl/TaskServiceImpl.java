@@ -4,6 +4,7 @@ import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.ai.service.ScheduledDispatchWaves;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
@@ -98,6 +99,10 @@ public class TaskServiceImpl implements TaskService {
     private ShellInvocationService shellInvocations;
     private AgentConnectionFence connectionFence;
     private com.easyshell.server.monitor.service.MonitorDispatchGuard monitorDispatch;
+    private ScheduledDispatchWaves scheduledWaves;
+
+    @Autowired(required = false)
+    void setScheduledWaves(ScheduledDispatchWaves waves) { this.scheduledWaves = waves; }
 
     @Autowired(required = false)
     void setMonitorDispatch(com.easyshell.server.monitor.service.MonitorDispatchGuard guard) {
@@ -124,16 +129,15 @@ public class TaskServiceImpl implements TaskService {
 
     @Override
     @Transactional
-    public Task createAndDispatchSelected(TaskCreateRequest request, Long actor, DispatchSource source,
-            List<ResourceScope> expectedProofs) {
+    public Task createAndDispatchSelected(TaskCreateRequest request, Long actor, DispatchSource.Selection selection) {
         liteUsers.requireActive(actor);
-        return dispatch(request, actor, null, null, sourceVerifier().captureSelected(source, actor, expectedProofs));
+        return dispatch(request, actor, null, null, sourceVerifier().captureSelected(selection, actor));
     }
 
     @Override
     public Task submitForConfirmationSelected(TaskCreateRequest request, Long actor, String source, String ip,
-            DispatchSource dispatchSource, List<ResourceScope> expectedProofs) {
-        return confirmations.submitSelected(request, actor, source, ip, dispatchSource, expectedProofs);
+            DispatchSource.Selection selection) {
+        return confirmations.submitSelected(request, actor, source, ip, selection);
     }
 
     private DispatchProvenanceService sourceVerifier() {
@@ -305,8 +309,9 @@ public class TaskServiceImpl implements TaskService {
                 evidence.verifier(), evidence.prepared(), context);
 
         boolean repairReuse = authority == DispatchAuthority.AI_OPS_REUSE;
+        boolean scheduled = scheduledWaves != null && scheduledWaves.submitting();
         PersistedJobs persisted = persistJobs(taskId, request, userId, script, lockedTargets,
-                effectiveTimeout, provenance, repairReuse);
+                effectiveTimeout, provenance, authority, scheduled);
         if ((authority == null || repairReuse) && shellInvocations != null) {
             shellInvocations.bindTask(provenance, userId, taskId, false);
         }
@@ -316,7 +321,13 @@ public class TaskServiceImpl implements TaskService {
             taskRepository.flush();
             monitorDispatch.bind(taskId, evidenceRef);
         }
-        reservation.stage(persisted.postCommitDispatches());
+        if (scheduled) {
+            taskRepository.flush();
+            scheduledWaves.stage(persisted.task(), authority, evidenceRef, lockedTargets.targets(),
+                    persisted.postCommitDispatches(), reservation);
+        } else {
+            reservation.stage(persisted.postCommitDispatches());
+        }
         return persisted.task();
     }
 
@@ -407,7 +418,8 @@ public class TaskServiceImpl implements TaskService {
     /** Persist the task, target snapshot, and jobs. Prepare failed job records and afterCommit dispatch actions together. */
     private PersistedJobs persistJobs(String taskId, TaskCreateRequest request, Long userId,
                                       ScriptResolution script, LockedTargets lockedTargets,
-                                      int effectiveTimeout, DispatchProvenance provenance, boolean repairReuse) {
+                                      int effectiveTimeout, DispatchProvenance provenance, DispatchAuthority authority,
+                                      boolean scheduled) {
         Task task = new Task();
         task.setId(taskId);
         task.setName(request.getName());
@@ -420,7 +432,13 @@ public class TaskServiceImpl implements TaskService {
         task.setSuccessCount(0);
         task.setFailedCount(0);
         task.setCreatedBy(userId);
-        if (repairReuse) task.setSource(com.easyshell.server.ai.ops.repair.AiOpsRepairService.SOURCE);
+        if (scheduled) {
+            task.setSource(ScheduledDispatchWaves.SOURCE);
+        } else if (authority == DispatchAuthority.AI_OPS_REUSE) {
+            task.setSource(com.easyshell.server.ai.ops.repair.AiOpsRepairService.SOURCE);
+        } else if (authority == DispatchAuthority.MONITOR_PROBE) {
+            task.setSource(com.easyshell.server.monitor.service.MonitorDispatchGuard.SOURCE);
+        }
         task.setProvenanceJson(provenanceCodec.encode(provenance));
         task.setStartedAt(LocalDateTime.now());
         taskRepository.save(task);
@@ -459,47 +477,53 @@ public class TaskServiceImpl implements TaskService {
             job.setStatus(0);
             jobRepository.save(job);
 
-            // Capture variables for lambda
-            final String capturedAgentId = agentId;
-            final Job capturedJob = job;
-            final String capturedScript = script.content();
-            final Integer capturedTimeout = task.getTimeoutSeconds();
-
-            postCommitDispatches.add(new TaskDispatchQueue.Dispatch(job.getId(), capturedTimeout, () -> {
-                boolean authorized;
-                try {
-                    authorized = hostAclService.isActiveGeneration(userId, capturedAgentId, target.generation());
-                } catch (Exception e) {
-                    log.warn("Host ACL check failed before dispatch for job {}", capturedJob.getId(), e);
-                    authorized = false;
-                }
-                if (!authorized) {
-                    taskCounterService.failPendingDispatch(capturedJob, 3, "Host execute permission unavailable or revoked");
-                    return false;
-                }
-                var dispatch = agentWebSocketHandler.dispatchJobDetailed(capturedAgentId, capturedJob,
-                        capturedScript, capturedTimeout, target.generation(), capturedJob.isBoundRequired());
-                if (dispatch == null || dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
-                    // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
-                    if (sendLedger == null) return true;
-                    sendLedger.unknown(capturedJob.getId());
-                    // The worker has exited. No persisted claim means there was no socket write.
-                    return sendLedger.hasAttempt(capturedJob.getId());
-                }
-                if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
-                    String output = dispatchFailureOutput(capturedAgentId, dispatch);
-                    log.warn("Agent {} dispatch rejected ({}), marking job {} as failed",
-                            capturedAgentId, dispatch.failure(), capturedJob.getId());
-                    taskCounterService.failPendingDispatch(capturedJob, 3, output);
-                    return false;
-                }
-                return true;
-            }, () -> taskCounterService.failPendingDispatch(capturedJob, 4, "Task waited too long for dispatch")));
+            postCommitDispatches.add(new TaskDispatchQueue.Dispatch(job.getId(), effectiveTimeout,
+                    () -> dispatchCommitted(job, target, userId, script.content(), effectiveTimeout, scheduled),
+                    () -> taskCounterService.failPendingDispatch(job, 4, "Task waited too long for dispatch")));
         }
 
         // Do not recalculate task status here. Each failed job already updates the counters atomically,
         // and the last failure can finalize the task. If a job was dispatched, keep waiting for its result.
         return new PersistedJobs(task, postCommitDispatches);
+    }
+
+    private boolean dispatchCommitted(Job job, TaskTargetSnapshot.Target target, Long userId, String script,
+                                      int timeout, boolean scheduled) {
+        var window = new TaskDispatchQueue.ClaimWindow();
+        String host = target.agentId();
+        while (true) {
+            boolean authorized;
+            try {
+                authorized = hostAclService.isActiveGeneration(userId, host, target.generation());
+            } catch (Exception e) {
+                log.warn("Host ACL check failed before dispatch for job {}", job.getId(), e);
+                authorized = false;
+            }
+            if (!authorized) {
+                taskCounterService.failPendingDispatch(job, 3, "Host execute permission unavailable or revoked");
+                return false;
+            }
+            var dispatch = agentWebSocketHandler.dispatchJobDetailed(host, job, script, timeout,
+                    target.generation(), job.isBoundRequired());
+            if (dispatch == null || dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
+                // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
+                if (sendLedger == null) return true;
+                sendLedger.unknown(job.getId());
+                return sendLedger.hasAttempt(job.getId());
+            }
+            if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.SENT) return true;
+            if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.NOT_SENT
+                    && connectionFence != null && !connectionFence.heldByCurrentThread()) {
+                if (scheduled && dispatch.failure() == AgentWebSocketHandler.DispatchFailure.CLAIM_REJECTED
+                        && scheduledWaves.deferScheduleClaim(job.getId())) return false;
+                // Both selected-host operations and dedicated repairs lock the original admission in the ledger.
+                if (!scheduled && dispatch.failure() == AgentWebSocketHandler.DispatchFailure.OPS_ADMISSION_BUSY
+                        && window.defer()) continue;
+            }
+            log.warn("Agent {} dispatch rejected ({}), marking job {} as failed", host, dispatch.failure(), job.getId());
+            taskCounterService.failPendingDispatch(job, 3, dispatchFailureOutput(host, dispatch));
+            return false;
+        }
     }
 
     /**
@@ -742,6 +766,7 @@ public class TaskServiceImpl implements TaskService {
                     + " already has a send attempt for this job. Do not retry automatically.";
             case CLAIM_REJECTED -> "DISPATCH_CLAIM_REJECTED: Agent " + agentId
                     + " did not accept the send claim. Retry after refreshing the host.";
+            case OPS_ADMISSION_BUSY -> "DISPATCH_OPS_ADMISSION_BUSY: The incident session was busy. No job was sent.";
             case SEND_FAILED, SEND_TIMEOUT, FENCE_FAILED, DEADLINE_EXPIRED -> "DISPATCH_UNKNOWN: Agent "
                     + agentId + " dispatch outcome is unknown; do not retry automatically.";
             case NONE -> "DISPATCH_NOT_SENT: Agent " + agentId + " did not accept the job.";

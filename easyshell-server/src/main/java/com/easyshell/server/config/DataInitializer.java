@@ -30,7 +30,7 @@ public class DataInitializer {
         initAiRiskConfigs();
         initAgenticDefaults();
         initAgentDefinitions();
-        initPhase3Configs();
+        initMemoryAndSopConfigs();
     }
 
     private void initSystemConfigs() {
@@ -88,7 +88,6 @@ public class DataInitializer {
         // Discord Bot
         createConfigIfAbsent("ai.channel.discord.enabled", "false", "config.desc.ai_channel_discord_enabled", "ai-channel");
         createConfigIfAbsent("ai.channel.discord.bot-token", "", "config.desc.ai_channel_discord_bot_token", "ai-channel");
-        createConfigIfAbsent("ai.channel.discord.guild-id", "", "config.desc.ai_channel_discord_guild_id", "ai-channel");
         createConfigIfAbsent("ai.channel.discord.allowed-channel-ids", "", "config.desc.ai_channel_discord_allowed_channel_ids", "ai-channel");
 
         // DingTalk
@@ -118,24 +117,6 @@ public class DataInitializer {
         createConfigIfAbsent("ai.channel.wechat-work.enabled", "false", "config.desc.ai_channel_wechat_work_enabled", "ai-channel");
         createConfigIfAbsent("ai.channel.wechat-work.webhook-url", "", "config.desc.ai_channel_wechat_work_webhook_url", "ai-channel");
 
-
-        createConfigIfAbsent("ai.channel.context-mode", "persistent", "config.desc.ai_channel_context_mode", "ai-channel");
-        createConfigIfAbsent("ai.channel.session-timeout", "30", "config.desc.ai_channel_session_timeout", "ai-channel");
-        createConfigIfAbsent("ai.channel.default-provider", "", "config.desc.ai_channel_default_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.default-model", "", "config.desc.ai_channel_default_model", "ai-channel");
-
-        createConfigIfAbsent("ai.channel.telegram.provider", "", "config.desc.ai_channel_telegram_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.telegram.model", "", "config.desc.ai_channel_telegram_model", "ai-channel");
-        createConfigIfAbsent("ai.channel.discord.provider", "", "config.desc.ai_channel_discord_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.discord.model", "", "config.desc.ai_channel_discord_model", "ai-channel");
-        createConfigIfAbsent("ai.channel.dingtalk.provider", "", "config.desc.ai_channel_dingtalk_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.dingtalk.model", "", "config.desc.ai_channel_dingtalk_model", "ai-channel");
-        createConfigIfAbsent("ai.channel.feishu.provider", "", "config.desc.ai_channel_feishu_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.feishu.model", "", "config.desc.ai_channel_feishu_model", "ai-channel");
-        createConfigIfAbsent("ai.channel.slack.provider", "", "config.desc.ai_channel_slack_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.slack.model", "", "config.desc.ai_channel_slack_model", "ai-channel");
-        createConfigIfAbsent("ai.channel.wechat-work.provider", "", "config.desc.ai_channel_wechat_work_provider", "ai-channel");
-        createConfigIfAbsent("ai.channel.wechat-work.model", "", "config.desc.ai_channel_wechat_work_model", "ai-channel");
         log.info("AI channel configs initialized");
     }
 
@@ -148,18 +129,12 @@ public class DataInitializer {
     }
 
     private void initAgenticDefaults() {
-        createConfigIfAbsent("ai.orchestrator.max-consecutive-errors", "3",
-                "config.desc.ai_orchestrator_max_consecutive_errors", "ai_orchestrator");
-
         createConfigIfAbsent("ai.context.chars-per-token", "3.0",
                 "config.desc.ai_context_chars_per_token", "ai_context");
         createConfigIfAbsent("ai.context.response-reserve-ratio", "0.3",
                 "config.desc.ai_context_response_reserve_ratio", "ai_context");
         createConfigIfAbsent("ai.context.tool-result-max-length", "3000",
                 "config.desc.ai_context_tool_result_max_length", "ai_context");
-
-        createConfigIfAbsent("ai.agent.background-pool-size", "5",
-                "config.desc.ai_agent_background_pool_size", "ai_agent");
 
         createConfigIfAbsent("ai.openai.context-window", "128000",
                 "config.desc.ai_openai_context_window", "ai_context");
@@ -175,36 +150,6 @@ public class DataInitializer {
         createConfigIfAbsent("ai.tool.output-max-lines", "200",
                 "config.desc.ai_tool_output_max_lines", "ai_tool");
 
-        log.info("Agentic defaults initialized");
-
-        createConfigIfAbsent("ai.planning.enabled", "true",
-                "config.desc.ai_planning_enabled", "ai_planning");
-        createConfigIfAbsent("ai.planning.min-message-length", "20",
-                "config.desc.ai_planning_min_message_length", "ai_planning");
-        createConfigIfAbsent("ai.planning.confirmation-required-risk", "MEDIUM",
-                "config.desc.ai_planning_confirmation_required_risk", "ai_planning");
-
-        createConfigIfAbsent("ai.plan.failure-strategy", "ask_user",
-                "config.desc.ai_plan_failure_strategy", "ai_planning");
-        createConfigIfAbsent("ai.plan.max-step-retries", "2",
-                "config.desc.ai_plan_max_step_retries", "ai_planning");
-        createConfigIfAbsent("ai.plan.confirmation-timeout", "300",
-                "config.desc.ai_plan_confirmation_timeout", "ai_planning");
-        createConfigIfAbsent("ai.plan.summary-enabled", "true",
-                "config.desc.ai_plan_summary_enabled", "ai_planning");
-
-        createConfigIfAbsent("ai.review.enabled", "true",
-                "config.desc.ai_review_enabled", "ai_review");
-        createConfigIfAbsent("ai.review.always", "false",
-                "config.desc.ai_review_always", "ai_review");
-
-        createConfigIfAbsent("ai.agent.task-timeout-sec", "120",
-                "config.desc.ai_agent_task_timeout_sec", "ai_agent");
-        createConfigIfAbsent("ai.plan.parallel-timeout-sec", "300",
-                "config.desc.ai_plan_parallel_timeout_sec", "ai_planning");
-        createConfigIfAbsent("ai.plan.max-parallel-tasks", "5",
-                "config.desc.ai_plan_max_parallel_tasks", "ai_planning");
-
         createConfigIfAbsent("ai.iteration.persistence.enabled", "true",
                 "config.desc.ai_iteration_persistence_enabled", "ai_iteration");
         createConfigIfAbsent("ai.iteration.persistence.retention-days", "30",
@@ -212,7 +157,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.iteration.persistence.max-per-session", "500",
                 "config.desc.ai_iteration_persistence_max_per_session", "ai_iteration");
 
-        log.info("Phase 2 planning/review configs initialized");
+        log.info("Agentic defaults initialized");
     }
 
     private void initAgentDefinitions() {
@@ -235,7 +180,7 @@ public class DataInitializer {
 
     }
 
-    private void initPhase3Configs() {
+    private void initMemoryAndSopConfigs() {
         // Memory
         createConfigIfAbsent("ai.memory.enabled", "true", "config.desc.ai_memory_enabled", "memory");
         createConfigIfAbsent("ai.memory.embedding-provider", "openai", "config.desc.ai_memory_embedding_provider", "memory");
@@ -252,17 +197,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.sop.confidence-threshold", "0.7", "config.desc.ai_sop_confidence_threshold", "sop");
         createConfigIfAbsent("ai.sop.min-success-count", "3", "config.desc.ai_sop_min_success_count", "sop");
 
-        // Adaptive
-        createConfigIfAbsent("ai.adaptive.enabled", "true", "config.desc.ai_adaptive_enabled", "adaptive");
-        createConfigIfAbsent("ai.adaptive.classifier-use-llm", "false", "config.desc.ai_adaptive_classifier_use_llm", "adaptive");
-
-        // DAG
-        createConfigIfAbsent("ai.dag.enabled", "true", "config.desc.ai_dag_enabled", "dag");
-        createConfigIfAbsent("ai.dag.max-concurrent-steps", "5", "config.desc.ai_dag_max_concurrent_steps", "dag");
-        createConfigIfAbsent("ai.dag.step-timeout-sec", "300", "config.desc.ai_dag_step_timeout_sec", "dag");
-        createConfigIfAbsent("ai.dag.checkpoint-timeout-sec", "600", "config.desc.ai_dag_checkpoint_timeout_sec", "dag");
-
-        log.info("Phase 3 configs initialized");
+        log.info("Memory and SOP configs initialized");
     }
 
     private void createAgentIfAbsent(String name, String displayName, String mode,

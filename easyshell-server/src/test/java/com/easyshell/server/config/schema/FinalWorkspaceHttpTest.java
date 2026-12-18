@@ -6,8 +6,10 @@ import com.easyshell.server.ai.service.stream.*;
 import com.easyshell.server.security.JwtUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -15,6 +17,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.*;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.client.RestClient;
@@ -24,12 +27,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-/** Real HTTP/security/controllers/stores on final schema. Only model execution is stubbed. */
+/** Real setup, security and persistence on the production migration chain, with a stubbed engine and Redis. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
-        "spring.datasource.url=jdbc:h2:mem:workspace_final_http;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:testdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
         "easyshell.setup.token=final-http-fixture-setup-token",
         "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect"})
 @ActiveProfiles({"test","workspace-final"})
+@DirtiesContext
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class FinalWorkspaceHttpTest {
     @MockitoBean StringRedisTemplate redis;
     @MockitoBean OrchestratorEngine engine;
@@ -42,7 +47,7 @@ class FinalWorkspaceHttpTest {
     private String token;
     private long actor;
 
-    @BeforeEach void actor() {
+    @BeforeAll void initializeSite() {
         http = RestClient.builder().baseUrl("http://127.0.0.1:" + port)
                 .messageConverters(converters -> {
                     converters.removeIf(converter ->
@@ -55,27 +60,27 @@ class FinalWorkspaceHttpTest {
         assertThat(startupBarrier.isOpen()).as("Real startup runner must commit identity/default data and open its barrier").isTrue();
         var setupStatus=http.get().uri("/api/v1/setup/status").retrieve().toEntity(JsonNode.class);
         assertThat(setupStatus.getStatusCode()).as("setup status: %s",setupStatus.getBody()).isEqualTo(HttpStatus.OK);
-        if(!setupStatus.getBody().path("data").path("initialized").asBoolean()) {
-            // Prove the real setup gate is active, then provision through its public contract.
-            var blocked=http.get().uri("/api/v1/ai/chat/sessions").retrieve().toEntity(JsonNode.class);
-            assertThat(blocked.getStatusCode()).as("pre-setup response: %s",blocked.getBody()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-            assertThat(blocked.getBody().path("message").asText()).isEqualTo("SETUP_REQUIRED");
-            var completed=http.post().uri("/api/v1/setup/complete").body(Map.of(
-                    "setupToken","final-http-fixture-setup-token",
-                    "username","final-http-bootstrap",
-                    "password","fixture-password-123",
-                    "externalUrl","http://localhost:18880")).retrieve().toEntity(JsonNode.class);
-            assertThat(completed.getStatusCode()).as("real setup response: %s",completed.getBody()).isEqualTo(HttpStatus.OK);
-            assertThat(completed.getBody().path("code").asInt()).isEqualTo(200);
-        }
+        assertThat(setupStatus.getBody().required("data").required("initialized").booleanValue()).isFalse();
+        var blocked=http.get().uri("/api/v1/ai/chat/sessions").retrieve().toEntity(JsonNode.class);
+        assertThat(blocked.getStatusCode()).as("pre-setup response: %s",blocked.getBody()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(blocked.getBody().path("message").asText()).isEqualTo("SETUP_REQUIRED");
+        var completed=http.post().uri("/api/v1/setup/complete").body(Map.of(
+                "setupToken","final-http-fixture-setup-token",
+                "username","final-http-bootstrap",
+                "password","fixture-password-123",
+                "externalUrl","http://localhost:18880")).retrieve().toEntity(JsonNode.class);
+        assertThat(completed.getStatusCode()).as("real setup response: %s",completed.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(completed.getBody().path("code").asInt()).isEqualTo(200);
         var ready=http.get().uri("/api/v1/setup/status").retrieve().toEntity(JsonNode.class);
         assertThat(ready.getBody().path("data").path("initialized").asBoolean()).isTrue();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='SETUP_COMPLETE'",Integer.class)).isEqualTo(1);
+    }
+
+    @BeforeEach void actor() {
         actor=Math.abs(UUID.randomUUID().getMostSignificantBits()%1000000000L)+1000;
         jdbc.update("INSERT INTO sys_user(id,status,role,username,password) VALUES(?,1,'USER',?,'test-hash')",actor,"http-"+actor);
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES(?,0)",actor);
         token=jwt.generateAccessToken(actor,"http-"+actor,0);
-        when(engine.process(any(OrchestratorRequest.class),any(OrchestrationRun.class))).thenReturn(Flux.just(AgentEvent.error("fixture completion")));
     }
     @Test void workspaceHistoryAndUsageRequireAuthenticationAndTeamHistoryIsRetired() {
         var history=request(HttpMethod.GET,"/api/v1/ai/chat/sessions",null,null);
@@ -131,6 +136,7 @@ class FinalWorkspaceHttpTest {
             assertThat(request(HttpMethod.GET,path,null,null).getStatusCode()).as(path).isEqualTo(HttpStatus.OK);
     }
     @Test void submitRequiresHeaderAndRepeatedSubmissionDoesNotRunAgain()throws Exception {
+        when(engine.process(any(OrchestratorRequest.class),any(OrchestrationRun.class))).thenReturn(Flux.just(AgentEvent.error("fixture completion")));
         String key="http-"+UUID.randomUUID();
         var body=Map.of("message","hello final","enableTools",false);
         assertThat(request(HttpMethod.POST,"/api/v1/ai/chat/runs",body,null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -148,8 +154,12 @@ class FinalWorkspaceHttpTest {
         var recovery=request(HttpMethod.GET,"/api/v1/ai/chat/sessions/"+session+"/recovery",null,null);
         assertThat(recovery.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(recovery.getBody().path("data").path("sessionId").asText()).isEqualTo(session);
-        verify(engine,timeout(5000).times(1)).process(any(OrchestratorRequest.class),any(OrchestrationRun.class));
         assertThat(request(HttpMethod.POST,"/api/v1/ai/chat/runs",Map.of("message","changed"),key).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(jdbc.queryForList("SELECT run_id FROM ai_chat_submission WHERE user_id=? AND state='ASSOCIATED'",
+                String.class, actor)).containsExactly(id);
+        assertThat(jdbc.queryForList("SELECT run_id FROM ai_chat_run_snapshot WHERE session_id=?",
+                String.class, session)).containsExactly(id);
+        verify(engine,timeout(5000).times(1)).process(any(OrchestratorRequest.class),any(OrchestrationRun.class));
     }
     @Test void persistedRecoveryDoesNotSubmitAndChildWritesAreRejected() throws Exception {
         String parent=UUID.randomUUID().toString(),child=UUID.randomUUID().toString(),run=UUID.randomUUID().toString();
@@ -167,7 +177,7 @@ class FinalWorkspaceHttpTest {
         var invalidCursor=sse(run,eventHeaders);
         assertThat(invalidCursor.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(invalidCursor.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
-        assertThat(invalidCursor.getBody()).contains("Invalid Last-Event-ID");
+        assertThat(new ObjectMapper().readTree(invalidCursor.getBody()).required("code").asInt()).isEqualTo(400);
         eventHeaders.set("Last-Event-ID","0");
         var events=sse(run,eventHeaders);
         assertThat(events.getStatusCode()).as("SSE response: %s",events.getBody()).isEqualTo(HttpStatus.OK);
@@ -186,12 +196,21 @@ class FinalWorkspaceHttpTest {
         assertThat(drained.getStatusCode()).as("drained SSE response: %s",drained.getBody()).isEqualTo(HttpStatus.OK);
         assertThat(drained.getBody()==null?"":drained.getBody()).doesNotContain("retained SSE proof");
         assertThat(http.get().uri("/api/v1/ai/chat/runs/"+run+"/events").retrieve()
-                .toEntity(String.class).getStatusCode().is4xxClientError()).isTrue();
-        for(String path:List.of("/api/v1/ai/chat","/api/v1/ai/chat/sessions/"+child+"/process-data","/api/v1/ai/chat/sessions/"+child+"/plan/confirm")) {
-            var response=request(HttpMethod.POST,path,Map.of("sessionId",child,"message","forged","processData","{}","planId","forged"),null);
-            assertThat(response.getStatusCode().is4xxClientError()).as(path).isTrue();
+                .toEntity(String.class).getStatusCode()).isIn(HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN);
+        jdbc.update("INSERT INTO ai_chat_message(session_id,role,content,process_data) VALUES(?,'assistant','retained','[]')",child);
+        String base="/api/v1/ai/chat/sessions/"+child;
+        for(var response:List.of(
+                request(HttpMethod.POST,"/api/v1/ai/chat/runs",Map.of("sessionId",child,"message","forged"),UUID.randomUUID().toString()),
+                request(HttpMethod.POST,base+"/process-data",Map.of("processData","{}"),null),
+                request(HttpMethod.POST,base+"/plan/confirm",Map.of("planId","forged"),null))) {
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(response.getBody().required("errorCode").asText()).isEqualTo("CHAT_ADMISSION_REJECTED");
         }
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message WHERE session_id=?",Integer.class,child)).isZero();
+        assertThat(jdbc.queryForList("SELECT process_data FROM ai_chat_message WHERE session_id=?",String.class,child))
+                .containsExactly("[]");
+        assertThat(jdbc.queryForList("SELECT run_id FROM ai_chat_run_snapshot WHERE session_id=?",String.class,child))
+                .containsExactly(run);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission WHERE user_id=?",Integer.class,actor)).isZero();
         verifyNoInteractions(engine);
     }
     private ResponseEntity<JsonNode> request(HttpMethod method,String path,Object body,String key) {

@@ -20,7 +20,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -105,7 +104,10 @@ class ShellInvocationServiceTest {
 
     @Test void approvalCommittedBeforeSuspensionSeedsTheExactContinuationReady() {
         var expiry = stageApprovedIntent();
-        assertThat(continuations.markRiskReady("pending-one", "{}")).isNull();
+        assertThat(continuations.markRiskReady("pending-one", "{}", 1L, AiChatContinuationService.RiskDecision.ONCE)).isNull();
+        assertThatThrownBy(() -> continuations.createWaitingWithFingerprint(context.sessionId(), context.userId(),
+                "other-run", "MAIN", "RISK_CONFIRMATION", "pending-one", "provider-1", "executeScript",
+                payload("stream-1"), null, expiry)).isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
         String id = continuations.createWaitingWithFingerprint(context.sessionId(), context.userId(), "run-one", "MAIN",
                 "RISK_CONFIRMATION", "pending-one", "provider-1", "executeScript", payload("stream-1"), null, expiry);
         var row = continuations.find(id);
@@ -114,6 +116,11 @@ class ShellInvocationServiceTest {
         assertThat(row.answerJson()).contains("\"status\":\"DISPATCHED\"", "\"taskId\":\"real-one\"");
         assertThat(continuations.payload(row).pendingInvocationId()).isEqualTo("stream-1");
         assertThat(continuations.readyIds(50)).containsExactly(id);
+        assertThat(jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_input i JOIN ai_chat_continuation c ON c.wait_ref=i.source_ref
+                    AND c.session_id=i.session_id AND c.suspended_run_id=i.run_id AND c.user_id=i.execution_user_id
+                WHERE i.input_kind='APPROVAL' AND i.decision='ONCE' AND i.requested_by=1 AND i.continuation_id IS NULL
+                """, String.class)).containsExactly(id);
 
         var view = service.list(context.sessionId(), context.userId()).get(0);
         assertThat(view.approvalStatus()).isEqualTo("approved");
@@ -121,22 +128,17 @@ class ShellInvocationServiceTest {
         assertThat(view.executionStatus()).isEqualTo("RUNNING");
     }
 
-    @Test void earlyApprovedSynchronousChildCannotResumeUntilTheExactParentIsLinked() {
+    @Test void asynchronouslyDelegatedApprovalResumesOnlyItsOwnInvocationOnce() {
+        jdbc.update("UPDATE ai_chat_session SET parent_session_id='chat-two' WHERE id='chat-one'");
         var expiry = stageApprovedIntent();
         String id = continuations.createWaitingWithFingerprint(context.sessionId(), context.userId(), "run-one", "SUBAGENT",
                 "RISK_CONFIRMATION", "pending-one", "provider-1", "executeScript", payload("stream-1"), null,
-                expiry, null, true);
-        assertThat(continuations.findChildSuspension(context.sessionId(), "another-run")).isNull();
-        assertThat(continuations.findChildSuspension(context.sessionId(), "run-one").id()).isEqualTo(id);
+                expiry);
+        assertThat(continuations.find(id).suspendedRunId()).isEqualTo("run-one");
         assertThat(continuations.find(id).state()).isEqualTo(AiChatContinuationService.READY);
-        assertThat(continuations.readyIds(50)).isEmpty();
-        assertThat(continuations.claimReady(id)).isNull();
-
-        String parent = continuations.createWaitingWithFingerprint("chat-two", context.userId(), "run-parent", "MAIN",
-                "QUESTION", "child:" + id, "provider-1", "delegateTask", payload(null), null, expiry);
         assertThat(continuations.readyIds(50)).containsExactly(id);
         var claimed = continuations.claimReady(id);
-        assertThat(claimed.parentContinuationId()).isEqualTo(parent);
+        assertThat(claimed.parentContinuationId()).isNull();
         assertThat(claimed.answerJson()).contains("\"taskId\":\"real-one\"");
         assertThat(continuations.claimReady(id)).isNull();
     }
@@ -164,11 +166,7 @@ class ShellInvocationServiceTest {
     }
 
     private ContinuationPayload payload(String invocationId) {
-        return new ContinuationPayload(ContinuationPayload.CURRENT_VERSION, "ip", "BUILD", "expert",
-                "provider", "model", true, "EXECUTE", ContinuationPayload.scope(context.scope()),
-                List.of(), List.of(), List.of(), "provider-1", List.of(),
-                new ContinuationPayload.LoopPayload(1, 0, 1, ""),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1, null, null, invocationId);
+        return ApprovalWaitFixture.payload("provider-1", invocationId);
     }
 
     private void bindTask(String invocationId, String taskId, boolean approval) {

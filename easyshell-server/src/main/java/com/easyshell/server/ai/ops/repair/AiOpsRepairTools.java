@@ -1,18 +1,29 @@
 package com.easyshell.server.ai.ops.repair;
 
+import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
-import lombok.RequiredArgsConstructor;
+import com.easyshell.server.common.time.StorageTime;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.ai.tool.support.ToolDefinitions;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -20,26 +31,57 @@ import java.util.Objects;
 import java.util.Set;
 
 @Component
-@RequiredArgsConstructor
 public class AiOpsRepairTools {
     private final AiOpsRepairService repairs;
     private final AiOpsRepairLibrary library;
-    private final AiOpsRepairStore store;
+    private final ObjectWriter output;
+
+    public AiOpsRepairTools(AiOpsRepairService repairs, AiOpsRepairLibrary library, ObjectMapper json) {
+        this.repairs = repairs;
+        this.library = library;
+        // Match HTTP timestamps without changing stored evidence or the bytes used for digests.
+        var time = new SimpleModule("repair-tool-time");
+        time.addSerializer(LocalDateTime.class, new JsonSerializer<>() {
+            @Override public void serialize(LocalDateTime value, JsonGenerator out, SerializerProvider provider) throws IOException {
+                out.writeString(StorageTime.iso(value));
+            }
+        });
+        this.output = json.copy().registerModule(time).writer();
+    }
+
+    private String toolJson(Object value) {
+        try {
+            return output.writeValueAsString(value);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Cannot encode repair tool response", error);
+        }
+    }
 
     public ToolCallback[] callbacks(AiToolContext context, long planId, long incidentId, String agentId, long generation) {
-        if (context.executionMode() != ChatExecutionMode.BUILD || planId <= 0 || incidentId <= 0
+        if (context.executionMode() != ChatExecutionMode.BUILD) return new ToolCallback[0];
+        return catalog(context, planId, incidentId, agentId, generation);
+    }
+
+    public ToolCallback[] catalog(AiToolContext context, long planId, long incidentId, String agentId, long generation) {
+        if (planId <= 0 || incidentId <= 0
                 || agentId == null || agentId.isBlank() || generation <= 0) return new ToolCallback[0];
         if (ResourceScopes.isBound(context.scope()) && ResourceScopes.selectedHosts(context.scope()).stream()
                 .noneMatch(host -> agentId.equals(host.hostId()) && generation == host.generation())) return new ToolCallback[0];
         var binding = new Binding(context.userId(), context.sessionId(), planId, incidentId, agentId, generation);
         try {
-            repairs.requireScope(binding, false);
+            repairs.requireCatalogScope(context, binding, false);
         } catch (BusinessException unavailable) {
             return new ToolCallback[0];
         }
-        var callbacks = ToolCallbacks.from(new Bound(context, binding));
+        ToolCallback[] callbacks = switch (context.executionMode()) {
+            case BUILD -> ToolCallbacks.from(new Bound(context, binding));
+            case PLAN -> Arrays.stream(Bound.class.getDeclaredMethods())
+                    .filter(method -> method.isAnnotationPresent(Tool.class))
+                    .map(ToolDefinitions::from).map(CapabilityRegistry.RequiresBuild::new)
+                    .toArray(ToolCallback[]::new);
+        };
         try {
-            repairs.requireScope(binding, true);
+            repairs.requireCatalogScope(context, binding, true);
             return callbacks;
         } catch (BusinessException closed) {
             var dispatchTools = Set.of("proposeOpsRepair", "reuseOpsRepair");
@@ -58,7 +100,7 @@ public class AiOpsRepairTools {
         }
 
         @Tool(description = """
-                Propose exactly one repair on the incident host, awaiting personal confirmation.
+                Propose exactly one repair on the incident host, subject to confirmation or plan auto-approval.
                 Before and after predicates must each include the triggering probe ID and metric and use
                 trusted plan monitor data. Additional cause predicates narrow reuse. Every metric is
                 measured by the platform; do not supply observations. Use scriptContent, an existing scriptId,
@@ -70,38 +112,40 @@ public class AiOpsRepairTools {
                 @ToolParam(required = false) Map<String, String> parameters,
                 @ToolParam(required = false) Integer timeoutSeconds,
                 List<AiOpsRepairEvidence.Condition> before, List<AiOpsRepairEvidence.Condition> after) {
-            return store.json(repairs.propose(context, binding, invocation("proposeOpsRepair"),
+            return toolJson(repairs.propose(context, binding, invocation("proposeOpsRepair"),
                     new AiOpsRepairService.Proposal(title, cause, scriptContent, scriptId, scriptVersionId,
                             parameters, timeoutSeconds, before, after)));
         }
 
-        @Tool(description = "Reuse a verified version only through a live authorization ID for this host and exact monitor predicates. Never retry an unknown result.")
-        public String reuseOpsRepair(long authorizationId) {
-            return store.json(repairs.reuse(context, binding, invocation("reuseOpsRepair"), authorizationId));
+        @Tool(description = """
+                Reuse an original verified HOST experience from listOpsRepairExperience by its id.
+                The server checks the current user's permission and exact monitor predicates.
+                Cluster and general references are proposal-only. Never retry an unknown result.
+                """)
+        public String reuseOpsRepair(long experienceId) {
+            return toolJson(repairs.reuseExperience(context, binding, invocation("reuseOpsRepair"), experienceId));
         }
 
         @Tool(description = "Read the repair status, durable receipt and independent verification evidence for the current incident.")
         public String getOpsRepairStatus() {
             invocation("getOpsRepairStatus");
-            repairs.requireScope(binding, false);
-            return store.json(library.details(binding.actorId(), binding.incidentId()));
+            return toolJson(library.toolStatus(context, binding));
         }
 
         @Tool(description = """
-                List verified local experience, then relevant cluster and general references, along with
-                this host's authorization IDs. References may be used to propose another repair;
-                they do not transfer any authorization.
+                List verified local experience, then relevant cluster and general references.
+                References may be used to propose another repair; they do not transfer any authorization.
                 """)
         public String listOpsRepairExperience() {
             invocation("listOpsRepairExperience");
-            return store.json(library.references(binding));
+            return toolJson(library.references(context, binding));
         }
 
         @Tool(description = "Summarize this host's already verified experience as a CLUSTER or GENERAL reference. It grants no execution authorization.")
         public String shareOpsRepairExperience(long experienceId, AiOpsRepairLibrary.ScopeKind scope,
                 @ToolParam(required = false) Long clusterId, String title, String summary) {
             invocation("shareOpsRepairExperience");
-            return store.json(Map.of("id", library.share(binding, experienceId, scope, clusterId, title, summary)));
+            return toolJson(Map.of("id", library.share(context, binding, experienceId, scope, clusterId, title, summary)));
         }
 
         private String invocation(String name) {

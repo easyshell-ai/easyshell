@@ -1,120 +1,102 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.entity.AiChatMessage;
-import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
-import com.easyshell.server.ai.repository.AiChatMessageRepository;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
-import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.tool.WorkflowDraftTool;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.workflow.service.WorkflowDraftApplicationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Flux;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Optional;
+import java.time.Duration;
 import java.util.concurrent.*;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class AiChatServiceCancellationTest {
     @Test
     void cancelledRunPersistsCommittedToolResultWithExactCallIdAndEmptyAssistantText() throws Exception {
-        Map<Class<?>, Object> dependencies = new HashMap<>();
-        Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
-        Object[] args = new Object[constructor.getParameterCount()];
-        for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
-                constructor.getParameterTypes()[i], type -> mock(type));
-        AiChatService service = (AiChatService) constructor.newInstance(args);
-        installWriter(service, dependencies);
-        var application = mock(com.easyshell.server.workflow.service.WorkflowDraftApplicationService.class);
-        var context = new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ip", "session",
-                new com.easyshell.server.ai.tool.scope.AiToolContext.Global());
-        var callback = java.util.Arrays.stream(new com.easyshell.server.ai.tool.WorkflowDraftTool(application)
-                .callbacks(context)).filter(cb -> cb.getToolDefinition().name().equals("createWorkflowDraft"))
+        var f = new RegisteredChatFixture("session");
+        var application = mock(WorkflowDraftApplicationService.class);
+        var context = new AiToolContext(1L, "ip", "session", new AiToolContext.Global());
+        var callback = java.util.Arrays.stream(new WorkflowDraftTool(application).callbacks(context))
+                .filter(cb -> cb.getToolDefinition().name().equals("createWorkflowDraft"))
                 .findFirst().orElseThrow();
         String fullResult = """
                 {"status":"SUCCEEDED","code":"WORKFLOW_DRAFT_CREATED",
                  "resourceRef":{"type":"workflow","id":"123","versionId":"456"},
                  "data":{"id":456,"draftId":456,"baseVersion":0,"definitionSha256":"%s"}}
                 """.formatted("a".repeat(64));
-        Method leased = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
-                OrchestratorRequest.class, String.class, Supplier.class, CompletableFuture.class);
-        leased.setAccessible(true);
-        OrchestratorRequest request = new OrchestratorRequest();
-        request.setUserId(1L);
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         ExecutorService worker = Executors.newSingleThreadExecutor();
-        var workerCompletion = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>>();
-        CompletableFuture<Void> finalized = new CompletableFuture<>();
-        try {
-            Supplier<Flux<String>> work = () -> Flux.create(sink -> {
-                workerCompletion.set(request.getRun().submit(worker, () -> {
-                entered.countDown();
-                try {
-                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("callback release timeout");
-                } catch (InterruptedException error) { throw new AssertionError(error); }
-                var call = com.easyshell.server.ai.orchestrator.AgentEvent.toolCall(
-                        "createWorkflowDraft", "{}", "assistant", "provider-call-123");
-                var result = com.easyshell.server.ai.orchestrator.AgentEvent.toolResult(
-                        callback, fullResult, "provider-call-123", "assistant");
-                assertThat(result.getCallId()).isEqualTo(call.getCallId());
-                assertThat(request.getRun().recordTrustedToolResult(result.getWorkflowDraftResult())).isTrue();
+        var execution = new AtomicReference<OrchestrationRun>();
+        var workerCompletion = new CompletableFuture<CompletableFuture<Void>>();
+        when(f.engine.process(any(), any())).thenAnswer(invocation -> {
+            var run = invocation.getArgument(1, OrchestrationRun.class);
+            execution.set(run);
+            return Flux.<AgentEvent>create(sink -> {
+                workerCompletion.complete(run.submit(worker, () -> {
+                    entered.countDown();
+                    awaitRelease(release);
+                    var call = AgentEvent.toolCall("createWorkflowDraft", "{}", "assistant", "provider-call-123");
+                    var result = AgentEvent.toolResult(callback, fullResult, "provider-call-123", "assistant");
+                    assertThat(result.getCallId()).isEqualTo(call.getCallId());
+                    assertThat(run.recordTrustedToolResult(result.getWorkflowDraftResult())).isTrue();
                 }));
-                request.getRun().finishScheduling();
+                run.finishScheduling();
             });
-            var stream = (Flux<?>) leased.invoke(service, "session", request, "actor", work, finalized);
-            var subscription = stream.subscribe();
+        });
+        try {
+            String id = f.service.startRun(f.input("hello"), 1L, "ip").runId();
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            subscription.dispose();
-            assertThat(request.getRun().isCancelled()).isTrue();
+            assertThat(execution.get().runId()).isEqualTo(id);
+            f.service.stopRun(id, 1L);
+            assertThat(execution.get().isCancelled()).isTrue();
+            assertThat(f.leases.isHeld("session")).isTrue();
             release.countDown();
-            workerCompletion.get().get(5, TimeUnit.SECONDS);
-            finalized.get(5, TimeUnit.SECONDS);
-            var captor = org.mockito.ArgumentCaptor.forClass(AiChatMessage.class);
-            verify((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)).save(captor.capture());
-            AiChatMessage stored = captor.getValue();
+            workerCompletion.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+            var terminal = f.await(id);
+            assertThat(terminal.status()).isEqualTo("CANCELLED");
+            var captor = ArgumentCaptor.forClass(AiChatMessage.class);
+            verify(f.messages).save(captor.capture());
+            var stored = captor.getValue();
+            assertThat(terminal.assistantMessageId()).isEqualTo(stored.getId()).isNotNull();
             assertThat(stored.getContent()).isEmpty();
             assertThat(stored.getServerToolResultsJson()).contains("provider-call-123", "WORKFLOW_DRAFT_CREATED");
-            var history = (com.easyshell.server.ai.model.vo.AiChatMessageVO)
-                    org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "toMessageVO", stored, 1L);
-            assertThat(history.getToolResults()).hasSize(1);
-            assertThat(leases(service)).isEmpty();
+            var history = f.service.getSessionMessages("session", 1L);
+            assertThat(history).hasSize(2);
+            assertThat(history.get(1).getToolResults()).singleElement()
+                    .satisfies(result -> assertThat(result.getCallId()).isEqualTo("provider-call-123"));
+            assertThat(f.leases.isHeld("session")).isFalse();
         } finally { release.countDown(); worker.shutdownNow(); }
     }
 
     @Test
     void finalizerFailureLogsDoNotLeakExceptionMessagesOrCauses() throws Exception {
-        Map<Class<?>, Object> dependencies = new HashMap<>();
-        Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
-        Object[] args = new Object[constructor.getParameterCount()];
-        for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
-                constructor.getParameterTypes()[i], type -> mock(type));
-        AiChatService service = (AiChatService) constructor.newInstance(args);
-        installWriter(service, dependencies);
+        var f = new RegisteredChatFixture("safe-session");
         String canary = "SYNTHETIC_SECRET_SQL_CANARY_7d92";
         var failure = new IllegalStateException(canary, new RuntimeException("cause-" + canary));
-        doThrow(failure).when((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class))
-                .save(any(AiChatMessage.class));
-        doThrow(failure).when((AuditLogService) dependencies.get(AuditLogService.class))
-                .logSync(any(), any(), any(), any(), any(), any(), any(), any());
+        doThrow(failure).when(f.messages).save(any(AiChatMessage.class));
+        doThrow(failure).when(f.audit).logSync(any(), any(), any(), any(), any(), any(), any(), any());
+        when(f.engine.process(any(), any())).thenAnswer(call -> {
+            call.getArgument(1, OrchestrationRun.class).append("partial");
+            return Flux.empty();
+        });
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiChatService.class);
         var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
-            Method leased = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
-                    OrchestratorRequest.class, String.class, Supplier.class);
-            leased.setAccessible(true);
-            OrchestratorRequest request = new OrchestratorRequest();
-            Supplier<Flux<String>> work = () -> {
-                request.getRun().append("partial");
-                return Flux.empty();
-            };
-            ((Flux<?>) leased.invoke(service, "safe-session", request, "actor", work)).blockLast();
+            assertThatThrownBy(() -> f.service.chat(f.input("hello"), 1L, "ip"))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(502));
+            assertThat(f.runs.latest("safe-session").status()).isEqualTo("FAILED");
             assertThat(appender.list).hasSize(2);
             assertThat(appender.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
                     .containsExactly(
@@ -125,166 +107,105 @@ class AiChatServiceCancellationTest {
                 assertThat(event.getThrowableProxy()).isNull();
                 assertThat(java.util.Arrays.toString(event.getArgumentArray())).doesNotContain(canary);
             }
-            assertThat(leases(service)).isEmpty();
+            assertThat(f.leases.isHeld("safe-session")).isFalse();
         } finally { logger.detachAppender(appender); appender.stop(); }
     }
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void actualChatStreamFinalizesErrorOrCancellationBeforeReleasingLease(boolean cancel) throws Exception {
-        Map<Class<?>, Object> dependencies = new HashMap<>();
-        Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
-        Object[] args = new Object[constructor.getParameterCount()];
-        for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
-                constructor.getParameterTypes()[i], type -> mock(type));
-        AiChatService service = (AiChatService) constructor.newInstance(args);
-        installWriter(service, dependencies);
-        var users = mock(com.easyshell.server.security.LiteUserAccess.class);
-        var user = new com.easyshell.server.model.entity.User();
-        user.setUsername("actor");
-        when(users.requireActive(1L)).thenReturn(user);
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "liteUsers", users);
-        var session = new com.easyshell.server.ai.model.entity.AiChatSession();
-        session.setId("session");
-        when(((AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class)).findById("session"))
-                .thenReturn(Optional.of(session));
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "sessionAccess",
-                new com.easyshell.server.ai.security.AiSessionAccess(
-                        (AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class), users));
-        when(((com.easyshell.server.ai.security.SensitiveDataFilter) dependencies.get(com.easyshell.server.ai.security.SensitiveDataFilter.class))
-                .filter("hello")).thenReturn("hello");
-        var engine = (com.easyshell.server.ai.orchestrator.OrchestratorEngine) dependencies.get(com.easyshell.server.ai.orchestrator.OrchestratorEngine.class);
+        var f = new RegisteredChatFixture("session");
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         ExecutorService worker = Executors.newSingleThreadExecutor();
         CompletableFuture<Void> audited = new CompletableFuture<>();
-        when(engine.process(any(), any())).thenAnswer(invocation -> {
-            var run = invocation.getArgument(1, com.easyshell.server.ai.orchestrator.OrchestrationRun.class);
-            if (cancel) return Flux.create(sink -> {
-                sink.onCancel(run::cancel);
-                run.start(worker, () -> {
-                    run.append("partial");
-                    sink.next(com.easyshell.server.ai.orchestrator.AgentEvent.content("partial"));
-                    entered.countDown();
-                    try { release.await(5, TimeUnit.SECONDS); }
-                    catch (InterruptedException error) { throw new AssertionError(error); }
-                });
+        when(f.engine.process(any(), any())).thenAnswer(invocation -> {
+            var run = invocation.getArgument(1, OrchestrationRun.class);
+            if (!cancel) return Flux.error(new IllegalStateException("provider failed"));
+            return run.events(worker, sink -> {
+                run.append("partial");
+                sink.next(AgentEvent.content("partial"));
+                entered.countDown();
+                awaitRelease(release);
             });
-            return Flux.error(new IllegalStateException("provider failed"));
         });
-        var audit = (AuditLogService) dependencies.get(AuditLogService.class);
         doAnswer(invocation -> {
-            assertLeaseHeld(service);
+            assertThat(f.leases.isHeld("session")).isTrue();
             assertThat(invocation.getArgument(7, String.class)).isEqualTo(cancel ? "cancelled" : "failed");
             audited.complete(null);
             return null;
-        }).when(audit).logSync(any(), any(), any(), any(), any(), any(), any(), any());
-        var request = new com.easyshell.server.ai.model.dto.AiChatRequest();
-        request.setSessionId("session");
-        request.setMessage("hello");
+        }).when(f.audit).logSync(any(), any(), any(), any(), any(), any(), any(), any());
         try {
-            var stream = service.chatStream(request, 1L, "ip");
+            var stream = f.service.chatStream(f.input("hello"), 1L, "ip");
             if (cancel) {
                 var subscription = stream.subscribe();
                 assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
                 subscription.dispose();
-                // A disconnected observer leaves the server-owned execution running.
-                var runs = (AiChatRuns) org.springframework.test.util.ReflectionTestUtils.getField(service, "chatRuns");
-                assertThat(runs.latest("session").status()).isEqualTo("RUNNING");
-                service.stopRun(runs.latest("session").runId(), 1L);
-                assertLeaseHeld(service);
+                var running = f.runs.latest("session");
+                assertThat(running.status()).isEqualTo("RUNNING");
+                f.service.stopRun(running.runId(), 1L);
+                assertThat(f.leases.isHeld("session")).isTrue();
                 release.countDown();
-                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
-                verify((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class))
-                        .save(argThat(message -> "assistant".equals(message.getRole()) && "partial".equals(message.getContent())));
+                assertThat(f.await(running.runId()).status()).isEqualTo("CANCELLED");
+                verify(f.messages).save(argThat(m -> "assistant".equals(m.getRole()) && "partial".equals(m.getContent())));
             } else {
-                assertThat(stream.collectList().block()).hasSize(1);
+                assertThat(stream.collectList().block(Duration.ofSeconds(5))).hasSize(1);
+                assertThat(f.runs.latest("session").status()).isEqualTo("FAILED");
             }
             audited.get(5, TimeUnit.SECONDS);
-            verify(audit).logSync(eq(1L), eq("actor"), eq("AI_CHAT"), any(), eq("session"), any(), eq("ip"), eq(cancel ? "cancelled" : "failed"));
-            verifyNoMoreInteractions(audit);
-            assertThat(leases(service)).isEmpty();
+            verify(f.audit).logSync(eq(1L), eq("actor"), eq("AI_CHAT"), any(), eq("session"), any(), eq("ip"),
+                    eq(cancel ? "cancelled" : "failed"));
+            verifyNoMoreInteractions(f.audit);
+            assertThat(f.leases.isHeld("session")).isFalse();
         } finally { release.countDown(); worker.shutdownNow(); }
     }
+
     @Test
     void leaseSurvivesDisconnectWorkerExitAndPersistenceAndAuditFailure() throws Exception {
-        Map<Class<?>, Object> dependencies = new HashMap<>();
-        Constructor<?> constructor = AiChatService.class.getDeclaredConstructors()[0];
-        Object[] args = new Object[constructor.getParameterCount()];
-        for (int i = 0; i < args.length; i++) args[i] = dependencies.computeIfAbsent(
-                constructor.getParameterTypes()[i], type -> mock(type));
-        AiChatService service = (AiChatService) constructor.newInstance(args);
-        installWriter(service, dependencies);
-        Method leased = AiChatService.class.getDeclaredMethod("withSessionActor", String.class,
-                OrchestratorRequest.class, String.class, Supplier.class);
-        leased.setAccessible(true);
-        AiChatMessageRepository messages = (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class);
-        when(((AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class)).findById(anyString()))
-                .thenReturn(Optional.empty());
+        var f = new RegisteredChatFixture("session");
         CountDownLatch workerEntered = new CountDownLatch(1), workerRelease = new CountDownLatch(1);
         CountDownLatch persistEntered = new CountDownLatch(1), persistRelease = new CountDownLatch(1);
         doAnswer(invocation -> {
             persistEntered.countDown();
             if (!persistRelease.await(5, TimeUnit.SECONDS)) throw new AssertionError("persistence release timeout");
-            return invocation.getArgument(0);
-        }).when(messages).save(any(AiChatMessage.class));
-        doThrow(new IllegalStateException("audit unavailable")).when((AuditLogService) dependencies.get(AuditLogService.class))
+            var message = invocation.getArgument(0, AiChatMessage.class);
+            message.setId(42L);
+            return message;
+        }).when(f.messages).save(any(AiChatMessage.class));
+        doThrow(new IllegalStateException("audit unavailable")).when(f.audit)
                 .logSync(any(), any(), any(), any(), any(), any(), any(), any());
-        OrchestratorRequest request = new OrchestratorRequest();
-        request.setUserId(1L);
         ExecutorService worker = Executors.newSingleThreadExecutor();
-        CompletableFuture<Void> workerExited = new CompletableFuture<>();
+        when(f.engine.process(any(), any())).thenAnswer(call ->
+                call.getArgument(1, OrchestrationRun.class).events(worker, sink -> {
+                    call.getArgument(1, OrchestrationRun.class).append("partial");
+                    workerEntered.countDown();
+                    awaitRelease(workerRelease);
+                }));
         try {
-            Supplier<Flux<String>> work = () -> Flux.create(sink -> request.getRun().start(worker, () -> {
-                request.getRun().append("partial");
-                workerEntered.countDown();
-                try { workerRelease.await(5, TimeUnit.SECONDS); }
-                catch (InterruptedException error) { throw new AssertionError(error); }
-            }));
-            @SuppressWarnings("unchecked") Flux<String> stream = (Flux<String>) leased.invoke(service, "session", request, "actor", work);
-            var subscription = stream.subscribe();
+            var subscription = f.service.chatStream(f.input("hello"), 1L, "ip").subscribe();
             assertThat(workerEntered.await(5, TimeUnit.SECONDS)).isTrue();
             subscription.dispose();
-            assertLeaseHeld(service);
+            assertThat(f.leases.isHeld("session")).isTrue();
+            String id = f.runs.latest("session").runId();
             workerRelease.countDown();
             assertThat(persistEntered.await(5, TimeUnit.SECONDS)).isTrue();
-            assertLeaseHeld(service);
+            assertThat(f.leases.isHeld("session")).isTrue();
+            assertThat(f.runs.snapshot(id).finalized()).isFalse();
             persistRelease.countDown();
-            worker.submit(() -> workerExited.complete(null));
-            workerExited.get(5, TimeUnit.SECONDS);
-            assertThat(leases(service)).isEmpty();
-            verify(messages, times(1)).save(argThat(message -> "partial".equals(message.getContent())));
+            worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            var terminal = f.await(id);
+            assertThat(terminal.status()).isEqualTo("FAILED");
+            assertThat(terminal.assistantMessageId()).isEqualTo(42L);
+            assertThat(f.leases.isHeld("session")).isFalse();
+            verify(f.messages).save(argThat(message -> "partial".equals(message.getContent())));
+            verify(f.audit).logSync(any(), any(), any(), any(), any(), any(), any(), eq("success"));
         } finally { workerRelease.countDown(); persistRelease.countDown(); worker.shutdownNow(); }
     }
 
-    private static void assertLeaseHeld(AiChatService service) { assertThat(leases(service)).containsKey("session"); }
-    private static void installWriter(AiChatService service, Map<Class<?>, Object> dependencies) {
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "chatRuns", new AiChatRuns());
-        var messageIds = new java.util.concurrent.atomic.AtomicLong();
-        when(((AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)).save(any(AiChatMessage.class)))
-                .thenAnswer(call -> {
-                    AiChatMessage message = call.getArgument(0);
-                    message.setId(messageIds.incrementAndGet());
-                    return message;
-                });
-        var sessions = (AiChatSessionRepository) dependencies.get(AiChatSessionRepository.class);
-        var session = new com.easyshell.server.ai.model.entity.AiChatSession();
-        when(sessions.findByIdForUpdate(anyString())).thenReturn(Optional.of(session));
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "legacyWriter",
-                new com.easyshell.server.ai.security.AiLegacySessionWriter(sessions,
-                        (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class)));
-        // Keep user admission and its mode snapshot real in these manually constructed fixtures.
-        var messages = (AiChatMessageRepository) dependencies.get(AiChatMessageRepository.class);
-        when(messages.saveAndFlush(any(AiChatMessage.class))).thenAnswer(call -> {
-            AiChatMessage message = call.getArgument(0);
-            if (message.getId() == null) message.setId(messageIds.incrementAndGet());
-            return message;
-        });
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionModeWriter",
-                new com.easyshell.server.ai.context.ChatExecutionModeWriter(
-                        (com.easyshell.server.ai.security.AiLegacySessionWriter)
-                                org.springframework.test.util.ReflectionTestUtils.getField(service, "legacyWriter"), messages));
-    }
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> leases(AiChatService service) {
-        return (Map<String, Object>) org.springframework.test.util.ReflectionTestUtils.getField(service, "activeSessionActors");
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("worker release timeout");
+        } catch (InterruptedException failure) {
+            throw new AssertionError(failure);
+        }
     }
 }

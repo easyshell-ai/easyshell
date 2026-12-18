@@ -2,7 +2,6 @@ package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
-import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiExecutionService;
@@ -27,7 +26,7 @@ class AiChatControllerHeartbeatTest {
     @Test void initialAndMidstreamCursorGapsUseResetWithoutAnEventId() {
         AiChatService service = mock(AiChatService.class);
         AiChatController controller = new AiChatController(service, mock(AiExecutionService.class),
-                mock(PlanConfirmationManager.class), mock(AiIterationMessageRepository.class),
+                mock(AiIterationMessageRepository.class),
                 mock(com.easyshell.server.ai.service.AiChatSubmissionService.class));
         Authentication auth = mock(Authentication.class);
         when(auth.getPrincipal()).thenReturn(1L);
@@ -109,7 +108,7 @@ class AiChatControllerHeartbeatTest {
     void globalAndResourceRequestsUseTheSameTransport() {
         AiChatService service = mock(AiChatService.class);
         AiChatController controller = new AiChatController(service, mock(AiExecutionService.class),
-                mock(PlanConfirmationManager.class), mock(AiIterationMessageRepository.class),
+                mock(AiIterationMessageRepository.class),
                 mock(com.easyshell.server.ai.service.AiChatSubmissionService.class));
         Authentication auth = mock(Authentication.class);
         HttpServletRequest http = mock(HttpServletRequest.class);

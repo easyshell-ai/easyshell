@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -17,7 +18,6 @@ import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
@@ -89,7 +89,8 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -141,16 +142,19 @@ import static org.mockito.Mockito.when;
  * approval suspension and recovery (including the fallback scan), cancellation
  * and late result rejection, watchdog timeouts, and attempt conflicts.</p>
  */
-@DataJpaTest
+@DataJpaTest(showSql = false)
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class,
         com.easyshell.server.service.impl.TaskCounterService.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn",
-        "spring.datasource.url=jdbc:h2:mem:workflow-engine-send-protocol;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("工作流执行引擎 — 并发/幂等/失败策略/审批/取消/看门狗（真实 H2）")
 class WorkflowEngineH2Test {
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        registry.add("spring.datasource.url", () -> url);
+    }
 
     @Autowired
     private WorkflowRepository workflowRepository;
@@ -1742,19 +1746,17 @@ class WorkflowEngineH2Test {
     @Test
     @DisplayName("运行期祖先隔离：节点读不到兄弟节点输出（master store 里存在也不算）")
     void runtimeAncestorIsolationHidesSiblingOutputs() {
-        AtomicReference<Boolean> sawSibling = new AtomicReference<>(null);
+        record Visibility(Object published, Object ancestor, boolean siblingVisible) {}
+        var observed = new AtomicReference<Visibility>();
         stub(NodeType.SCRIPT_EXEC).behavior = ctx -> {
             switch (ctx.node().getKey()) {
-                case "a" -> ctx.variables().putNodeOutput("a", null, Map.of("secret", "sibling"));
-                case "c" -> {
-                    long deadline = System.currentTimeMillis() + 5000;
-                    while (ctx.variables().nodeOutput("a") == null
-                            && System.currentTimeMillis() < deadline) {
-                        sleepQuietly(10);
-                    }
-                }
-                case "b" -> sawSibling.set(
-                        ctx.resolver().resolve("nodes.a.output.secret").isPresent());
+                case "a" -> ctx.variables().putNodeOutput("a", null, Map.of("value", "sibling"));
+                case "c" -> ctx.variables().putNodeOutput("c", null, Map.of("value", "ancestor"));
+                // Both outputs have been published by the previous wave. Only c is an ancestor of b.
+                case "b" -> observed.set(new Visibility(
+                        engine.variableStore(ctx.run().getId()).resolve("nodes.a.output.value").orElse(null),
+                        ctx.resolver().resolve("nodes.c.output.value").orElse(null),
+                        ctx.resolver().resolve("nodes.a.output.value").isPresent()));
                 default -> {
                 }
             }
@@ -1779,9 +1781,7 @@ class WorkflowEngineH2Test {
         WorkflowRun terminal = awaitTerminal(run.getId());
 
         assertThat(terminal.getStatus()).as(dumpRun()).isEqualTo("succeeded");
-        // c can read a from the main store, proving that a produced output first, but b's resolver has a restricted view.
-        assertThat(statusOf(run.getId(), "c")).isEqualTo("succeeded");
-        assertThat(sawSibling.get()).as("b 不得读到非祖先 a 的输出").isFalse();
+        assertThat(observed).hasValue(new Visibility("sibling", "ancestor", false));
     }
 
     @Test

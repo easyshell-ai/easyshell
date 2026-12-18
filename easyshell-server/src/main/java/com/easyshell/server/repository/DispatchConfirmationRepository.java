@@ -19,6 +19,17 @@ public interface DispatchConfirmationRepository extends JpaRepository<DispatchCo
     @Query("select c from DispatchConfirmation c where c.pendingTaskId = :taskId")
     Optional<DispatchConfirmation> lockByPendingTaskId(@Param("taskId") String taskId);
 
+    // A primary-key lookup under InnoDB REPEATABLE READ can lock an already approved row
+    // even when the status predicate fails. Seek the pending index entry (status, expiry, PK)
+    // so a stale decision cannot take the winner's send lock after its commit.
+    @Query(value = """
+            SELECT id FROM dispatch_confirmation /*! FORCE INDEX (idx_dispatch_confirmation_expiry) */
+            WHERE status='pending' AND expires_at=:expiresAt AND id=:id
+                AND pending_task_id=:taskId AND source='scheduled' AND consumed_at IS NULL FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<String> tryLockScheduledDecision(@Param("id") String id, @Param("taskId") String taskId,
+                                              @Param("expiresAt") LocalDateTime expiresAt);
+
     Optional<DispatchConfirmation> findByPendingTaskId(String pendingTaskId);
 
     List<DispatchConfirmation> findTop100ByStatusAndExpiresAtLessThanEqualOrderByExpiresAtAsc(String status, LocalDateTime now);

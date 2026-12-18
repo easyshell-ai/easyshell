@@ -1,8 +1,10 @@
 package com.easyshell.server.ai.model.vo;
 
+import com.easyshell.server.common.time.ScheduleCalendar.Overlap;
 import lombok.Builder;
 import lombok.Data;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 @Data
@@ -18,10 +20,15 @@ public class AiScheduledTaskVO {
     private String targetIds;
     private String scriptTemplate;
     private String aiPrompt;
+    private String provider;
+    private String model;
+    private String reasoningEffort;
     private Boolean enabled;
     private LocalDateTime lastRunAt;
-    private LocalDateTime nextRunAt;
+    private Instant nextRunAt;
+    private Long nextRunAtEpochMs;
     private String timeZone;
+    private Overlap overlapPolicy;
     private Long createdBy;
     private Long executionUserId;
     private boolean creatorReviewRequired;

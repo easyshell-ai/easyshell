@@ -38,6 +38,14 @@ class AiChatServiceRecoveryProjectionTest {
         Object[] args = Arrays.stream(constructor.getParameterTypes())
                 .map(type -> dependencies.computeIfAbsent(type, key -> mock(key))).toArray();
         service = (AiChatService) constructor.newInstance(args);
+        when(dependency(ChatBusinessProjection.class).read(anyString())).thenReturn(ChatBusinessProjection.View.NONE);
+        var input = new AiChatMessage();
+        input.setId(41L);
+        input.setSessionId("session");
+        input.setRole("user");
+        input.setContent("hello");
+        when(dependency(com.easyshell.server.ai.context.ChatExecutionModeWriter.class)
+                .saveUserMessage(eq("session"), eq("hello"), eq(List.of()), eq(1L), any(), any())).thenReturn(input);
         messages = dependency(AiChatMessageRepository.class);
         var sessions = dependency(AiChatSessionRepository.class);
         var session = new AiChatSession(); session.setId("session");
@@ -72,6 +80,39 @@ class AiChatServiceRecoveryProjectionTest {
     }
 
     private <T> T dependency(Class<T> type) { return type.cast(dependencies.get(type)); }
+
+    @Test void slowRecoveryDoesNotBlockAnotherSessionWithTheSameHash() throws Exception {
+        String slow = "chat_Aa";
+        String other = "chat_BB";
+        assertThat(slow.hashCode()).isEqualTo(other.hashCode());
+        var sessions = dependency(AiChatSessionRepository.class);
+        for (var id : List.of(slow, other)) {
+            var session = new AiChatSession();
+            session.setId(id);
+            when(sessions.findById(id)).thenReturn(Optional.of(session));
+        }
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var contexts = dependency(com.easyshell.server.ai.context.AiMessageContextService.class);
+        when(contexts.activeMessageViews(slow, 1L)).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("history release timeout");
+            return List.of();
+        });
+        var readers = Executors.newFixedThreadPool(2);
+        try {
+            var blocked = readers.submit(() -> service.recoverySnapshot(slow, 1L));
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            var independent = readers.submit(() -> service.recoverySnapshot(other, 1L));
+            assertThat(independent.get(2, TimeUnit.SECONDS).sessionId()).isEqualTo(other);
+            assertThat(blocked.isDone()).isFalse();
+            release.countDown();
+            assertThat(blocked.get(2, TimeUnit.SECONDS).sessionId()).isEqualTo(slow);
+        } finally {
+            release.countDown();
+            readers.shutdownNow();
+        }
+    }
 
     @Test void unSubscribedLegacyFluxDoesNotReserveSessionOrPrepareAnything() {
         clearInvocations(dependency(com.easyshell.server.ai.context.SessionMutationLease.class));
@@ -145,10 +186,7 @@ class AiChatServiceRecoveryProjectionTest {
     }
 
     @Test void requestAgentKeyAndProviderReachResolverWithoutLegacyModelFallback() {
-        var old = new com.easyshell.server.ai.agent.AgentDefinition();
-        old.setModelProvider("stale-provider"); old.setModelName("stale-model");
-        when(dependency(com.easyshell.server.ai.agent.AgentDefinitionRepository.class)
-                .findByNameAndEnabledTrue("orchestrator")).thenReturn(Optional.of(old));
+        assertThat(dependencies).doesNotContainKey(com.easyshell.server.ai.agent.AgentDefinitionRepository.class);
         when(dependency(OrchestratorEngine.class).process(any(), any())).thenAnswer(call -> {
             var actual = call.getArgument(0, com.easyshell.server.ai.orchestrator.OrchestratorRequest.class);
             assertThat(actual.getAgentKey()).isEqualTo("expert");

@@ -13,7 +13,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -78,16 +80,20 @@ class AiOpsRepairEvidence {
     Frozen freeze(Binding binding, Scope scope, List<Condition> before, List<Condition> after) {
         requireTrigger(scope, before);
         requireTrigger(scope, after);
-        var baseline = new LinkedHashMap<MetricKey, Sample>();
-        var prerequisites = freezeConditions(binding, scope, before, baseline);
-        var postconditions = freezeConditions(binding, scope, after, baseline);
+        var requested = new LinkedHashMap<MetricKey, Long>();
+        collect(scope, before, requested);
+        collect(scope, after, requested);
+        var baseline = latest(binding, requested);
+        var prerequisites = freezeConditions(scope, before, baseline);
+        var postconditions = freezeConditions(scope, after, baseline);
         if (prerequisites.stream().anyMatch(predicate -> !matches(predicate, baseline))) {
             throw unavailable("Repair prerequisite no longer holds");
         }
         if (postconditions.stream().allMatch(predicate -> matches(predicate, baseline))) {
             throw unavailable("Repair postconditions already met");
         }
-        return new Frozen(scope.triggerProbeId(), scope.triggerMetric(), prerequisites, postconditions, List.copyOf(baseline.values()));
+        return new Frozen(scope.triggerProbeId(), scope.triggerMetric(), prerequisites, postconditions,
+                requested.keySet().stream().map(baseline::get).toList());
     }
 
     private boolean matches(Predicate predicate, Map<MetricKey, Sample> baseline) {
@@ -103,10 +109,8 @@ class AiOpsRepairEvidence {
         }
     }
 
-    private List<Predicate> freezeConditions(Binding binding, Scope scope, List<Condition> conditions,
-                                             Map<MetricKey, Sample> baseline) {
+    private void collect(Scope scope, List<Condition> conditions, Map<MetricKey, Long> requested) {
         var keys = new HashSet<MetricKey>();
-        var result = new ArrayList<Predicate>();
         for (var condition : conditions) {
             if (condition == null || condition.metric() == null || condition.metric().isBlank()
                     || condition.metric().length() > 64 || condition.operator() == null
@@ -115,9 +119,16 @@ class AiOpsRepairEvidence {
             }
             Long version = scope.probeVersions().get(condition.probeId());
             if (version == null) throw unavailable("Monitor probe is outside incident scope");
-            var sample = baseline.computeIfAbsent(new MetricKey(condition), key -> latest(binding, condition, version));
+            requested.put(new MetricKey(condition), version);
+        }
+    }
+
+    private List<Predicate> freezeConditions(Scope scope, List<Condition> conditions, Map<MetricKey, Sample> baseline) {
+        var result = new ArrayList<Predicate>();
+        for (var condition : conditions) {
+            var sample = baseline.get(new MetricKey(condition));
             if (sample == null || sample.observedAt().isBefore(scope.startedAt())) throw unavailable("Fresh verified sample required");
-            result.add(new Predicate(condition, version, sample.unit(), sample.sourceKey()));
+            result.add(new Predicate(condition, sample.version(), sample.unit(), sample.sourceKey()));
         }
         return result.stream().sorted(Comparator.comparingLong((Predicate entry) -> entry.condition().probeId())
                 .thenComparing(entry -> entry.condition().metric())).toList();
@@ -142,11 +153,17 @@ class AiOpsRepairEvidence {
     }
 
     List<Sample> checkPostconditions(Binding binding, Scope scope, Frozen frozen, LocalDateTime receiptAt) {
-        var samples = new ArrayList<Sample>();
+        var requested = new LinkedHashMap<MetricKey, Long>();
         for (var predicate : frozen.after()) {
             var condition = predicate.condition();
             if (!Objects.equals(scope.probeVersions().get(condition.probeId()), predicate.version())) return List.of();
-            var sample = latest(binding, condition, predicate.version());
+            requested.put(new MetricKey(condition), predicate.version());
+        }
+        var latest = latest(binding, requested);
+        var samples = new ArrayList<Sample>();
+        for (var predicate : frozen.after()) {
+            var condition = predicate.condition();
+            var sample = latest.get(new MetricKey(condition));
             if (sample == null || !sample.startedAt().isAfter(receiptAt)
                     || !Objects.equals(sample.unit(), predicate.unit())
                     || !Objects.equals(sample.sourceKey(), predicate.sourceKey())
@@ -156,20 +173,38 @@ class AiOpsRepairEvidence {
         return List.copyOf(samples);
     }
 
-    private Sample latest(Binding binding, Condition condition, long version) {
+    private Map<MetricKey, Sample> latest(Binding binding, Map<MetricKey, Long> requested) {
+        if (requested.isEmpty()) return Map.of();
+        var args = new ArrayList<Object>();
+        var probes = requested.keySet().stream().map(MetricKey::probeId).distinct().toList();
+        args.addAll(probes);
+        requested.forEach((key, version) -> {
+            args.add(key.probeId());
+            args.add(version);
+            args.add(key.metric());
+        });
+        var samples = new HashMap<MetricKey, Sample>();
+        // H2 2.3 cannot plan a tuple IN predicate spanning both probe and metric tables.
+        var filter = String.join(" OR ", Collections.nCopies(requested.size(), "(p.id=? AND p.version=? AND m.metric_key=?)"));
         // Select the latest completed run, including failures, before testing trust. Never fall
         // back to old measurements when a newer attempt has failed or has different metrics.
-        var rows = jdbc.query("""
-                SELECT p.kind,p.target,p.target_agent_id,p.target_generation,p.interval_seconds,p.managed,p.config_json,p.script_content,
-                       r.id,r.started_at,r.finished_at,r.trusted,m.value_double,m.unit
+        jdbc.query("""
+                SELECT p.id AS probe_id,p.version,p.kind,p.target,p.target_agent_id,p.target_generation,
+                       p.interval_seconds,p.managed,p.config_json,p.script_content,
+                       r.id,r.started_at,r.finished_at,r.trusted,m.metric_key,m.value_double,m.unit,
+                       COUNT(*) OVER (PARTITION BY p.id,m.metric_key) AS point_count
                   FROM monitor_probe p
                   JOIN monitor_probe_run r ON r.id=(
                         SELECT cr.id FROM monitor_probe_run cr
                          WHERE cr.probe_id=p.id AND cr.probe_version=p.version AND cr.finished_at IS NOT NULL
                          ORDER BY cr.id DESC LIMIT 1)
-                  LEFT JOIN monitor_metric_point m ON m.probe_id=p.id AND m.run_id=r.id AND m.metric_key=?
-                 WHERE p.id=? AND p.version=? AND p.enabled=TRUE AND p.retired_at IS NULL
-                """, (rs, row) -> {
+                  JOIN monitor_metric_point m ON m.probe_id=p.id AND m.run_id=r.id
+                 WHERE p.id IN (%s) AND p.enabled=TRUE AND p.retired_at IS NULL AND r.status IN ('HEALTHY','UNHEALTHY')
+                   AND (%s)
+                """.formatted(String.join(",", Collections.nCopies(probes.size(), "?")), filter), rs -> {
+            var key = new MetricKey(rs.getLong("probe_id"), rs.getString("metric_key"));
+            long version = rs.getLong("version");
+            if (rs.getLong("point_count") != 1 || !Objects.equals(requested.get(key), version)) return;
             Long generation = rs.getObject("target_generation", Long.class);
             String agent = rs.getString("target_agent_id");
             String kind = rs.getString("kind");
@@ -181,13 +216,13 @@ class AiOpsRepairEvidence {
             if (!rs.getBoolean("trusted") || value == null || !Double.isFinite(value)
                     || finished.isBefore(now.minusSeconds(freshness)) || finished.isAfter(now)
                     || ("SHELL".equals(kind) && (!rs.getBoolean("managed") || !binding.agentId().equals(agent)
-                        || !Objects.equals(binding.generation(), generation)))) return null;
-            return new Sample(condition.probeId(), version, rs.getLong("id"), kind,
-                    target, agent, generation, condition.metric(), value, rs.getString("unit"),
+                        || !Objects.equals(binding.generation(), generation)))) return;
+            samples.put(key, new Sample(key.probeId(), version, rs.getLong("id"), kind,
+                    target, agent, generation, key.metric(), value, rs.getString("unit"),
                     sourceKey(kind, target, rs.getString("config_json"), rs.getString("script_content")),
-                    rs.getObject("started_at", LocalDateTime.class), finished);
-        }, condition.metric(), condition.probeId(), version);
-        return rows.size() == 1 ? rows.get(0) : null;
+                    rs.getObject("started_at", LocalDateTime.class), finished));
+        }, args.toArray());
+        return samples;
     }
 
     private String sourceKey(String kind, String target, String config, String script) {

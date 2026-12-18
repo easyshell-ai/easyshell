@@ -18,6 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Service
 public class ContinuationResumer {
+    private static final int RETRY_BATCH = 50;
+    private volatile AiChatContinuationService.ReadyKey retryCursor;
     private final AiChatContinuationService continuations;
     private final AiChatService chatService;
     private volatile boolean applicationReady;
@@ -57,7 +59,11 @@ public class ContinuationResumer {
     public void retryReady() {
         if (!applicationReady || !startupRecovered && !recoverStartup()) return;
         continuations.expireDue();
-        for (String id : continuations.readyIds(50)) {
+        // A busy session may return to READY on every attempt. Give later rows a turn too.
+        var page = continuations.readyAfter(retryCursor, RETRY_BATCH);
+        retryCursor = page.size() < RETRY_BATCH ? null : page.get(page.size() - 1);
+        for (var candidate : page) {
+            String id = candidate.id();
             try {
                 tryResume(id);
             } catch (RuntimeException failure) {

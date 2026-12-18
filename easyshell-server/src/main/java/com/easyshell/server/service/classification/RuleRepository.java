@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.easyshell.server.service.classification.RuleModels.*;
 
@@ -40,22 +41,56 @@ public class RuleRepository {
     }
 
     public Current findCurrent(long clusterId) {
-        return first(jdbc.query("SELECT * FROM cluster_rule_current WHERE cluster_id=?", (rs, row) ->
-                new Current(rs.getLong("cluster_id"), rs.getLong("rule_version"), rs.getLong("executor_id"),
-                        RuleStatus.valueOf(rs.getString("status")), rs.getString("reason"), rs.getLong("pause_epoch"),
-                        instant(rs, "next_refresh_at")), clusterId));
+        return first(jdbc.query("SELECT * FROM cluster_rule_current WHERE cluster_id=?",
+                (rs, row) -> mapCurrent(rs), clusterId));
     }
 
     public Version findVersion(long clusterId, long ruleVersion) {
-        return first(jdbc.query("SELECT * FROM cluster_rule_version WHERE cluster_id=? AND rule_version=?", (rs, row) -> {
-            JsonNode stored = decode(rs.getString("rule_json"), JsonNode.class);
-            boolean storedFactsOnly = stored.has("storedFactsRule");
-            JsonNode rule = storedFactsOnly ? stored.get("storedFactsRule") : stored;
-            return new Version(rs.getLong("cluster_id"), rs.getLong("rule_version"), rs.getString("name"),
-                        rs.getString("description"), decode(rule, RuleNode.class),
-                        decode(rs.getString("schedule_json"), Schedule.class), decodeFields(rs.getString("auto_add_field_values_json")),
-                        rs.getLong("created_by"), instant(rs, "created_at"), storedFactsOnly);
-        }, clusterId, ruleVersion));
+        return first(jdbc.query("SELECT * FROM cluster_rule_version WHERE cluster_id=? AND rule_version=?",
+                (rs, row) -> mapVersion(rs), clusterId, ruleVersion));
+    }
+
+    private static Current mapCurrent(ResultSet rs) throws SQLException {
+        return new Current(rs.getLong("cluster_id"), rs.getLong("rule_version"), rs.getLong("executor_id"),
+                RuleStatus.valueOf(rs.getString("status")), rs.getString("reason"), rs.getLong("pause_epoch"),
+                instant(rs, "next_refresh_at"));
+    }
+
+    private Version mapVersion(ResultSet rs) throws SQLException {
+        JsonNode stored = decode(rs.getString("rule_json"), JsonNode.class);
+        boolean storedFactsOnly = stored.has("storedFactsRule");
+        JsonNode rule = storedFactsOnly ? stored.get("storedFactsRule") : stored;
+        return new Version(rs.getLong("cluster_id"), rs.getLong("rule_version"), rs.getString("name"),
+                rs.getString("description"), decode(rule, RuleNode.class),
+                decode(rs.getString("schedule_json"), Schedule.class), decodeFields(rs.getString("auto_add_field_values_json")),
+                rs.getLong("created_by"), instant(rs, "created_at"), storedFactsOnly);
+    }
+
+    record CurrentVersion(Current current, Version version) {}
+
+    Page<CurrentVersion> currentVersions(int page, int size) {
+        // Keep a broken current pointer on its page so the service can reject it.
+        var items = jdbc.query("""
+                SELECT c.*, v.rule_version AS matched_version, v.name, v.description, v.rule_json,
+                       v.schedule_json, v.auto_add_field_values_json, v.created_by, v.created_at
+                FROM cluster_rule_current c LEFT JOIN cluster_rule_version v
+                    ON v.cluster_id=c.cluster_id AND v.rule_version=c.rule_version
+                ORDER BY c.cluster_id LIMIT ? OFFSET ?
+                """, (rs, row) -> new CurrentVersion(mapCurrent(rs),
+                rs.getObject("matched_version") == null ? null : mapVersion(rs)), size, offset(page, size));
+        long total = jdbc.queryForObject("SELECT COUNT(*) FROM cluster_rule_current", Long.class);
+        return new Page<>(items, page, size, total);
+    }
+
+    Map<Long, Integer> visibleMemberCounts(Collection<Long> clusterIds, Set<String> visible) {
+        if (clusterIds.isEmpty() || visible.isEmpty()) return Map.of();
+        Map<Long, Integer> counts = new LinkedHashMap<>();
+        named.query("SELECT cluster_id,agent_id FROM cluster_agent WHERE cluster_id IN (:ids)",
+                Map.of("ids", clusterIds), rs -> {
+            // Match the ACL's exact identifiers even under case-insensitive database collations.
+            if (visible.contains(rs.getString("agent_id"))) counts.merge(rs.getLong("cluster_id"), 1, Integer::sum);
+        });
+        return counts;
     }
 
     public Map<Long, Summary> summaries(Collection<Long> clusterIds) {

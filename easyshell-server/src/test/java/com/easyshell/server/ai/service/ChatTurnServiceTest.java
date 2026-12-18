@@ -1,6 +1,10 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.ai.model.dto.AiChatRequest.CancelQuestion;
+import com.easyshell.server.ai.security.ChatAdmissionRejection;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -9,10 +13,12 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -22,6 +28,7 @@ class ChatTurnServiceTest {
     private ChatTurnService service;
     private AiChatContinuationService continuations;
     private ApplicationEventPublisher events;
+    private TransactionTemplate admission;
 
     @BeforeEach
     void setup() {
@@ -30,9 +37,35 @@ class ChatTurnServiceTest {
         jdbc = new JdbcTemplate(dataSource);
         events = mock(ApplicationEventPublisher.class);
         var transactions = new DataSourceTransactionManager(dataSource);
+        admission = new TransactionTemplate(transactions);
         service = new ChatTurnService(jdbc, transactions, events);
         continuations = new AiChatContinuationService(jdbc, new ObjectMapper(), transactions);
         org.springframework.test.util.ReflectionTestUtils.setField(continuations, "chatTurns", service);
+    }
+
+    @Test
+    void lateContinuationCannotBeSupersededByAReview() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES"
+                + "('chat',9,'chat',0),('separate',10,'review',0)");
+        service.onRunStarted("chat", 9L, "main", "auth", "runtime", true);
+        var original = service.current("chat");
+        assertThatThrownBy(() -> admission.execute(tx -> service.startFollowUp("chat", 9L, "review")))
+                .isInstanceOf(BusinessException.class);
+        assertThat(service.current("chat")).isEqualTo(original);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "main", "COMPLETED", false, false));
+        continuation("chat", "main", "RISK_CONFIRMATION", "pending", "READY");
+        assertThatThrownBy(() -> admission.execute(tx -> service.startFollowUp("chat", 9L, "review")))
+                .isInstanceOf(BusinessException.class);
+        assertThat(service.current("chat").id()).isEqualTo(original.id());
+        assertThat(service.attempts(original.id())).hasSize(1);
+        assertThat(continuations.findActiveBySession("chat").state()).isEqualTo("READY");
+        clearInvocations(events);
+        var started = admission.execute(tx -> service.startFollowUp("separate", 10L, "isolated"));
+        verifyNoInteractions(events);
+        service.publish(started);
+        verify(events).publishEvent(any(ChatTurnChangedEvent.class));
+        assertThat(service.current("separate").activeRunId()).isEqualTo("isolated");
+        assertThat(service.current("chat").id()).isEqualTo(original.id());
     }
 
     @Test
@@ -84,13 +117,35 @@ class ChatTurnServiceTest {
     }
 
     @Test
-    void newUserMessageCancelsTheWaitingTurnAndStartsANewOne() {
+    void onlyExplicitConsentCancelsTheExactWaitingTurnAndStartsANewOne() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('chat',9,'chat',0)");
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
         continuation("chat", "run-1", "QUESTION", "q1", "WAITING");
+        var expiry = StorageTime.now().plusHours(1);
+        jdbc.update("""
+                UPDATE ai_chat_continuation SET pending_tool_name='askUser',payload_json='sensitive',expires_at=?
+                WHERE wait_ref='q1'
+                """, expiry);
+        jdbc.update("""
+                INSERT INTO ai_chat_question(id,session_id,run_id,requested_by,request_type,question_text,schema_json,
+                    state,request_version,expires_at) VALUES('q1','chat','run-1',9,'ASK','Proceed?','{}','PENDING',3,?)
+                """, expiry);
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
         var first = service.current("chat");
 
-        service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
+        assertThatThrownBy(() -> service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true))
+                .isInstanceOf(ChatAdmissionRejection.class);
+        assertThatThrownBy(() -> admission.execute(tx ->
+                continuations.admitMessage("chat", 9L, null, "run-2", "auth", "runtime", null)))
+                .isInstanceOf(ChatAdmissionRejection.class);
+        assertThat(service.current("chat")).isEqualTo(first);
+        var consent = new CancelQuestion("q1", 3);
+        clearInvocations(events);
+        var publish = admission.execute(tx ->
+                continuations.admitMessage("chat", 9L, consent, "run-2", "auth", "runtime", null));
+        verifyNoInteractions(events);
+        publish.run();
+        verify(events, times(2)).publishEvent(any(ChatTurnChangedEvent.class));
 
         var second = service.current("chat");
         assertThat(second.id()).isNotEqualTo(first.id());
@@ -99,6 +154,15 @@ class ChatTurnServiceTest {
                 String.class, first.id())).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_attempt WHERE run_id=?",
                 String.class, "run-1")).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
+                .isEqualTo("CANCELLED");
+        var cancelled = continuations.findByWaitRef("q1");
+        assertThat(cancelled.state()).isEqualTo("CANCELLED");
+        assertThat(cancelled.payloadJson()).isNull();
+        assertThatThrownBy(() -> admission.execute(tx ->
+                continuations.admitMessage("chat", 9L, consent, "run-3", "auth", "runtime", null)))
+                .isInstanceOf(ChatAdmissionRejection.class);
+        assertThat(service.current("chat")).isEqualTo(second);
     }
 
     @Test
@@ -125,6 +189,35 @@ class ChatTurnServiceTest {
         var turn = service.current("chat");
         assertThat(turn.status()).isEqualTo("CANCELLED");
         assertThat(turn.lastError()).isEqualTo("WAIT_EXPIRED");
+    }
+
+    @Test
+    void lateWaitEventAndReconcileFailOnlyTheOwningDelegation() {
+        for (String session : java.util.List.of("event", "missed", "changed-actor", "new-attempt")) {
+            String run = session + "-run";
+            service.onRunStarted(session, 9L, run, null, null, true);
+            continuation(session, run, "QUESTION", "child:" + session, "WAITING");
+            jdbc.update("UPDATE ai_chat_continuation SET pending_tool_name='delegateTask' WHERE session_id=?", session);
+            if (!"event".equals(session)) {
+                service.onRunEnded(new ChatRunEndedEvent(session, run, "WAITING_INPUT", false, true));
+            }
+        }
+        service.onRunStarted("new-attempt", 9L, "successor", null, null, false);
+        jdbc.update("UPDATE ai_chat_continuation SET user_id=8 WHERE session_id='changed-actor'");
+        jdbc.update("UPDATE ai_chat_continuation SET state='EXPIRED'");
+        service.onRunEnded(new ChatRunEndedEvent("event", "event-run", "WAITING_INPUT", false, true));
+        service.onRunEnded(new ChatRunEndedEvent("new-attempt", "new-attempt-run", "WAITING_INPUT", false, true));
+        service.reconcile();
+
+        for (String session : java.util.List.of("event", "missed")) {
+            var turn = service.current(session);
+            assertThat(turn.status()).isEqualTo("FAILED");
+            assertThat(turn.lastError()).isEqualTo("WAIT_EXPIRED");
+            assertThat(service.attempts(turn.id())).singleElement()
+                    .satisfies(a -> assertThat(a.status()).isEqualTo("FAILED"));
+        }
+        assertThat(service.current("changed-actor").status()).isEqualTo("WAITING_QUESTION");
+        assertThat(service.current("new-attempt").activeRunId()).isEqualTo("successor");
     }
 
     @Test
@@ -242,6 +335,7 @@ class ChatTurnServiceTest {
     void restartInterruptsOnlyTheClaimedWaitAndLeavesTheNewTurnAlone() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
         continuation("chat", "run-1", "QUESTION", "old-question", "RESUMING");
+        service.markRunFailed("chat", "run-1", "INTERRUPTED");
         service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
         continuation("chat", "run-2", "QUESTION", "new-question", "WAITING");
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "WAITING_INPUT", false, true));
@@ -255,6 +349,7 @@ class ChatTurnServiceTest {
     @Test
     void expiryFromAnOldRunCannotCloseANewerQuestion() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "CANCELLED", false, false));
         service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
         continuation("chat", "run-2", "QUESTION", "new-question", "WAITING");
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "WAITING_INPUT", false, true));

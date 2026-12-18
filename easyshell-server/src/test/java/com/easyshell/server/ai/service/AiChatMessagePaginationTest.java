@@ -39,6 +39,7 @@ class AiChatMessagePaginationTest {
             args[i] = dependencies.computeIfAbsent(type, ignored -> mock(type));
         }
         service = (AiChatService) constructor.newInstance(args);
+        when(depend(ChatBusinessProjection.class).read("s")).thenReturn(ChatBusinessProjection.View.NONE);
         messageContexts = depend(AiMessageContextService.class);
         chatRuns = depend(AiChatRuns.class);
         var access = mock(AiSessionAccess.class);
@@ -161,11 +162,14 @@ class AiChatMessagePaginationTest {
 
     @Test void recoveryReturnsOnlyTheNewestPageAndHasMoreFlag() {
         views(120);
+        var ops = com.easyshell.server.ai.model.vo.AiChatSessionVO.OpsSession.CONFIGURATION;
+        when(depend(ChatBusinessProjection.class).read("s")).thenReturn(new ChatBusinessProjection.View(ops, false));
         when(chatRuns.latest("s")).thenReturn(null);
 
         AiChatService.RecoverySnapshot recovery = service.recoverySnapshot("s", 1L, 50);
 
         assertThat(recovery.messages()).hasSize(50);
+        assertThat(recovery.opsSession()).isEqualTo(ops);
         assertThat(recovery.messages().get(0).getId()).isEqualTo(71L);
         assertThat(recovery.hasMoreMessages()).isTrue();
         assertThat(recovery.responseSource()).isEqualTo("NONE");

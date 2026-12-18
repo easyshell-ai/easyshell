@@ -1,13 +1,14 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.ai.agent.BackgroundTaskManager;
 import com.easyshell.server.ai.agent.GetTaskResultTool;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.repository.AiInspectReportRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
+import com.easyshell.server.ai.service.AiDelegatedSessionService;
 import com.easyshell.server.ai.service.AiSchedulerService;
 import com.easyshell.server.ai.service.InspectReportAccessService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.User;
@@ -27,7 +28,7 @@ class SensitiveToolIsolationTest {
         ScriptRepository scripts = mock(ScriptRepository.class);
         Script secret = new Script(); secret.setId(1L); secret.setName("secret"); secret.setContent("secret-content"); secret.setIsPublic(false); secret.setCreatedBy(2L);
         Script own = new Script(); own.setId(2L); own.setName("own"); own.setIsPublic(false); own.setCreatedBy(1L);
-        when(service.findAllSummaries()).thenReturn(List.of(
+        when(service.findLibrarySummaries()).thenReturn(List.of(
                 new com.easyshell.server.model.vo.ScriptSummaryVO(1L, "secret", null, "shell", false, false, 1, null),
                 new com.easyshell.server.model.vo.ScriptSummaryVO(2L, "own", null, "shell", false, false, 1, null)));
         when(scripts.findById(1L)).thenReturn(Optional.of(secret));
@@ -51,8 +52,11 @@ class SensitiveToolIsolationTest {
         when(tasks.findById(7L)).thenReturn(Optional.of(task));
         ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, scheduler, users, mock(InspectReportAccessService.class));
         assertThat(tool.triggerScheduledTask(7L)).contains("拒绝");
-        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("已触发");
-        verify(scheduler).executeScheduledTaskAsync(7L,1L);
+        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("SCHEDULE_CREATOR_ONLY");
+        verifyNoInteractions(scheduler);
+        task.setCreatedBy(1L);
+        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("已提交");
+        verify(scheduler).executeScheduledTaskAsync(task, 1L, null);
     }
 
     @Test void reportsFilterBeforeApplyingLimit() {
@@ -101,11 +105,15 @@ class SensitiveToolIsolationTest {
     }
 
     @Test void resultToolNeverQueriesWithoutPrincipalAndPassesBoundIdentity() {
-        BackgroundTaskManager manager = mock(BackgroundTaskManager.class);
-        GetTaskResultTool tool = new GetTaskResultTool(manager);
-        assertThat(tool.getTaskResult("task")).contains("错误");
-        verifyNoInteractions(manager);
-        assertThat(tool.forUser(42L, null).getTaskResult("task")).contains("未找到");
-        verify(manager).getTask("task", 42L);
+        var sessions = mock(AiDelegatedSessionService.class);
+        var tool = new GetTaskResultTool(sessions);
+        assertThat(tool.getTaskResult("run")).isEqualTo("{\"status\":\"PARENT_REQUIRED\"}");
+        verifyNoInteractions(sessions);
+        var parent = new AiToolContext(42L, null, "parent", new AiToolContext.Global());
+        when(sessions.result(parent, "run")).thenReturn(
+                new AiDelegatedSessionService.Result("child", "run", "RUNNING", ""));
+        assertThat(tool.forContext(parent).getTaskResult("run")).contains("\"status\":\"RUNNING\"");
+        verify(sessions).result(same(parent), eq("run"));
+        verifyNoMoreInteractions(sessions);
     }
 }

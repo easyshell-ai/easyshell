@@ -7,5 +7,5 @@ public record PendingApprovalVO(String id, String name, String riskLevel, String
                                 String createdAt, String sessionId, String confirmationId,
                                 String confirmationStatus, String expiresAt, boolean canConfirm,
                                 String dispatchedTaskId, String source, boolean eligible,
-                                AiOpsRepairService.ApprovalEvidence repairEvidence) {
+                                AiOpsRepairService.ApprovalEvidence repairEvidence, AiChatSessionVO.OpsSession opsSession) {
 }

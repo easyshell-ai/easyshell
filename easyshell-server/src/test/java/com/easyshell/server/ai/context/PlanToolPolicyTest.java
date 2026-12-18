@@ -42,6 +42,18 @@ class PlanToolPolicyTest {
                 callbacks)).isSameAs(callbacks);
     }
 
+    @Test void neitherALegacyWriteNorAFormNamesakeCanEnterTheRegistryEvenWithTheCorrectOrigin() {
+        var callbacks = new ToolCallback[]{callback("startSecurityInvestigation"), callback("createOpsPlan"),
+                callback("prepareOpsPlan"), callback("openManualOpsPlan"), callback("prepareSecurityInvestigation")};
+        for (var origin : PlanToolPolicy.Origin.values()) {
+            assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, origin, callbacks)).isEmpty();
+            assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, origin, callbacks)).isEmpty();
+            for (var callback : callbacks) {
+                assertThat(PlanToolPolicy.isRead(origin, callback.getToolDefinition().name())).isFalse();
+            }
+        }
+    }
+
     @Test void clusterMutationsStayOutOfPlanAndReadOrigin() {
         var add = callback("requestAddClusterMembers");
         var remove = callback("requestRemoveClusterMember");
@@ -50,7 +62,8 @@ class PlanToolPolicyTest {
         var delete = callback("requestDeleteCluster");
         var mutations = new ToolCallback[]{add, remove, create, update, delete};
         assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.CLUSTERS, mutations)).isEmpty();
-        assertThat(PlanToolPolicy.planning(mutations)).isEmpty();
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.CLUSTER_MUTATIONS, mutations)).isEmpty();
+        assertNotReads(mutations);
         assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.CLUSTER_MUTATIONS,
                 mutations)).containsExactly(mutations);
     }
@@ -63,7 +76,7 @@ class PlanToolPolicyTest {
                 new ToolCallback[]{addTag, removeTag})).isEmpty();
         assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCRIPTS,
                 new ToolCallback[]{createScript})).isEmpty();
-        assertThat(PlanToolPolicy.planning(new ToolCallback[]{addTag, removeTag, createScript})).isEmpty();
+        assertNotReads(addTag, removeTag, createScript);
     }
 
     @Test void inventoryPlanningCanReadButCannotChangeInventoryOrHostTags() {
@@ -76,15 +89,25 @@ class PlanToolPolicyTest {
                 .containsExactly(tools);
     }
 
-    @Test void planningNeverGrantsDispatchDelegationOrUnreviewedTools() {
+    private void assertNotReads(ToolCallback... callbacks) {
+        for (var origin : PlanToolPolicy.Origin.values()) {
+            for (var callback : callbacks) {
+                assertThat(PlanToolPolicy.isRead(origin, callback.getToolDefinition().name())).isFalse();
+            }
+        }
+    }
+
+    @Test void readClassificationRequiresReviewedOriginAndNeverGrantsDispatchOrDelegation() {
         var read = callback("getTaskStatus");
         var readHost = callback("listHosts");
         var dispatch = callback("executeScript");
         var create = callback("createTask");
         var delegate = callback("delegateTask");
         var future = callback("futureReadTool");
-        assertThat(PlanToolPolicy.planning(new ToolCallback[]{read, readHost, dispatch, create, delegate, future}))
-                .containsExactly(read, readHost);
+        assertThat(PlanToolPolicy.isRead(PlanToolPolicy.Origin.SCOPED_OPERATIONS, read.getToolDefinition().name())).isTrue();
+        assertThat(PlanToolPolicy.isRead(PlanToolPolicy.Origin.HOSTS, readHost.getToolDefinition().name())).isTrue();
+        assertThat(PlanToolPolicy.isRead(PlanToolPolicy.Origin.SHELL, readHost.getToolDefinition().name())).isFalse();
+        assertNotReads(dispatch, create, delegate, future);
         verify(dispatch, never()).call(anyString());
         verify(create, never()).call(anyString());
         verify(delegate, never()).call(anyString());

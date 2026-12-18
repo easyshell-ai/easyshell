@@ -71,6 +71,21 @@ public class HostSecurityReport {
     @Column(name = "last_error", length = 500)
     private String lastError;
 
+    // During RENDERING the reserved file key identifies the attempt and generated_at
+    // records its start. Only the completion time belongs in public report metadata.
+    public LocalDateTime getGeneratedAt() {
+        return status == HostSecurityReportStatus.RENDERING ? null : generatedAt;
+    }
+
+    public boolean renderExpired(LocalDateTime cutoff) {
+        if (status != HostSecurityReportStatus.PENDING && status != HostSecurityReportStatus.RENDERING) {
+            return false;
+        }
+        // Unclaimed snapshots and legacy RENDERING rows have no attempt timestamp.
+        LocalDateTime since = generatedAt == null ? createdAt : generatedAt;
+        return since != null && !since.isAfter(cutoff);
+    }
+
     @PrePersist
     void prePersist() {
         if (createdAt == null) createdAt = LocalDateTime.now();

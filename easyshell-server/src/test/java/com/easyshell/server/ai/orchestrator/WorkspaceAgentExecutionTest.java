@@ -1,9 +1,5 @@
 package com.easyshell.server.ai.orchestrator;
 
-import com.easyshell.server.ai.adaptive.AdaptivePromptBuilder;
-import com.easyshell.server.ai.adaptive.TaskClassifier;
-import com.easyshell.server.ai.adaptive.TaskType;
-import com.easyshell.server.ai.adaptive.ToolSetSelector;
 import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.ai.agent.AgentDefinitionSettingsService;
 import com.easyshell.server.ai.agent.AgentExecutionResolver;
@@ -16,7 +12,6 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.tool.ToolCallback;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
@@ -33,14 +28,9 @@ class WorkspaceAgentExecutionTest {
     @ParameterizedTest
     @ValueSource(strings = {"expert", "operations", "security", "default", ""})
     void selectedSlotReachesRealModelCallAndIsResolvedOnce(String requested) throws Exception {
-        // Retain the existing constructor contract, used directly and reflectively by older tests.
         var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
-        var messages = new org.springframework.context.support.ResourceBundleMessageSource();
-        messages.setBasename("messages/ai");
-        messages.setDefaultEncoding("UTF-8");
-        messages.setDefaultLocale(java.util.Locale.ENGLISH);
         Object[] dependencies = Arrays.stream(constructor.getParameterTypes())
-                .map(type -> type == org.springframework.context.MessageSource.class ? messages : mock(type)).toArray();
+                .map(type -> mock(type)).toArray();
         OrchestratorEngine engine = (OrchestratorEngine) constructor.newInstance(dependencies);
         var settings = mock(AgentDefinitionSettingsService.class);
         when(settings.defaultAgentKey()).thenReturn("operations");
@@ -50,20 +40,16 @@ class WorkspaceAgentExecutionTest {
         engine.setAgentExecutionResolver(new AgentExecutionResolver(settings));
 
         var factory = (ChatModelFactory) ReflectionTestUtils.getField(engine, "chatModelFactory");
-        var classifier = (TaskClassifier) ReflectionTestUtils.getField(engine, "taskClassifier");
-        var builder = (AdaptivePromptBuilder) ReflectionTestUtils.getField(engine, "adaptivePromptBuilder");
-        var selector = (ToolSetSelector) ReflectionTestUtils.getField(engine, "toolSetSelector");
-        TaskType task = TaskType.values()[0];
-        when(classifier.classify(anyString())).thenReturn(task);
-        when(builder.buildPrompt(eq(task), any(), any())).thenReturn("adaptive context");
-        when(selector.selectTools(eq(task), any())).thenReturn(new ToolCallback[0]);
+        var config = (com.easyshell.server.ai.config.AgenticConfigService)
+                ReflectionTestUtils.getField(engine, "agenticConfigService");
+        when(config.get("ai.prompt.base", null)).thenReturn("base context");
         ChatModel model = mock(ChatModel.class);
         AtomicInteger rounds = new AtomicInteger();
         when(factory.resolveModel("openai", "slot-model")).thenReturn(new com.easyshell.server.ai.service.ChatModelFactory.ResolvedModel(model, "openai", "slot-model"));
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
             assertThat(prompt.getInstructions().get(0).getText())
-                    .contains("configured identity " + key, "adaptive context");
+                    .contains("configured identity " + key, "base context");
             // A settings edit during the execution cannot replace its captured identity/model.
             when(settings.resolve(key)).thenReturn(AgentDefinitionCatalog.defaults(key));
             AssistantMessage output = rounds.getAndIncrement() == 0
@@ -81,10 +67,6 @@ class WorkspaceAgentExecutionTest {
         request.setProvider("default");
         request.setModel(null);
         request.setEnableTools(false);
-        request.setSkipPlanning(true);
-        request.setMaxIterations(3);
-        request.setMaxConsecutiveErrors(3);
-        request.setMaxToolCalls(3);
         request.setHistory(List.of(new UserMessage("hello")));
         var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
 
@@ -93,7 +75,8 @@ class WorkspaceAgentExecutionTest {
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
                 .singleElement().satisfies(event -> {
                     assertThat(event.getToolName()).isEqualTo("unknown-tool");
-                    assertThat(event.getToolResult()).isNotBlank().contains("unknown-tool");
+                    assertThat(event.getToolResult()).contains("\"status\":\"NOT_BOUND\"", "\"executed\":false")
+                            .doesNotContain("unknown-tool");
                     assertThat(event.getCallId()).startsWith("stream-");
                 });
         verify(settings).resolve(key);

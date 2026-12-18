@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -31,10 +32,13 @@ class ChannelMessageRouterTest {
         when(configs.findByConfigKey("ai.channel.telegram.allowed-chat-ids")).thenReturn(Optional.of(targets));
         var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
         Logger logger = (Logger) LoggerFactory.getLogger(ChannelMessageRouter.class);
+        Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
         try {
+            // A preceding Spring context may have set the inherited threshold to WARN.
+            logger.setLevel(Level.INFO);
             var receipt = router.pushMessageDetailed("telegram", "notification");
             assertEquals(PushOutcome.DELIVERED, receipt.outcome()); // legacy aggregate retained
             assertTrue(receipt.partial());
@@ -42,6 +46,8 @@ class ChannelMessageRouterTest {
                     "target-3", PushOutcome.PUSH_FAILED), receipt.targets());
             assertFalse(receipt.toString().contains("secret"));
             assertEquals(3, appender.list.size());
+            assertEquals(List.of(Level.INFO, Level.WARN, Level.WARN),
+                    appender.list.stream().map(ILoggingEvent::getLevel).toList());
             for (ILoggingEvent event : appender.list) {
                 assertFalse(event.getFormattedMessage().contains("secret"));
                 assertNull(event.getThrowableProxy());
@@ -49,6 +55,7 @@ class ChannelMessageRouterTest {
             verify(channel).pushMessageWithOutcome("accepted-secret", "notification");
             verify(channel).pushMessageWithOutcome("timeout-secret", "notification");
         } finally {
+            logger.setLevel(previousLevel);
             logger.detachAppender(appender);
             appender.stop();
         }
@@ -81,10 +88,14 @@ class ChannelMessageRouterTest {
         var bound=mock(BoundChannelChatService.class);
         var router=new ChannelMessageRouter(List.of(),mock(SystemConfigRepository.class),mock(CryptoUtils.class));
         org.springframework.test.util.ReflectionTestUtils.setField(router,"boundChat",bound);
-        when(bound.reply("telegram","12345","hello")).thenReturn("reply");
-        assertEquals("reply",router.routeMessage("telegram","hello","12345"));
-        when(bound.reply("telegram","12345","hello")).thenThrow(new IllegalStateException("secret-provider-error"));
-        assertFalse(router.routeMessage("telegram","hello","12345").contains("secret-provider-error"));
+        BooleanSupplier guard = () -> true;
+        when(bound.reply("telegram", "12345", "hello", guard)).thenReturn(() -> "reply");
+        assertEquals("reply", router.routeMessage("telegram", "hello", "12345", guard).authorizedText());
+        when(bound.reply("telegram", "12345", "hello", guard)).thenThrow(new IllegalStateException("secret-provider-error"));
+        assertNull(router.routeMessage("telegram", "hello", "12345", guard));
+        assertNull(router.routeMessage("telegram", "hello", "12345", null));
+        verify(bound, times(2)).reply("telegram", "12345", "hello", guard);
+        verifyNoMoreInteractions(bound);
     }
 
     @Test
@@ -97,9 +108,8 @@ class ChannelMessageRouterTest {
         logger.addAppender(appender);
         try {
             for (String message : new String[]{"secret-message", "/new", null}) {
-                String result = router.routeMessage("secret-channel", message, "secret-identity");
-                assertTrue(result.contains("未授权"));
-                assertTrue(result.contains("not authorized"));
+                var result = router.routeMessage("secret-channel", message, "secret-identity", () -> true);
+                assertNull(result);
             }
             verifyNoInteractions(configs);
             assertEquals(3, appender.list.size());

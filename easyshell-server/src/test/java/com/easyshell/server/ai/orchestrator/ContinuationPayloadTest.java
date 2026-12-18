@@ -92,4 +92,19 @@ class ContinuationPayloadTest {
         assertThat(stored.attachmentMessageId()).isEqualTo(42L);
         assertThat(stored.text()).isEqualTo("see image");
     }
+
+    @Test void suspensionStoresAdmittedKeysAndOmitsReconstructibleMaterial() throws Exception {
+        var user = UserMessage.builder().text("PRIVATE query")
+                .metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, 8L, "attachmentMessageId", 8L)).build();
+        var checkpoint = UserMessage.builder().text("PRIVATE summary")
+                .metadata(Map.of(ContinuationPayload.REFERENCE, ContinuationPayload.CHECKPOINT)).build();
+        var frozen = ContinuationPayload.forSuspension(List.of(checkpoint, new AssistantMessage("PRIVATE reply"), user));
+        var wire = json.writeValueAsString(frozen);
+        assertThat(wire).doesNotContain("PRIVATE");
+        var saved = json.readValue(wire, ContinuationPayload.MessagePayload[].class);
+        assertThat(saved).singleElement().satisfies(message -> {
+            assertThat(message.userMessageId()).isEqualTo(8L);
+            assertThat(message.attachmentMessageId()).isEqualTo(8L);
+        });
+    }
 }

@@ -3,7 +3,10 @@ package com.easyshell.server.ai.ops;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static com.easyshell.server.ai.ops.AiOpsModels.*;
 import static com.easyshell.server.ai.ops.AiOpsStore.IncidentRow;
@@ -74,19 +77,31 @@ class AiOpsFaultGroups {
         return store.read(json, Evidence.class);
     }
 
-    List<RelatedEvidence> evidence(IncidentRow incident) {
-        if (incident.ruleId() == null) return List.of();
-        return store.jdbc.query("""
-                SELECT s.rule_id,s.latest_json,s.recovery_json,CASE
+    Map<Long, List<RelatedEvidence>> evidence(List<IncidentRow> incidents) {
+        var ids = incidents.stream().filter(i -> i.ruleId() != null).map(IncidentRow::id).toList();
+        if (ids.isEmpty()) return Map.of();
+        var evidence = new HashMap<Long, List<RelatedEvidence>>();
+        // Exclude each primary signal before ranking; only fetch JSON for the displayed siblings.
+        store.jdbc.query("""
+                SELECT s.incident_id,s.rule_id,s.latest_json,s.recovery_json,CASE
                     WHEN s.recovered_at IS NOT NULL THEN 'RECOVERED'
                     WHEN p.id IS NULL OR p.enabled=FALSE OR p.version<>s.probe_version OR p.retired_at IS NOT NULL
                         THEN 'UNVERIFIED'
                     ELSE 'FIRING' END AS signal_status
-                FROM ai_ops_fault_signal s LEFT JOIN monitor_probe p ON p.id=s.probe_id
-                WHERE s.incident_id=? AND s.rule_id<>?
-                ORDER BY CASE WHEN s.recovered_at IS NULL THEN 0 ELSE 1 END,s.rule_id LIMIT ?
-                """, (rs, n) -> new RelatedEvidence(rs.getLong(1), rs.getString(4),
-                store.read(rs.getString(2), Evidence.class), store.read(rs.getString(3), Evidence.class)),
-                incident.id(), incident.ruleId(), DISPLAY_LIMIT);
+                FROM (
+                    SELECT f.incident_id,f.rule_id,ROW_NUMBER() OVER (PARTITION BY f.incident_id
+                        ORDER BY CASE WHEN f.recovered_at IS NULL THEN 0 ELSE 1 END,f.rule_id) AS pos
+                    FROM ai_ops_fault_signal f JOIN ai_ops_incident i ON i.id=f.incident_id AND i.rule_id<>f.rule_id
+                    WHERE f.incident_id IN (%s)
+                ) ranked JOIN ai_ops_fault_signal s ON s.incident_id=ranked.incident_id AND s.rule_id=ranked.rule_id
+                LEFT JOIN monitor_probe p ON p.id=s.probe_id
+                WHERE ranked.pos<=%d ORDER BY ranked.incident_id,ranked.pos
+                """.formatted(AiOpsStore.placeholders(ids.size()), DISPLAY_LIMIT), rs -> {
+            evidence.computeIfAbsent(rs.getLong("incident_id"), id -> new ArrayList<>()).add(
+                    new RelatedEvidence(rs.getLong("rule_id"), rs.getString("signal_status"),
+                            store.read(rs.getString("latest_json"), Evidence.class),
+                            store.read(rs.getString("recovery_json"), Evidence.class)));
+        }, ids.toArray());
+        return evidence;
     }
 }

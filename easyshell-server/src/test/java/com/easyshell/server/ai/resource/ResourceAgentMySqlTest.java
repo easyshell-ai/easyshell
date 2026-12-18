@@ -314,15 +314,18 @@ class ResourceAgentMySqlTest {
         });
         change.executeWithoutResult(status -> jdbc.update("DELETE FROM cluster_agent WHERE cluster_id=9101 AND agent_id='resource-proof-b'"));
         outer.executeWithoutResult(status -> {
+            assertThat(service.revalidateReadScope(scope)).isEqualTo(scope);
             assertThat(users.findById(9101L).orElseThrow().getStatus()).isOne();
             assertThat(jdbc.queryForObject("SELECT status FROM sys_user WHERE id=9101", Integer.class)).isOne();
             change.executeWithoutResult(inner -> jdbc.update("UPDATE sys_user SET status=0 WHERE id=9101"));
             assertThat(jdbc.queryForObject("SELECT status FROM sys_user WHERE id=9101", Integer.class)).isOne();
             assertThat(users.findById(9101L).orElseThrow().getStatus()).as("Caller persistence context remains stale").isOne();
-            rejected(service, scope, 401);
+            // The authenticated actor is now disabled, not anonymous.
+            rejected(service, scope, 403);
         });
         change.executeWithoutResult(status -> jdbc.update("UPDATE sys_user SET status=1 WHERE id=9101"));
         outer.executeWithoutResult(status -> {
+            assertThat(service.revalidateReadScope(scope)).isEqualTo(scope);
             assertThat(jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='resource-proof-a'", Long.class)).isEqualTo(7L);
             change.executeWithoutResult(inner -> jdbc.update("UPDATE host_identity SET generation=8 WHERE agent_id='resource-proof-a'"));
             assertThat(jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='resource-proof-a'", Long.class)).isEqualTo(7L);

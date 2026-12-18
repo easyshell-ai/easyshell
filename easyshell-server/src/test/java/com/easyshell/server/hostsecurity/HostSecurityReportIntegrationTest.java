@@ -17,6 +17,8 @@ import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.report.HostSecurityReportService;
 import com.easyshell.server.hostsecurity.report.HostSecurityReportSnapshotBuilder;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportStorage;
+import com.easyshell.server.hostsecurity.report.HostSecurityReportTransactionService;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityReportRepository;
@@ -24,6 +26,7 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.support.TemplateH2Database;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.AfterAll;
@@ -34,6 +37,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -51,8 +55,10 @@ import java.util.concurrent.Executors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** End-to-end H-4 proof through the real JPA/Flyway schema, renderer, storage and audit. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.jpa.hibernate.ddl-auto=none")
 @ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @DisplayName("H-4 report integration — READY PDF, idempotency, supplement and audited download")
 class HostSecurityReportIntegrationTest {
 
@@ -61,6 +67,8 @@ class HostSecurityReportIntegrationTest {
 
     @DynamicPropertySource
     static void reportProperties(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        registry.add("spring.datasource.url", () -> url);
         registry.add("easyshell.security.report-dir", REPORT_DIR::toString);
         registry.add("easyshell.security.report.font", HostSecurityPdfRendererTest::trueTypeCjkFont);
     }
@@ -75,6 +83,8 @@ class HostSecurityReportIntegrationTest {
     @Autowired private HostSecurityStateEventRepository stateEvents;
     @Autowired private HostSecurityReportRepository reports;
     @Autowired private HostSecurityReportService reportService;
+    @Autowired private HostSecurityReportTransactionService transactions;
+    @Autowired private HostSecurityReportStorage storage;
     @Autowired private JdbcTemplate jdbc;
 
     @BeforeAll
@@ -118,6 +128,8 @@ class HostSecurityReportIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='SECURITY_REPORT_DOWNLOAD' "
                 + "AND resource_id=?", Integer.class, String.valueOf(first.getId()))).isEqualTo(1);
 
+        HostSecurityScan otherScan = fixture("host-a").scan();
+        observations.save(observation(fixture.finding().getId(), otherScan.getId(), "foreign evidence"));
         HostSecurityReport replay = reportService.generate(fixture.scan(), actor, "127.0.0.1");
         assertThat(replay.getId()).isEqualTo(first.getId());
         assertThat(replay.getReportVersion()).isEqualTo(1);
@@ -129,12 +141,75 @@ class HostSecurityReportIntegrationTest {
         HostSecurityReport supplement = reportService.generate(fixture.scan(), actor, "127.0.0.1");
         assertThat(supplement.getReportVersion()).isEqualTo(2);
         assertThat(supplement.getId()).isNotEqualTo(first.getId());
+        assertThat(supplement.getSnapshotJson()).contains("second observation after review")
+                .doesNotContain("foreign evidence");
         assertThat(reports.findByScanIdOrderByReportVersionDesc(fixture.scan().getId())).hasSize(2);
 
         HostSecurityReport old = reports.findById(first.getId()).orElseThrow();
         assertThat(old.getSnapshotSha256()).isEqualTo(first.getSnapshotSha256());
         assertThat(old.getPdfSha256()).isEqualTo(first.getPdfSha256());
         assertThat(reportService.download(old, actor, "127.0.0.1").bytes()).isEqualTo(firstPdf);
+    }
+
+    @Test
+    @DisplayName("a fresh attempt on an old snapshot survives recovery; a late worker cannot replace the retry")
+    void abandonedRenderIsFencedAcrossRetry() throws Exception {
+        Fixture fixture = fixture("host-retry");
+        Long scanId = fixture.scan().getId();
+        HostSecurityReport pending = transactions.prepare(scanId, 7L);
+        Long id = pending.getId();
+        LocalDateTime old = LocalDateTime.now().minusDays(1);
+        jdbc.update("UPDATE host_security_report SET created_at=? WHERE id=?", old, id);
+        HostSecurityReport first = transactions.claimRender(id).orElseThrow();
+        reportService.recoverAbandonedRenders();
+        assertThat(transactions.claimRender(id)).isEmpty();
+        assertThat(reportService.list(scanId).get(0).generatedAt()).isNull();
+
+        storage.write(first.getFileKey(), new byte[]{1});
+        jdbc.update("UPDATE host_security_report SET generated_at=? WHERE id=?", old, id);
+        reportService.recoverAbandonedRenders();
+        assertThat(reportService.list(scanId).get(0).status()).isEqualTo(HostSecurityReportStatus.FAILED);
+        assertThat(REPORT_DIR.resolve(first.getFileKey())).doesNotExist();
+        assertThat(transactions.prepare(scanId, 7L).getId()).isEqualTo(id);
+        HostSecurityReport retry = transactions.claimRender(id).orElseThrow();
+        assertThat(retry.getFileKey()).isNotEqualTo(first.getFileKey());
+        assertThat(retry.getSnapshotSha256()).isEqualTo(first.getSnapshotSha256());
+        var late = storage.write(first.getFileKey(), new byte[]{4});
+        assertThat(transactions.markReady(id, late, LocalDateTime.now())).isFalse();
+        assertThat(transactions.markFailed(id, first.getFileKey(), "late failure")).isFalse();
+        transactions.expireRender(id, old.plusHours(1));
+        byte[] winner = new byte[]{2, 3};
+        var stored = storage.write(retry.getFileKey(), winner);
+        assertThat(transactions.markReady(id, stored, LocalDateTime.now())).isTrue();
+
+        var stale = storage.write(first.getFileKey(), new byte[]{5});
+        assertThat(transactions.markReady(id, stale, LocalDateTime.now())).isFalse();
+        assertThat(transactions.markFailed(id, first.getFileKey(), "late failure")).isFalse();
+        HostSecurityReport ready = reports.findById(id).orElseThrow();
+        assertThat(ready.getStatus()).isEqualTo(HostSecurityReportStatus.READY);
+        assertThat(ready.getGeneratedAt()).isNotNull();
+        assertThat(reportService.download(ready, new ActiveUser(7L, "alice"), "127.0.0.1").bytes())
+                .isEqualTo(winner);
+    }
+
+    @Test
+    @DisplayName("legacy and never-claimed renders expire without changing the latest report state")
+    void recoversLegacyRenderingAndPendingSnapshots() {
+        Long scanId = fixture("host-interrupted").scan().getId();
+        HostSecurityReport legacy = transactions.prepare(scanId, 7L);
+        HostSecurityReport pending = transactions.prepare(scanId, 7L, true);
+        HostSecurityReport latest = transactions.prepare(scanId, 7L, true);
+        LocalDateTime old = LocalDateTime.now().minusDays(1);
+        jdbc.update("UPDATE host_security_report SET created_at=?, status='RENDERING' WHERE id=?",
+                old, legacy.getId());
+        jdbc.update("UPDATE host_security_report SET created_at=? WHERE id=?", old, pending.getId());
+
+        reportService.recoverAbandonedRenders();
+
+        assertThat(reports.findById(legacy.getId()).orElseThrow().getStatus()).isEqualTo(HostSecurityReportStatus.FAILED);
+        assertThat(reports.findById(pending.getId()).orElseThrow().getStatus()).isEqualTo(HostSecurityReportStatus.FAILED);
+        assertThat(reports.findById(latest.getId()).orElseThrow().getStatus()).isEqualTo(HostSecurityReportStatus.PENDING);
+        assertThat(scans.findById(scanId).orElseThrow().getReportState()).isEqualTo("PENDING");
     }
 
     @Test

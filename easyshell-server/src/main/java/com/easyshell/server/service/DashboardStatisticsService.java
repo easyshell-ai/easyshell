@@ -11,7 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDate;
+import com.easyshell.server.common.time.ViewerTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -86,8 +86,8 @@ public class DashboardStatisticsService {
                 .onlineAgentDetails(onlineAgentDetails)
                 .build();
 
-        long scriptCount = scripts.count();
-        var summary = tasks.dashboard(actor, LocalDate.now().atStartOfDay());
+        long scriptCount = scripts.countByIsTemplateFalse();
+        var summary = tasks.dashboard(actor, ViewerTime.today());
         stats.setScriptsAvailable(true);
         stats.setTotalScripts(scriptCount);
         stats.setTasksAvailable(true);

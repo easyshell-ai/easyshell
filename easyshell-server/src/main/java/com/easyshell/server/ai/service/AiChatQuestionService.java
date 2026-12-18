@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.extension.ExtensionService;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -12,22 +14,30 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
+
+import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_BINDING;
+import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_COMMITTED;
+import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_LINKED;
+import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_WAITING;
 
 /** Persistent, recoverable structured questions; answers are atomic and only active users can decide. */
 @Service
@@ -35,10 +45,13 @@ public class AiChatQuestionService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiChatQuestionService.class);
     public static final String MCP_APPROVAL = "MCP_APPROVAL";
     private static final String APPROVE_LOOKUP = "Approve this one lookup";
+    private static final int MCP_BATCH = 25;
+    private String mcpCursor = "";
     /** A safety valve for a blocked tool thread, not a UX deadline. */
     static final int DEFAULT_TIMEOUT_SECONDS = 1800;
-    static final int MAX_SCOPE_SESSIONS = 1000;
+    static final int MAX_SCOPE_SESSIONS = AiChatReadScope.MAX_SESSIONS;
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate reads;
     private final ObjectMapper json;
     private final LiteUserAccess users;
     private final AiSessionAccess access;
@@ -68,6 +81,7 @@ public class AiChatQuestionService {
             AiSessionAccess access, AuditLogService audit, SensitiveDataFilter filter,
             PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
+        this.reads = new NamedParameterJdbcTemplate(jdbc);
         this.json = json;
         this.users = users;
         this.access = access;
@@ -90,6 +104,13 @@ public class AiChatQuestionService {
                        String state, long version, LocalDateTime createdAt, LocalDateTime expiresAt,
                        String answerJson, Long resolvedBy, String requestType, Long requestedBy) {}
 
+    /** An absent or malformed answer must not be mistaken for a manual decision. */
+    public static boolean approvedLookupAnswer(JsonNode answer) {
+        return answer != null && answer.path("values").isArray() && answer.path("values").size() == 1
+                && APPROVE_LOOKUP.equals(answer.path("values").path(0).textValue())
+                && "".equals(answer.path("text").textValue());
+    }
+
     /** A local intent only. The question and frozen invocation commit together before either is visible. */
     public String requestMcpApproval(AiToolContext context, String runId, String callId, ExtensionService.ChatLookup lookup,
                                      ExtensionService extensions) {
@@ -99,7 +120,7 @@ public class AiChatQuestionService {
             throw new BusinessException(409, "QUESTION_RUN_ENDED");
         }
         String id = UUID.randomUUID().toString();
-        LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plus(continuations.defaultQuestionTtl());
+        LocalDateTime expiresAt = StorageTime.now().plus(continuations.defaultQuestionTtl());
         String text = "Approve one public read-only MCP lookup?\nTool: " + lookup.toolName()
                 + "\nEndpoint: " + lookup.endpoint() + "\nRevision: " + lookup.revision()
                 + "\nTool digest: " + lookup.digest() + "\nArguments: none";
@@ -108,11 +129,11 @@ public class AiChatQuestionService {
         schema.put("allowText", false);
         transaction.executeWithoutResult(status -> {
             extensions.stageChatLookup(context, lookup, id, runId, callId, expiresAt);
-            String consent = mcpAutoApproval == null ? null : mcpAutoApproval.consent(context.userId(), false);
+            String consent = mcpAutoApproval == null ? null : mcpAutoApproval.consent(context.userId(), context.sessionId());
             if (consent != null) schema.put("mcpAutoConsent", consent);
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
-                    id, context.sessionId(), runId, MCP_APPROVAL, text, schema.toString(), LocalDateTime.now(),
+                    id, context.sessionId(), runId, MCP_APPROVAL, text, schema.toString(), StorageTime.now(),
                     expiresAt, context.userId());
             audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
                     "AI_CHAT_QUESTION_MCP_APPROVAL", "ai_chat_question", id, "session=" + context.sessionId(),
@@ -136,7 +157,37 @@ public class AiChatQuestionService {
                 AND c.loop_kind='MAIN' AND c.state='WAITING')
             """;
 
-    /** Called by askUser. Creates the question, then waits outside any database transaction. */
+    /** A failed commit acknowledgement is ambiguous. Only the exact committed tool call may
+     * finish its origin as suspended; never reinsert the wait or revert a racing decision. */
+    public String committedAsk(AiToolContext context, String runId, String loopKind, String kind,
+                               String ref, String callId, String toolName) {
+        return transaction.execute(tx -> jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_continuation c JOIN ai_chat_question q ON q.id=c.wait_ref
+                WHERE c.session_id=? AND c.user_id=? AND c.suspended_run_id=? AND c.loop_kind=?
+                  AND c.wait_kind=? AND c.wait_ref=? AND c.pending_tool_call_id=? AND c.pending_tool_name=? AND
+                """ + ASK_COMMITTED, String.class, context.sessionId(), context.userId(), runId,
+                loopKind, kind, ref, callId, toolName).stream().findFirst().orElse(null));
+    }
+
+    /** Serialize with decisions so a late publisher cannot recreate an unread question. */
+    public void notifySuspendedAsk(String continuationId) {
+        if (notifications == null || continuationId == null) return;
+        transaction.executeWithoutResult(tx -> {
+            var questions = jdbc.query("""
+                    SELECT q.* FROM ai_chat_question q
+                    WHERE q.state='PENDING' AND q.id=(SELECT wait_ref FROM ai_chat_continuation WHERE id=?)
+                      AND q.requested_by IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM ai_chat_continuation c WHERE c.id=? AND
+                    """ + ASK_WAITING + ") FOR UPDATE", (rs, n) -> row(rs), continuationId, continuationId);
+            for (Row q : questions) {
+                if (q.expiresAt().isAfter(StorageTime.now())) {
+                    notifications.questionPending(q.requestedBy(), q.sessionId(), q.runId(), q.id(), q.question());
+                }
+            }
+        });
+    }
+
+    /** Stage a durable ASK privately. Only callers without an admitted run use the legacy direct path. */
     public String ask(AiToolContext context, String question, List<String> options, Boolean multiple,
                       Boolean allowText, Boolean allowSkip, Integer timeoutSeconds) {
         Objects.requireNonNull(context);
@@ -147,30 +198,52 @@ public class AiChatQuestionService {
         int timeout = timeoutSeconds == null ? (int) continuations.defaultQuestionTtl().toSeconds()
                 : Math.max(60, (int) Math.min(continuations.defaultQuestionTtl().toSeconds(), timeoutSeconds));
         String id = UUID.randomUUID().toString();
-        String runId = activeRun(context.sessionId());
+        OrchestrationRun run = OrchestrationRun.current();
+        if (run != null && (run.isCancelled() || run.sessionId() != null && !run.sessionId().equals(context.sessionId()))) {
+            throw new BusinessException(409, "QUESTION_RUN_ENDED");
+        }
+        String runId = run != null && run.runId() != null ? run.runId() : activeRun(context.sessionId());
         ObjectNode schema = json.createObjectNode();
         ArrayNode optionArray = schema.putArray("options");
         normalized.forEach(optionArray::add);
         schema.put("multiple", Boolean.TRUE.equals(multiple));
         schema.put("allowText", allowText == null || allowText);
         schema.put("allowSkip", Boolean.TRUE.equals(allowSkip));
-        LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plusSeconds(timeout);
+        LocalDateTime expiresAt = StorageTime.now().plusSeconds(timeout);
         // created_at is a display/order column and must share the JVM-local convention used by
-        // ai_chat_message. expires_at stays in the existing UTC comparison domain.
-        LocalDateTime createdAt = LocalDateTime.now();
+        // ai_chat_message. Expiry uses the same storage clock.
+        LocalDateTime createdAt = StorageTime.now();
         transaction.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
-                            + "state,request_version,created_at,expires_at) VALUES(?,?,?,?,?,?,'PENDING',1,?,?)",
-                    id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt);
+                            + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
+                    id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt, context.userId());
             audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
                     "AI_CHAT_QUESTION_ASK", "ai_chat_question", id, "session=" + context.sessionId(),
                     context.sourceIp(), "success");
         });
-        if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), runId, id, text);
+        if (runId == null) {
+            if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), null, id, text);
+        } else if (run != null) {
+            run.quiescence().whenComplete((ignored, failure) -> {
+                if (!run.isWaitingInput()) cancelUnpublishedAsk(id);
+            });
+        }
         ObjectNode waiting = json.createObjectNode();
         waiting.put("status", "WAITING_INPUT");
         waiting.put("questionId", id);
         return waiting.toString();
+    }
+
+    private void cancelUnpublishedAsk(String id) {
+        try {
+            transaction.executeWithoutResult(tx -> jdbc.update("""
+                    UPDATE ai_chat_question SET state='CANCELLED',resolved_at=?
+                    WHERE id=? AND request_type='ASK' AND state='PENDING'
+                      AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation WHERE wait_ref=?)
+                    """, StorageTime.now(), id, id));
+        } catch (RuntimeException failure) {
+            log.warn("Unpublished question cleanup deferred for {}", id);
+        }
     }
 
     public boolean isWaitingResult(String toolName, String result) {
@@ -190,7 +263,7 @@ public class AiChatQuestionService {
             String id = json.readTree(result).path("questionId").asText(null);
             Pending pending = pendingQuestion(context, id, false);
             return pending == null ? null : pending.questionId();
-        } catch (Exception invalid) {
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
             return null;
         }
     }
@@ -211,12 +284,14 @@ public class AiChatQuestionService {
         if (continuations == null || questionId == null || questionId.isBlank()) return null;
         List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question "
                         + "WHERE id=? AND state='PENDING' AND session_id=? "
-                        + "AND (request_type<>'MCP_APPROVAL' OR (? AND requested_by=?))",
+                        + "AND ((request_type='ASK' AND (requested_by IS NULL OR requested_by=?)) "
+                        + "OR (request_type='MCP_APPROVAL' AND ? AND requested_by=?))",
                 (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getObject(4, LocalDateTime.class)), questionId, context.sessionId(), allowMcp, context.userId());
+                        rs.getObject(4, LocalDateTime.class)), questionId, context.sessionId(), context.userId(),
+                allowMcp, context.userId());
         if (rows.isEmpty()) return null;
         Pending pending = rows.get(0);
-        if (pending.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
+        if (!pending.expiresAt().isAfter(StorageTime.now())) return null;
         String active = activeRun(context.sessionId());
         if (pending.runId() != null && active != null && !pending.runId().equals(active)) return null;
         return pending;
@@ -225,19 +300,39 @@ public class AiChatQuestionService {
     /** A restart loses in-process waiters; durable continuations own their own recovery. */
     @EventListener(ApplicationReadyEvent.class)
     public void cancelOrphanedPending() {
-        List<String> ids = jdbc.query(continuations == null
-                        ? "SELECT id FROM ai_chat_question WHERE state='PENDING'"
-                        : "SELECT q.id FROM ai_chat_question q WHERE q.state='PENDING' AND NOT EXISTS ("
-                            + "SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=q.id "
-                            + "AND c.state IN ('WAITING','READY','RESUMING'))",
-                (rs, n) -> rs.getString(1));
-        if (ids.isEmpty()) return;
-        jdbc.update(continuations == null
-                ? "UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING'"
-                : "UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) WHERE state='PENDING' "
-                    + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=ai_chat_question.id "
-                    + "AND c.state IN ('WAITING','READY','RESUMING'))");
-        if (notifications != null) ids.forEach(notifications::resolveRequest);
+        // A conflicting active reference is not an orphan. Only the suspension owner can
+        // cancel its question; the stricter ASK binding still gates visibility and decisions.
+        String orphan = continuations == null ? "q.state='PENDING'" : """
+                q.state='PENDING' AND NOT EXISTS (
+                    SELECT 1 FROM ai_chat_run_snapshot r WHERE r.run_id=q.run_id
+                      AND r.session_id=q.session_id AND r.finished=FALSE)
+                AND NOT EXISTS (
+                    SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=q.id
+                      AND c.state IN ('WAITING','READY','RESUMING'))
+                """;
+        var ids = jdbc.queryForList("SELECT q.id FROM ai_chat_question q WHERE " + orphan, String.class);
+        for (int i = 0; i < ids.size(); i += 500) {
+            var page = ids.subList(i, Math.min(ids.size(), i + 500));
+            int changed = reads.update("""
+                    UPDATE ai_chat_question q SET state='CANCELLED',resolved_at=:now
+                    WHERE q.id IN (:ids) AND
+                    """ + orphan, Map.of("ids", page, "now", StorageTime.now()));
+            // If publication won a race, terminal notice reconciliation will resolve just the losers.
+            if (notifications != null && changed == page.size()) page.forEach(notifications::resolveRequest);
+        }
+        if (notifications == null || continuations == null) return;
+        // A crash between suspension commit and the notification callback leaves no notice to resolve.
+        var missed = jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_question q JOIN ai_chat_continuation c ON c.wait_ref=q.id
+                WHERE q.requested_by IS NOT NULL AND q.expires_at>? AND
+                """ + ASK_WAITING + """
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_notification n
+                      WHERE n.user_id=q.requested_by AND n.dedupe_key=CONCAT('question:',q.id))
+                """, String.class, expiryCutoff());
+        for (String id : missed) {
+            try { notifySuspendedAsk(id); }
+            catch (RuntimeException failure) { log.warn("Question notification unavailable for continuation {}", id); }
+        }
     }
 
     public AnswerResult answer(String questionId, AnswerRequest request, Long userId, String sourceIp) {
@@ -249,32 +344,59 @@ public class AiChatQuestionService {
         if (request == null || request.expectedVersion() < 1) throw new BusinessException(400, "QUESTION_VERSION_REQUIRED");
         record Decided(QuestionView view, String continuationId) { }
         Decided decided = transaction.execute(status -> {
+            Pending pending = pendingRow(questionId);
+            if (pending == null) throw new BusinessException(404, "QUESTION_NOT_FOUND");
+            String scanTurn = access.lockDecisionTurn(pending.sessionId(), pending.runId(), userId);
+            // Match recovery's snapshot -> question -> continuation order. Check eligibility after actor validation.
+            String suspendedRunId = Objects.toString(pending.runId(), "");
+            boolean resumable = continuations != null
+                    && continuations.lockResumableOrigin(pending.sessionId(), suspendedRunId);
             Row row = locked(questionId);
+            if (!pending.sessionId().equals(row.sessionId()) || !Objects.equals(pending.runId(), row.runId())) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             access.requireReadable(row.sessionId(), userId);
             boolean mcp = MCP_APPROVAL.equals(row.requestType());
             if (mcp && !Objects.equals(row.requestedBy(), userId)) throw new BusinessException(404, "QUESTION_NOT_FOUND");
-            String consent = automatic ? schema(row).path("mcpAutoConsent").textValue() : null;
-            if (automatic && (!mcp || mcpAutoApproval == null || !mcpAutoApproval.matches(userId, consent, true))) {
-                throw new BusinessException(409, "MCP_AUTO_APPROVAL_NOT_ACTIVE");
+            if (row.requestedBy() != null && !row.requestedBy().equals(userId)) {
+                throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
             }
+            String consent = automatic ? schema(row).path("mcpAutoConsent").textValue() : null;
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
-            if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
+            if (!row.expiresAt().isAfter(StorageTime.now())) {
                 throw new BusinessException(409, "QUESTION_EXPIRED");
             }
             if (row.version() != request.expectedVersion()) throw new BusinessException(409, "QUESTION_VERSION_CONFLICT");
+            boolean durableAsk = "ASK".equals(row.requestType()) && row.runId() != null;
             AiChatContinuationService.Row continuation = continuations == null ? null
                     : continuations.lockedByWaitRef(questionId);
-            if (mcp && (continuation == null || !"QUESTION".equals(continuation.waitKind())
-                    || !"MAIN".equals(continuation.loopKind()) || !Objects.equals(continuation.userId(), userId)
-                    || !Objects.equals(continuation.sessionId(), row.sessionId())
-                    || !Objects.equals(continuation.suspendedRunId(), row.runId()))) {
+            if (continuation != null) {
+                if (!Objects.equals(continuation.userId(), userId)) {
+                    throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
+                }
+                if (!resumable || !"WAITING".equals(continuation.state()) || continuation.successorRunId() != null
+                        || !continuation.expiresAt().isAfter(StorageTime.now())
+                        || !row.id().equals(continuation.waitRef()) || !row.sessionId().equals(continuation.sessionId())
+                        || !suspendedRunId.equals(continuation.suspendedRunId())
+                        || !"QUESTION".equals(continuation.waitKind()) || continuations.retired(continuation)
+                        || mcp && !"MAIN".equals(continuation.loopKind())) {
+                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
+                }
+                // Use a current locking read, not the pre-lock snapshot taken by pendingRow.
+                if (durableAsk && jdbc.queryForList("""
+                        SELECT c.id FROM ai_chat_question q JOIN ai_chat_continuation c ON c.wait_ref=q.id
+                        WHERE q.id=? AND c.id=? AND
+                        """ + ASK_WAITING + " FOR UPDATE", String.class, questionId, continuation.id()).isEmpty()) {
+                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
+                }
+                continuations.requireDecisionAttempt(scanTurn, continuation, userId);
+            } else if (durableAsk || scanTurn != null || mcp
+                    || runs != null && row.runId() != null && !runs.isActive(row.runId())) {
                 throw new BusinessException(409, "QUESTION_RUN_ENDED");
             }
-            if (continuation != null) {
-                if (!"WAITING".equals(continuation.state()))
-                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
-            } else if (runs != null && row.runId() != null && !runs.isActive(row.runId())) {
-                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            if (automatic && (!mcp || mcpAutoApproval == null || !currentMcpWait(row, continuation)
+                    || !mcpAutoApproval.matches(userId, row.sessionId(), consent))) {
+                throw new BusinessException(409, "MCP_AUTO_APPROVAL_NOT_ACTIVE");
             }
             String action = request.action() == null || request.action().isBlank()
                     ? (request.values() == null && (request.text() == null || request.text().isBlank()) ? "REJECT" : "ANSWER")
@@ -288,6 +410,10 @@ public class AiChatQuestionService {
                 throw new BusinessException(400, "MCP_APPROVAL_DECISION_INVALID");
             }
             if ("ANSWER".equals(action)) {
+                if (mcp && !automatic && (mcpAutoApproval == null
+                        || !mcpAutoApproval.ordinarySession(userId, row.sessionId(), true))) {
+                    throw new BusinessException(409, "MCP_ORDINARY_SESSION_REQUIRED");
+                }
                 validateAnswer(row, request.values(), request.text());
                 state = "ANSWERED";
                 ArrayNode values = answer.putArray("values");
@@ -308,11 +434,13 @@ public class AiChatQuestionService {
                     state, answerJson, userId, questionId, row.version());
             if (updated != 1) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (continuation != null) {
-                String forModel = "REPEATED_CALL".equals(continuation.waitKind())
-                        ? (answerJson == null ? "{}" : answerJson) : result(state, questionId, answerJson);
+                String forModel = result(state, questionId, mcp ? null : answerJson);
                 if (continuations.markReady(questionId, forModel) == null)
                     throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             }
+            var kind = automatic ? ChatInputs.Kind.MCP_AUTO : mcp ? ChatInputs.Kind.MCP_APPROVAL : ChatInputs.Kind.ASK;
+            ChatInputs.decision(jdbc, row.sessionId(), userId, row.runId(), continuation == null ? null : continuation.id(),
+                    new ChatInputs.Origin(kind, automatic ? null : userId, questionId), state);
             String username = users.requireActive(userId).getUsername();
             audit.logSync(userId, username, automatic ? "AI_MCP_AUTO_APPROVED" : "AI_CHAT_QUESTION_" + state,
                     "ai_chat_question", questionId,
@@ -325,17 +453,50 @@ public class AiChatQuestionService {
         return new AnswerResult(decided.view(), resumedRunId, decided.continuationId() != null);
     }
 
+    /** Automatic decisions can wait for the suspended attempt to be durably projected onto the turn. */
+    private boolean currentMcpWait(Row row, AiChatContinuationService.Row wait) {
+        if (wait == null || wait.answerJson() != null || wait.parentContinuationId() != null
+                || !row.expiresAt().equals(wait.expiresAt()) || !row.expiresAt().isAfter(StorageTime.now())) return false;
+        var callbacks = jdbc.query("""
+                SELECT i.extension_id,i.tool_name,i.endpoint,i.revision,i.tool_digest FROM ai_mcp_invocation i
+                JOIN ai_chat_turn t ON t.session_id=i.session_id AND t.active_run_id=i.run_id AND t.user_id=i.user_id
+                JOIN ai_chat_run_attempt a ON a.turn_id=t.id AND a.run_id=i.run_id AND a.session_id=i.session_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=i.run_id AND r.session_id=i.session_id
+                WHERE i.id=? AND i.session_id=? AND i.run_id=? AND i.user_id=? AND i.tool_call_id=?
+                  AND i.state='PENDING' AND i.approval_mode='EACH_CALL' AND i.expires_at=?
+                  AND t.status='WAITING_QUESTION' AND t.question_id=i.id AND t.approval_task_id IS NULL
+                  AND t.finished_at IS NULL AND a.status='SUSPENDED' AND a.finished_at IS NULL
+                  AND r.status='WAITING_INPUT' AND r.finished=TRUE
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt n WHERE n.turn_id=t.id AND n.attempt_no>a.attempt_no)
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_turn n WHERE n.session_id=t.session_id AND n.id<>t.id
+                                  AND (n.finished_at IS NULL OR n.created_at>t.created_at
+                                      OR (n.created_at=t.created_at AND n.id>t.id)))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation n WHERE n.session_id=t.session_id
+                                  AND n.id<>? AND n.state IN ('WAITING','READY','RESUMING'))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot n WHERE n.session_id=r.session_id
+                                  AND (n.run_order>r.run_order OR n.finished=FALSE))
+                FOR UPDATE
+                """, (rs, n) -> new ExtensionService.ChatLookup(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getLong(4), rs.getString(5)).callbackName(), row.id(), row.sessionId(), row.runId(),
+                row.requestedBy(), wait.pendingToolCallId(), row.expiresAt(), wait.id());
+        return callbacks.size() == 1 && callbacks.get(0).equals(wait.pendingToolName());
+    }
+
     /** Reconcile only requests created under the current consent, including after a restart. */
     @Scheduled(fixedDelayString = "${ai.chat.mcp-auto-approval-interval-ms:2000}")
     public void approvePendingMcpLookups() {
         if (mcpAutoApproval == null || continuations == null) return;
         // LIKE is only a bounded prefilter. The locked decision checks the exact stored consent.
         List<Row> eligible = jdbc.query("""
-                SELECT q.* FROM ai_chat_question q JOIN system_config p
-                    ON p.config_key=CONCAT('ai.external-mcp-consent.user.',q.requested_by)
-                WHERE q.request_type='MCP_APPROVAL' AND q.state='PENDING' AND q.expires_at>?
-                    AND LENGTH(p.config_value)=36 AND q.schema_json LIKE CONCAT('%',p.config_value,'%') AND
-                """ + MCP_WAITING + " ORDER BY q.created_at LIMIT 25", (rs, n) -> row(rs), LocalDateTime.now(ZoneOffset.UTC));
+                SELECT q.* FROM ai_chat_question q JOIN ai_mcp_session_consent p
+                    ON p.actor_id=q.requested_by AND p.session_id=q.session_id
+                JOIN ai_chat_turn t ON t.active_run_id=q.run_id AND t.session_id=q.session_id
+                    AND t.user_id=q.requested_by AND t.status='WAITING_QUESTION' AND t.question_id=q.id
+                WHERE q.request_type='MCP_APPROVAL' AND q.state='PENDING' AND q.expires_at>? AND q.id>?
+                    AND p.consent_id IS NOT NULL AND q.schema_json LIKE CONCAT('%',p.version,':',p.consent_id,'%') AND
+                """ + MCP_WAITING + " ORDER BY q.id LIMIT " + MCP_BATCH, (rs, n) -> row(rs), StorageTime.now(), mcpCursor);
+        // A superseded or newly ineligible wait must not starve newer decisions.
+        mcpCursor = eligible.size() < MCP_BATCH ? "" : eligible.get(eligible.size() - 1).id();
         for (Row row : eligible) {
             try {
                 answer(row.id(), new AnswerRequest("ANSWER", List.of(APPROVE_LOOKUP), null, row.version()),
@@ -348,40 +509,109 @@ public class AiChatQuestionService {
         }
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<QuestionView> list(String sessionId, Long userId, boolean includeDescendants) {
-        access.requireReadable(sessionId, userId);
-        LinkedHashSet<String> scope = resolveScope(sessionId, includeDescendants);
-        String placeholders = String.join(",", Collections.nCopies(scope.size(), "?"));
-        Object[] ids = scope.toArray();
-        List<Object> args = new ArrayList<>(scope);
-        jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6) WHERE state='PENDING' "
-                + "AND expires_at<=NOW(6) AND session_id IN (" + placeholders + ")", ids);
-        args.add(userId);
-        return jdbc.query("SELECT q.* FROM ai_chat_question q WHERE state='PENDING' AND session_id IN (" + placeholders + ") "
-                        + "AND (request_type<>'MCP_APPROVAL' OR (requested_by=? AND " + MCP_WAITING + ")) ORDER BY created_at ASC",
-                (rs, n) -> view(row(rs)), args.toArray());
+        return pending(readParameters(resolveScope(sessionId, userId, includeDescendants)));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<QuestionView> history(String sessionId, Long userId, boolean includeDescendants) {
-        access.requireReadable(sessionId, userId);
-        LinkedHashSet<String> scope = resolveScope(sessionId, includeDescendants);
-        String placeholders = String.join(",", Collections.nCopies(scope.size(), "?"));
-        Object[] ids = scope.toArray();
-        jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6) WHERE state='PENDING' "
-                + "AND expires_at<=NOW(6) AND session_id IN (" + placeholders + ")", ids);
-        List<Object> args = new ArrayList<>(scope);
-        args.add(userId);
-        return jdbc.query("SELECT * FROM ai_chat_question WHERE state<>'PENDING' AND session_id IN ("
-                        + placeholders + ") AND (request_type<>'MCP_APPROVAL' OR requested_by=?) "
-                        + "ORDER BY created_at ASC LIMIT 200", (rs, n) -> view(row(rs)), args.toArray());
+        return history(sessionId, userId, includeDescendants, null, null);
     }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<QuestionView> history(String sessionId, Long userId, boolean includeDescendants,
+                                      String beforeCreatedAt, String beforeId) {
+        var params = readParameters(resolveScope(sessionId, userId, includeDescendants));
+        if (beforeCreatedAt != null || beforeId != null) {
+            if (beforeCreatedAt == null || beforeCreatedAt.isBlank() || beforeId == null
+                    || beforeId.isBlank() || beforeId.length() > 64) {
+                throw new BusinessException(400, "QUESTION_HISTORY_CURSOR_INVALID");
+            }
+            params.addValue("beforeCreatedAt", StorageTime.parse(beforeCreatedAt)).addValue("beforeId", beforeId);
+        }
+        return history(params);
+    }
+
+    record QuestionLists(List<QuestionView> pending, List<QuestionView> history) {}
+
+    /** Both lists use the same read snapshot and deadline, even if the expiry worker runs between them. */
+    QuestionLists snapshot(AiChatReadScope scope) {
+        access.requireReadable(scope.root(), scope.userId());
+        var params = readParameters(scope);
+        return new QuestionLists(pending(params), history(params));
+    }
+
+    private static LocalDateTime expiryCutoff() {
+        // Do not let a driver round the cutoff into the next TIMESTAMP(6) tick.
+        return StorageTime.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    private MapSqlParameterSource readParameters(AiChatReadScope scope) {
+        return new MapSqlParameterSource("sessions", scope.ids())
+                .addValue("actor", scope.userId()).addValue("cutoff", expiryCutoff());
+    }
+
+    private List<QuestionView> pending(MapSqlParameterSource params) {
+        return reads.query("""
+                SELECT q.* FROM ai_chat_question q
+                WHERE q.session_id IN (:sessions) AND q.state='PENDING' AND q.expires_at>:cutoff
+                  AND (q.request_type<>'ASK' OR q.run_id IS NULL OR EXISTS (
+                    SELECT 1 FROM ai_chat_continuation c WHERE c.user_id=:actor AND
+                """ + ASK_WAITING + """
+                  ))
+                  AND (q.request_type<>'MCP_APPROVAL' OR (q.requested_by=:actor AND
+                """ + MCP_WAITING + ")) ORDER BY q.created_at, q.id", params, (rs, n) -> view(row(rs)));
+    }
+
+    private List<QuestionView> history(MapSqlParameterSource params) {
+        String earlier = params.hasValue("beforeId") ? """
+                AND (q.created_at<:beforeCreatedAt OR (q.created_at=:beforeCreatedAt AND q.id<:beforeId))
+                """ : "";
+        var page = reads.query("""
+                SELECT q.* FROM ai_chat_question q
+                WHERE q.session_id IN (:sessions) AND (q.state<>'PENDING' OR q.expires_at<=:cutoff)
+                  AND (q.request_type<>'MCP_APPROVAL' OR q.requested_by=:actor)
+                  AND (q.request_type<>'ASK' OR q.run_id IS NULL OR EXISTS (
+                    SELECT 1 FROM ai_chat_continuation c WHERE
+                """ + ASK_BINDING + " AND " + ASK_LINKED + ")) " + earlier
+                + "ORDER BY q.created_at DESC, q.id DESC LIMIT 200", params, (rs, n) -> {
+            var row = row(rs);
+            // Only overdue pending rows can reach history. The timer still owns their durable transition.
+            return view(row, "PENDING".equals(row.state()) ? "EXPIRED" : row.state());
+        });
+        Collections.reverse(page);
+        return page;
+    }
+
+    private AiChatReadScope resolveScope(String sessionId, Long userId, boolean includeDescendants) {
+        access.requireReadable(sessionId, userId);
+        if (!includeDescendants) return new AiChatReadScope(sessionId, userId, Set.of(sessionId));
+        return AiChatReadScope.tree(sessionId, userId, (actor, parents, seen, limit) -> reads.queryForList("""
+                SELECT id FROM ai_chat_session WHERE user_id=:actor AND archived_at IS NULL
+                  AND parent_session_id IN (:parents) AND id NOT IN (:seen) ORDER BY id LIMIT :limit
+                """, Map.of("actor", actor, "parents", parents, "seen", seen, "limit", limit.getPageSize()),
+                String.class), "QUESTION_SCOPE_TOO_LARGE");
+    }
+
+    // Exclude incompatible records before paging and recheck on the winning update.
+    private static final String DUE_QUESTION = """
+            q.state='PENDING' AND q.expires_at<=? AND NOT EXISTS (
+                SELECT 1 FROM ai_chat_continuation c WHERE c.wait_ref=q.id
+                  AND (c.payload_version NOT IN (1,%d) OR c.successor_run_id IS NOT NULL
+                    OR c.session_id<>q.session_id OR c.suspended_run_id<>COALESCE(q.run_id,'')
+                    OR (q.requested_by IS NOT NULL AND c.user_id<>q.requested_by)
+                    OR c.expires_at<>q.expires_at OR c.wait_kind<>'QUESTION'
+                    OR c.parent_continuation_id IS NOT NULL OR c.parent_link_required=TRUE))
+            """.formatted(com.easyshell.server.ai.orchestrator.ContinuationPayload.CURRENT_VERSION);
 
     @Scheduled(fixedDelay = 15000)
     public void expirePending() {
-        List<Row> expired = jdbc.query("SELECT * FROM ai_chat_question WHERE state='PENDING' "
-                + "AND expires_at<=NOW(6) ORDER BY expires_at LIMIT 100", (rs, n) -> row(rs));
+        LocalDateTime cutoff = expiryCutoff();
+        List<Row> expired = jdbc.query("SELECT q.* FROM ai_chat_question q WHERE " + DUE_QUESTION
+                + " ORDER BY q.expires_at,q.id LIMIT 100", (rs, n) -> row(rs), cutoff);
         for (Row row : expired) {
-            if (resolve(row.id(), "EXPIRED", null, null)) {
+            if (expire(row, cutoff)) {
                 if (continuations != null) continuations.markExpiredByWaitRef(row.id());
                 if (chatTurns != null) {
                     chatTurns.markQuestionExpired(row.sessionId(), row.runId(), row.id());
@@ -391,10 +621,11 @@ public class AiChatQuestionService {
         }
     }
 
-    private boolean resolve(String id, String state, String answerJson, Long userId) {
+    private boolean expire(Row row, LocalDateTime cutoff) {
         Boolean changed = transaction.execute(status -> jdbc.update(
-                "UPDATE ai_chat_question SET state=?,answer_json=?,resolved_at=NOW(6),resolved_by=? "
-                        + "WHERE id=? AND state='PENDING'", state, answerJson, userId, id) == 1);
+                "UPDATE ai_chat_question q SET state='EXPIRED',answer_json=NULL,resolved_at=NOW(6),resolved_by=NULL "
+                        + "WHERE q.id=? AND q.request_version=? AND " + DUE_QUESTION,
+                row.id(), row.version(), cutoff) == 1);
         return Boolean.TRUE.equals(changed);
     }
 
@@ -414,6 +645,10 @@ public class AiChatQuestionService {
     }
 
     private QuestionView view(Row row) {
+        return view(row, row.state());
+    }
+
+    private QuestionView view(Row row, String state) {
         JsonNode schema = schema(row);
         List<String> options = new ArrayList<>();
         schema.path("options").forEach(node -> { if (node.isTextual()) options.add(node.asText()); });
@@ -431,8 +666,9 @@ public class AiChatQuestionService {
         }
         return new QuestionView(row.id(), row.sessionId(), row.runId(), row.question(), options,
                 schema.path("multiple").asBoolean(false), schema.path("allowText").asBoolean(true),
-                schema.path("allowSkip").asBoolean(false), row.state(), row.version(),
-                row.createdAt().toString(), row.expiresAt().toString(), answerValues, answerText, row.resolvedBy(),
+                schema.path("allowSkip").asBoolean(false), state, row.version(),
+                ChatTimestamps.toOffsetIso(row.createdAt()), ChatTimestamps.toOffsetIso(row.expiresAt()),
+                answerValues, answerText, row.resolvedBy(),
                 row.requestType(), automaticallyApproved);
     }
 
@@ -473,26 +709,6 @@ public class AiChatQuestionService {
         List<String> rows = jdbc.query("SELECT run_id FROM ai_chat_run_snapshot WHERE session_id=? AND finished=FALSE "
                 + "ORDER BY created_at DESC LIMIT 1", (rs, n) -> rs.getString(1), sessionId);
         return rows.isEmpty() ? null : rows.get(0);
-    }
-
-    private LinkedHashSet<String> resolveScope(String sessionId, boolean includeDescendants) {
-        LinkedHashSet<String> scope = new LinkedHashSet<>();
-        scope.add(sessionId);
-        if (!includeDescendants) return scope;
-        List<String> frontier = List.of(sessionId);
-        while (!frontier.isEmpty()) {
-            List<String> next = new ArrayList<>();
-            for (int start = 0; start < frontier.size(); start += 500) {
-                List<String> batch = frontier.subList(start, Math.min(frontier.size(), start + 500));
-                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
-                List<String> children = jdbc.query("SELECT id FROM ai_chat_session WHERE parent_session_id IN ("
-                        + placeholders + ")", (rs, n) -> rs.getString(1), batch.toArray());
-                for (String id : children) if (id != null && scope.add(id)) next.add(id);
-            }
-            if (scope.size() > MAX_SCOPE_SESSIONS + 1) throw new BusinessException(400, "QUESTION_SCOPE_TOO_LARGE");
-            frontier = next;
-        }
-        return scope;
     }
 
     private String result(String state, String id, String answerJson) {

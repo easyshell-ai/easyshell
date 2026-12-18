@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.gate;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.repository.TaskRepository;
@@ -27,13 +28,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:workflow_dispatch_binding_tx;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.jpa.show-sql=false"
-})
+@TestPropertySource(properties = "spring.jpa.show-sql=false")
 @Import(WorkflowDispatchApprovalBindingRepository.class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class WorkflowDispatchApprovalBindingTransactionTest {
+class WorkflowDispatchApprovalBindingTransactionTest extends MigratedH2TestSupport {
     private static final String SCRIPT_HMAC = "a".repeat(64);
     private static final String INTENT_HMAC = "b".repeat(64);
     private static final String TARGETS = "[{\"agentId\":\"agent-tx\",\"generation\":1}]";

@@ -1,9 +1,7 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.ai.agent.DelegateTaskTool;
-import com.easyshell.server.ai.attachment.AttachmentService;
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.attachment.repository.AiChatAttachmentRepository;
-import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.service.stream.ChatRunRecord;
 import com.easyshell.server.ai.service.stream.ChatRunStore;
 import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
@@ -25,33 +23,22 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Full application wiring, using the same H2/Flyway and Redis stub as WorkflowApiWiringTest. */
+/** Real snapshot persistence and usage reporting with an isolated application database. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
-class AiWorkspaceWiringTest {
+class AiWorkspaceWiringTest extends MigratedH2TestSupport {
     @MockitoBean
     private StringRedisTemplate stringRedisTemplate;
 
     @Autowired private AiChatAttachmentRepository attachments;
-    @Autowired private AttachmentService attachmentService;
     @Autowired private AiChatRuns runs;
     @Autowired private ChatRunStore store;
     @Autowired private ActualUsageRecorder recorder;
     @Autowired private ActualUsageService usage;
-    @Autowired private AiDelegatedSessionWriter delegatedWriter;
-    @Autowired private AiDelegatedSessionService delegatedSessions;
-    @Autowired private DelegateTaskTool delegateTaskTool;
-    @Autowired private OrchestratorEngine engine;
     @Autowired private JdbcTemplate jdbc;
 
     @Test
     void workspaceBeansResolveAndMigratedRecoveryAndAttachmentTablesAreUsable() {
-        // Required injection also resolves the delegation graph without mocking its lazy edges.
-        assertThat(attachmentService).isNotNull();
-        assertThat(delegatedWriter).isNotNull();
-        assertThat(delegatedSessions).isNotNull();
-        assertThat(delegateTaskTool).isNotNull();
-        assertThat(engine).isNotNull();
         assertThat(store).isInstanceOf(JdbcChatRunStore.class);
         assertThat(attachments.findByMessageIdOrderByCreatedAtAsc(-1L)).isEmpty();
 

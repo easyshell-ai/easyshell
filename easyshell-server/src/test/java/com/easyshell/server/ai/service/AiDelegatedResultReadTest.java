@@ -25,11 +25,10 @@ class AiDelegatedResultReadTest {
     private final AiChatRuns runs = mock(AiChatRuns.class);
     private final AiDelegatedSessionWriter writer = mock(AiDelegatedSessionWriter.class);
     private final OrchestratorEngine engine = mock(OrchestratorEngine.class);
-    private final ChatModelFactory models = mock(ChatModelFactory.class);
     private final AiToolContext parent = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
 
     private AiDelegatedSessionService service(AiChatRuns registry) {
-        var service = new AiDelegatedSessionService(writer, registry, engine, models);
+        var service = new AiDelegatedSessionService(writer, registry, engine);
         service.setResultAccess(sessions, users);
         return service;
     }
@@ -54,7 +53,7 @@ class AiDelegatedResultReadTest {
         assertThatThrownBy(() -> service(runs).result(parent, "run"))
                 .hasMessage("Direct child run required");
         verify(runs, never()).snapshot(anyString());
-        verifyNoInteractions(writer, engine, models);
+        verifyNoInteractions(writer, engine);
     }
 
     @Test void readsPersistentTerminalAfterRegistryRestartWithoutExecutionOrResourceRevalidation() {
@@ -67,13 +66,13 @@ class AiDelegatedResultReadTest {
         assertThat(recovered).isEqualTo(new AiDelegatedSessionService.Result(
                 "child", "run", "COMPLETED", "persisted answer"));
         verify(users).requireActive(7L);
-        verifyNoInteractions(writer, engine, models);
+        verifyNoInteractions(writer, engine);
     }
 
     @Test void inactiveUserCannotReadAnyRun() {
         doThrow(new IllegalStateException("inactive")).when(users).requireActive(7L);
         assertThatThrownBy(() -> service(runs).result(parent, "run")).hasMessage("inactive");
-        verifyNoInteractions(sessions, runs, writer, engine, models);
+        verifyNoInteractions(sessions, runs, writer, engine);
     }
 
     @Test void mismatchedSnapshotCannotExposeAnotherSession() {

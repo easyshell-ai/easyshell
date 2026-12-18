@@ -21,6 +21,24 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, St
     @Query("select s from AiChatSession s where s.id = :id")
     Optional<AiChatSession> findByIdForUpdate(@Param("id") String id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from AiChatSession s where s.parentSessionId in :parents order by s.id")
+    List<AiChatSession> lockChildren(@Param("parents") Collection<String> parents);
+
+    /** The caller holds the corresponding session locks through deletion. */
+    @Query(value = """
+            SELECT s.id FROM ai_chat_session s WHERE s.id IN (:ids) AND (
+                EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.session_id=s.id AND r.finished=FALSE)
+                OR EXISTS (SELECT 1 FROM ai_chat_continuation c WHERE c.session_id=s.id
+                    AND c.state IN ('WAITING','READY','RESUMING'))
+                OR EXISTS (SELECT 1 FROM ai_chat_subagent_notification n
+                    LEFT JOIN ai_chat_queued_message q ON q.id=n.queue_item_id
+                    WHERE n.child_session_id=s.id AND (n.state='PENDING'
+                        OR (n.state='DELIVERED' AND q.state IN ('PENDING','SENDING'))))
+            ) LIMIT 1
+            """, nativeQuery = true)
+    Optional<String> findUnsettledChild(@Param("ids") Collection<String> ids);
+
     List<AiChatSession> findByUserIdOrderByUpdatedAtDesc(Long userId);
     List<AiChatSession> findByWorkspaceClusterIdOrderByUpdatedAtDesc(Long workspaceClusterId);
     List<AiChatSession> findByResourceAgentIdOrderByUpdatedAtDesc(String resourceAgentId);

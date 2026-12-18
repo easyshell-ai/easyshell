@@ -11,15 +11,19 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +41,7 @@ public class HostBatchService {
     private static final Duration EXPANSION_TTL = Duration.ofHours(24);
     private static final Duration CLAIM_TIMEOUT = Duration.ofMinutes(5);
     private static final int MAX_TARGETS = 100;
+    private static final int RECEIPT_PAGE = 50;
     private static final Set<String> SAFE_PROVISION_FAILURES = Set.of("EXECUTOR_REJECTED", "PREFLIGHT_DEADLINE",
             "TRANSPORT_REVIEW_REQUIRED");
     private static final Set<String> SAFE_ADMISSION_FAILURES = Set.of("PROVISION_OWNER_NOT_READY",
@@ -45,10 +50,10 @@ public class HostBatchService {
             "BATCH_APPROVAL_SESSION_EXPIRED", "BATCH_APPROVAL_SESSION_REVOKED");
 
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate named;
     private final ObjectMapper json;
     private final UserSessionAccess sessions;
     private final HostBatchTargets targets;
-    private final HostIdentityService identities;
     private final HostLifecycleService lifecycle;
     private final ManagedHostLifecycleService managed;
     private final AgentConfigService config;
@@ -61,10 +66,10 @@ public class HostBatchService {
                             ManagedHostLifecycleService managed, AgentConfigService config, HostActionService actions,
                             HostProvisionAttempts attempts, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
+        this.named = new NamedParameterJdbcTemplate(jdbc);
         this.json = json;
         this.sessions = sessions;
         this.targets = targets;
-        this.identities = identities;
         this.lifecycle = lifecycle;
         this.managed = managed;
         this.config = config;
@@ -100,8 +105,9 @@ public class HostBatchService {
                     Timestamp.from(now), Timestamp.from(expiry));
             List<PreviewTarget> preview = new ArrayList<>();
             boolean choseCanary = false;
+            var assessments = targets.preview(request.action(), request.targets(), values, actor.id(), suggested);
             for (Target target : request.targets()) {
-                var state = targets.assess(request.action(), target, values, actor.id());
+                var state = assessments.get(preview.size());
                 boolean canary = request.action() == Action.MIGRATE_CONNECTION
                         && !choseCanary && state.applicability() == EXECUTABLE;
                 choseCanary |= canary;
@@ -182,7 +188,7 @@ public class HostBatchService {
     public Preview retry(String id, ActiveUser actor, ApprovalSession session) {
         var batch = batch(id, actor, false);
         if (batch.confirmedAt() == null) throw missing();
-        rows(id).forEach(row -> reconcile(batch, row));
+        reconcile(List.of(id));
         return tx.execute(ignored -> {
             requireCurrentSession(actor, session);
             var current = rows(id);
@@ -211,14 +217,22 @@ public class HostBatchService {
     public Receipt receipt(String id, ActiveUser actor, ApprovalSession session) {
         var batch = batch(id, actor, false);
         if (batch.confirmedAt() == null) throw missing();
-        var rows = rows(id);
-        rows.forEach(row -> reconcile(batch, row));
-        var current = rows(id);
+        return receipts(List.of(batch), session).get(0);
+    }
+
+    private List<Receipt> receipts(List<Batch> batches, ApprovalSession session) {
+        var ids = batches.stream().map(Batch::id).toList();
+        reconcile(ids);
+        // Re-read after conditional updates: a concurrent claim, heartbeat or retry may have won.
+        var current = rows(ids);
+        var verified = verifiedCanaries(batches, current, session);
+        return batches.stream().map(batch -> present(batch, current.getOrDefault(batch.id(), List.of()),
+                session, verified.contains(batch.id()))).toList();
+    }
+
+    private Receipt present(Batch batch, List<Row> current, ApprovalSession session, boolean verified) {
         boolean sameGrant = batch.session().sameGrant(session) && session.currentTime();
-        boolean canContinue = batch.action() == Action.MIGRATE_CONNECTION
-                && sameGrant && batch.expandedAt() == null
-                && batch.confirmedAt().plus(EXPANSION_TTL).isAfter(Instant.now())
-                && current.stream().anyMatch(row -> "HELD".equals(row.status())) && verifiedCanary(batch, current);
+        boolean canContinue = verified && sameGrant && batch.confirmedAt().plus(EXPANSION_TTL).isAfter(Instant.now());
         boolean canResumePending = sameGrant && current.stream().anyMatch(row -> "PENDING".equals(row.status()));
         var presented = current.stream().map(row -> receiptTarget(row, sameGrant)).toList();
         return new Receipt(batch.id(), batch.action(), batch.values(), batch.confirmedAt(), presented, canContinue, canResumePending);
@@ -233,9 +247,13 @@ public class HostBatchService {
     }
 
     public List<Receipt> recent(ActiveUser actor, ApprovalSession session, int limit) {
-        return jdbc.queryForList("SELECT id FROM host_batch_operation WHERE actor_id=? AND confirmed_at IS NOT NULL "
-                        + "ORDER BY confirmed_at DESC,id DESC LIMIT ?", String.class, actor.id(), limit)
-                .stream().map(id -> receipt(id, actor, session)).toList();
+        var batches = jdbc.query("SELECT * FROM host_batch_operation WHERE actor_id=? AND confirmed_at IS NOT NULL "
+                        + "ORDER BY confirmed_at DESC,id DESC LIMIT ?", this::readBatch, actor.id(), limit);
+        var result = new ArrayList<Receipt>(batches.size());
+        for (int start = 0; start < batches.size(); start += RECEIPT_PAGE) {
+            result.addAll(receipts(batches.subList(start, Math.min(start + RECEIPT_PAGE, batches.size())), session));
+        }
+        return List.copyOf(result);
     }
 
     /**
@@ -402,90 +420,151 @@ public class HostBatchService {
     }
 
     private void failClaim(Batch batch, Row row, String status, String reason, boolean retryable) {
-        jdbc.update("UPDATE host_batch_target SET status=?,reason=?,retryable=? "
-                        + "WHERE batch_id=? AND position=? AND status='CLAIMED' AND reference_id IS NULL",
-                status, reason, retryable, batch.id(), row.position());
+        failClaim(batch.id(), row.position(), status, reason, retryable);
     }
 
-    private void reconcile(Batch batch, Row row) {
-        if ("CLAIMED".equals(row.status()) && row.claimedAt() != null
-                && row.claimedAt().plus(CLAIM_TIMEOUT).isBefore(Instant.now())) {
-            failClaim(batch, row, "UNKNOWN", "DISPATCH_OUTCOME_UNKNOWN", false);
+    private void failClaim(String batchId, int position, String status, String reason, boolean retryable) {
+        jdbc.update("UPDATE host_batch_target SET status=?,reason=?,retryable=? "
+                        + "WHERE batch_id=? AND position=? AND status='CLAIMED' AND reference_id IS NULL",
+                status, reason, retryable, batchId, position);
+    }
+
+    private void reconcile(List<String> batchIds) {
+        // Each join is keyed to at most one domain row. Only the approval/dispatch path can claim work.
+        var candidates = new HashMap<String, List<Candidate>>();
+        named.query("""
+                SELECT t.batch_id,t.position,t.status,t.claimed_at,t.reference_type,t.reference_id,
+                       h.status AS action_status,h.error,
+                       p.status AS attempt_status,p.summary,p.finalize_state,
+                       s.status AS migration_status,s.reconnect_verified_at,s.installer_verified_at,s.expires_at,
+                       a.id AS config_agent,c.config_json
+                FROM host_batch_target t
+                LEFT JOIN host_action h ON t.reference_type='HOST_ACTION' AND h.id=t.reference_id
+                    AND h.agent_id=t.agent_id AND h.generation=t.generation
+                LEFT JOIN host_provision_attempt p ON t.reference_type='PROVISION_ATTEMPT' AND p.id=t.reference_id
+                LEFT JOIN agent_bootstrap_session s ON t.reference_type='BOOTSTRAP_SESSION' AND s.id=t.reference_id
+                    AND s.agent_id=t.agent_id AND s.generation=t.generation AND s.operation='MIGRATE_URL'
+                LEFT JOIN host_identity i ON t.reference_type='CONFIG_HASH' AND i.agent_id=t.agent_id
+                    AND i.active=1 AND i.generation>0 AND i.generation=t.generation
+                LEFT JOIN agent a ON a.id=i.agent_id
+                LEFT JOIN agent_config_override c ON c.agent_id=a.id
+                WHERE t.batch_id IN (:ids) AND (
+                    (t.status='CLAIMED' AND t.claimed_at IS NOT NULL AND t.reference_id IS NULL)
+                    OR (t.status IN ('ACCEPTED','AWAITING_ONLINE','UNKNOWN')
+                        AND t.reference_type IN ('HOST_ACTION','PROVISION_ATTEMPT','BOOTSTRAP_SESSION','CONFIG_HASH')
+                        AND NOT (t.status='UNKNOWN' AND t.reference_type='CONFIG_HASH')))
+                ORDER BY t.batch_id,t.position
+                """, Map.of("ids", batchIds), rs -> {
+            String status = rs.getString("status");
+            Outcome outcome = "CLAIMED".equals(status) ? null : switch (rs.getString("reference_type")) {
+                case "HOST_ACTION" -> restartOutcome(rs.getString("action_status"), rs.getString("error"));
+                case "PROVISION_ATTEMPT" -> provisionOutcome(rs.getString("attempt_status"),
+                        rs.getString("summary"), rs.getString("finalize_state"));
+                case "BOOTSTRAP_SESSION" -> migrationOutcome(rs.getString("migration_status"),
+                        rs.getTimestamp("reconnect_verified_at") != null, rs.getTimestamp("installer_verified_at") != null,
+                        instant(rs.getTimestamp("expires_at")));
+                case "CONFIG_HASH" -> rs.getString("config_agent") == null ? unknown("AGENT_GENERATION_CHANGED") : null;
+                default -> null;
+            };
+            var row = new Candidate(rs.getString("batch_id"), rs.getInt("position"), status,
+                    instant(rs.getTimestamp("claimed_at")), rs.getString("reference_id"),
+                    rs.getString("config_agent"), rs.getString("config_json"), outcome);
+            candidates.computeIfAbsent(row.batchId(), ignored -> new ArrayList<>()).add(row);
+        });
+        HostBatchConfig desired = null;
+        for (String id : batchIds) {
+            for (var row : candidates.getOrDefault(id, List.of())) {
+                if (row.configAgent() != null && desired == null) desired = new HostBatchConfig(json, config);
+                applyOutcome(row, desired);
+            }
         }
-        if (row.referenceType() == null || !Set.of("ACCEPTED", "AWAITING_ONLINE", "UNKNOWN").contains(row.status())) return;
-        Outcome outcome = switch (row.referenceType()) {
-            case "HOST_ACTION" -> restartOutcome(row);
-            case "PROVISION_ATTEMPT" -> provisionOutcome(row);
-            case "BOOTSTRAP_SESSION" -> migrationOutcome(row);
-            case "CONFIG_HASH" -> configOutcome(row);
-            default -> null;
-        };
+    }
+
+    private void applyOutcome(Candidate row, HostBatchConfig desired) {
+        if ("CLAIMED".equals(row.status())) {
+            if (row.claimedAt().plus(CLAIM_TIMEOUT).isBefore(Instant.now())) {
+                failClaim(row.batchId(), row.position(), "UNKNOWN", "DISPATCH_OUTCOME_UNKNOWN", false);
+            }
+            return;
+        }
+        Outcome outcome = row.outcome();
+        if (row.configAgent() != null) {
+            outcome = !AgentConfigService.hash(desired.desired(row.configJson())).equals(row.referenceId())
+                    ? unknown("CONFIG_SUPERSEDED")
+                    : new Outcome(targets.connected(row.configAgent()) ? "ACCEPTED" : "AWAITING_ONLINE", null, false);
+        }
         if (outcome != null && !row.status().equals(outcome.status())) {
             jdbc.update("UPDATE host_batch_target SET status=?,reason=?,retryable=? "
                             + "WHERE batch_id=? AND position=? AND status=? AND reference_id=?",
-                    outcome.status(), outcome.reason(), outcome.retryable(), batch.id(), row.position(),
+                    outcome.status(), outcome.reason(), outcome.retryable(), row.batchId(), row.position(),
                     row.status(), row.referenceId());
         }
     }
 
-    private Outcome restartOutcome(Row row) {
-        var evidence = jdbc.queryForList("SELECT status,error FROM host_action WHERE id=? AND agent_id=? AND generation=?",
-                row.referenceId(), row.target().agentId(), row.generation());
-        if (evidence.isEmpty()) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
-        var current = evidence.get(0);
-        return switch ((String) current.get("status")) {
+    private static Outcome restartOutcome(String status, String error) {
+        if (status == null) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
+        return switch (status) {
             case "COMPLETED" -> completed();
-            case "FAILED" -> failed("RESTART_FAILED", "SEND_FAILED".equals(current.get("error")));
+            case "FAILED" -> failed("RESTART_FAILED", "SEND_FAILED".equals(error));
             case "UNKNOWN" -> unknown("RESTART_OUTCOME_UNKNOWN");
             default -> null;
         };
     }
 
-    private Outcome provisionOutcome(Row row) {
-        var evidence = jdbc.queryForList("SELECT status,summary,finalize_state FROM host_provision_attempt WHERE id=?",
-                row.referenceId());
-        if (evidence.isEmpty()) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
-        var current = evidence.get(0);
-        return switch ((String) current.get("status")) {
+    private static Outcome provisionOutcome(String status, String summary, String finalizeState) {
+        if (status == null) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
+        return switch (status) {
             case "INSTALLED_VERIFIED" -> completed();
-            case "UNINSTALLED" -> "DONE".equals(current.get("finalize_state")) ? completed()
-                    : "FAILED".equals(current.get("finalize_state")) ? unknown("UNINSTALL_FINALIZATION_PENDING") : null;
+            case "UNINSTALLED" -> "DONE".equals(finalizeState) ? completed()
+                    : "FAILED".equals(finalizeState) ? unknown("UNINSTALL_FINALIZATION_PENDING") : null;
             case "INSTALLED_UNVERIFIED", "INTERRUPTED_UNKNOWN" -> unknown("PROVISION_OUTCOME_UNKNOWN");
             case "CANCELLED" -> failed("PROVISION_CANCELLED", false);
-            case "FAILED" -> failed("PROVISION_FAILED", SAFE_PROVISION_FAILURES.contains(current.get("summary")));
+            case "FAILED" -> failed("PROVISION_FAILED", SAFE_PROVISION_FAILURES.contains(summary));
             default -> null;
         };
     }
 
-    private Outcome migrationOutcome(Row row) {
-        var evidence = jdbc.query("SELECT status,reconnect_verified_at,installer_verified_at,expires_at "
-                        + "FROM agent_bootstrap_session WHERE id=? AND agent_id=? AND generation=? AND operation='MIGRATE_URL'",
-                (rs, index) -> new MigrationEvidence(rs.getString(1), rs.getTimestamp(2) != null,
-                        rs.getTimestamp(3) != null, instant(rs.getTimestamp(4))),
-                row.referenceId(), row.target().agentId(), row.generation());
-        if (evidence.isEmpty()) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
-        var current = evidence.get(0);
-        if ("COMPLETED".equals(current.status()) && current.reconnectVerified() && current.installerVerified()) {
+    private static Outcome migrationOutcome(String status, boolean reconnect, boolean installer, Instant expiresAt) {
+        if (status == null) return unknown("DOMAIN_REFERENCE_UNAVAILABLE");
+        if ("COMPLETED".equals(status) && reconnect && installer) {
             return completed();
         }
-        if ("FAILED".equals(current.status())) return failed("MIGRATION_FAILED", false);
-        if (!"WAITING".equals(current.status()) || current.expiresAt().isBefore(Instant.now())) {
+        if ("FAILED".equals(status)) return failed("MIGRATION_FAILED", false);
+        if (!"WAITING".equals(status) || expiresAt.isBefore(Instant.now())) {
             return unknown("MIGRATION_RECONNECT_UNVERIFIED");
         }
         return null;
     }
 
-    private Outcome configOutcome(Row row) {
-        if ("UNKNOWN".equals(row.status())) return null;
-        String id = row.target().agentId();
-        var generation = identities.activeGeneration(id);
-        if (generation.isEmpty() || generation.getAsLong() != row.generation()) {
-            return unknown("AGENT_GENERATION_CHANGED");
+    private Set<String> verifiedCanaries(List<Batch> batches, Map<String, List<Row>> rows, ApprovalSession session) {
+        var expected = new ArrayList<Object[]>();
+        var references = new HashMap<String, String>();
+        for (var batch : batches) {
+            if (batch.action() != Action.MIGRATE_CONNECTION || batch.expandedAt() != null
+                    || !batch.session().sameGrant(session) || !session.currentTime()
+                    || !batch.confirmedAt().plus(EXPANSION_TTL).isAfter(Instant.now())) continue;
+            var current = rows.getOrDefault(batch.id(), List.of());
+            if (current.stream().noneMatch(row -> "HELD".equals(row.status()))) continue;
+            var canary = current.stream().filter(Row::canary).findFirst().orElse(null);
+            if (canary == null || canary.referenceId() == null) continue;
+            references.put(batch.id(), canary.referenceId());
+            expected.add(new Object[]{batch.id(), batch.values().get("targetUrl")});
         }
-        if (!row.referenceId().equals(AgentConfigService.hash(config.desiredValues(id)))) {
-            return unknown("CONFIG_SUPERSEDED");
-        }
-        return new Outcome(targets.connected(id) ? "ACCEPTED" : "AWAITING_ONLINE", null, false);
+        if (expected.isEmpty()) return Set.of();
+        var verified = new HashSet<String>();
+        named.query("""
+                SELECT t.batch_id,s.id FROM host_batch_target t
+                JOIN agent_bootstrap_session s ON s.id=t.reference_id AND s.agent_id=t.agent_id
+                JOIN host_identity i ON i.agent_id=s.agent_id AND i.generation=s.generation AND i.active=1
+                WHERE t.batch_id IN (:ids) AND t.canary=1 AND (t.batch_id,s.server_url) IN (:expected)
+                  AND s.status='COMPLETED' AND s.reconnect_verified_at IS NOT NULL AND s.installer_verified_at IS NOT NULL
+                  AND s.id=(SELECT latest.id FROM agent_bootstrap_session latest
+                            WHERE latest.agent_id=i.agent_id AND latest.generation=i.generation
+                              AND latest.operation='MIGRATE_URL' ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+                """, Map.of("ids", references.keySet(), "expected", expected), rs -> {
+            if (rs.getString(2).equals(references.get(rs.getString(1)))) verified.add(rs.getString(1));
+        });
+        return verified;
     }
 
     private boolean verifiedCanary(Batch batch, List<Row> rows) {
@@ -512,29 +591,43 @@ public class HostBatchService {
     private Batch batch(String id, ActiveUser actor, boolean lock) {
         if (id == null || !id.matches("[a-f0-9-]{36}")) throw missing();
         var found = jdbc.query("SELECT * FROM host_batch_operation WHERE id=? AND actor_id=?" + (lock ? " FOR UPDATE" : ""),
-                (rs, index) -> new Batch(id, actor.id(),
-                        new ApprovalSession(rs.getLong("session_generation"), rs.getString("session_token_id"), null),
-                        Action.valueOf(rs.getString("action")), readValues(rs.getString("values_json")),
-                        instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("confirmed_at")),
-                        instant(rs.getTimestamp("expanded_at"))), id, actor.id());
+                this::readBatch, id, actor.id());
         if (found.size() != 1) throw missing();
         return found.get(0);
     }
 
+    private Batch readBatch(ResultSet rs, int index) throws SQLException {
+        String id = rs.getString("id");
+        if (!id.matches("[a-f0-9-]{36}")) throw missing();
+        return new Batch(id, rs.getLong("actor_id"),
+                new ApprovalSession(rs.getLong("session_generation"), rs.getString("session_token_id"), null),
+                Action.valueOf(rs.getString("action")), readValues(rs.getString("values_json")),
+                instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("confirmed_at")),
+                instant(rs.getTimestamp("expanded_at")));
+    }
+
     private List<Row> rows(String batchId) {
-        return jdbc.query("""
+        return rows(List.of(batchId)).getOrDefault(batchId, List.of());
+    }
+
+    private Map<String, List<Row>> rows(List<String> ids) {
+        var result = new HashMap<String, List<Row>>();
+        named.query("""
                 SELECT t.*, a.credential_id AS reference_credential_id FROM host_batch_target t
                 LEFT JOIN host_provision_attempt a ON t.reference_type='PROVISION_ATTEMPT' AND a.id=t.reference_id
-                WHERE t.batch_id=? ORDER BY t.position
-                """,
-                (rs, index) -> new Row(rs.getInt("position"),
-                        new Target(rs.getString("agent_id"), rs.getObject("credential_id", Long.class)),
-                        rs.getString("label"), rs.getString("ip"), rs.getObject("generation", Long.class),
-                        Applicability.valueOf(rs.getString("applicability")), rs.getBoolean("canary"),
-                        rs.getString("fingerprint"), rs.getString("status"), rs.getString("reason"),
-                        rs.getString("reference_type"), rs.getString("reference_id"),
-                        rs.getObject("reference_credential_id", Long.class),
-                        instant(rs.getTimestamp("claimed_at")), rs.getBoolean("retryable")), batchId);
+                WHERE t.batch_id IN (:ids) ORDER BY t.batch_id,t.position
+                """, Map.of("ids", ids), rs -> {
+            var row = new Row(rs.getInt("position"),
+                    new Target(rs.getString("agent_id"), rs.getObject("credential_id", Long.class)),
+                    rs.getString("label"), rs.getString("ip"), rs.getObject("generation", Long.class),
+                    Applicability.valueOf(rs.getString("applicability")), rs.getBoolean("canary"),
+                    rs.getString("fingerprint"), rs.getString("status"), rs.getString("reason"),
+                    rs.getString("reference_type"), rs.getString("reference_id"),
+                    rs.getObject("reference_credential_id", Long.class),
+                    instant(rs.getTimestamp("claimed_at")), rs.getBoolean("retryable"));
+            result.computeIfAbsent(rs.getString("batch_id"), ignored -> new ArrayList<>()).add(row);
+        });
+        return result;
     }
 
     private static void requireApprovalSession(Batch batch, ApprovalSession session) {
@@ -605,5 +698,6 @@ public class HostBatchService {
                        boolean canary, String fingerprint, String status, String reason, String referenceType,
                        String referenceId, Long referenceCredentialId, Instant claimedAt, boolean retryable) { }
     private record Outcome(String status, String reason, boolean retryable) { }
-    private record MigrationEvidence(String status, boolean reconnectVerified, boolean installerVerified, Instant expiresAt) { }
+    private record Candidate(String batchId, int position, String status, Instant claimedAt, String referenceId,
+                             String configAgent, String configJson, Outcome outcome) { }
 }

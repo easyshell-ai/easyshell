@@ -91,13 +91,13 @@ public class AuditLogServiceImpl implements AuditLogService {
 
     @Override
     public AuditLogStatsVO stats() {
-        var today = java.time.LocalDate.now().atStartOfDay();
+        var today = com.easyshell.server.common.time.ViewerTime.today();
         var top = org.springframework.data.domain.PageRequest.of(0, 8);
         return new AuditLogStatsVO(
                 auditLogRepository.countAll(),
                 auditLogRepository.countByResult("success"),
                 auditLogRepository.countByResult("failed"),
-                auditLogRepository.countSince(today),
+                auditLogRepository.countByCreatedAtGreaterThanEqualAndCreatedAtLessThan(today.start(), today.end()),
                 auditLogRepository.countDistinctUsers(),
                 buckets(auditLogRepository.topActions(top)),
                 buckets(auditLogRepository.topResourceTypes(top)));

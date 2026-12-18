@@ -1,10 +1,7 @@
 package com.easyshell.server.ai.config;
 
 import com.easyshell.server.ai.resource.ResourceAgentService;
-import com.easyshell.server.ai.resourcechat.BoundResourceChatRunner;
-import com.easyshell.server.ai.resourcechat.DefaultBoundResourceChatRunner;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
-import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.ScopedReadToolFactory;
 import com.easyshell.server.ai.tool.scope.ScopedToolAccess;
 import com.easyshell.server.repository.AgentRepository;
@@ -34,9 +31,4 @@ public class BoundResourceChatConfiguration {
         return new ScopedReadToolFactory(access, hosts, hostTags, tags, clusters, mapper, filter, customFields);
     }
 
-    @Bean
-    BoundResourceChatRunner boundResourceChatRunner(ChatModelFactory models, ScopedReadToolFactory tools,
-                                                   ScopedToolAccess access, SensitiveDataFilter filter) {
-        return new DefaultBoundResourceChatRunner(models, tools, access, filter);
-    }
 }

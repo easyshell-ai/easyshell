@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.approval;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
@@ -41,7 +42,7 @@ import static org.mockito.Mockito.*;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class WorkflowResumeServiceTest {
+class WorkflowResumeServiceTest extends MigratedH2TestSupport {
     @Autowired WorkflowApprovalRepository approvals;
     @Autowired AuditLogRepository audits;
     @Autowired WorkflowRunRepository runs;

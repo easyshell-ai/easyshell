@@ -87,6 +87,27 @@ class AiChatRunsTest {
         } finally { reader.dispose(); }
     }
 
+    @Test void failureCodeSurvivesFinalizationAndReplayWithoutLocalizedContent() throws Exception {
+        var runs = new AiChatRuns();
+        var finalized = new CompletableFuture<Void>();
+        var drained = new CountDownLatch(1);
+        var source = Flux.just(AgentEvent.failure(AgentEvent.Failure.MODEL_STREAM_TIMEOUT))
+                .doFinally(signal -> drained.countDown());
+        var snapshot = runs.start("session", source, finalized, OrchestrationRun::new);
+        assertThat(drained.await(3, TimeUnit.SECONDS)).isTrue();
+        finalized.complete(null);
+        var failed = runs.snapshot(snapshot.runId());
+        assertThat(failed.status()).isEqualTo("FAILED");
+        assertThat(failed.error()).isNull();
+        assertThat(failed.errorCode()).isEqualTo("MODEL_STREAM_TIMEOUT");
+        assertThat(failed.presentationEvents()).singleElement().satisfies(event -> {
+            assertThat(event.path("errorCode").asText()).isEqualTo(failed.errorCode());
+            assertThat(event.hasNonNull("content")).isFalse();
+        });
+        var replay = runs.events(snapshot.runId(), 0).blockFirst(Duration.ofSeconds(3));
+        assertThat(replay.event().path("errorCode").asText()).isEqualTo(failed.errorCode());
+    }
+
     @Test void waitingInputEndsTheRunWithoutMarkingItFailed() {
         var runs = new AiChatRuns();
         var lifetime = new OrchestrationRun();
@@ -447,7 +468,6 @@ class AiChatRunsTest {
     @Test void slowStorePersistenceDoesNotBlockAppendOrSubscriberDelivery() throws Exception {
         var saveEntered = new CountDownLatch(1);
         var releaseSave = new CountDownLatch(1);
-        var saveCount = new java.util.concurrent.atomic.AtomicInteger();
         var store = new com.easyshell.server.ai.service.stream.ChatRunStore() {
             @Override public void interruptActive() { }
             @Override public boolean admit(com.easyshell.server.ai.service.stream.ChatRunRecord record,
@@ -457,8 +477,17 @@ class AiChatRunsTest {
             @Override public void interruptAdmission(String continuationId, String runId) {
                 throw new UnsupportedOperationException();
             }
+            @Override public Long saveDelegatedTerminal(com.easyshell.server.ai.service.stream.ChatRunRecord record,
+                                                         java.util.function.Supplier<Long> writeMessage, Runnable recordOutcome) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public void saveTerminal(com.easyshell.server.ai.service.stream.ChatRunRecord record,
+                                               Runnable recordOutcome) {
+                save(record);
+                recordOutcome.run();
+            }
             @Override public void save(com.easyshell.server.ai.service.stream.ChatRunRecord record) {
-                if (saveCount.incrementAndGet() == 2) {
+                if (!record.finished() && "before-save".equals(record.snapshot().content())) {
                     saveEntered.countDown();
                     try {
                         releaseSave.await(5, TimeUnit.SECONDS);
@@ -486,29 +515,29 @@ class AiChatRunsTest {
                 finalized, () -> null);
         assertThat(subscribed.await(3, TimeUnit.SECONDS)).isTrue();
 
-        var thirdDelivered = new CountDownLatch(1);
+        var firstDelivered = new CountDownLatch(1);
+        var secondDelivered = new CountDownLatch(1);
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
         var sub = runs.events(snapshot.runId(), 0).subscribe(event -> {
             var contentNode = event.event() == null ? null : event.event().get("content");
             if (contentNode != null && contentNode.isTextual()) {
                 String content = contentNode.asText();
                 received.add(content);
-                if ("while-saving".equals(content)) {
-                    thirdDelivered.countDown();
-                }
+                if ("before-save".equals(content)) firstDelivered.countDown();
+                if ("while-saving".equals(content)) secondDelivered.countDown();
             }
         });
         try {
-            // Trigger dirty event and invoke flushPending() on a background thread (matching @Scheduled)
-            // so the store blocks inside JDBC save.
+            // Subscription alone does not prove the first buffered token reached the run.
             source.emitNext(AgentEvent.content("before-save"), Sinks.EmitFailureHandler.FAIL_FAST);
-            var flusher = java.util.concurrent.CompletableFuture.runAsync(runs::flushPending);
+            assertThat(firstDelivered.await(3, TimeUnit.SECONDS)).isTrue();
+            var flusher = CompletableFuture.runAsync(runs::flushPending);
             assertThat(saveEntered.await(3, TimeUnit.SECONDS)).isTrue();
 
             // While JDBC save is stalled, appending and delivering new tokens must proceed immediately.
             long startNanos = System.nanoTime();
             source.emitNext(AgentEvent.content("while-saving"), Sinks.EmitFailureHandler.FAIL_FAST);
-            assertThat(thirdDelivered.await(500, TimeUnit.MILLISECONDS)).isTrue();
+            assertThat(secondDelivered.await(500, TimeUnit.MILLISECONDS)).isTrue();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             assertThat(elapsedMs).isLessThan(500L);
             assertThat(received).containsExactly("before-save", "while-saving");
@@ -519,6 +548,7 @@ class AiChatRunsTest {
             source.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
             finalized.complete(null);
             sub.dispose();
+            runs.shutdownFlushWorkers();
         }
     }
 }

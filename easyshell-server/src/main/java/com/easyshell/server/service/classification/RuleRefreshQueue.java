@@ -1,5 +1,6 @@
 package com.easyshell.server.service.classification;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.service.ClusterMembershipService;
 import com.easyshell.server.service.HostAclService;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,8 +12,6 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Collection;
 import java.util.HashSet;
@@ -220,7 +219,6 @@ class RuleRefreshQueue {
     }
 
     List<BoundTarget> readyReceipts(Batch batch, Instant now, int limit) {
-        var zone = ZoneId.systemDefault();
         // Receipt metadata is only a readiness hint. The facts service authenticates and
         // enforces both cutoffs before any output can be read as a fact.
         return jdbc.query("""
@@ -234,8 +232,8 @@ class RuleRefreshQueue {
                 ORDER BY CASE WHEN a.job_id IS NULL THEN 1 ELSE 0 END,
                          CASE WHEN t.deferred_at IS NULL THEN 0 ELSE 1 END,t.deferred_at,t.agent_id LIMIT ?
                 """, (rs, row) -> new BoundTarget(rs.getString(1), rs.getLong(2), rs.getLong(3)),
-                LocalDateTime.ofInstant(batch.queuedAt(), zone), LocalDateTime.ofInstant(batch.deadlineAt(), zone),
-                batch.id(), LocalDateTime.ofInstant(now, zone), batch.deadlineAt().isAfter(now) ? 0 : 1, limit);
+                StorageTime.encode(batch.queuedAt()), StorageTime.encode(batch.deadlineAt()),
+                batch.id(), StorageTime.encode(now), batch.deadlineAt().isAfter(now) ? 0 : 1, limit);
     }
 
     Target target(long batchId, String agentId) {

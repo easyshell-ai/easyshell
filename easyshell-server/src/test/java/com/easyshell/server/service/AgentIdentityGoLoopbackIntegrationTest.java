@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
@@ -58,7 +59,7 @@ class AgentIdentityGoLoopbackIntegrationTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
-        String url = "jdbc:h2:mem:go_bound_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE";
+        String url = TemplateH2Database.newUrl();
         properties.add("spring.datasource.url", () -> url);
         properties.add("easyshell.agent.identity.enrollment-loopback-enabled", () -> true);
         properties.add("easyshell.agent.identity.enrollment-loopback-port", () -> IDENTITY_PORT);

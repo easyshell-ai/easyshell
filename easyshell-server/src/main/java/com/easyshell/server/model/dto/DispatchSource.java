@@ -1,8 +1,21 @@
 package com.easyshell.server.model.dto;
 
+import com.easyshell.server.ai.resource.ResourceScope;
+
+import java.util.List;
+import java.util.Objects;
+
 /** Internal server-created reference. Never bind from HTTP or model tool arguments. */
 public record DispatchSource(Type type, String id, String callId, String sourceIp) {
     public enum Type { CHAT_SESSION, TEAM_WORK }
+
+    /** The caller's frozen expectation. Only the dispatch service can qualify it. */
+    public record Selection(DispatchSource source, List<ResourceScope> proofs, DispatchProvenance.Incident incident) {
+        public Selection {
+            Objects.requireNonNull(source);
+            proofs = List.copyOf(proofs);
+        }
+    }
 
     public DispatchSource {
         if (type == null || id == null || id.isBlank() || id.length() > 64

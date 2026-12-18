@@ -2,6 +2,11 @@ package com.easyshell.server.ai.resourcechat;
 
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
+import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
+import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.model.entity.AiIterationMessage;
+import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -19,6 +24,8 @@ import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -30,7 +37,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class BoundResourceChatRunnerTest {
-    private final ChatModelFactory models = mock(ChatModelFactory.class);
+    private final HashMap<Class<?>, Object> dependencies = new HashMap<>();
+    private ChatModelFactory models;
     private final ChatModel model = mock(ChatModel.class);
     private final AgentRepository hosts = mock(AgentRepository.class);
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
@@ -40,23 +48,32 @@ class BoundResourceChatRunnerTest {
     private final ResourceScope scope = new ResourceScope("ra", ResourceType.HOST, "h1", 1, 7L, "ip",
             List.of(new ResourceScope.HostTarget("h1", 1)));
     private final AiToolContext context = new AiToolContext(7L, "ip", "session", new AiToolContext.Resource(scope));
-    private DefaultBoundResourceChatRunner runner;
+    private OrchestratorEngine engine;
+    private final OrchestrationRun run = new OrchestrationRun();
 
-    @BeforeEach void setup() {
+    @BeforeEach void setup() throws Exception {
         when(revalidator.revalidateReadScope(scope)).thenReturn(scope);
         var access = new ScopedToolAccess(mock(LiteUserAccess.class), revalidator);
         var filter = new SensitiveDataFilter();
         var factory = new ScopedReadToolFactory(access, hosts, hostTags, tags, clusters,
                 new com.fasterxml.jackson.databind.ObjectMapper(), filter);
-        runner = new DefaultBoundResourceChatRunner(models, factory, access, filter);
-        when(models.getChatModel("fake", "model")).thenReturn(model);
+        var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
+        engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
+                .map(type -> dependencies.computeIfAbsent(type, t -> mock(t))).toArray());
+        engine.setScopedToolAccess(access);
+        engine.setScopedReadTools(factory);
+        var config = dependency(AgenticConfigService.class);
+        when(config.getBoolean("ai.iteration.persistence.enabled", true)).thenReturn(true);
+        when(config.getInt("ai.iteration.persistence.max-per-session", 500)).thenReturn(500);
+        models = dependency(ChatModelFactory.class);
+        when(models.resolveModel("fake", "model")).thenReturn(new ChatModelFactory.ResolvedModel(model, "fake", "model"));
         Agent host = new Agent();
         host.setId("h1");
         host.setHostname("password=inventory-secret");
         when(hosts.findById("h1")).thenReturn(Optional.of(host));
     }
 
-    @Test void actualFactoryIsOnlyToolSourceAndUnknownExecutionNeverFallsBack() {
+    @Test void actualFactoryIsOnlyHostReadSourceAndUnknownExecutionNeverFallsBack() {
         AtomicInteger round = new AtomicInteger();
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
@@ -64,60 +81,70 @@ class BoundResourceChatRunnerTest {
             assertThat(options.getToolCallbacks()).extracting(callback -> callback.getToolDefinition().name())
                     .containsExactlyInAnyOrder("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats");
             return round.getAndIncrement() == 0
-                    ? Flux.just(calls(call("1", "scriptExecute", "{}"), call("2", "delegateTask", "{}")))
+                    ? Flux.just(calls(call("1", "executeScript", "{}"), call("2", "listClusters", "{}")))
                     : Flux.just(text("Read only"));
         });
-        var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+        var events = collect(true);
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
-                .extracting(AgentEvent::getToolResult).containsOnly("Tool unavailable in bound resource chat");
+                .hasSize(2).allSatisfy(event -> assertThat(event.getToolResult())
+                        .contains("\"status\":\"NOT_BOUND\"", "\"executed\":false"));
         verifyNoInteractions(hosts, hostTags, tags, clusters);
-        verify(models).getChatModel("fake", "model");
+        verify(models).resolveModel("fake", "model");
     }
 
     @Test void outOfScopeReadIsRejectedByRealCallbackWithoutRepositoryAccess() {
         when(model.stream(any(Prompt.class))).thenReturn(
                 Flux.just(calls(call("1", "getHostTags", "{\"agentId\":\"other\"}"))), Flux.just(text("Denied")));
-        var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+        var events = collect(true);
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
-                .extracting(AgentEvent::getToolResult).containsExactly("Resource read unavailable");
+                .singleElement().satisfies(event -> assertThat(event.getToolResult())
+                        .contains("\"status\":\"REJECTED\"", "\"retryable\":false"));
         verifyNoInteractions(hosts, hostTags, tags, clusters);
     }
 
-    @Test void splitContentArgumentsResultsHistoryAndRunResponseAreMasked() {
+    @Test void splitContentArgumentsResultsAndRunResponseAreMasked() {
         AtomicInteger round = new AtomicInteger();
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
-            assertThat(prompt.getInstructions().toString()).doesNotContain("history-secret", "argument-secret", "inventory-secret");
+            assertThat(prompt.getInstructions().toString()).doesNotContain("content-secret", "argument-secret", "inventory-secret");
             return round.getAndIncrement() == 0
                     ? Flux.just(text("password="), text("content-secret"),
                     calls(call("1", "listHosts", "{\"password\":\"argument-secret\"}")))
-                    : Flux.just(text("Complete"));
+                    : Flux.just(text(" Complete"));
         });
-        OrchestrationRun run = new OrchestrationRun();
-        var events = runner.collect(request(true, 8, 12), run);
-        assertThat(events.toString()).doesNotContain("content-secret", "argument-secret", "inventory-secret");
-        assertThat(run.response()).isEqualTo("password=***");
+        var events = collect(true);
+        var stored = org.mockito.ArgumentCaptor.forClass(AiIterationMessage.class);
+        verify(dependency(AiIterationMessageRepository.class), times(3)).save(stored.capture());
+        assertThat(List.of(events, run.snapshotSegment(), stored.getAllValues()).toString())
+                .doesNotContain("content-secret", "argument-secret", "inventory-secret");
+        assertThat(run.response()).isEqualTo("password=*** Complete");
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_CALL)
-                .allSatisfy(event -> assertThat(event.getMetadata().get("callId")).isNotBlank().isNotEqualTo("1"));
+                .singleElement().satisfies(event -> assertThat(event.getCallId()).startsWith("stream-"));
         verify(hosts).findById("h1");
         verify(hosts, never()).findAll();
     }
 
-    @Test void toolAndIterationBudgetsStopFurtherWork() {
+    @Test void repeatedReadsObserveNewStateAndKeepDistinctReceipts() {
+        var next = new Agent();
+        next.setId("h1");
+        next.setHostname("new-value");
+        var prior = new Agent();
+        prior.setId("h1");
+        prior.setHostname("old-value");
+        when(hosts.findById("h1")).thenReturn(Optional.of(prior), Optional.of(next));
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
-                call("1", "listHosts", "{}"), call("2", "listHosts", "{}"))));
-        OrchestrationRun run = new OrchestrationRun();
-        var events = runner.collect(request(true, 1, 1), run);
-        verify(hosts, times(1)).findById("h1");
-        verify(model, times(1)).stream(any(Prompt.class));
-        assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.ERROR)
-                .extracting(AgentEvent::getContent).containsExactly("Bound resource chat budget reached");
-        assertThat(run.isFailed()).isTrue();
+                call("1", "listHosts", "{}"), call("2", "listHosts", "{}"))), Flux.just(text("done")));
+        var events = collect(true);
+        verify(hosts, times(2)).findById("h1");
+        verify(model, times(2)).stream(any(Prompt.class));
+        assertThat(run.isFailed()).isFalse();
         var displayCalls = events.stream().filter(event -> event.getType() == AgentEvent.Type.TOOL_CALL).toList();
         var displayResults = events.stream().filter(event -> event.getType() == AgentEvent.Type.TOOL_RESULT).toList();
-        assertThat(displayCalls).hasSize(1);
-        assertThat(displayResults).hasSize(1);
-        assertThat(displayResults.get(0).getMetadata()).isEqualTo(displayCalls.get(0).getMetadata());
+        assertThat(displayCalls).hasSize(2).extracting(AgentEvent::getCallId).doesNotHaveDuplicates();
+        assertThat(displayResults).extracting(AgentEvent::getCallId)
+                .containsExactlyElementsOf(displayCalls.stream().map(AgentEvent::getCallId).toList());
+        assertThat(displayResults.get(0).getToolResult()).contains("old-value");
+        assertThat(displayResults.get(1).getToolResult()).contains("new-value");
     }
 
     @Test void reusedProviderIdAcrossRoundsHasDistinctDisplayIdsAndUnchangedProtocolPairs() {
@@ -135,25 +162,27 @@ class BoundResourceChatRunnerTest {
             }
             return current < 2 ? Flux.just(calls(call(providerId, "listHosts", "{}"))) : Flux.just(text("Complete"));
         });
-        var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+        var events = collect(true);
         var displayCalls = events.stream().filter(event -> event.getType() == AgentEvent.Type.TOOL_CALL).toList();
         var displayResults = events.stream().filter(event -> event.getType() == AgentEvent.Type.TOOL_RESULT).toList();
         assertThat(displayCalls).hasSize(2);
         assertThat(displayResults).hasSize(2);
-        assertThat(displayCalls).extracting(event -> event.getMetadata().get("callId")).doesNotHaveDuplicates();
+        assertThat(displayCalls).extracting(AgentEvent::getCallId).doesNotHaveDuplicates();
         for (int i = 0; i < 2; i++) {
-            assertThat(displayCalls.get(i).getMetadata()).isEqualTo(displayResults.get(i).getMetadata());
+            assertThat(displayCalls.get(i).getCallId()).startsWith("stream-").isEqualTo(displayResults.get(i).getCallId());
         }
         assertThat(events.toString()).doesNotContain(providerId);
         verify(model, times(3)).stream(any(Prompt.class));
     }
 
     @Test void disabledToolsStillValidateScopeAndRejectModelRequestedTools() {
+        var round = new AtomicInteger();
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             assertThat(((ToolCallingChatOptions) invocation.getArgument(0, Prompt.class).getOptions()).getToolCallbacks()).isEmpty();
-            return Flux.just(calls(call("1", "listHosts", "{}")));
+            return round.getAndIncrement() == 0 ? Flux.just(calls(call("1", "listHosts", "{}"))) : Flux.just(text("done"));
         });
-        runner.collect(request(false, 1, 1), new OrchestrationRun());
+        assertThat(collect(false)).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
+                .singleElement().satisfies(event -> assertThat(event.getToolResult()).contains("NOT_BOUND"));
         verify(revalidator, atLeast(3)).revalidateReadScope(scope);
         verifyNoInteractions(hosts);
     }
@@ -161,7 +190,9 @@ class BoundResourceChatRunnerTest {
     @Test void scopeChangeBeforeModelOutputReleasePreventsContent() {
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> Flux.just(text("must not escape"))
                 .doOnComplete(() -> when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("secret"))));
-        var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+        var events = collect(true);
+        assertThat(run.isFailed()).isTrue();
+        assertThat(run.response()).isEmpty();
         assertThat(events).noneMatch(event -> event.getType() == AgentEvent.Type.CONTENT);
         assertThat(events.toString()).doesNotContain("secret", "must not escape");
     }
@@ -172,8 +203,7 @@ class BoundResourceChatRunnerTest {
             entered.countDown();
             return Flux.never();
         }));
-        OrchestrationRun run = new OrchestrationRun();
-        var subscription = runner.stream(request(true, 8, 12), run).subscribe();
+        var subscription = engine.process(request(true), run).subscribe();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             subscription.dispose();
@@ -196,8 +226,7 @@ class BoundResourceChatRunnerTest {
         });
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
                 call("1", "listHosts", "{}"), call("2", "listHosts", "{}"))));
-        OrchestrationRun run = new OrchestrationRun();
-        var subscription = runner.stream(request(true, 8, 12), run).subscribe();
+        var subscription = engine.process(request(true), run).subscribe();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             subscription.dispose();
@@ -209,11 +238,10 @@ class BoundResourceChatRunnerTest {
         } finally { release.countDown(); subscription.dispose(); }
     }
 
-    @Test void oversizedModelRoundReleasesNoPartialContentAndDoesNotDispatch() {
-        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(text("x".repeat(32_001)),
-                calls(call("1", "listHosts", "{}"))));
-        OrchestrationRun run = new OrchestrationRun();
-        var events = runner.collect(request(true, 8, 12), run);
+    @Test void interruptedModelRoundReleasesNoUnverifiedContentAndDoesNotDispatch() {
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.concat(Flux.just(text("password=partial-secret"),
+                calls(call("1", "listHosts", "{}"))), Flux.error(new IllegalStateException("stream interrupted"))));
+        var events = collect(true);
         assertThat(events).noneMatch(event -> event.getType() == AgentEvent.Type.CONTENT);
         assertThat(run.response()).isEmpty();
         assertThat(run.isFailed()).isTrue();
@@ -222,31 +250,34 @@ class BoundResourceChatRunnerTest {
 
     @Test void failedActorOrScopeRejectsEvenWithoutToolsBeforeModelAdmission() {
         when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("revoked"));
-        var events = runner.collect(request(false, 8, 12), new OrchestrationRun());
-        assertThat(events).singleElement().satisfies(event -> assertThat(event.getType()).isEqualTo(AgentEvent.Type.ERROR));
+        var events = collect(false);
+        assertThat(events).extracting(AgentEvent::getType).containsExactly(AgentEvent.Type.SESSION, AgentEvent.Type.ERROR);
         verifyNoInteractions(models, model, hosts);
     }
 
-    @Test void runnerHasNoDependenciesOnGlobalExecutionServices() {
-        assertThat(DefaultBoundResourceChatRunner.class.getDeclaredFields())
-                .filteredOn(field -> !java.lang.reflect.Modifier.isStatic(field.getModifiers()))
-                .extracting(field -> field.getType().getSimpleName())
-                .containsExactlyInAnyOrder("ChatModelFactory", "ScopedReadToolFactory", "ScopedToolAccess", "SensitiveDataFilter");
+    @Test void globalHostAndShellServicesNeverParticipateInBoundDispatch() {
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
+                call("1", "listHosts", "{}"), call("2", "executeScript", "{}"))), Flux.just(text("done")));
+        collect(true);
+        verify(hosts).findById("h1");
+        verifyNoInteractions(dependency(AgentRepository.class), dependency(com.easyshell.server.ai.tool.HostListTool.class),
+                dependency(com.easyshell.server.ai.tool.ScriptExecuteTool.class));
     }
 
     @Test void modelErrorsLogOnlyFixedStageAndType() {
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DefaultBoundResourceChatRunner.class);
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(OrchestratorEngine.class);
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start();
         logger.addAppender(logs);
         try {
             when(model.stream(any(Prompt.class))).thenReturn(Flux.error(new IllegalStateException("password=provider-secret")));
-            var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+            var events = collect(true);
             assertThat(events.toString()).doesNotContain("provider-secret");
             assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.ERROR)
-                    .extracting(AgentEvent::getContent).containsExactly("Bound resource chat failed");
-            assertThat(logs.list).singleElement().satisfies(event -> {
-                assertThat(event.getFormattedMessage()).isEqualTo("BOUND_RESOURCE_CHAT_FAILURE stage=MODEL_STREAM type=ILLEGAL_STATE");
+                    .extracting(AgentEvent::getContent).hasSize(1);
+            assertThat(logs.list).anySatisfy(event -> assertThat(event.getFormattedMessage()).contains("LLM streaming failed"));
+            assertThat(logs.list).allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain("provider-secret");
                 assertThat(event.getThrowableProxy()).isNull();
             });
         } finally {
@@ -255,8 +286,8 @@ class BoundResourceChatRunnerTest {
         }
     }
 
-    @Test void toolReadErrorsLogOnlyFixedStageAndUnknownType() {
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DefaultBoundResourceChatRunner.class);
+    @Test void toolReadErrorsNeverDiscloseInternalDiagnostics() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(OrchestratorEngine.class);
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start();
         logger.addAppender(logs);
@@ -264,11 +295,12 @@ class BoundResourceChatRunnerTest {
             when(hosts.findById("h1")).thenThrow(new RuntimeException("password=repository-secret"));
             when(model.stream(any(Prompt.class))).thenReturn(
                     Flux.just(calls(call("1", "listHosts", "{}"))), Flux.just(text("Done")));
-            var events = runner.collect(request(true, 8, 12), new OrchestrationRun());
+            var events = collect(true);
             assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
-                    .extracting(AgentEvent::getToolResult).containsExactly("Resource read unavailable");
-            assertThat(logs.list).singleElement().satisfies(event -> {
-                assertThat(event.getFormattedMessage()).isEqualTo("BOUND_RESOURCE_CHAT_FAILURE stage=TOOL_READ type=OTHER");
+                    .singleElement().satisfies(event -> assertThat(event.getToolResult()).contains("\"status\":\"FAILED\""));
+            assertThat(events.toString()).doesNotContain("repository-secret");
+            assertThat(logs.list).isNotEmpty().allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain("repository-secret");
                 assertThat(event.getThrowableProxy()).isNull();
             });
         } finally {
@@ -281,8 +313,7 @@ class BoundResourceChatRunnerTest {
         when(model.stream(any(Prompt.class))).thenReturn(
                 Flux.just(text("password="), calls(call("1", "listHosts", "{}"))),
                 Flux.just(text("actual-secret")));
-        OrchestrationRun run = new OrchestrationRun();
-        var events = runner.collect(request(true, 8, 12), run);
+        var events = collect(true);
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.CONTENT)
                 .extracting(AgentEvent::getContent).containsExactly("password=***");
         assertThat(events.toString()).doesNotContain("actual-secret");
@@ -290,22 +321,25 @@ class BoundResourceChatRunnerTest {
     }
 
     @Test void preCancelledRunIsSealedWithoutStartingAnything() throws Exception {
-        OrchestrationRun run = new OrchestrationRun();
         run.cancel();
-        assertThat(runner.collect(request(true, 8, 12), run)).isEmpty();
+        assertThat(collect(true)).isEmpty();
         run.quiescence().get(5, TimeUnit.SECONDS);
         verifyNoInteractions(models, model, revalidator, hosts);
     }
 
-    @Test void oversizedToolResultFailsAndNeverReportsDoneOrStartsAnotherModelRound() {
+    @Test void revocationDuringReadWithholdsDataAndPreventsNextModelRound() {
+        when(hosts.findById("h1")).thenAnswer(invocation -> {
+            when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("revoked"));
+            var stale = new Agent();
+            stale.setId("h1");
+            stale.setHostname("stale-host");
+            return Optional.of(stale);
+        });
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(call("1", "listHosts", "{}"))));
-        var limits = new BoundResourceChatRunner.Limits(8, 12, 3, 32_000, 8_000, 1, 64_000, Duration.ofSeconds(5));
-        var request = new BoundResourceChatRunner.Request(context, "fake", "model", List.of(new UserMessage("hi")), true, limits);
-        OrchestrationRun run = new OrchestrationRun();
-        var events = runner.collect(request, run);
+        var events = collect(true);
         assertThat(events).noneMatch(event -> event.getType() == AgentEvent.Type.DONE);
-        assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.ERROR)
-                .extracting(AgentEvent::getContent).containsExactly("Bound resource chat budget reached");
+        assertThat(events.toString()).doesNotContain("revoked", "stale-host");
+        assertThat(events).extracting(AgentEvent::getType).containsOnlyOnce(AgentEvent.Type.ERROR);
         assertThat(run.isFailed()).isTrue();
         verify(model, times(1)).stream(any(Prompt.class));
     }
@@ -321,8 +355,7 @@ class BoundResourceChatRunnerTest {
         var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
         when(model.stream(any(Prompt.class))).thenReturn(Flux.create(sink ->
                 executor.execute(() -> { sink.next(chunk); sink.complete(); })));
-        OrchestrationRun run = new OrchestrationRun();
-        var subscription = runner.stream(request(true, 8, 12), run).subscribe();
+        var subscription = engine.process(request(true), run).subscribe();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             subscription.dispose();
@@ -350,8 +383,7 @@ class BoundResourceChatRunnerTest {
                 Thread.currentThread().interrupt();
             } finally { upstreamExited.complete(null); }
         })));
-        OrchestrationRun run = new OrchestrationRun();
-        var subscription = runner.stream(request(true, 8, 12), run).subscribe();
+        var subscription = engine.process(request(true), run).subscribe();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
             subscription.dispose();
@@ -362,19 +394,34 @@ class BoundResourceChatRunnerTest {
         } finally { release.countDown(); subscription.dispose(); executor.shutdownNow(); }
     }
 
-    @Test void globalContextAndSystemHistoryAreRejected() {
-        assertThatThrownBy(() -> new BoundResourceChatRunner.Request(
-                new AiToolContext(7L, "ip", "s", new AiToolContext.Global()), "fake", "model", List.of(), true,
-                BoundResourceChatRunner.Limits.defaults())).isInstanceOf(IllegalArgumentException.class);
-        var request = new BoundResourceChatRunner.Request(context, "fake", "model", List.of(new SystemMessage("injected")),
-                true, BoundResourceChatRunner.Limits.defaults());
-        runner.collect(request, new OrchestrationRun());
-        verifyNoInteractions(model);
+    @Test void globalContextCannotAuthorizeExplicitResourceTargets() {
+        var request = request(true);
+        request.setToolContext(new AiToolContext(7L, "ip", "session", new AiToolContext.Global()));
+        request.setTargetAgentIds(List.of("h1"));
+        assertThat(engine.process(request, run).collectList().block(Duration.ofSeconds(5)))
+                .extracting(AgentEvent::getType).containsExactly(AgentEvent.Type.SESSION, AgentEvent.Type.ERROR);
+        verifyNoInteractions(models, model, hosts);
     }
 
-    private BoundResourceChatRunner.Request request(boolean tools, int iterations, int calls) {
-        return new BoundResourceChatRunner.Request(context, "fake", "model", List.of(new UserMessage("password=history-secret")), tools,
-                new BoundResourceChatRunner.Limits(iterations, calls, 3, 32_000, 8_000, 32_000, 64_000, Duration.ofSeconds(5)));
+    private <T> T dependency(Class<T> type) {
+        return type.cast(dependencies.get(type));
+    }
+
+    private List<AgentEvent> collect(boolean tools) {
+        return engine.process(request(tools), run).collectList().block(Duration.ofSeconds(10));
+    }
+
+    private OrchestratorRequest request(boolean tools) {
+        var request = new OrchestratorRequest();
+        request.setUserId(context.userId());
+        request.setSourceIp(context.sourceIp());
+        request.setSessionId(context.sessionId());
+        request.setToolContext(context);
+        request.setProvider("fake");
+        request.setModel("model");
+        request.setHistory(List.of(new UserMessage("read inventory")));
+        request.setEnableTools(tools);
+        return request;
     }
 
     private static AssistantMessage.ToolCall call(String id, String name, String args) {

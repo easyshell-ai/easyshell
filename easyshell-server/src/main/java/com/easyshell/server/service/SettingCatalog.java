@@ -13,12 +13,12 @@ public final class SettingCatalog {
     public static final Set<String> PROVIDERS = Set.of("openai", "anthropic", "ollama", "gemini", "github-copilot");
     public static final Map<String, List<String>> CHANNEL_KEYS = Map.of(
             "telegram", List.of("bot-token", "allowed-chat-ids"),
-            "discord", List.of("bot-token", "guild-id", "allowed-channel-ids"),
+            "discord", List.of("bot-token", "allowed-channel-ids"),
             "dingtalk", List.of("mode", "webhook-url", "secret", "client-id", "client-secret", "push-targets"),
             "feishu", List.of("mode", "webhook-url", "secret", "app-id", "app-secret", "push-targets"),
             "slack", List.of("webhook-url", "bot-token"),
             "wechat-work", List.of("webhook-url"));
-    private static final Set<String> CHANNEL_SECRETS = Set.of(
+    public static final Set<String> CHANNEL_SECRETS = Set.of(
             "bot-token", "webhook-url", "secret", "client-id", "client-secret", "app-id", "app-secret");
     private static final Map<String, Entry> ENTRIES = new LinkedHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -61,9 +61,6 @@ public final class SettingCatalog {
         readOnly("ai.memory.embedding-base-url", "url", "", "Embedding uses provider base URL", "NOT_APPLIED");
         readOnly("ai.memory.sop-enabled", "boolean", "true", "Runtime uses ai.sop.enabled", "NOT_APPLIED");
         readOnly("ai.orchestrator.system-prompt-override", "string", "", "No runtime consumer", "NOT_APPLIED");
-        for (String key : List.of("max-consecutive-errors")) {
-            live("ai.orchestrator." + key, "integer", 1., 1000., List.of(), "OrchestratorEngine runtime limits", "NEXT_EXECUTION_READ", "GENERIC", "AI_CONFIG");
-        }
         live("ai.memory.enabled", "boolean", null, null, List.of(),
                 "MemoryRetriever/SessionSummarizer runtime checks; memory beans also deployment-conditioned",
                 "NEXT_READ_RUNTIME_ONLY_DEPLOYMENT_BEANS_UNCHANGED", "GENERIC", "AI_CONFIG");
@@ -78,11 +75,12 @@ public final class SettingCatalog {
             readOnly(prefix + "provider", "string", "", "No runtime consumer", "NOT_APPLIED");
             readOnly(prefix + "model", "string", "", "No runtime consumer", "NOT_APPLIED");
         }
+        readOnly("ai.channel.discord.guild-id", "string", "", "Private messages do not use guilds", "NOT_APPLIED");
         readOnly("ai.channel.context-mode", "string", "persistent", "No runtime consumer", "NOT_APPLIED");
         readOnly("ai.channel.session-timeout", "integer", "30", "No runtime consumer", "NOT_APPLIED");
         readOnly("ai.channel.default-provider", "string", "", "No runtime consumer", "NOT_APPLIED");
         readOnly("ai.channel.default-model", "string", "", "No runtime consumer", "NOT_APPLIED");
-        integers("ai.context.", Map.of("tool-result-max-length", 3000));
+        runtimeInteger("ai.context.tool-result-max-length");
         live("ai.context.chars-per-token", "number", 0.1, 100., List.of(), "TokenEstimator", "NEXT_READ", "GENERIC");
         live("ai.context.response-reserve-ratio", "number", 0.01, 0.9, List.of(), "Chat context budgeting", "NEXT_READ", "GENERIC");
         live("ai.compaction.enabled", "boolean", null, null, List.of(),
@@ -105,34 +103,20 @@ public final class SettingCatalog {
                 "ChatContextCompactionService summary transcript budget", "NEXT_READ", "GENERIC");
         live("ai.compaction.summary-message-max-chars", "integer", 500., 100_000., List.of(),
                 "ChatContextCompactionService per-message summary cap", "NEXT_READ", "GENERIC");
-        integers("ai.tool.", Map.of("output-max-lines", 50));
-        integers("ai.planning.", Map.of("min-message-length", 20));
-        integers("ai.plan.", Map.of("max-step-retries", 2, "confirmation-timeout", 300));
-        live("ai.plan.max-parallel-tasks", "integer", 1., 100., List.of(), "PlanExecutor constructor", "SERVER_RESTART", "GENERIC");
-        for (String key : List.of("ai.planning.enabled", "ai.plan.summary-enabled", "ai.plan.synthesis-enabled", "ai.review.enabled", "ai.review.always", "ai.sop.enabled", "ai.iteration.persistence.enabled")) {
+        runtimeInteger("ai.tool.output-max-lines");
+        for (String key : List.of("ai.sop.enabled", "ai.iteration.persistence.enabled")) {
             live(key, "boolean", null, null, List.of(), "Agentic runtime consumer", "NEXT_EXECUTION_READ", "GENERIC");
         }
-        live("ai.plan.failure-strategy", "enum", null, null, List.of("ask_user", "retry", "skip", "abort"), "PlanExecutor", "NEXT_EXECUTION_READ", "GENERIC");
-        live("ai.agent.background-pool-size", "integer", 1., 100., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
-        live("ai.agent.task-timeout-sec", "integer", 1., 86400., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
-        for (String key : List.of("ai.planning.confirmation-required-risk", "ai.plan.parallel-timeout-sec", "ai.iteration.persistence.retention-days")) {
-            readOnly(key, "string", "", "No verified live consumer", "NOT_APPLIED");
-        }
-        integers("ai.iteration.persistence.", Map.of("max-per-session", 500));
-        integers("ai.dag.", Map.of("step-timeout-sec", 300, "checkpoint-timeout-sec", 600));
-        live("ai.dag.max-concurrent-steps", "integer", 1., 100., List.of(), "DagExecutor constructor", "SERVER_RESTART", "GENERIC");
-        readOnly("ai.dag.enabled", "boolean", "true", "No verified runtime consumer", "NOT_APPLIED");
+        readOnly("ai.iteration.persistence.retention-days", "string", "", "No verified live consumer", "NOT_APPLIED");
+        runtimeInteger("ai.iteration.persistence.max-per-session");
         readOnly("ai.memory.max-results", "integer", "5", "Runtime uses ai.memory.retrieval-top-k", "NOT_APPLIED");
         live("ai.memory.retrieval-top-k", "integer", 1., 100., List.of(), "MemoryRetriever runtime retrieval", "NEXT_READ", "GENERIC");
-        for (String key : List.of("ai.adaptive.enabled", "ai.adaptive.classifier-use-llm")) {
-            live(key, "boolean", null, null, List.of(), "Adaptive classifier/prompt/tool selection", "NEXT_READ", "GENERIC");
-        }
         for (String key : List.of("ai.memory.similarity-threshold", "ai.memory.token-budget-ratio", "ai.sop.confidence-threshold")) {
             live(key, "number", 0., 1., List.of(), "Memory/SOP retrieval", "NEXT_READ", "GENERIC");
         }
         live("ai.memory.vector-store-path", "string", null, null, List.of(), "MemoryVectorStoreConfig initialization", "SERVER_RESTART", "GENERIC");
         live("ai.sop.extraction-cron", "cron", null, null, List.of(), "SopExtractor scheduled annotation", "SERVER_RESTART", "GENERIC");
-        integers("ai.sop.", Map.of("min-success-count", 3));
+        runtimeInteger("ai.sop.min-success-count");
         for (String key : List.of("banned-commands", "high-commands", "low-commands", "low-compound-commands")) {
             live("ai.risk." + key, "string-array", null, null, List.of(), "Existing CommandRiskEngine", "NEXT_READ", "GENERIC", "AI_RISK");
         }
@@ -169,9 +153,9 @@ public final class SettingCatalog {
         if (!Set.of("ai.github-copilot.temperature", "ai.github-copilot.top-p").contains(key)) return null;
         return com.easyshell.server.ai.service.ChatModelFactory.copilotSamplingApplicability();
     }
-    private static void integers(String prefix, Map<String, Integer> defaults) {
-        defaults.forEach((key, ignored) -> live(prefix + key, "integer", key.equals("max-step-retries") ? 0. : 1., 1_000_000., List.of(),
-                "Agentic runtime consumer", "NEXT_EXECUTION_READ", "GENERIC"));
+    private static void runtimeInteger(String key) {
+        live(key, "integer", 1., 1_000_000., List.of(),
+                "Agentic runtime consumer", "NEXT_EXECUTION_READ", "GENERIC");
     }
 
     public static List<SettingDefinitionVO> definitions() { return ENTRIES.values().stream().map(Entry::definition).toList(); }

@@ -16,8 +16,7 @@ import org.springframework.security.core.Authentication;
 import java.util.List;
 import java.util.Optional;
 import java.util.Map;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.ArrayList;
 import java.sql.ResultSet;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -106,13 +105,22 @@ class WorkspaceStatusServiceTest {
         assertFalse(WorkspaceStatusService.RUN_FACTS.contains("content"));
     }
 
-    @Test void descendantTraversalHandlesVeryDeepChainsAndCyclesWithoutCallStackGrowth() {
-        Map<String, List<String>> children = new HashMap<>();
-        for (int i = 0; i < 50_000; i++) children.put("s" + i, List.of("s" + (i + 1)));
-        children.put("s50000", List.of("s0"));
-        var visited = new HashSet<String>();
-        WorkspaceStatusService.collect("s0", children, visited);
-        assertEquals(50_001, visited.size());
+    @Test void projectsEverySessionInADeepChainAttachedToACycleWithoutDoubleCounting() {
+        var catalog = new ArrayList<AiChatSession>();
+        catalog.add(session("s0", "s1", null));
+        for (int i = 1; i <= 50_000; i++) catalog.add(session("s" + i, "s" + (i - 1), null));
+        when(sessions.findAll()).thenReturn(catalog);
+        when(jdbc.query(eq(WorkspaceStatusService.RUN_FACTS), org.mockito.ArgumentMatchers.<RowMapper<WorkspaceStatusService.RunFact>>any()))
+                .thenReturn(List.of(fact("s0", "RUNNING", false), fact("s1", "STOPPING", false),
+                        fact("s50000", "INTERRUPTED", false)));
+
+        var statuses = service.snapshot(auth).sessions();
+        assertEquals(50_001, statuses.size());
+        for (int i = 0; i < statuses.size(); i++) {
+            var status = statuses.get(i);
+            assertEquals(i < 2 ? 2 : i < 50_000 ? 1 : 0, status.activeDescendantCount());
+            assertEquals("INTERRUPTED", status.aggregateRunStatus());
+        }
     }
 
     @Test void cycleDoesNotCountSelfAsAnActiveDescendantOrDuplicateActivity() {

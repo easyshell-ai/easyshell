@@ -9,6 +9,8 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.Set;
 import java.util.UUID;
 
@@ -92,6 +94,17 @@ public class AttachmentStorage {
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Attachment is not a regular file");
         if (Files.size(target) != expectedSize) throw new IOException("Attachment size changed");
         return Files.newInputStream(target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    record Stamp(Object fileKey, FileTime modified, long size) {}
+
+    /** Blobs are created once. Detect deletion, replacement and truncation without reading the body. */
+    Stamp stamp(String id, long expectedSize) throws IOException {
+        Path target = file(id);
+        var attributes = Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile() || expectedSize <= 0 || attributes.size() != expectedSize
+                || !Files.isReadable(target)) throw new IOException("Attachment unavailable");
+        return new Stamp(attributes.fileKey(), attributes.lastModifiedTime(), attributes.size());
     }
 
     public byte[] read(String id, long expectedSize) throws IOException {

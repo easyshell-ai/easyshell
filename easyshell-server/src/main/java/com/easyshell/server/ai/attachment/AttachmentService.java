@@ -1,16 +1,21 @@
 package com.easyshell.server.ai.attachment;
 
 import com.easyshell.server.ai.attachment.entity.AiChatAttachment;
+import com.easyshell.server.ai.attachment.AttachmentInputs.Version;
 import com.easyshell.server.ai.attachment.repository.AiChatAttachmentRepository;
+import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import jakarta.annotation.PreDestroy;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,6 +36,7 @@ public class AttachmentService {
     /** Default transport ceiling when no deployment override exists. */
     public static final long MAX_BYTES = 20L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
+    private static final String REUSE = "reuse:";
     private static final int CONTEXT_CHARS = 64_000;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
             "pem", "key");
@@ -57,6 +63,7 @@ public class AttachmentService {
     private final AttachmentStorage storage;
     private final AttachmentParseProcess parseProcess;
     private final TransactionTemplate transactions;
+    private final EntityManager entityManager;
 
     @Value("${easyshell.ai.attachments.max-bytes:20971520}")
     private long maxAttachmentBytes = MAX_BYTES;
@@ -84,11 +91,12 @@ public class AttachmentService {
 
     public AttachmentService(AiChatAttachmentRepository attachments, AiChatMessageRepository messages,
             LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage,
-            AttachmentParseProcess parseProcess, TransactionTemplate transactions) {
+            AttachmentParseProcess parseProcess, TransactionTemplate transactions, EntityManager entityManager) {
         this.attachments = attachments; this.messages = messages; this.users = users;
         this.sessions = sessions; this.filter = filter; this.storage = storage;
         this.parseProcess = parseProcess;
         this.transactions = transactions;
+        this.entityManager = entityManager;
     }
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
@@ -98,6 +106,113 @@ public class AttachmentService {
     public record SshKey(String name, String content) {}
     public record Metadata(String id, String name, String mediaType, long sizeBytes, String parseStatus,
                            String sessionId, Long messageId, LocalDateTime createdAt) {}
+
+    record SessionFile(String versionId, Long messageId, String name, String mediaType, long sizeBytes,
+                       String parseStatus, String text, List<Integer> renderedPages, int pdfTextPageLimit,
+                       Version version) {}
+
+    /** A single metadata-only read per batch, even for repeated pages and overlapping reads. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public void requireCurrent(String session, Long actor, Set<Version> versions) {
+        var sources = new HashSet<String>();
+        sources.add(session);
+        var expected = new HashMap<String, Version>();
+        for (var version : versions) {
+            sources.add(version.session());
+            if (expected.put(version.id(), version) != null) throw AttachmentInputs.unavailable();
+        }
+        for (var source : sources) {
+            if (!source.equals(sessions.requireReadable(source, actor).getId())) throw AttachmentInputs.unavailable();
+        }
+        var ids = List.copyOf(expected.keySet());
+        for (int i = 0; i < ids.size(); i += 512) {
+            for (var row : attachments.activeBindings(session, ids.subList(i, Math.min(i + 512, ids.size())))) {
+                var version = expected.remove(row.getId());
+                if (version == null || !version.matches(row)) throw AttachmentInputs.unavailable();
+            }
+        }
+        if (!expected.isEmpty()) throw AttachmentInputs.unavailable();
+        try {
+            for (var version : versions) {
+                String blob = version.source() == null ? version.id() : version.source();
+                if (!version.stamp().equals(storage.stamp(blob, version.stamp().size()))) throw AttachmentInputs.unavailable();
+            }
+        } catch (IOException unavailable) {
+            throw AttachmentInputs.unavailable();
+        }
+    }
+
+    /** The caller supplies local user message IDs from the active context, never model arguments. */
+    List<SessionFile> sessionFiles(String sessionId, Long userId, Collection<Long> activeIds, String versionId) {
+        if (!sessionId.equals(sessions.requireReadable(sessionId, userId).getId()) || activeIds.isEmpty()) {
+            return List.of();
+        }
+        var candidates = versionId == null ? attachments.findByMessageIdInOrderByCreatedAtAsc(activeIds)
+                : attachments.findById(versionId).stream().toList();
+        List<SessionFile> files = new ArrayList<>();
+        for (var file : candidates) {
+            if (!sessionId.equals(file.getSessionId()) || !userId.equals(file.getUploaderUserId())
+                    || file.getMessageId() == null || !activeIds.contains(file.getMessageId())
+                    || versionId != null && !versionId.equals(file.getId())
+                    || file.getSizeBytes() <= 0 || isSshKeyAttachment(file)) continue;
+            if (file.getSourceId() != null && attachments.findById(file.getSourceId())
+                    .filter(source -> file.getSourceId().equals(source.getId()) && isLibraryOriginal(source, userId)
+                            && source.getSizeBytes() == file.getSizeBytes() && source.getMediaType().equals(file.getMediaType()))
+                    .isEmpty()) continue;
+            try {
+                var result = sessionFile(file, versionId != null);
+                if (result != null) files.add(result);
+            } catch (IOException unavailable) {
+                // A deleted or replaced blob is no longer a readable version.
+            }
+        }
+        files.sort(Comparator.comparing(SessionFile::messageId).thenComparing(SessionFile::versionId));
+        return files;
+    }
+
+    private SessionFile sessionFile(AiChatAttachment file, boolean read) throws IOException {
+        var version = Version.capture(file, storage);
+        String status;
+        String text = "";
+        List<Integer> pages = List.of();
+        boolean pdf = "application/pdf".equals(file.getMediaType());
+        boolean image = IMAGE_MEDIA_TYPES.contains(file.getMediaType());
+        if (!pdf && !image && !TEXT_MEDIA_TYPES.contains(file.getMediaType())) return null;
+        long limit = pdf ? parseMaxBytes : Math.min(textMaxBytes, MAX_BYTES);
+        if (image) {
+            status = "IMAGE_ONLY";
+        } else if (file.getSizeBytes() > Math.max(1, limit)) {
+            status = "SIZE_LIMIT";
+        } else if (pdf) {
+            // Legacy PDF extracts can contain a diagnostic instead of text. Only trust a typed worker result.
+            status = "PDF_UNVERIFIED";
+            if (read) {
+                var parsed = parsePdf(file.storageId(), file.getSizeBytes());
+                status = parsed.status().name();
+                if (parsed.status() == AttachmentParseProcess.Status.OK) {
+                    if (containsPrivateKey(parsed.text())) return null;
+                    text = filter.filter(Objects.requireNonNullElse(parsed.text(), ""));
+                    status = text.isBlank() ? "NO_TEXT" : "TEXT_EXTRACTED";
+                    if (file.getSizeBytes() <= Math.max(1, mediaMaxBytes)) {
+                        pages = pdfPages(file).stream().map(AttachmentParseProcess.Page::number).toList();
+                    }
+                }
+            }
+        } else {
+            // Upload limits can change. Never mistake a stored size diagnostic for file content.
+            try {
+                String decoded = decodeText(storage.read(file.storageId(), file.getSizeBytes()));
+                if (containsPrivateKey(decoded)) return null;
+                text = filter.filter(decoded);
+                status = text.isEmpty() ? "NO_TEXT" : "TEXT_EXTRACTED";
+            } catch (BusinessException invalid) {
+                if (invalid.getCode() != 415) throw invalid;
+                status = "INVALID_TEXT";
+            }
+        }
+        return new SessionFile(file.getId(), file.getMessageId(), filter.filter(file.getOriginalName()),
+                file.getMediaType(), file.getSizeBytes(), status, text, pages, pdf ? Math.max(1, pdfMaxPages) : 0, version);
+    }
 
     @Transactional(readOnly = true)
     public List<Metadata> metadataForMessage(String sessionId, Long messageId, Long userId) {
@@ -128,12 +243,26 @@ public class AttachmentService {
 
     @Transactional(readOnly = true)
     public List<Context> contextForMessage(String sessionId, Long messageId, Long userId) {
-        return contexts(messageAttachments(sessionId, messageId, userId), userId);
+        var files = messageAttachments(sessionId, messageId, userId);
+        var materials = contexts(files, userId);
+        if (materials.isEmpty()) return materials;
+        var versions = new ArrayList<Version>();
+        try {
+            for (var file : files) {
+                if (materials.stream().anyMatch(material -> file.getId().equals(material.attachmentId()))) {
+                    versions.add(Version.capture(file, storage));
+                }
+            }
+        } catch (IOException unavailable) {
+            throw AttachmentInputs.unavailable();
+        }
+        return new AttachmentInputs<>(materials, userId, versions);
     }
 
     @Transactional(readOnly = true)
     public List<org.springframework.ai.content.Media> mediaForMessage(String sessionId, Long messageId, Long userId) {
         List<org.springframework.ai.content.Media> media = new ArrayList<>();
+        var versions = new ArrayList<Version>();
         for (var attachment : messageAttachments(sessionId, messageId, userId)) {
             boolean image = IMAGE_MEDIA_TYPES.contains(attachment.getMediaType());
             boolean pdf = "application/pdf".equals(attachment.getMediaType());
@@ -141,8 +270,10 @@ public class AttachmentService {
             // Oversized media is not loaded into heap or sent to the model; text context remains.
             if (attachment.getSizeBytes() <= 0 || attachment.getSizeBytes() > Math.max(1, mediaMaxBytes)) continue;
             try {
+                var version = Version.capture(attachment, storage);
+                int before = media.size();
                 if (image) {
-                    byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
+                    byte[] bytes = storage.read(attachment.storageId(), attachment.getSizeBytes());
                     media.add(org.springframework.ai.content.Media.builder()
                             .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
                             .data(new ByteArrayResource(bytes))
@@ -152,18 +283,32 @@ public class AttachmentService {
                 } else {
                     media.addAll(pdfPageMedia(attachment));
                 }
+                if (media.size() > before) versions.add(version);
             } catch (IOException unavailable) {
                 // Text/material context remains available; a missing image is not a retry trigger.
             }
         }
-        return media;
+        return new AttachmentInputs<>(media, userId, versions);
     }
 
     /** Providers that reject native PDF input still receive rendered pages as vision media. */
     private List<org.springframework.ai.content.Media> pdfPageMedia(AiChatAttachment attachment) {
+        List<org.springframework.ai.content.Media> media = new ArrayList<>();
+        for (AttachmentParseProcess.Page page : pdfPages(attachment)) {
+            media.add(org.springframework.ai.content.Media.builder()
+                    .mimeType(MimeTypeUtils.parseMimeType("image/png"))
+                    .data(new ByteArrayResource(page.png()))
+                    .name(filter.filter(attachment.getOriginalName() + " · page " + page.number()))
+                    .id(attachment.getId() + "-page-" + page.number())
+                    .build());
+        }
+        return List.copyOf(media);
+    }
+
+    private List<AttachmentParseProcess.Page> pdfPages(AiChatAttachment attachment) {
         Semaphore permits = parsePermits();
         if (!tryAcquire(permits)) return List.of();
-        Future<List<org.springframework.ai.content.Media>> future;
+        Future<List<AttachmentParseProcess.Page>> future;
         try {
             future = parseExecutor().submit(() -> {
                 try {
@@ -192,29 +337,18 @@ public class AttachmentService {
         }
     }
 
-    private List<org.springframework.ai.content.Media> renderPdfPages(AiChatAttachment attachment) {
-        List<AttachmentParseProcess.Page> pages;
-        try (InputStream input = storage.open(attachment.getId(), attachment.getSizeBytes())) {
+    private List<AttachmentParseProcess.Page> renderPdfPages(AiChatAttachment attachment) {
+        try (InputStream input = storage.open(attachment.storageId(), attachment.getSizeBytes())) {
             AttachmentParseProcess.Render rendered = parseProcess.render(input, Math.max(1, mediaMaxBytes),
                     Math.max(0, pdfRenderMaxPages), Math.max(1, pdfRenderMaxPagePixels),
                     Math.max(1, pdfRenderMaxTotalPixels), PDF_RENDER_MAX_DPI, PDF_RENDER_MIN_DPI,
                     parseTimeoutMillis());
             if (rendered.status() != AttachmentParseProcess.Status.OK) return List.of();
-            pages = rendered.pages();
+            return rendered.pages();
         } catch (IOException unavailable) {
             // Text extraction remains the fallback for malformed or unsupported PDFs.
             return List.of();
         }
-        List<org.springframework.ai.content.Media> media = new ArrayList<>();
-        for (AttachmentParseProcess.Page page : pages) {
-            media.add(org.springframework.ai.content.Media.builder()
-                    .mimeType(MimeTypeUtils.parseMimeType("image/png"))
-                    .data(new ByteArrayResource(page.png()))
-                    .name(filter.filter(attachment.getOriginalName() + " · page " + page.number()))
-                    .id(attachment.getId() + "-page-" + page.number())
-                    .build());
-        }
-        return List.copyOf(media);
     }
 
     private List<AiChatAttachment> messageAttachments(String sessionId, Long messageId, Long userId) {
@@ -282,17 +416,7 @@ public class AttachmentService {
                 if (size > Math.max(1, textMaxBytes)) {
                     text = NOT_PARSED_HINT;
                 } else {
-                    byte[] bytes = storage.read(id, size);
-                    try {
-                        text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-                    } catch (CharacterCodingException invalid) {
-                        throw new BusinessException(415, "Attachment must be UTF-8 text");
-                    }
-                    if (text.startsWith("\uFEFF")) text = text.substring(1);
-                    if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
-                        throw new BusinessException(415, "Binary attachment content is unsupported");
-                    }
+                    text = decodeText(storage.read(id, size));
                 }
             } else if (pdf) {
                 text = size > Math.max(1, parseMaxBytes) ? NOT_PARSED_HINT : extractPdf(id, size);
@@ -309,7 +433,10 @@ public class AttachmentService {
             attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
             attachment.setCreatedAt(LocalDateTime.now());
             // File IO and text extraction happen before this short persistence transaction.
-            transactions.executeWithoutResult(status -> attachments.saveAndFlush(attachment));
+            transactions.executeWithoutResult(status -> {
+                if (sessionId != null) lockSession(sessionId);
+                attachments.saveAndFlush(attachment);
+            });
         } catch (BusinessException failure) {
             cleanup(id);
             throw failure;
@@ -341,7 +468,7 @@ public class AttachmentService {
         AttachmentStorage.requireId(id);
         var attachment = attachments.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
-        if (!Objects.equals(attachment.getUploaderUserId(), userId))
+        if (attachment.getSourceId() != null || !Objects.equals(attachment.getUploaderUserId(), userId))
             throw new BusinessException(404, "Attachment not found");
         if (sessionId == null || !Objects.equals(sessionId, attachment.getSessionId())
                 || attachment.getMessageId() == null)
@@ -384,10 +511,24 @@ public class AttachmentService {
         requireKeyOwner(attachment, userId);
         try {
             return new Download(attachment.getOriginalName(), attachment.getSizeBytes(),
-                    storage.open(id, attachment.getSizeBytes()));
+                    storage.open(attachment.storageId(), attachment.getSizeBytes()));
         } catch (IOException failure) {
             throw new BusinessException(404, "Attachment file is unavailable");
         }
+    }
+
+    private void lockSession(String sessionId) {
+        if (entityManager.find(AiChatSession.class, sessionId, LockModeType.PESSIMISTIC_WRITE) == null) {
+            throw new BusinessException(404, "Session not found");
+        }
+    }
+
+    /** The writer holds the session lock. Lock originals in binding order before changing any aliases. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void releaseSessionLocked(String sessionId) {
+        attachments.originalIdsForSession(sessionId).stream().sorted().forEach(attachments::lockId);
+        attachments.detachOriginals(sessionId);
+        attachments.deleteAliases(sessionId);
     }
 
     /** Call after persisting the user message, in the same transaction. Returns filtered model context.
@@ -397,28 +538,38 @@ public class AttachmentService {
         users.requireActive(userId);
         List<String> checked = checkedIds(ids);
         if (checked.isEmpty()) return List.of();
+        lockSession(sessionId);
         sessions.requireReadable(sessionId, userId);
         var message = messages.findById(messageId)
                 .orElseThrow(() -> new BusinessException(404, "Message not found"));
         if (!Objects.equals(sessionId, message.getSessionId()) || !"user".equals(message.getRole())) {
             throw new BusinessException(409, "Attachment requires a user message in the target session");
         }
-        Map<String, AiChatAttachment> locked = new HashMap<>();
+        Map<String, AiChatAttachment> locked = new LinkedHashMap<>();
         // Deterministic locking order avoids deadlocks for overlapping attachment batches.
-        for (String id : checked.stream().sorted().toList()) {
-            var attachment = attachments.findForUpdate(id)
+        for (String id : checked.stream().sorted(Comparator.comparing(AttachmentService::originalId)).toList()) {
+            var attachment = attachments.findForUpdate(originalId(id))
                     .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
-            checkSession(attachment, userId);
-            if ((attachment.getSessionId() != null && !sessionId.equals(attachment.getSessionId()))
-                    || (attachment.getMessageId() != null && !messageId.equals(attachment.getMessageId()))) {
-                throw new BusinessException(409, "Attachment is already associated with another message or session");
-            }
-            requireKeyOwner(attachment, userId);
+            // Preflight may have loaded this entity before a competing binding acquired the row lock.
+            entityManager.refresh(attachment, LockModeType.PESSIMISTIC_WRITE);
+            requireBindable(attachment, id, sessionId, messageId, userId);
             locked.put(id, attachment);
         }
-        for (var attachment : locked.values()) {
-            attachment.setSessionId(sessionId); attachment.setMessageId(messageId);
-            attachments.save(attachment);
+        for (var entry : locked.entrySet()) {
+            String id = entry.getKey();
+            var attachment = entry.getValue();
+            if (id.startsWith(REUSE)) {
+                var binding = attachments.findBySourceIdAndMessageId(attachment.getId(), messageId)
+                        .orElseGet(() -> reuse(attachment, sessionId, messageId));
+                if (!sessionId.equals(binding.getSessionId()) || !userId.equals(binding.getUploaderUserId())) {
+                    throw new BusinessException(409, "Inconsistent attachment binding");
+                }
+                entry.setValue(binding);
+            } else {
+                attachment.setSessionId(sessionId);
+                attachment.setMessageId(messageId);
+            }
+            attachments.save(entry.getValue());
         }
         return contexts(checked.stream().map(locked::get).toList(), userId);
     }
@@ -430,12 +581,9 @@ public class AttachmentService {
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
         List<AiChatAttachment> result = new ArrayList<>();
         for (String id : checkedIds(ids)) {
-            var attachment = requireReadable(id, userId);
-            if ((attachment.getSessionId() != null && !attachment.getSessionId().equals(sessionId))
-                    || attachment.getMessageId() != null) {
-                throw new BusinessException(409, "Attachment cannot be associated with this message");
-            }
-            requireKeyOwner(attachment, userId);
+            var attachment = attachments.findById(originalId(id))
+                    .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
+            requireBindable(attachment, id, sessionId, null, userId);
             result.add(attachment);
         }
         return contexts(result, userId);
@@ -443,11 +591,57 @@ public class AttachmentService {
 
     private List<String> checkedIds(List<String> ids) {
         if (ids == null || ids.isEmpty()) return List.of();
-        if (ids.size() > MAX_ATTACHMENTS || new HashSet<>(ids).size() != ids.size()) {
+        if (ids.size() > MAX_ATTACHMENTS || ids.stream().map(AttachmentService::originalId).distinct().count() != ids.size()) {
             throw new BusinessException(400, "Use at most six distinct attachments");
         }
-        ids.forEach(AttachmentStorage::requireId);
         return List.copyOf(ids);
+    }
+
+    private static String originalId(String id) {
+        String original = id != null && id.startsWith(REUSE) ? id.substring(REUSE.length()) : id;
+        AttachmentStorage.requireId(original);
+        return original;
+    }
+
+    private void requireBindable(AiChatAttachment source, String id, String sessionId, Long messageId, Long userId) {
+        // Shared history grants read access, not permission to submit another user's upload.
+        if (source.getSourceId() != null || !userId.equals(source.getUploaderUserId())) {
+            throw new BusinessException(404, "Attachment not found");
+        }
+        checkSession(source, userId);
+        if (!id.startsWith(REUSE)) {
+            if ((source.getSessionId() != null && !source.getSessionId().equals(sessionId))
+                    || (source.getMessageId() != null && !source.getMessageId().equals(messageId))) {
+                throw new BusinessException(409, "Attachment cannot be associated with this message");
+            }
+            return;
+        }
+        if (!isLibraryOriginal(source, userId)) throw new BusinessException(404, "Attachment not found");
+        try (var ignored = storage.open(source.getId(), source.getSizeBytes())) {
+            // Revalidate the immutable blob before accepting a new reference to it.
+        } catch (IOException missing) {
+            throw new BusinessException(404, "Attachment file is unavailable");
+        }
+    }
+
+    static boolean isLibraryOriginal(AiChatAttachment source, Long userId) {
+        return source.getSourceId() == null && userId.equals(source.getUploaderUserId())
+                && source.getSizeBytes() > 0 && !isSshKeyAttachment(source);
+    }
+
+    private static AiChatAttachment reuse(AiChatAttachment source, String sessionId, Long messageId) {
+        var copy = new AiChatAttachment();
+        copy.setId(UUID.randomUUID().toString());
+        copy.setSourceId(source.getId());
+        copy.setSessionId(sessionId);
+        copy.setMessageId(messageId);
+        copy.setUploaderUserId(source.getUploaderUserId());
+        copy.setOriginalName(source.getOriginalName());
+        copy.setMediaType(source.getMediaType());
+        copy.setSizeBytes(source.getSizeBytes());
+        copy.setExtractedText(source.getExtractedText());
+        copy.setCreatedAt(LocalDateTime.now());
+        return copy;
     }
 
     private AiChatAttachment requireReadable(String id, Long userId) {
@@ -469,9 +663,27 @@ public class AttachmentService {
 
     private static boolean isSshKeyAttachment(AiChatAttachment attachment) {
         String name = attachment.getOriginalName() == null ? "" : attachment.getOriginalName();
-        String extracted = attachment.getExtractedText() == null ? "" : attachment.getExtractedText();
         return name.matches("(?i).*\\.(pem|key)$") || SSH_KEY_FILENAME.matcher(name).matches()
-                || extracted.contains("PRIVATE KEY");
+                || containsPrivateKey(attachment.getExtractedText());
+    }
+
+    private static boolean containsPrivateKey(String text) {
+        return text != null && text.contains("PRIVATE KEY");
+    }
+
+    private static String decodeText(byte[] bytes) {
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException invalid) {
+            throw new BusinessException(415, "Attachment must be UTF-8 text");
+        }
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        if (text.codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')) {
+            throw new BusinessException(415, "Binary attachment content is unsupported");
+        }
+        return text;
     }
 
     private View view(AiChatAttachment attachment) {
@@ -505,9 +717,19 @@ public class AttachmentService {
     }
 
     private String extractPdf(String id, long size) {
+        var parsed = parsePdf(id, size);
+        return switch (parsed.status()) {
+            case OK -> parsed.text() == null ? "" : parsed.text();
+            case TIMEOUT -> PARSE_TIMEOUT_HINT;
+            case ENCRYPTED -> throw new BusinessException(415, "Encrypted PDF is unsupported");
+            default -> throw new BusinessException(415, "PDF text extraction failed");
+        };
+    }
+
+    private AttachmentParseProcess.Text parsePdf(String id, long size) {
         Semaphore permits = parsePermits();
         if (!tryAcquire(permits)) throw new BusinessException(503, "附件解析繁忙，请稍后再试");
-        Future<String> future;
+        Future<AttachmentParseProcess.Text> future;
         try {
             future = parseExecutor().submit(() -> {
                 try {
@@ -526,11 +748,11 @@ public class AttachmentService {
             return future.get(parseTimeoutMillis() + WORKER_EXIT_GRACE_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timedOut) {
             future.cancel(true);
-            return PARSE_TIMEOUT_HINT;
+            return AttachmentParseProcess.Text.failed(AttachmentParseProcess.Status.TIMEOUT);
         } catch (InterruptedException interrupted) {
             future.cancel(true);
             Thread.currentThread().interrupt();
-            return PARSE_TIMEOUT_HINT;
+            return AttachmentParseProcess.Text.failed(AttachmentParseProcess.Status.TIMEOUT);
         } catch (ExecutionException failed) {
             Throwable cause = failed.getCause();
             if (cause instanceof BusinessException business) throw business;
@@ -539,20 +761,13 @@ public class AttachmentService {
         }
     }
 
-    private String extractPdfText(String id, long size) {
-        AttachmentParseProcess.Text parsed;
+    private AttachmentParseProcess.Text extractPdfText(String id, long size) {
         try (InputStream input = storage.open(id, size)) {
-            parsed = parseProcess.extractText(input, Math.max(1, parseMaxBytes), Math.max(1, pdfMaxPages),
+            return parseProcess.extractText(input, Math.max(1, parseMaxBytes), Math.max(1, pdfMaxPages),
                     PDF_TEXT_CHARS, parseTimeoutMillis());
         } catch (IOException unavailable) {
             throw new BusinessException(415, "PDF text extraction failed");
         }
-        return switch (parsed.status()) {
-            case OK -> parsed.text() == null ? "" : parsed.text();
-            case TIMEOUT -> PARSE_TIMEOUT_HINT;
-            case ENCRYPTED -> throw new BusinessException(415, "Encrypted PDF is unsupported");
-            default -> throw new BusinessException(415, "PDF text extraction failed");
-        };
     }
 
     private boolean tryAcquire(Semaphore permits) {

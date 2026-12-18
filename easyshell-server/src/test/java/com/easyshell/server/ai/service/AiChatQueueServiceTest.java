@@ -1,20 +1,25 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
-import com.easyshell.server.ai.model.entity.AiChatSession;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.scheduling.TaskScheduler;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,170 +27,372 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
-@DisplayName("AiChatQueueService")
 class AiChatQueueServiceTest {
-    @Mock private AiChatQueueRepository queue;
-    @Mock private AiChatSessionRepository sessions;
-    @Mock private LiteUserAccess users;
-    @Mock private AiChatSubmissionService submissions;
-
+    private static final long USER = 9L;
+    private static final String CHAT = "chat";
+    private static final AiChatRequest.CancelQuestion CONSENT = new AiChatRequest.CancelQuestion("question", 7L);
+    private final AiChatRuns runs = mock(AiChatRuns.class);
+    private final AiChatSubmissionService submissions = mock(AiChatSubmissionService.class);
+    private final AiChatContinuationService continuations = mock(AiChatContinuationService.class);
+    private final TaskScheduler scheduler = mock(TaskScheduler.class);
     private final ObjectMapper json = new ObjectMapper();
+    private JdbcTemplate jdbc;
+    private AiChatQueueRepository queue;
+    private SessionDeliveryGate gate;
     private AiChatQueueService service;
 
     @BeforeEach
     void setUp() {
-        service = new AiChatQueueService(queue, sessions, users, json, submissions);
-        lenient().when(sessions.findByIdForUpdate(anyString()))
-                .thenAnswer(call -> Optional.of(session(call.getArgument(0), 9L)));
+        var ds = new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
+        jdbc = new JdbcTemplate(ds);
+        queue = spy(new AiChatQueueRepository(jdbc));
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count,provider) VALUES(?,?,'test',0,'default')",
+                CHAT, USER);
+        gate = new SessionDeliveryGate(runs, queue);
+        service = new AiChatQueueService(queue, mock(LiteUserAccess.class), json, submissions,
+                gate, scheduler, continuations, new DataSourceTransactionManager(ds));
+    }
+
+    @AfterEach
+    void close() {
+        jdbc.execute("SHUTDOWN");
     }
 
     @Test
-    void enqueueRejectsChildSessionsAndFullQueues() {
-        AiChatSession child = session("chat_child", 9L);
-        child.setParentSessionId("chat_parent");
-        when(sessions.findByIdForUpdate("chat_child")).thenReturn(Optional.of(child));
-        assertThatThrownBy(() -> service.enqueue(request("chat_child", "hello"), 9L, "127.0.0.1"))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("子 Agent");
-
-        when(queue.pendingCount("chat_main", 9L)).thenReturn(20);
-        assertThatThrownBy(() -> service.enqueue(request("chat_main", "hello"), 9L, "127.0.0.1"))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("上限");
-        verify(queue, never()).insert(anyString(), anyLong(), any(), anyString(), any());
+    void childCannotQueueAndMixedCapacityRejectsWithoutEviction() throws Exception {
+        jdbc.update("UPDATE ai_chat_session SET parent_session_id='parent' WHERE id=?", CHAT);
+        assertThatThrownBy(() -> service.enqueue(request(), USER, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        assertThat(queue.list(USER, CHAT)).isEmpty();
+        jdbc.update("UPDATE ai_chat_session SET parent_session_id=NULL WHERE id=?", CHAT);
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        for (int i = 0; i < 10; i++) {
+            service.enqueue(request(), USER, "ip");
+            assertThat(queue.promoteToSteer(due(), USER)).isOne();
+        }
+        var original = queue.list(USER, CHAT);
+        assertThat(original).hasSize(20).filteredOn(row -> row.delivery().equals("steer")).hasSize(10);
+        assertThat(queue.pendingCount(CHAT, USER)).isEqualTo(20);
+        assertThatThrownBy(() -> service.enqueue(request(), USER, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(429));
+        assertThat(queue.list(USER, CHAT)).isEqualTo(original);
     }
 
     @Test
-    void dispatchNowOnlyPromotesPendingQueueItemsOwnedByTheUser() {
-        when(queue.find(12L, 9L)).thenReturn(Optional.of(row(12L, "chat_main", 9L, "queue")));
-        when(queue.dispatchNow(12L, 9L)).thenReturn(1);
-        service.dispatchNow(12L, 9L);
-        verify(queue).dispatchNow(12L, 9L);
+    void onlyOwnerCanMakeAnUnclaimedRowDueAndWakeItOnce() throws Exception {
+        long id = queue.insert(CHAT, USER, "ip", json.writeValueAsString(request()), Instant.now().plusSeconds(3600));
+        var original = row(id);
+        assertThat(service.sendNow(id, USER + 1).action()).isEqualTo("REJECTED");
+        assertThatThrownBy(() -> service.dispatchNow(id, USER + 1))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        assertThat(row(id)).isEqualTo(original);
+        verifyNoInteractions(scheduler);
 
-        when(queue.find(13L, 9L)).thenReturn(Optional.of(row(13L, "chat_main", 9L, "queue")));
-        when(queue.dispatchNow(13L, 9L)).thenReturn(0);
-        assertThatThrownBy(() -> service.dispatchNow(13L, 9L))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("发送");
-    }
-
-    @Test
-    void dispatchNowRejectsSteerRows() {
-        when(queue.find(14L, 9L)).thenReturn(Optional.of(row(14L, "chat_main", 9L, "steer")));
-
-        assertThatThrownBy(() -> service.dispatchNow(14L, 9L))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("插话");
-        verify(queue, never()).dispatchNow(anyLong(), anyLong());
-    }
-
-    @Test
-    void dispatcherCompletesAssociatedSubmission() {
-        var row = row(7L, "chat_main", 9L, "queue");
-        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
-        when(queue.hasUnfinishedRun("chat_main")).thenReturn(false);
-        when(queue.hasActiveContinuation("chat_main")).thenReturn(false);
-        when(queue.firstQueueForSessionForUpdate(eq("chat_main"), any(), eq(1))).thenReturn(List.of(row));
-        when(queue.claimQueue(7L)).thenReturn(true);
-        when(submissions.submit(any(), eq(9L), eq("chat-queue-0000000000000000007"), anyString()))
-                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run_1", "chat_main", null));
-
-        service.dispatchDue();
-
-        verify(queue).complete(7L);
-        verify(queue, never()).fail(eq(7L), anyString());
-    }
-
-    @Test
-    void dispatcherRetriesBusySessionWithBackoff() {
-        var row = row(8L, "chat_main", 9L, "queue");
-        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
-        when(queue.hasUnfinishedRun("chat_main")).thenReturn(false);
-        when(queue.hasActiveContinuation("chat_main")).thenReturn(false);
-        when(queue.firstQueueForSessionForUpdate(eq("chat_main"), any(), eq(1))).thenReturn(List.of(row));
-        when(queue.claimQueue(8L)).thenReturn(true);
-        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
-                .thenThrow(new BusinessException(409, "session busy"));
-
-        service.dispatchDue();
-
-        verify(queue).release(eq(8L), any(Instant.class), contains("busy"));
-        verify(queue, never()).fail(eq(8L), anyString());
-    }
-
-    @Test
-    void dispatcherNeverRetriesUnknownSubmission() {
-        var row = row(9L, "chat_main", 9L, "queue");
-        when(queue.due(any(), eq(20))).thenReturn(List.of(row));
-        when(queue.hasUnfinishedRun("chat_main")).thenReturn(false);
-        when(queue.hasActiveContinuation("chat_main")).thenReturn(false);
-        when(queue.firstQueueForSessionForUpdate(eq("chat_main"), any(), eq(1))).thenReturn(List.of(row));
-        when(queue.claimQueue(9L)).thenReturn(true);
-        when(submissions.submit(any(), eq(9L), anyString(), anyString()))
-                .thenReturn(new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null));
-
-        service.dispatchDue();
-
-        verify(queue).fail(eq(9L), contains("未知"));
-        verify(queue, never()).complete(9L);
-    }
-
-    @Test
-    void dispatcherSkipsSessionsWithAnActiveRun() {
-        when(queue.due(any(), eq(20))).thenReturn(List.of(row(10L, "chat_main", 9L, "queue")));
-        when(queue.hasUnfinishedRun("chat_main")).thenReturn(true);
-
-        service.dispatchDue();
-
-        verify(queue, never()).claimQueue(anyLong());
+        var result = service.sendNow(id, USER);
+        assertThat(result.action()).isEqualTo("DISPATCHED");
+        assertThat(result.runId()).isNull();
+        assertThat(queue.due(Instant.now().plusSeconds(1), 1)).extracting(AiChatQueueRepository.Row::id)
+                .containsExactly(id);
         verifyNoInteractions(submissions);
+        var wake = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(wake.capture(), any(Instant.class));
+        accept();
+        wake.getValue().run();
+        assertSentOnce(id);
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("REJECTED");
     }
 
     @Test
-    void editRejectsSteerRows() {
-        when(queue.find(15L, 9L)).thenReturn(Optional.of(row(15L, "chat_main", 9L, "steer")));
-
-        assertThatThrownBy(() -> service.edit(15L, 9L, "changed"))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("插话");
-        verify(queue, never()).edit(anyLong(), anyLong(), anyString());
+    void editChecksTheSerializedRequestAndKeepsTheLastAcceptedDraft() throws Exception {
+        var input = request();
+        input.setAttachmentIds(List.of("keep"));
+        long id = service.enqueue(input, USER, "ip").id();
+        String draft = "  saved\n";
+        assertThat(service.edit(id, USER, draft).message()).isEqualTo(draft);
+        var saved = row(id);
+        assertThat(json.readValue(saved.requestJson(), AiChatRequest.class).getAttachmentIds()).containsExactly("keep");
+        String escaped = "\"".repeat(AiChatQueueAdmission.MAX_REQUEST_BYTES / 2);
+        input.setMessage(escaped);
+        assertThatThrownBy(() -> service.enqueue(input, USER, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        assertThatThrownBy(() -> service.edit(id, USER, escaped))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        assertThat(queue.list(USER, CHAT)).containsExactly(saved);
     }
 
     @Test
-    void sendingFailureSteerCannotBeRetriedThroughTheApi() {
-        var failed = new AiChatQueueRepository.Row(16L, "chat_main", 9L, "127.0.0.1",
-                requestJson("chat_main", "already in history"), "FAILED", 0, Instant.now(),
-                ChatSteerService.SENDING_ENDED_ERROR, Instant.now(), Instant.now(), "steer");
-        when(queue.find(16L, 9L)).thenReturn(Optional.of(failed));
-
-        assertThatThrownBy(() -> service.retry(16L, 9L))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("已写入历史");
-        verify(queue, never()).retry(anyLong(), anyLong());
+    void expediteWhileClosingMakesABackedOffMessageDueWithoutStartingIt() throws Exception {
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        long id = due();
+        var claim = queue.claimQueue(row(id));
+        assertThat(queue.release(claim, Instant.now().plusSeconds(3600), "busy")).isOne();
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("QUEUED_AFTER_RUN");
+        assertThat(queue.due(Instant.now().plusSeconds(1), 1)).containsExactly(row(id));
+        assertThat(row(id).attempts()).isOne();
+        service.dispatchDue();
+        verifyNoInteractions(submissions);
+        SteerRunFixture.finish(jdbc, "run");
+        accept();
+        service.dispatchDue();
+        assertSentOnce(id);
     }
 
-    private AiChatSession session(String id, long userId) {
-        AiChatSession session = new AiChatSession();
-        session.setId(id);
-        session.setUserId(userId);
-        session.setProvider("default");
-        session.setTitle("test");
-        return session;
+    @Test
+    void validQueueDraftBeyondSteerCapacityKeepsItsOwnTurn() throws Exception {
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        when(runs.acceptsSteer(CHAT)).thenReturn(true);
+        var input = request();
+        input.setMessage("x".repeat(ChatSteerService.MAX_MESSAGE_CHARS + 1));
+        long id = service.enqueue(input, USER, "ip").id();
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("QUEUED_AFTER_RUN");
+        assertThat(row(id).delivery()).isEqualTo("queue");
+        SteerRunFixture.finish(jdbc, "run");
+        when(runs.acceptsSteer(CHAT)).thenReturn(false);
+        accept();
+        service.dispatchDue();
+        assertSentOnce(id, input.getMessage());
     }
 
-    private AiChatRequest request(String sessionId, String message) {
-        AiChatRequest request = new AiChatRequest();
-        request.setSessionId(sessionId);
-        request.setMessage(message);
+    @ParameterizedTest
+    @ValueSource(strings = {"owner", "archived", "child", "alias"})
+    void pendingDeliveryRequiresTheSameWritableRootAfterTheSessionLock(String change) throws Exception {
+        long id = due();
+        var original = row(id);
+        long client = due();
+        service.take(client, USER);
+        switch (change) {
+            case "owner" -> jdbc.update("UPDATE ai_chat_session SET user_id=? WHERE id=?", USER + 1, CHAT);
+            case "archived" -> jdbc.update("UPDATE ai_chat_session SET archived_at=NOW(6) WHERE id=?", CHAT);
+            case "child" -> jdbc.update("UPDATE ai_chat_session SET parent_session_id='parent' WHERE id=?", CHAT);
+            case "alias" -> doReturn(Optional.of(new AiChatQueueRepository.DeliverySession(
+                    CHAT.toUpperCase(Locale.ROOT), USER, null, false, "default", null, null, false)))
+                    .when(queue).lockSession(CHAT);
+            default -> throw new AssertionError(change);
+        }
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("REJECTED");
+        assertThatThrownBy(() -> service.dispatchNow(id, USER)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.edit(id, USER, "replacement")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.take(id, USER)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.release(client, USER)).isInstanceOf(BusinessException.class);
+        assertThat(row(id)).isEqualTo(original);
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_queued_message WHERE send_now=TRUE")).isEmpty();
+        service.dispatchDue();
+        assertThat(row(id).state()).isEqualTo("FAILED");
+        assertThatThrownBy(() -> service.retry(id, USER)).isInstanceOf(BusinessException.class);
+        service.remove(id, USER);
+        service.complete(client, USER);
+        assertThat(queue.list(USER, CHAT)).isEmpty();
+        verifyNoInteractions(scheduler, submissions);
+    }
+
+    @Test
+    void clientLeaseCannotBeStolenByEitherImmediateSendPath() throws Exception {
+        var id = due();
+        assertThatThrownBy(() -> service.complete(id, USER)).isInstanceOf(BusinessException.class);
+        assertThat(service.take(id, USER).getMessage()).isEqualTo("queued");
+        var lease = row(id);
+        assertThat(lease.state()).isEqualTo("SENDING");
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("REJECTED");
+        assertThatThrownBy(() -> service.dispatchNow(id, USER))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        assertThat(row(id)).isEqualTo(lease);
+        service.complete(id, USER);
+        assertThat(queue.find(id, USER)).isEmpty();
+        verifyNoInteractions(scheduler, submissions);
+    }
+
+    @Test
+    void promotedSteerCannotBeEditedRedispatchedOrRetriedAfterWritingHistory() throws Exception {
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        when(runs.acceptsSteer(CHAT)).thenReturn(true);
+        long id = due();
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("STEER");
+        var steer = row(id);
+        assertThat(steer.steerRunId()).isEqualTo("run");
+        var replay = service.sendNow(id, USER);
+        assertThat(replay.action()).isEqualTo("REJECTED");
+        assertThat(replay.delivery()).isEqualTo("steer");
+        assertThatThrownBy(() -> service.dispatchNow(id, USER))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        assertThatThrownBy(() -> service.edit(id, USER, "changed"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        assertThat(row(id)).isEqualTo(steer);
+        assertThat(queue.claimSteer(id)).isTrue();
+        assertThat(queue.failSteerSending(CHAT, "unconfirmed")).isOne();
+        assertThatThrownBy(() -> service.retry(id, USER))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        assertThat(row(id).state()).isEqualTo("FAILED");
+        verifyNoInteractions(scheduler, submissions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void closingRunOrAttachmentDefersIntactMessageUntilRunEnds(boolean withAttachment) throws Exception {
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        when(runs.acceptsSteer(CHAT)).thenReturn(withAttachment);
+        var input = request();
+        if (withAttachment) input.setAttachmentIds(List.of("file-1"));
+        long id = queue.insert(CHAT, USER, "ip", json.writeValueAsString(input), Instant.now().minusSeconds(1));
+        var original = row(id);
+        var result = service.sendNow(id, USER);
+        assertThat(result.action()).isEqualTo("QUEUED_AFTER_RUN");
+        assertThat(result.delivery()).isEqualTo("queue");
+        assertThat(jdbc.queryForList("""
+                SELECT id FROM ai_chat_queued_message WHERE offered_as='queue' AND send_now=TRUE
+                """, Long.class)).containsExactly(id);
+        var expedited = row(id);
+        assertThat(expedited).usingRecursiveComparison().ignoringFields("updatedAt", "nextAttemptAt").isEqualTo(original);
+        assertThat(expedited.updatedAt()).isAfterOrEqualTo(original.updatedAt());
+        assertThat(expedited.nextAttemptAt()).isEqualTo(expedited.updatedAt());
+        service.dispatchDue();
+        assertThat(row(id)).isEqualTo(expedited);
+        verifyNoInteractions(submissions);
+        SteerRunFixture.finish(jdbc, "run");
+        when(runs.acceptsSteer(CHAT)).thenReturn(false);
+        accept();
+        service.dispatchDue();
+        assertThat(assertSentOnce(id).getAttachmentIds()).isEqualTo(input.getAttachmentIds());
+    }
+
+    @Test
+    void waitingAndResumingBlockDispatchAndStaleConsentNeverBecomesANewTurn() throws Exception {
+        waitForQuestion();
+        long id = due();
+        var original = row(id);
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("REJECTED");
+        for (String state : List.of("WAITING", "READY", "RESUMING")) {
+            jdbc.update("UPDATE ai_chat_continuation SET state=? WHERE session_id=?", state, CHAT);
+            assertThat(queue.hasActiveRun(CHAT)).isTrue();
+            service.dispatchDue();
+            assertThat(row(id)).isEqualTo(original);
+            assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_continuation WHERE session_id=?", String.class, CHAT))
+                    .isEqualTo(state);
+        }
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED' WHERE session_id=?", CHAT);
+        assertThat(queue.hasActiveRun(CHAT)).isFalse();
+        assertThat(service.sendNow(id, USER, CONSENT).action()).isEqualTo("REJECTED");
+        SteerRunFixture.start(jdbc, CHAT, "run", USER);
+        when(runs.acceptsSteer(CHAT)).thenReturn(true);
+        assertThat(service.sendNow(id, USER, CONSENT).action()).isEqualTo("REJECTED");
+        assertThat(row(id)).isEqualTo(original);
+        verifyNoInteractions(continuations, submissions, scheduler);
+        SteerRunFixture.finish(jdbc, "run");
+        when(runs.acceptsSteer(CHAT)).thenReturn(false);
+        accept();
+        service.dispatchDue();
+        assertThat(assertSentOnce(id).getCancelQuestion()).isNull();
+    }
+
+    @Test
+    void onlyLiveConsentCanReleaseAWaitingMessage() throws Exception {
+        waitForQuestion();
+        long id = due();
+        doAnswer(call -> {
+            assertThat(row(id).state()).isEqualTo("PENDING");
+            return null;
+        }).when(continuations).checkMessage(CHAT, USER, CONSENT);
+        accept();
+        var result = service.sendNow(id, USER, CONSENT);
+        assertThat(result.action()).isEqualTo("DISPATCHED");
+        assertThat(result.runId()).isEqualTo("next");
+        assertThat(result.sessionId()).isEqualTo(CHAT);
+        verify(continuations).checkMessage(CHAT, USER, CONSENT);
+        assertThat(assertSentOnce(id).getCancelQuestion()).isEqualTo(CONSENT);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"409,PENDING", "500,FAILED"})
+    void rejectionAfterConsentReportsCancellationRiskAndPersistsOutcome(int code, String state) throws Exception {
+        waitForQuestion();
+        long id = due();
+        var start = Instant.now();
+        when(submissions.submit(any(), eq(USER), anyString(), anyString(), any()))
+                .thenThrow(new BusinessException(code, "provider-error"));
+        var result = service.sendNow(id, USER, CONSENT);
+        assertThat(result.action()).isEqualTo("REJECTED");
+        var stored = row(id);
+        assertThat(stored.state()).isEqualTo(state);
+        assertThat(stored.lastError()).isEqualTo("provider-error");
+        assertThat(stored.delivery()).isEqualTo("queue");
+        assertThat(json.readValue(stored.requestJson(), AiChatRequest.class).getCancelQuestion()).isNull();
+        if (code == 409) {
+            assertThat(stored.attempts()).isOne();
+            assertThat(stored.nextAttemptAt()).isAfter(start);
+        }
+        // Until the public response has a dedicated field, check the user-visible warning separately.
+        assertThat(result.reason()).contains("提问可能已取消", code == 409 ? "已回到队列" : "已标记失败")
+                .doesNotContain("稍后重试");
+        verify(submissions).submit(any(), eq(USER), anyString(), eq("ip"), any());
+    }
+
+    @Test
+    void unknownResultNeverGetsRedispatchedByAnotherTick() throws Exception {
+        var id = due();
+        when(submissions.submit(any(), eq(USER), anyString(), anyString(), any()))
+                .thenReturn(new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null));
+        service.dispatchDue();
+        service.dispatchDue();
+        assertThat(row(id).state()).isEqualTo("FAILED");
+        verify(submissions).submit(any(), eq(USER), anyString(), eq("ip"), any());
+    }
+
+    @Test
+    void stopWaitBlocksImmediateSendWithoutMutatingTheQueue() throws Exception {
+        var id = due();
+        var original = row(id);
+        gate.onRunEnded(new ChatRunEndedEvent(CHAT, "run", "CANCELLED", true, false));
+        assertThat(service.sendNow(id, USER).action()).isEqualTo("REJECTED");
+        assertThat(row(id)).isEqualTo(original);
+        verifyNoInteractions(submissions, scheduler);
+    }
+
+    private void waitForQuestion() {
+        jdbc.update("""
+                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,
+                    wait_ref,pending_tool_call_id,pending_tool_name,state,version,payload_version,
+                    context_fingerprint,created_at,expires_at)
+                VALUES('c',?,?,'prior','MAIN','QUESTION','question','call','askUser','WAITING',7,1,
+                    'fingerprint',CURRENT_TIMESTAMP(6),DATEADD('HOUR',1,CURRENT_TIMESTAMP(6)))
+                """, CHAT, USER);
+    }
+
+    private AiChatRequest request() {
+        var request = new AiChatRequest();
+        request.setSessionId(CHAT);
+        request.setMessage("queued");
         return request;
     }
 
-    private String requestJson(String sessionId, String message) {
-        try {
-            return json.writeValueAsString(request(sessionId, message));
-        } catch (Exception impossible) {
-            throw new IllegalStateException(impossible);
-        }
+    private long due() throws Exception {
+        return queue.insert(CHAT, USER, "ip", json.writeValueAsString(request()), Instant.now().minusSeconds(1));
     }
 
-    private AiChatQueueRepository.Row row(long id, String sessionId, long userId, String delivery) {
-        return new AiChatQueueRepository.Row(id, sessionId, userId, "127.0.0.1",
-                requestJson(sessionId, "queued hello"), "PENDING", 0, Instant.now(), null,
-                Instant.now(), Instant.now(), delivery);
+    private AiChatQueueRepository.Row row(long id) {
+        return queue.find(id, USER).orElseThrow();
+    }
+
+    private void accept() {
+        when(submissions.submit(any(), eq(USER), anyString(), eq("ip"), any())).thenAnswer(call -> {
+            AiChatSubmissionService.QueueBinding binding = call.getArgument(4);
+            assertThat(row(binding.claim().row().id()).state()).isEqualTo("SENDING");
+            binding.accept("next", CHAT);
+            return new AiChatSubmissionService.Result("ASSOCIATED", false, "next", CHAT, null);
+        });
+    }
+
+    private AiChatRequest assertSentOnce(long id) {
+        return assertSentOnce(id, "queued");
+    }
+
+    private AiChatRequest assertSentOnce(long id, String expectedMessage) {
+        assertThat(queue.find(id, USER)).isEmpty();
+        service.dispatchDue();
+        var input = ArgumentCaptor.forClass(AiChatRequest.class);
+        verify(submissions).submit(input.capture(), eq(USER), eq(String.format(Locale.ROOT, "chat-queue-%019d", id)), eq("ip"), any());
+        verifyNoMoreInteractions(submissions);
+        assertThat(input.getValue().isQueuedChat()).isTrue();
+        assertThat(input.getValue().getMessage()).isEqualTo(expectedMessage);
+        return input.getValue();
     }
 }

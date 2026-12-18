@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.gate;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
 import com.easyshell.server.repository.WorkflowDispatchApprovalBindingRepository;
@@ -28,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles("test")
 @Import(WorkflowDispatchApprovalBindingRepository.class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class WorkflowDispatchApprovalBindingRepositoryTest {
+class WorkflowDispatchApprovalBindingRepositoryTest extends MigratedH2TestSupport {
     @Autowired WorkflowDispatchApprovalBindingRepository bindings;
     @Autowired WorkflowApprovalRepository approvals;
     @Autowired PlatformTransactionManager manager;

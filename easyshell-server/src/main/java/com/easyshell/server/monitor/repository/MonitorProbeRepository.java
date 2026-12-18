@@ -17,6 +17,11 @@ public interface MonitorProbeRepository extends JpaRepository<MonitorProbe, Long
 
     @Query(value = """
             SELECT p.id FROM monitor_probe p WHERE p.enabled=TRUE AND p.retired_at IS NULL
+                AND ((:shell=TRUE AND p.kind='SHELL' AND
+                    (SELECT COUNT(*) FROM monitor_probe_run a WHERE a.dispatch_agent_id=p.target_agent_id
+                        AND (a.dispatch_state IN ('UNBOUND','BOUND')
+                             OR (a.dispatch_state='UNKNOWN' AND a.result_deadline>:now)))<:targetLimit)
+                    OR (:shell=FALSE AND p.kind IN ('HTTP','PING','TCP','BANDWIDTH')))
                 AND (p.next_run_at IS NULL OR p.next_run_at<=:now)
                 AND (p.managed=FALSE OR p.kind='SHELL' OR EXISTS (
                     SELECT 1 FROM ai_ops_native_monitor m JOIN ai_ops_plan a ON a.id=m.plan_id
@@ -25,10 +30,12 @@ public interface MonitorProbeRepository extends JpaRepository<MonitorProbe, Long
                         AND a.enabled=TRUE AND a.deleted=FALSE AND u.status=1
                 ))
                 AND NOT EXISTS (SELECT 1 FROM monitor_probe_run r
-                    WHERE r.probe_id=p.id AND r.status='RUNNING' AND r.lease_until>:now)
+                    WHERE r.probe_id=p.id AND r.status='RUNNING'
+                        AND (r.dispatch_state IS NOT NULL OR p.kind='SHELL' OR r.lease_until>:now))
             ORDER BY p.next_run_at,p.id
             """, nativeQuery = true)
-    List<Long> findDue(@Param("now") LocalDateTime now, Pageable pageable);
+    List<Long> findDue(@Param("now") LocalDateTime now, @Param("shell") boolean shell,
+                       @Param("targetLimit") int targetLimit, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from MonitorProbe p where p.id = :id")

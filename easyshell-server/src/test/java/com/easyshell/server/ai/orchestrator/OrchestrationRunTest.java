@@ -11,6 +11,35 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
 
 class OrchestrationRunTest {
+    @Test void aSecondSubscriptionCannotScheduleAnotherExecutionOrCancelTheFirst() {
+        var run = new OrchestrationRun("admitted");
+        var queued = new LinkedBlockingQueue<Runnable>();
+        var source = run.events(queued::add, sink -> sink.next(AgentEvent.content("once")));
+        var first = source.collectList().toFuture();
+        var duplicate = source.collectList().toFuture();
+        assertThat(queued).hasSize(1);
+        assertThat(duplicate).isCompletedExceptionally();
+        assertThat(run.isCancelled()).isFalse();
+        assertThat(first).isNotDone();
+        queued.remove().run();
+        assertThat(first.join()).extracting(AgentEvent::getContent).containsExactly("once");
+    }
+
+    @Test void unexpectedWorkerFailureReachesTheSubscriberOnlyAfterAdmittedWorkDrains() {
+        var run = new OrchestrationRun("admitted");
+        var queued = new LinkedBlockingQueue<Runnable>();
+        var failure = new IllegalStateException("worker failed");
+        var result = run.events(Runnable::run, sink -> {
+            run.submit(queued::add, () -> run.append("accepted"));
+            throw failure;
+        }).collectList().toFuture();
+        assertThat(result).isNotDone();
+        assertThat(run.isFailed()).isTrue();
+        queued.remove().run();
+        assertThat(run.response()).isEqualTo("accepted");
+        assertThatThrownBy(result::join).hasCause(failure);
+    }
+
     @Test
     void blockedProviderFactoryRetainsOwnershipAndCannotSubscribeAfterCancellation() throws Exception {
         OrchestrationRun run = new OrchestrationRun();
@@ -32,22 +61,6 @@ class OrchestrationRunTest {
         } finally { release.countDown(); executor.shutdownNow(); }
     }
 
-    @Test
-    void subscriptionCopiesDoNotShareMutablePlanState() {
-        OrchestratorRequest original = new OrchestratorRequest();
-        original.setExecutionPlan(ExecutionPlan.builder().steps(new java.util.ArrayList<>(java.util.List.of(
-                ExecutionPlan.PlanStep.builder().index(0).hosts(new java.util.ArrayList<>(java.util.List.of("host")))
-                        .inputVars(new java.util.HashMap<>(java.util.Map.of("a", "b"))).build()))).build());
-        var first = original.subscriptionCopy();
-        var second = original.subscriptionCopy();
-        var step = first.getExecutionPlan().getSteps().get(0);
-        step.setStatus("completed");
-        step.getHosts().clear();
-        step.getInputVars().clear();
-        assertThat(second.getExecutionPlan().getSteps().get(0).getStatus()).isEqualTo("pending");
-        assertThat(second.getExecutionPlan().getSteps().get(0).getHosts()).containsExactly("host");
-        assertThat(original.getExecutionPlan().getSteps().get(0).getInputVars()).containsEntry("a", "b");
-    }
     @Test
     void cancellationDisposesProviderAndPreservesAcceptedPartial() {
         OrchestrationRun run = new OrchestrationRun();
@@ -101,9 +114,11 @@ class OrchestrationRunTest {
     @Test
     void rejectedSchedulingAndCancelBeforeSubscribeFinishCleanly() {
         OrchestrationRun run = new OrchestrationRun();
+        var failedAtExit = run.quiescence().thenApply(ignored -> run.isFailed());
         assertThatThrownBy(() -> run.start(task -> { throw new RejectedExecutionException(); }, () -> {}))
                 .isInstanceOf(RejectedExecutionException.class);
         assertThat(run.quiescence()).isCompleted();
+        assertThat(failedAtExit).isCompletedWithValue(true);
         run.cancel();
         assertThat(run.bind(() -> { throw new AssertionError("provider started"); })
                 .collectList().block(Duration.ofSeconds(1))).isEmpty();

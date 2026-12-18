@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Job;
@@ -11,19 +12,16 @@ import org.springframework.data.domain.Pageable;
 import java.util.List;
 
 public interface TaskService {
-
     String SCRIPT_BLOCKED = "SCRIPT_BLOCKED";
     String CONFIRMATION_REQUIRED = "SCRIPT_CONFIRMATION_REQUIRED";
 
-    default Task createAndDispatchSelected(TaskCreateRequest request, Long actor,
-            com.easyshell.server.model.dto.DispatchSource source,
-            List<com.easyshell.server.ai.resource.ResourceScope> expectedProofs) {
+
+    default Task createAndDispatchSelected(TaskCreateRequest request, Long actor, DispatchSource.Selection selection) {
         throw new UnsupportedOperationException("Selected dispatch unavailable");
     }
 
     default Task submitForConfirmationSelected(TaskCreateRequest request, Long actor, String source, String ip,
-            com.easyshell.server.model.dto.DispatchSource dispatchSource,
-            List<com.easyshell.server.ai.resource.ResourceScope> expectedProofs) {
+            DispatchSource.Selection selection) {
         throw new UnsupportedOperationException("Selected confirmation unavailable");
     }
 

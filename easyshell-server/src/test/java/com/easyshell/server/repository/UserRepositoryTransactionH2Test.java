@@ -15,6 +15,7 @@ import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** H2-only evidence; H2 locking and isolation do not establish MySQL semantics. */
 @DataJpaTest(properties = {
-        "spring.datasource.url=jdbc:h2:mem:user_repository_tx_test;MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=500",
+        "spring.datasource.url=jdbc:h2:mem:testdb;MODE=MySQL;LOCK_TIMEOUT=500",
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.datasource.username=sa",
         "spring.datasource.password=",
@@ -42,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = UserRepositoryTransactionH2Test.Config.class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
+@DirtiesContext
 class UserRepositoryTransactionH2Test {
     @SpringBootConfiguration
     @EnableAutoConfiguration

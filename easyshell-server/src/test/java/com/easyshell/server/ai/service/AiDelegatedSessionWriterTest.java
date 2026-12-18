@@ -32,10 +32,19 @@ class AiDelegatedSessionWriterTest {
     private final com.easyshell.server.ai.resource.ResourceAgentService resources =
             mock(com.easyshell.server.ai.resource.ResourceAgentService.class);
     private final AiDelegatedSessionWriter writer = new AiDelegatedSessionWriter(
-            sessions, messages, users, new ObjectMapper(), new SensitiveDataFilter(), audit, workspaces, resources);
+            sessions, messages, users, new ObjectMapper(), new SensitiveDataFilter(), audit, workspaces, resources,
+            mock(HistoryReceipts.class));
 
     @org.junit.jupiter.api.BeforeEach void exactProof() {
         when(resources.requireExactReadScopeInCurrentTransaction(any())).thenAnswer(call -> call.getArgument(0));
+    }
+
+    private AiToolContext create(AiToolContext parent, AgentDefinition agent, String title, String prompt) {
+        var child = writer.newChild(parent);
+        var task = writer.create(parent, child.sessionId(), agent, title, prompt);
+        assertThat(task.getSessionId()).isEqualTo(child.sessionId());
+        assertThat(task.getRole()).isEqualTo("user");
+        return child;
     }
 
     @Test void childInheritsExactScopeAndPersistsDefinitionAndTask() {
@@ -48,12 +57,12 @@ class AiDelegatedSessionWriterTest {
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Resource(scope));
         var agent = definition();
 
-        var childContext = writer.create(context, agent, "task", "read host");
+        var childContext = create(context, agent, "task", "read host");
 
         assertThat(childContext.scope()).isSameAs(context.scope());
         assertThat(childContext.sessionId()).isNotEqualTo("parent");
         var child = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(child.capture());
+        verify(sessions).saveAndFlush(child.capture());
         assertThat(child.getValue().getParentSessionId()).isEqualTo("parent");
         assertThat(child.getValue().getResourceAgentId()).isEqualTo("resource");
         assertThat(child.getValue().getWorkspaceClusterId()).isNull();
@@ -72,10 +81,10 @@ class AiDelegatedSessionWriterTest {
         var parent = new AiChatSession();
         parent.setResourceAgentId("resource");
         when(sessions.findByIdForUpdate("parent")).thenReturn(Optional.of(parent));
-        assertThatThrownBy(() -> writer.create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
+        assertThatThrownBy(() -> create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
                 definition(), "task", "prompt")).hasMessageContaining("scope");
         verifyNoInteractions(messages);
-        verify(sessions, never()).save(any());
+        verify(sessions, never()).saveAndFlush(any());
     }
 
     @Test void planChildFreezesModeAndRejectsReplacementByBuildOnExecutionAndCompletion() {
@@ -83,10 +92,10 @@ class AiDelegatedSessionWriterTest {
         when(sessions.findByIdForUpdate("parent")).thenReturn(Optional.of(parent));
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global(),
                 com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
-        var childContext = writer.create(context, definition(), "task", "prompt");
+        var childContext = create(context, definition(), "task", "prompt");
         assertThat(childContext.executionMode()).isEqualTo(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
         var child = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(child.capture());
+        verify(sessions).saveAndFlush(child.capture());
         var transcript = ArgumentCaptor.forClass(AiChatMessage.class);
         verify(messages, times(2)).save(transcript.capture());
         assertThat(transcript.getAllValues()).allSatisfy(message ->
@@ -97,7 +106,7 @@ class AiDelegatedSessionWriterTest {
         writer.requireExecution(childContext);
         var forged = new AiToolContext(7L, "ip", childContext.sessionId(), childContext.scope());
         assertThatThrownBy(() -> writer.requireExecution(forged)).hasMessageContaining("frozen scope changed");
-        assertThatThrownBy(() -> writer.create(forged, definition(), "nested", "prompt"))
+        assertThatThrownBy(() -> create(forged, definition(), "nested", "prompt"))
                 .hasMessageContaining("frozen scope changed");
         assertThatThrownBy(() -> writer.complete(forged, "answer", "success")).hasMessageContaining("frozen scope changed");
         verify(messages, times(2)).save(any());
@@ -112,10 +121,10 @@ class AiDelegatedSessionWriterTest {
         when(sessions.findByIdForUpdate("parent")).thenReturn(Optional.of(parent));
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
 
-        var childContext = writer.create(context, definition(), "task", "prompt");
+        var childContext = create(context, definition(), "task", "prompt");
 
         var child = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(child.capture());
+        verify(sessions).saveAndFlush(child.capture());
         assertThat(child.getValue().getWorkspaceClusterId()).isEqualTo(workspace);
         assertThat(child.getValue().getResourceAgentId()).isNull();
         assertThat(childContext.scope()).isSameAs(context.scope());
@@ -124,7 +133,7 @@ class AiDelegatedSessionWriterTest {
 
     @Test void disabledActorCannotCreateChild() {
         doThrow(new IllegalStateException("disabled")).when(users).requireActive(7L);
-        assertThatThrownBy(() -> writer.create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
+        assertThatThrownBy(() -> create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
                 definition(), "task", "prompt")).hasMessage("disabled");
         verifyNoInteractions(sessions, messages);
     }
@@ -144,9 +153,9 @@ class AiDelegatedSessionWriterTest {
     @Test void workspaceRootDelegatesWithVerifiedClusterBindingAndChildExecutionRechecksIt() {
         var parent = workspaceParent();
         var context = workspaceContext("41");
-        var childContext = writer.create(context, definition(), "task", "prompt");
+        var childContext = create(context, definition(), "task", "prompt");
         var saved = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(saved.capture());
+        verify(sessions).saveAndFlush(saved.capture());
         var child = saved.getValue();
         assertThat(parent.getResourceAgentId()).isNull();
         assertThat(child.getResourceAgentId()).isEqualTo("cluster-resource");
@@ -165,15 +174,15 @@ class AiDelegatedSessionWriterTest {
 
     @Test void workspaceCannotDelegateGlobalHostOrAnotherClusterScope() {
         workspaceParent();
-        assertThatThrownBy(() -> writer.create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
+        assertThatThrownBy(() -> create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
                 definition(), "task", "prompt")).hasMessageContaining("scope");
-        assertThatThrownBy(() -> writer.create(workspaceContext("42"), definition(), "task", "prompt"))
+        assertThatThrownBy(() -> create(workspaceContext("42"), definition(), "task", "prompt"))
                 .hasMessageContaining("workspace cluster");
         var host = new ResourceScope("host-resource", ResourceType.HOST, "host", 3, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("host", 3)));
-        assertThatThrownBy(() -> writer.create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Resource(host)),
+        assertThatThrownBy(() -> create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Resource(host)),
                 definition(), "task", "prompt")).hasMessageContaining("workspace cluster");
-        verify(sessions, never()).save(any());
+        verify(sessions, never()).saveAndFlush(any());
         verifyNoInteractions(messages);
     }
 
@@ -184,9 +193,9 @@ class AiDelegatedSessionWriterTest {
                         new ResourceScope.HostTarget("outside", 3)), 9L);
         var selection = com.easyshell.server.ai.tool.scope.ResourceSelection.select(proof, List.of("a", "b"));
         var parent = new AiToolContext(7L, "ip", "parent", new AiToolContext.Selected(selection));
-        var childContext = writer.create(parent, definition(), "task", "prompt");
+        var childContext = create(parent, definition(), "task", "prompt");
         var saved = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(saved.capture());
+        verify(sessions).saveAndFlush(saved.capture());
         var child = saved.getValue();
         when(sessions.findById(child.getId())).thenReturn(Optional.of(child));
         when(sessions.findByIdForUpdate(child.getId())).thenReturn(Optional.of(child));
@@ -198,9 +207,9 @@ class AiDelegatedSessionWriterTest {
         writer.requireExecution(childContext);
         var widened = new AiToolContext(7L, "ip", child.getId(), new AiToolContext.Resource(proof));
         assertThatThrownBy(() -> writer.requireExecution(widened)).hasMessageContaining("frozen scope changed");
-        assertThatThrownBy(() -> writer.create(widened, definition(), "task", "prompt"))
+        assertThatThrownBy(() -> create(widened, definition(), "task", "prompt"))
                 .hasMessageContaining("frozen scope changed");
-        verify(sessions, times(1)).save(any());
+        verify(sessions, times(1)).saveAndFlush(any());
     }
 
     @Test void staleOrForgedProofCannotCreateOrExecuteChild() {
@@ -208,9 +217,9 @@ class AiDelegatedSessionWriterTest {
         var context = workspaceContext("41");
         doThrow(new com.easyshell.server.common.exception.BusinessException(409, "Resource scope changed"))
                 .when(resources).requireExactReadScopeInCurrentTransaction(any());
-        assertThatThrownBy(() -> writer.create(context, definition(), "task", "prompt"))
+        assertThatThrownBy(() -> create(context, definition(), "task", "prompt"))
                 .hasMessageContaining("scope changed");
-        verify(sessions, never()).save(any());
+        verify(sessions, never()).saveAndFlush(any());
         verifyNoInteractions(messages);
         var child = new AiChatSession(); child.setId("child"); child.setParentSessionId("parent");
         child.setWorkspaceClusterId(41L); child.setResourceAgentId("cluster-resource");
@@ -222,6 +231,14 @@ class AiDelegatedSessionWriterTest {
     }
 
     @Test void completionSynchronouslyAuditsCancelledChildWithoutTaskContent() {
+        assertCompletionStatus("cancelled");
+    }
+
+    @Test void waitingChildPersistsTheWaitInBothTranscriptAndAudit() {
+        assertCompletionStatus("waiting_input");
+    }
+
+    private void assertCompletionStatus(String status) {
         var child = new AiChatSession();
         child.setId("child");
         child.setParentSessionId("parent");
@@ -231,12 +248,12 @@ class AiDelegatedSessionWriterTest {
         snapshot.setProcessData("{\"agentDefinition\":{},\"scope\":{\"kind\":\"GLOBAL\"},\"executionMode\":\"BUILD\"}");
         when(messages.findBySessionIdOrderByCreatedAtAsc("child")).thenReturn(List.of(snapshot));
         var context = new AiToolContext(7L, "ip", "child", new AiToolContext.Global());
-        writer.complete(context, "private task answer", "cancelled");
+        writer.complete(context, "private task answer", status);
         verify(audit).logSync(7L, null, "AI_DELEGATE_COMPLETE", "ai_chat_session", "child",
-                "parentSessionId=parent", "ip", "cancelled");
+                "parentSessionId=parent", "ip", status);
         var message = ArgumentCaptor.forClass(AiChatMessage.class);
         verify(messages).save(message.capture());
-        assertThat(message.getValue().getProcessData()).contains("\"delegationStatus\":\"cancelled\"");
+        assertThat(message.getValue().getProcessData()).contains("\"delegationStatus\":\"" + status + "\"");
     }
 
     @Test void startAuditFailurePropagatesBeforeExecutionCanBeAdmitted() {
@@ -245,7 +262,7 @@ class AiDelegatedSessionWriterTest {
         when(sessions.findByIdForUpdate("parent")).thenReturn(Optional.of(parent));
         doThrow(new IllegalStateException("audit unavailable")).when(audit).logSync(anyLong(), isNull(),
                 eq("AI_DELEGATE_START"), anyString(), anyString(), anyString(), anyString(), anyString());
-        assertThatThrownBy(() -> writer.create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
+        assertThatThrownBy(() -> create(new AiToolContext(7L, "ip", "parent", new AiToolContext.Global()),
                 definition(), "task", "prompt")).hasMessage("audit unavailable");
     }
 
@@ -255,9 +272,9 @@ class AiDelegatedSessionWriterTest {
         var proof = new ResourceScope("host-resource", ResourceType.HOST, "host", 3, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("host", 3)));
         var scope = new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(List.of(proof)));
-        var childContext = writer.create(new AiToolContext(7L, "ip", "parent", scope), definition(), "task", "prompt");
+        var childContext = create(new AiToolContext(7L, "ip", "parent", scope), definition(), "task", "prompt");
         var saved = ArgumentCaptor.forClass(AiChatSession.class);
-        verify(sessions).save(saved.capture());
+        verify(sessions).saveAndFlush(saved.capture());
         var child = saved.getValue();
         assertThat(child.getResourceAgentId()).isNull();
         assertThat(child.getWorkspaceClusterId()).isNull();
@@ -276,10 +293,10 @@ class AiDelegatedSessionWriterTest {
                 new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(List.of(changed))))) {
             var context = new AiToolContext(7L, "ip", child.getId(), replacement);
             assertThatThrownBy(() -> writer.requireExecution(context)).hasMessageContaining("frozen scope changed");
-            assertThatThrownBy(() -> writer.create(context, definition(), "task", "prompt"))
+            assertThatThrownBy(() -> create(context, definition(), "task", "prompt"))
                     .hasMessageContaining("frozen scope changed");
         }
-        verify(sessions, times(1)).save(any());
+        verify(sessions, times(1)).saveAndFlush(any());
         when(resources.requireExactReadScopeInCurrentTransaction(proof)).thenReturn(changed);
         assertThatThrownBy(() -> writer.requireExecution(childContext)).hasMessageContaining("resource scope changed");
     }
@@ -288,11 +305,11 @@ class AiDelegatedSessionWriterTest {
         var parent = workspaceParent();
         var scope = new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(List.of()));
         var context = new AiToolContext(7L, "ip", "parent", scope);
-        assertThatThrownBy(() -> writer.create(context, definition(), "task", "prompt")).hasMessageContaining("scope");
+        assertThatThrownBy(() -> create(context, definition(), "task", "prompt")).hasMessageContaining("scope");
         parent.setWorkspaceClusterId(null);
         parent.setResourceAgentId("resource");
-        assertThatThrownBy(() -> writer.create(context, definition(), "task", "prompt")).hasMessageContaining("scope");
-        verify(sessions, never()).save(any());
+        assertThatThrownBy(() -> create(context, definition(), "task", "prompt")).hasMessageContaining("scope");
+        verify(sessions, never()).saveAndFlush(any());
     }
 
     static AgentDefinition definition() {

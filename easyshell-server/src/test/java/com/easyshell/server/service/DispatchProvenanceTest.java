@@ -99,4 +99,29 @@ class DispatchProvenanceTest {
         c.setFinalScript("synthetic"); c.setTargetsJson("[{\"agentId\":\"a\",\"generation\":4}]");
         assertThat(hmac.valid(c)).isFalse();
     }
+
+    @Test void incidentIdentityIsRequiredAndSignedOnlyOnTheIncidentSelectionVersion() {
+        var p = new DispatchProvenance(3, DispatchProvenance.Mode.HOST_SELECTION, 42L,
+                DispatchSource.chatSession("session", "192.0.2.1"), "session", null, null, null, null,
+                0, 0, null, List.of(host("a", 3)), new DispatchProvenance.Incident(4, 2, 6, "first"));
+        var encoded = codec.encode(p);
+        assertThat(codec.decode(encoded)).isEqualTo(p);
+        var c = confirmation();
+        c.setSignatureVersion(2);
+        c.setProvenanceJson(encoded);
+        c.setIntentHmac(hmac.sign(c));
+        assertThat(hmac.valid(c)).isTrue();
+        var legacy = codec.encode(selected(p.hostProofs()));
+        assertThat(legacy).doesNotContain("incident");
+        for (String changed : List.of(legacy, encoded.replace("\"planId\":4", "\"planId\":5"),
+                encoded.replace("\"planVersion\":2", "\"planVersion\":3"),
+                encoded.replace("\"incidentId\":6", "\"incidentId\":7"), encoded.replace("first", "next"))) {
+            c.setProvenanceJson(changed);
+            assertThat(hmac.valid(c)).isFalse();
+        }
+        assertThatThrownBy(() -> codec.decode(encoded.replace("\"version\":3", "\"version\":2")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> codec.decode(legacy.replace("\"version\":2", "\"version\":3")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

@@ -1,115 +1,211 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.agent.AgentDefinition;
+import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
+import com.easyshell.server.ai.service.stream.ChatRunRepository;
+import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class AiDelegatedSessionServiceTest {
+    static final class ChildDatabase {
+        final JdbcTemplate jdbc;
+        final JdbcChatRunStore store;
+        final ChatTurnService turns;
+
+        ChildDatabase() {
+            var dataSource = new DriverManagerDataSource(
+                    TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
+            jdbc = new JdbcTemplate(dataSource);
+            jdbc.update("""
+                    INSERT INTO ai_chat_session(id,user_id,parent_session_id,title,message_count)
+                    VALUES('parent',7,NULL,'parent',0)
+                    """);
+            var transactions = new DataSourceTransactionManager(dataSource);
+            store = new JdbcChatRunStore(new ChatRunRepository(jdbc), new ObjectMapper(), transactions);
+            turns = new ChatTurnService(jdbc, transactions, ignored -> {});
+        }
+
+        void stageChild(AiDelegatedSessionWriter writer, AiToolContext parent, AiToolContext child) {
+            when(writer.newChild(parent)).thenReturn(child);
+            when(writer.create(eq(parent), eq("child"), any(), eq("task"), anyString())).thenAnswer(call -> {
+                jdbc.update("""
+                        INSERT INTO ai_chat_session(id,user_id,parent_session_id,title,message_count)
+                        VALUES('child',7,'parent','child',1)
+                        """);
+                var task = new AiChatMessage();
+                task.setId(41L);
+                task.setSessionId("child");
+                task.setRole("user");
+                task.setContent(call.getArgument(4));
+                jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(41,'child','user',?)",
+                        task.getContent());
+                return task;
+            });
+        }
+
+        void assertDelegation(String run) {
+            assertThat(jdbc.queryForList("""
+                    SELECT i.run_id FROM ai_chat_input i JOIN ai_chat_message m ON m.id=i.message_id
+                        AND m.session_id=i.session_id AND m.role='user' AND m.content='prompt'
+                    JOIN ai_chat_session s ON s.id=i.session_id AND s.parent_session_id=i.source_ref
+                    JOIN ai_chat_run_attempt a ON a.run_id=i.run_id AND a.session_id=i.session_id
+                    WHERE i.input_kind='DELEGATION' AND i.requested_by IS NULL AND i.execution_user_id=7
+                        AND i.delivery='DIRECT' AND i.source_ref='parent' AND i.session_id='child'
+                    """, String.class)).containsExactly(run);
+        }
+
+        long append(String content) {
+            jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(42,'child','assistant',?)", content);
+            return 42L;
+        }
+    }
+
+    private final ChildDatabase db = new ChildDatabase();
     private final AiDelegatedSessionWriter writer = mock(AiDelegatedSessionWriter.class);
-    private final AiChatRuns runs = new AiChatRuns();
+    private final SubagentTerminalNotificationService notices = mock(SubagentTerminalNotificationService.class);
+    private final SessionMutationLease leases = new SessionMutationLease();
+    private final LinkedBlockingQueue<Runnable> scheduled = new LinkedBlockingQueue<>();
+    private final CompletableFuture<ChatRunEndedEvent> ended = new CompletableFuture<>();
+    private final AiChatRuns runs = new AiChatRuns(db.store) {
+        @Override void scheduleSubscription(Runnable task) { scheduled.add(task); }
+    };
     private final OrchestratorEngine engine = mock(OrchestratorEngine.class);
-    private final ChatModelFactory models = mock(ChatModelFactory.class);
-    private final AiDelegatedSessionService service = new AiDelegatedSessionService(writer, runs, engine, models);
+    private final AiDelegatedSessionService service = new AiDelegatedSessionService(writer, runs, engine);
     private final AiToolContext parent = new AiToolContext(7L, "ip", "parent", new AiToolContext.Global());
     private final AiToolContext child = new AiToolContext(7L, "ip", "child", parent.scope());
 
-    @Test void syncWritesAssistantAndCorrelatesRecoverableEvents() {
-        when(writer.create(eq(parent), any(), eq("task"), eq("prompt"))).thenReturn(child);
-        when(writer.complete(child, "answer", "success")).thenReturn(42L);
-        when(engine.executeAsSubAgent(any(), eq("prompt"), eq(models), eq(child), any())).thenAnswer(call -> {
-            Consumer<AgentEvent> events = call.getArgument(4);
-            events.accept(AgentEvent.content("answer"));
-            return "answer";
+    @BeforeEach void setUp() {
+        service.setExecutionServices(db.turns, notices, leases);
+        runs.setEventPublisher(event -> {
+            if (event instanceof ChatRunEndedEvent terminal) ended.complete(terminal);
         });
+        db.stageChild(writer, parent, child);
+        when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> db.append(call.getArgument(1)));
+    }
 
-        var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
+    @AfterEach void cleanUp() {
+        service.shutdownWorkers();
+        runs.shutdownFlushWorkers();
+        db.jdbc.execute("SHUTDOWN");
+    }
 
-        assertThat(result.childSessionId()).isEqualTo("child");
+    private AiDelegatedSessionService.Result delegate(String prompt) {
+        var receipt = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", prompt);
+        assertThat(receipt.childSessionId()).isEqualTo("child");
+        assertThat(receipt.status()).isEqualTo("RUNNING");
+        assertThat(receipt.content()).isEmpty();
+        return receipt;
+    }
+
+    private AiChatRuns.Snapshot awaitTerminal(String runId) throws Exception {
+        var event = ended.get(5, TimeUnit.SECONDS);
+        assertThat(event.runId()).isEqualTo(runId);
+        assertThat(leases.isHeld("child")).isFalse();
+        var snapshot = runs.snapshot(runId);
+        assertThat(snapshot.finalized()).isTrue();
+        assertThat(snapshot.status()).isEqualTo(event.status());
+        return snapshot;
+    }
+
+    private void answer(String text) {
+        doAnswer(call -> {
+            var run = call.getArgument(2, OrchestrationRun.class);
+            assertThat(run).isSameAs(OrchestrationRun.current());
+            run.append(text);
+            FluxSink<AgentEvent> events = call.getArgument(4);
+            events.next(AgentEvent.content(text));
+            events.next(AgentEvent.done(child.sessionId()));
+            return null;
+        }).when(engine).executeAsSubAgent(any(), eq("prompt"), any(), eq(child), any());
+    }
+
+    @Test void writesAssistantAndCorrelatesRecoverableEvents() throws Exception {
+        answer("answer");
+
+        var receipt = delegate("prompt");
+        scheduled.remove().run();
+        var result = awaitTerminal(receipt.runId());
         assertThat(result.status()).isEqualTo("COMPLETED");
         assertThat(result.content()).isEqualTo("answer");
-        assertThat(runs.snapshot(result.runId()).assistantMessageId()).isEqualTo(42L);
-        assertThat(runs.snapshot(result.runId()).events()).isNotEmpty();
+        assertThat(result.assistantMessageId()).isEqualTo(42L);
+        assertThat(result.events()).isNotEmpty();
         verify(writer).requireExecution(child);
         verify(writer).complete(child, "answer", "success");
     }
 
-    @Test void asyncFreezesDefinitionBeforeWorkerStarts() throws Exception {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var completed = new CountDownLatch(1);
-        var requiresParent = new AtomicReference<Boolean>();
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> { completed.countDown(); return 42L; });
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
-            requiresParent.set(OrchestrationRun.current().requiresParentLink());
-            entered.countDown();
-            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
-            AgentDefinition frozen = call.getArgument(0);
-            assertThat(frozen.getSystemPrompt()).isEqualTo("frozen prompt");
-            return "answer";
-        });
+    @Test void childKeepsFrozenDefinitionAndOwnLifetimeAfterParentFinishes() throws Exception {
+        var owner = new OrchestrationRun();
+        var worker = new AtomicReference<OrchestrationRun>();
+        doAnswer(call -> {
+            worker.set(OrchestrationRun.current());
+            worker.get().append("answer");
+            return null;
+        }).when(engine).executeAsSubAgent(any(), eq("prompt"), any(), same(child), any());
         var definition = AiDelegatedSessionWriterTest.definition();
-        var result = service.delegate(parent, definition, "task", "prompt", true);
-        try {
-            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(requiresParent).hasValue(false);
-            definition.setSystemPrompt("edited after submission");
-            assertThat(result.childSessionId()).isEqualTo("child");
-            assertThat(result.runId()).isNotBlank();
-        } finally { release.countDown(); }
-        assertThat(completed.await(5, TimeUnit.SECONDS)).isTrue();
+        var receipt = owner.call(() -> service.delegate(parent, definition, "task", "prompt"));
+        owner.finishScheduling();
+        assertThat(owner.quiescence()).isCompleted();
+        assertThat(receipt.status()).isEqualTo("RUNNING");
+        assertThat(receipt.runId()).isNotBlank();
+        assertThat(receipt.childSessionId()).isEqualTo("child");
+        verify(engine).initializeChildTools(eq(child), any(), eq(java.util.List.of()), eq(java.util.List.of()));
+        verifyNoMoreInteractions(engine);
+        definition.setSystemPrompt("edited after submission");
+        scheduled.remove().run();
+        assertThat(awaitTerminal(receipt.runId()).status()).isEqualTo("COMPLETED");
+        assertThat(worker.get()).isNotSameAs(owner);
+        assertThat(worker.get().isDelegated()).isTrue();
+        assertThat(owner.isDelegated()).isFalse();
+        assertThat(worker.get().runId()).isEqualTo(receipt.runId());
+        assertThat(worker.get().sessionId()).isEqualTo(child.sessionId());
+        var frozen = ArgumentCaptor.forClass(AgentDefinition.class);
+        verify(writer).create(same(parent), eq("child"), frozen.capture(), eq("task"), eq("prompt"));
+        assertThat(frozen.getValue().getSystemPrompt()).isEqualTo("frozen prompt");
+        verify(engine).executeAsSubAgent(same(frozen.getValue()), eq("prompt"), same(worker.get()), same(child), any());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void synchronousSuspensionRequiresParentLinkOnlyWhenTheCallerOptsIn(boolean parentLinkRequired) {
-        var requiresParent = new AtomicReference<Boolean>();
-        when(writer.create(eq(parent), any(), eq("task"), eq("prompt"))).thenReturn(child);
-        when(writer.complete(child, "", "success")).thenReturn(42L);
-        when(engine.executeAsSubAgent(any(), eq("prompt"), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
-            var run = OrchestrationRun.current();
-            requiresParent.set(run.requiresParentLink());
-            run.markWaitingInput();
-            return "";
-        });
-        var definition = AiDelegatedSessionWriterTest.definition();
-        if (parentLinkRequired) service.delegate(parent, definition, "task", "prompt", false, true, true);
-        else service.delegate(parent, definition, "task", "prompt", false, true);
-
-        assertThat(requiresParent).hasValue(parentLinkRequired);
-    }
-
-    @Test void failureIsRecordedWithoutLeakingProviderError() {
+    @Test void failureIsRecordedWithoutLeakingProviderError() throws Exception {
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiDelegatedSessionService.class);
         var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
-            when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-            when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
-            when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any()))
-                    .thenAnswer(call -> {
-                        OrchestrationRun current = OrchestrationRun.current();
-                        if (current != null) current.stage("model_resolve");
-                        throw new IllegalStateException("private provider diagnostic https://secret.invalid token=sk-123");
-                    });
-            var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "secret prompt body", false);
+            doAnswer(call -> {
+                call.getArgument(2, OrchestrationRun.class).stage("model_resolve");
+                throw new IllegalStateException("private provider diagnostic https://secret.invalid token=sk-123");
+            }).when(engine).executeAsSubAgent(any(), anyString(), any(), eq(child), any());
+            var receipt = delegate("secret prompt body");
+            scheduled.remove().run();
+            var result = awaitTerminal(receipt.runId());
             assertThat(result.status()).isEqualTo("FAILED");
-            assertThat(runs.snapshot(result.runId()).events().toString()).doesNotContain("private provider diagnostic");
+            assertThat(result.events().toString()).doesNotContain("private provider diagnostic");
             assertThat(appender.list).anySatisfy(event -> {
                 String msg = event.getFormattedMessage();
                 assertThat(msg).contains("AI_DELEGATED_EXECUTION_FAILED")
@@ -127,18 +223,21 @@ class AiDelegatedSessionServiceTest {
         }
     }
 
-    @Test void executionQualificationFailureLogsRequireExecutionStageRedacted() {
+    @Test void executionQualificationFailureLogsRequireExecutionStageRedacted() throws Exception {
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiDelegatedSessionService.class);
         var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
-            when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-            when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
             doThrow(new com.easyshell.server.common.exception.BusinessException(409, "sensitive scope detail"))
                     .when(writer).requireExecution(child);
-            var result = service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
+            var receipt = delegate("prompt");
+            scheduled.remove().run();
+            var result = awaitTerminal(receipt.runId());
             assertThat(result.status()).isEqualTo("FAILED");
+            assertThat(result.events().toString()).doesNotContain("sensitive scope detail");
+            verify(engine).initializeChildTools(eq(child), any(), eq(java.util.List.of()), eq(java.util.List.of()));
+            verifyNoMoreInteractions(engine);
             assertThat(appender.list).anySatisfy(event -> {
                 String msg = event.getFormattedMessage();
                 assertThat(msg).contains("AI_DELEGATED_EXECUTION_FAILED")
@@ -153,56 +252,54 @@ class AiDelegatedSessionServiceTest {
         }
     }
 
-    @Test void persistedChildCanBeReadByFreshRecoveryRegistryWithoutExecutingAgain() {
-        var store = mock(com.easyshell.server.ai.service.stream.ChatRunStore.class);
-        var persisted = new java.util.concurrent.atomic.AtomicReference<com.easyshell.server.ai.service.stream.ChatRunRecord>();
-        doAnswer(call -> { persisted.set(call.getArgument(0)); return null; }).when(store).save(any());
-        when(store.find(anyString())).thenAnswer(call -> java.util.Optional.ofNullable(persisted.get()));
-        var durableRuns = new AiChatRuns(store);
-        var durableService = new AiDelegatedSessionService(writer, durableRuns, engine, models);
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(writer.complete(eq(child), anyString(), anyString())).thenReturn(42L);
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any())).thenAnswer(call -> {
-            Consumer<AgentEvent> events = call.getArgument(4);
-            events.accept(AgentEvent.content("persisted answer"));
-            return "persisted answer";
-        });
-        var result = durableService.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
-        var fresh = new AiChatRuns(store);
-        var recovered = fresh.snapshot(result.runId());
-        assertThat(recovered.sessionId()).isEqualTo("child");
-        assertThat(recovered.content()).isEqualTo("persisted answer");
-        assertThat(recovered.assistantMessageId()).isEqualTo(42L);
-        assertThat(recovered.events()).isNotEmpty();
-        verify(engine, times(1)).executeAsSubAgent(any(), anyString(), eq(models), eq(child), any());
+    @Test void persistedChildCanBeReadByFreshRecoveryRegistryWithoutExecutingAgain() throws Exception {
+        answer("persisted answer");
+        var result = delegate("prompt");
+        scheduled.remove().run();
+        awaitTerminal(result.runId());
+        var fresh = new AiChatRuns(db.store);
+        try {
+            var recovered = fresh.snapshot(result.runId());
+            assertThat(recovered.sessionId()).isEqualTo("child");
+            assertThat(recovered.status()).isEqualTo("COMPLETED");
+            assertThat(recovered.finalized()).isTrue();
+            assertThat(recovered.content()).isEqualTo("persisted answer");
+            assertThat(recovered.assistantMessageId()).isEqualTo(42L);
+            assertThat(db.turns.attempts(db.turns.current("child").id())).singleElement().satisfies(attempt -> {
+                assertThat(attempt.runId()).isEqualTo(result.runId());
+                assertThat(attempt.assistantMessageId()).isEqualTo(42L);
+            });
+            assertThat(recovered.events()).isNotEmpty();
+            verify(writer).complete(child, "persisted answer", "success");
+            verify(engine).executeAsSubAgent(any(), anyString(), any(), eq(child), any());
+        } finally {
+            fresh.shutdownFlushWorkers();
+        }
     }
 
     @Test void parentCancellationCancelsChildLifetime() throws Exception {
         var entered = new CountDownLatch(1);
-        var exited = new CountDownLatch(1);
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> { exited.countDown(); return 42L; });
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
+        doAnswer(call -> {
             OrchestrationRun current = OrchestrationRun.current();
-            entered.countDown();
-            current.bind(() -> reactor.core.publisher.Flux.never()).blockLast();
-            return "";
-        });
+            current.bind(() -> Flux.never().doOnSubscribe(ignored -> entered.countDown())).blockLast();
+            return null;
+        }).when(engine).executeAsSubAgent(any(), anyString(), any(), eq(child), any());
         var lifetime = new OrchestrationRun();
-        var result = lifetime.call(() -> service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", true));
+        var receipt = lifetime.call(() -> delegate("prompt"));
+        scheduled.remove().run();
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
         } finally { lifetime.cancel(); lifetime.finishScheduling(); }
-        assertThat(exited.await(5, TimeUnit.SECONDS)).isTrue();
-        assertThat(result.childSessionId()).isEqualTo("child");
+        assertThat(awaitTerminal(receipt.runId()).status()).isEqualTo("CANCELLED");
+        verify(writer).complete(child, "", "cancelled");
     }
 
-    @Test void stopBeforeSourceSubscriptionStillFinalizesChildAndDoesNotExecute() {
-        var queuedRuns = new AiChatRuns() {
-            @Override public Snapshot start(String sessionId, reactor.core.publisher.Flux<AgentEvent> source,
-                    java.util.concurrent.CompletableFuture<Void> finalized,
-                    java.util.function.Supplier<OrchestrationRun> lifetime, Consumer<String> registered) {
-                return super.start(sessionId, source, finalized, lifetime, id -> {
+    @Test void stopBeforeSourceSubscriptionStillFinalizesChildAndDoesNotExecute() throws Exception {
+        var queuedRuns = new AiChatRuns(db.store) {
+            @Override public Snapshot startAdmitted(String sessionId, Flux<AgentEvent> source,
+                    CompletableFuture<Void> finalized, Supplier<OrchestrationRun> lifetime,
+                    Consumer<String> register, DeliverySettings settings, Consumer<String> registered) {
+                return super.startAdmitted(sessionId, source, finalized, lifetime, register, settings, id -> {
                     registered.accept(id);
                     stop(id); // Deterministic: source scheduling has not happened yet.
                     assertThat(finalized).isCompleted();
@@ -210,42 +307,65 @@ class AiDelegatedSessionServiceTest {
                 });
             }
         };
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(writer.complete(child, "", "cancelled")).thenReturn(42L);
-        var queuedService = new AiDelegatedSessionService(writer, queuedRuns, engine, models);
+        queuedRuns.setEventPublisher(event -> {
+            if (event instanceof ChatRunEndedEvent terminal) ended.complete(terminal);
+        });
+        var queuedService = new AiDelegatedSessionService(writer, queuedRuns, engine);
+        queuedService.setExecutionServices(db.turns, notices, leases);
 
-        var result = queuedService.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false);
-
-        assertThat(result.status()).isEqualTo("CANCELLED");
-        assertThat(queuedRuns.snapshot(result.runId()).status()).isEqualTo("CANCELLED");
-        assertThat(queuedRuns.snapshot(result.runId()).assistantMessageId()).isEqualTo(42L);
-        verify(writer).complete(child, "", "cancelled");
-        verifyNoInteractions(engine);
+        try {
+            var receipt = queuedService.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt");
+            assertThat(ended.get(5, TimeUnit.SECONDS))
+                    .isEqualTo(new ChatRunEndedEvent("child", receipt.runId(), "CANCELLED", true, false));
+            assertThat(queuedRuns.snapshot(receipt.runId()).status()).isEqualTo("CANCELLED");
+            assertThat(queuedRuns.snapshot(receipt.runId()).assistantMessageId()).isEqualTo(42L);
+            assertThat(leases.isHeld("child")).isFalse();
+            verify(writer).complete(child, "", "cancelled");
+            verify(engine).initializeChildTools(eq(child), any(), eq(java.util.List.of()), eq(java.util.List.of()));
+            verifyNoMoreInteractions(engine);
+        } finally {
+            queuedService.shutdownWorkers();
+            queuedRuns.shutdownFlushWorkers();
+        }
     }
 
-    @Test void terminalWriteOrAuditFailureMakesRunFailed() {
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any())).thenReturn("answer");
-        when(writer.complete(child, "answer", "success")).thenThrow(new IllegalStateException("audit unavailable"));
-        assertThatThrownBy(() -> service.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", false))
-                .hasCauseInstanceOf(IllegalStateException.class);
-        // Failure is signalled through finalized, rather than returning successful delegation.
+    @Test void rejectedAuditRollsBackTheMessageAndReportsFailure() throws Exception {
+        answer("answer");
+        doAnswer(call -> {
+            long id = db.append(call.getArgument(1));
+            AiChatRuns.auditDelegated(() -> { throw new IllegalStateException("audit unavailable"); });
+            return id;
+        }).when(writer).complete(child, "answer", "success");
+        var receipt = delegate("prompt");
+        scheduled.remove().run();
+        var failed = awaitTerminal(receipt.runId());
+        assertThat(failed.status()).isEqualTo("FAILED");
+        assertThat(failed.assistantMessageId()).isNull();
+        assertThat(db.store.find(receipt.runId()).orElseThrow().snapshot().status()).isEqualTo("FAILED");
+        db.assertDelegation(receipt.runId());
+        assertThat(db.jdbc.queryForList("SELECT id FROM ai_chat_message WHERE session_id='child'", Long.class))
+                .containsExactly(41L);
         verify(writer).complete(child, "answer", "success");
+        verify(notices).record("parent", "child", receipt.runId(), 7L, "ip", "expert", "task", "FAILED", "answer");
     }
 
-    @Test void recoveryAdmissionFailureLeavesFailedChildTranscriptWithoutExecuting() {
-        var rejectingRuns = new AiChatRuns() {
-            @Override public Snapshot start(String sessionId, reactor.core.publisher.Flux<AgentEvent> source,
-                    java.util.concurrent.CompletableFuture<Void> finalized,
-                    java.util.function.Supplier<OrchestrationRun> lifetime, Consumer<String> registered) {
-                throw new IllegalStateException("recovery unavailable");
-            }
-        };
-        when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
-        var rejectedService = new AiDelegatedSessionService(writer, rejectingRuns, engine, models);
-        assertThatThrownBy(() -> rejectedService.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt", true))
+    @Test void failedAdmissionRollsBackTheChildTranscriptAndInputWithoutExecuting() {
+        var turns = spy(db.turns);
+        doAnswer(call -> {
+            call.callRealMethod();
+            db.assertDelegation(call.getArgument(2));
+            throw new IllegalStateException("recovery unavailable");
+        }).when(turns).startDelegation(eq(child), eq("parent"), anyString(), any());
+        service.setExecutionServices(turns, notices, leases);
+        assertThatThrownBy(() -> delegate("prompt"))
                 .hasMessage("recovery unavailable");
-        verify(writer).complete(child, "", "failed");
-        verifyNoInteractions(engine);
+        assertThat(db.store.latest("child")).isEmpty();
+        assertThat(db.turns.current("child")).isNull();
+        assertThat(leases.isHeld("child")).isFalse();
+        assertThat(db.jdbc.queryForList("SELECT id FROM ai_chat_session", String.class)).containsExactly("parent");
+        assertThat(db.jdbc.queryForList("SELECT * FROM ai_chat_message")).isEmpty();
+        assertThat(db.jdbc.queryForList("SELECT * FROM ai_chat_input")).isEmpty();
+        verify(writer, never()).complete(any(), anyString(), anyString());
+        verifyNoInteractions(engine, notices);
     }
 }

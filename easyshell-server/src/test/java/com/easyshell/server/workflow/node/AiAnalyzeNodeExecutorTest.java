@@ -1,10 +1,11 @@
 package com.easyshell.server.workflow.node;
-import com.easyshell.server.common.exception.BusinessException;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
+import com.easyshell.server.workflow.engine.NodeCancelledException;
 import com.easyshell.server.workflow.engine.NodeContext;
 import com.easyshell.server.workflow.engine.NodeFailedException;
 import com.easyshell.server.workflow.engine.NodeOutcome;
@@ -30,14 +31,15 @@ import org.springframework.ai.chat.prompt.Prompt;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -45,7 +47,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@DisplayName("ai-analyze 节点 — 脱敏 / 配额 / 超时 / 不产出可执行内容")
+@DisplayName("ai-analyze 节点 — 脱敏 / 超时 / 不产出可执行内容")
 class AiAnalyzeNodeExecutorTest {
 
     private ChatModelFactory chatModelFactory;
@@ -116,8 +118,7 @@ class AiAnalyzeNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("成功：输入/输出都脱敏，计入配额，output={text, model, truncated}")
-    void successMasksInputAndOutputAndCountsQuota() {
+    void successMasksInputAndOutput() {
         when(chatModelFactory.getChatModel((String) null)).thenReturn(chatModel);
         when(chatModel.call(any(Prompt.class))).thenReturn(response("结论：token=abc123 需要关注"));
 
@@ -132,17 +133,14 @@ class AiAnalyzeNodeExecutorTest {
         verify(chatModel).call(prompt.capture());
         List<Message> messages = prompt.getValue().getInstructions();
         String promptText = String.join("\n", messages.stream().map(Message::getText).toList());
-        assertThat(promptText).doesNotContain("hunter2");
-        assertThat(promptText).contains("***");
+        assertThat(promptText).contains("mount=/data", "***").doesNotContain("hunter2");
 
         // Redact output as well.
         @SuppressWarnings("unchecked")
         Map<String, Object> output = (Map<String, Object>) variables.nodeOutput("ai").value();
         assertThat(output.get("model")).isEqualTo("default");
         assertThat(output.get("truncated")).isEqualTo(false);
-        assertThat((String) output.get("text")).doesNotContain("abc123");
-        assertThat((String) output.get("text")).contains("***");
-
+        assertThat((String) output.get("text")).contains("***").doesNotContain("abc123");
     }
 
     @Test
@@ -160,7 +158,7 @@ class AiAnalyzeNodeExecutorTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> output = (Map<String, Object>) variables.nodeOutput("ai").value();
         assertThat(output.get("structured")).isEqualTo(true);
-        assertThat(output.get("json")).isInstanceOf(Map.class);
+        assertThat(output.get("json")).isEqualTo(Map.of("risk", "high", "score", 90));
         assertThat(output.get("truncated")).isEqualTo(false);
         assertThat(output.get("text")).isInstanceOf(String.class);
     }
@@ -185,15 +183,17 @@ class AiAnalyzeNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("模型解析失败：不消耗配额（先取模型后计费）")
-    void modelFailureDoesNotConsumeQuota() {
+    void modelResolutionFailureLeavesNoOutput() {
         when(chatModelFactory.getChatModel(isNull()))
                 .thenThrow(new BusinessException(400, "未配置默认 Provider"));
 
         WorkflowNode node = node("分析", "", 1000, 60);
-        assertThatThrownBy(() -> executor.execute(context(node, new VariableStore())))
+        var variables = new VariableStore();
+        assertThatThrownBy(() -> executor.execute(context(node, variables)))
                 .isInstanceOfSatisfying(NodeFailedException.class, e ->
                         assertThat(e.getCode()).isEqualTo("AI_UNAVAILABLE"));
+        assertThat(variables.nodeOutput("ai")).isNull();
+        verify(chatModel, never()).call(any(Prompt.class));
     }
 
     @Test
@@ -203,11 +203,15 @@ class AiAnalyzeNodeExecutorTest {
         when(chatModel.call(any(Prompt.class))).thenReturn(response("ok"));
 
         VariableStore variables = new VariableStore();
-        variables.putNodeOutput("up", null, "x".repeat(1500));
+        String prefix = "x".repeat(1000);
+        variables.putNodeOutput("up", null, prefix + "outside-limit");
 
         WorkflowNode node = node("分析", "${nodes.up.output}", 1000, 60);
         executor.execute(context(node, variables));
 
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(prompt.capture());
+        assertThat(prompt.getValue().getUserMessage().getText()).contains(prefix).doesNotContain("outside-limit");
         @SuppressWarnings("unchecked")
         Map<String, Object> output = (Map<String, Object>) variables.nodeOutput("ai").value();
         assertThat(output.get("truncated")).isEqualTo(true);
@@ -215,19 +219,34 @@ class AiAnalyzeNodeExecutorTest {
 
     @Test
     @DisplayName("模型调用超时：AI_TIMEOUT 且 future 被取消（不无限等）")
-    void timeoutCancelsModelCall() {
+    void timeoutCancelsModelCall() throws InterruptedException {
+        var interrupted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         when(chatModelFactory.getChatModel((String) null)).thenReturn(chatModel);
         when(chatModel.call(any(Prompt.class))).thenAnswer(invocation -> {
-            Thread.sleep(5000);
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException cancelled) {
+                interrupted.countDown();
+                throw cancelled;
+            }
             return response("late");
         });
 
         WorkflowNode node = node("分析", "", 1000, 1);
-        long started = System.currentTimeMillis();
-        assertThatThrownBy(() -> executor.execute(context(node, new VariableStore())))
-                .isInstanceOfSatisfying(NodeFailedException.class, e ->
-                        assertThat(e.getCode()).isEqualTo("AI_TIMEOUT"));
-        assertThat(System.currentTimeMillis() - started).isLessThan(4000);
+        var variables = new VariableStore();
+        var ctx = context(node, variables);
+        long started = System.nanoTime();
+        try {
+            assertThatThrownBy(() -> executor.execute(ctx))
+                    .isInstanceOfSatisfying(NodeFailedException.class, e ->
+                            assertThat(e.getCode()).isEqualTo("AI_TIMEOUT"));
+            assertThat(System.nanoTime() - started).isLessThan(TimeUnit.SECONDS.toNanos(4));
+            assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(variables.nodeOutput("ai")).isNull();
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test
@@ -244,29 +263,38 @@ class AiAnalyzeNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("同一用户重复调用不受每日次数准入限制")
-    void repeatedCallsDoNotConsumeDailyAdmission() {
+    void cancellationDuringJsonRepairDiscardsEvenAValidReply() {
+        var node = node("Analyze", "", 1000, 60);
+        node.getConfig().put("outputMode", "json");
+        var ctx = context(node, new VariableStore());
         when(chatModelFactory.getChatModel((String) null)).thenReturn(chatModel);
-        when(chatModel.call(any(Prompt.class))).thenReturn(response("分析完成"));
-        WorkflowNode node = node("分析", "", 1000, 60);
-        for (int call = 0; call < 101; call++) {
-            assertThat(executor.execute(context(node, new VariableStore()))).isEqualTo(NodeOutcome.SUCCEEDED);
-        }
-        verify(chatModel, times(101)).call(any(Prompt.class));
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("invalid")).thenAnswer(call -> {
+            ctx.cancelled().set(true);
+            return response("{\"ok\":true}");
+        });
+        assertThatThrownBy(() -> executor.execute(ctx)).isInstanceOf(NodeCancelledException.class);
+        verify(chatModel, times(2)).call(any(Prompt.class));
+        assertThat(ctx.variables().nodeOutput("ai")).isNull();
     }
 
     @Test
     @DisplayName("配置校验：instructions 必填、maxInputChars 范围 1000..32000")
     void validatesConfig() {
-        ValidationIssue.Sink sink = new ValidationIssue.Sink();
-        executor.validate(node("", "", 999, 60), new WorkflowDefinition(), sink);
-        assertThat(sink.hasError()).isTrue();
-        assertThat(sink.issues()).anySatisfy(i -> assertThat(i.message()).contains("instructions"));
-        assertThat(sink.issues()).anySatisfy(i -> assertThat(i.message()).contains("maxInputChars"));
-
-        ValidationIssue.Sink ok = new ValidationIssue.Sink();
-        executor.validate(node("分析", "", 8000, 60), new WorkflowDefinition(), ok);
-        assertThat(ok.hasError()).isFalse();
+        for (var invalid : List.of(node("", "", 1000, 60), node("Analyze", "", 999, 60),
+                node("Analyze", "", 32001, 60))) {
+            var sink = new ValidationIssue.Sink();
+            executor.validate(invalid, new WorkflowDefinition(), sink);
+            assertThat(sink.issues()).singleElement().satisfies(issue -> {
+                assertThat(issue.severity()).isEqualTo(ValidationIssue.Severity.ERROR);
+                assertThat(issue.code()).isEqualTo("NODE_CONFIG_INVALID");
+                assertThat(issue.nodeKey()).isEqualTo("ai");
+            });
+        }
+        var valid = new ValidationIssue.Sink();
+        for (int limit : List.of(1000, 32000)) {
+            executor.validate(node("Analyze", "", limit, 60), new WorkflowDefinition(), valid);
+        }
+        assertThat(valid.issues()).isEmpty();
     }
 
     @Test

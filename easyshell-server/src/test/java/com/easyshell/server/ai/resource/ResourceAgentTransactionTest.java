@@ -8,7 +8,7 @@ import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.LiteUserAccess;
 import jakarta.persistence.EntityManagerFactory;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,7 +24,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -271,9 +270,8 @@ class ResourceAgentTransactionTest {
         final ResourceAgentService service;
 
         Fixture() {
-            var source = new DriverManagerDataSource("jdbc:h2:mem:resource_jpa_" + UUID.randomUUID()
-                    + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
-            Flyway.configure().dataSource(source).load().migrate();
+            var source = new DriverManagerDataSource(
+                    TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
             jdbc = new JdbcTemplate(source);
             jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('h',1,true)");
             jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(1,'resource-current-test','not-a-login','USER',1)");
@@ -302,6 +300,9 @@ class ResourceAgentTransactionTest {
                     new com.easyshell.server.service.ClusterMembershipService(jdbc));
         }
 
-        @Override public void close() { factory.close(); }
+        @Override public void close() {
+            factory.close();
+            jdbc.execute("SHUTDOWN");
+        }
     }
 }

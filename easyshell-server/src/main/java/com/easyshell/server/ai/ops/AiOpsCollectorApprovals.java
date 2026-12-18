@@ -21,12 +21,12 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Comparator;
-import java.time.LocalDateTime;
 
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrial;
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.SCOPE_CHANGED;
@@ -100,8 +100,7 @@ public class AiOpsCollectorApprovals {
         } else {
             var source = DispatchSource.chatSession(context.sessionId(), context.sourceIp());
             task = context.scope() instanceof AiToolContext.Hosts
-                    ? service.submitSelected(request, actor, SOURCE, context.sourceIp(), source,
-                        ResourceScopes.parentProofs(context.scope()))
+                    ? service.submitSelected(request, actor, SOURCE, context.sourceIp(), ResourceScopes.selection(context))
                     : service.submit(request, actor, SOURCE, context.sourceIp(), source,
                         ResourceScopes.isBound(context.scope()) ? ResourceScopes.parentProof(context.scope()) : null);
         }
@@ -146,11 +145,24 @@ public class AiOpsCollectorApprovals {
     /** Called at monitor admission and send, with the current probe identity already verified. */
     public boolean permits(MonitorProbe probe, RiskLevel currentRisk) {
         if (currentRisk == RiskLevel.BANNED) return false;
-        record InstanceOwner(long ruleId, long planId) {}
+        record InstanceOwner(long ruleId, long planId, LocalDateTime createdAt) {}
         var owner = store.optional("""
-                SELECT i.rule_id,i.plan_id FROM ai_ops_rule_instance i WHERE i.probe_id=? AND i.status IN ('ACTIVE','PAUSED')
-                """, (rs, n) -> new InstanceOwner(rs.getLong(1), rs.getLong(2)), probe.getId()).orElse(null);
+                SELECT i.rule_id,i.plan_id,p.created_at FROM ai_ops_rule_instance i JOIN monitor_probe p ON p.id=i.probe_id
+                WHERE i.probe_id=? AND i.status IN ('ACTIVE','PAUSED') AND i.generation=? AND i.agent_id=?
+                """, (rs, n) -> new InstanceOwner(rs.getLong(1), rs.getLong(2), AiOpsStore.time(rs, "created_at")),
+                probe.getId(), probe.getTargetGeneration(), probe.getTargetAgentId()).orElse(null);
         if (owner == null) return false;
+        var plan = store.plan(owner.planId(), false);
+        if (!plan.enabled() || !Objects.equals(plan.actorId(), probe.getCreatedBy())
+                || !targets.current(plan.definition(), plan.actorId(), probe.getTargetAgentId(), probe.getTargetGeneration())) {
+            return false;
+        }
+        // Admission/send already pinned the membership. Do not wait for other overlapping paths here.
+        if ("cluster".equals(plan.definition().targetType())) {
+            var joined = new AiOpsMembership(store.jdbc, plan.definition())
+                    .membershipSince(List.of(probe.getTargetAgentId())).get(probe.getTargetAgentId());
+            if (joined == null || joined.isAfter(owner.createdAt())) return false;
+        }
         RuleRow row = store.rule(owner.planId(), owner.ruleId());
         if (!AiOpsCollectors.custom(row.definition())
                 || !Objects.equals(AiOpsCollectors.script(row.definition()), probe.getScriptContent())) return false;
@@ -182,7 +194,9 @@ public class AiOpsCollectorApprovals {
     }
 
     boolean needsApprovalBeforeTrial(PlanRow plan, RuleRow rule) {
-        if (!needsApproval(rule.definition())) return false;
+        if (!needsApproval(rule.definition())) {
+            return "cluster".equals(plan.definition().targetType()) && grants(plan, rule).isEmpty();
+        }
         Consent consent = consent(rule.id());
         return consent == null || approved(consent, rule, plan.actorId()) == null
                 || !consent.probes().equals(grants(plan, rule));
@@ -192,8 +206,11 @@ public class AiOpsCollectorApprovals {
                                                 boolean completeScope, LocalDateTime now) {
         RiskLevel risk = risks.assessScript(script).getOverallRisk();
         if (risk == RiskLevel.BANNED) return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
+        var current = "cluster".equals(plan.definition().targetType()) ? continuous(plan, rule, probes, false) : probes;
         if (risk == RiskLevel.LOW && MonitorCustomReadOnlyScript.accepts(script)) {
-            return CollectorAuthorization.notRequired();
+            return current.size() == probes.size() ? CollectorAuthorization.notRequired()
+                    : new CollectorAuthorization(null, null, false,
+                        new CollectorTrial(SCOPE_CHANGED, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED"), current);
         }
         var consent = consent(rule.id());
         if (consent == null) return unknownAuthorization();
@@ -214,13 +231,13 @@ public class AiOpsCollectorApprovals {
         if (risk.getLevel() > RiskLevel.valueOf(approval.getRiskLevel()).getLevel()) {
             return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
         }
-        boolean wholeScope = completeScope && consent.probes().equals(probes);
+        boolean wholeScope = completeScope && current.size() == probes.size() && consent.probes().equals(current);
         if (ownerApproved(approval, plan.actorId())) {
             // As in the send path, an existing grant still applies after unrelated plan edits
             // while its definition and all probe/host identities still match.
             var blocked = wholeScope ? null : new CollectorTrial(SCOPE_CHANGED, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
             return new CollectorAuthorization(wholeScope ? "approved" : null, approval.getDecidedAt(),
-                    consent.completed(), blocked, consent.probes());
+                    consent.completed(), blocked, current.stream().filter(consent.probes()::contains).toList());
         }
         if (!wholeScope) return scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
         return switch (approval.getStatus()) {
@@ -255,10 +272,37 @@ public class AiOpsCollectorApprovals {
 
     List<ProbeGrant> grants(PlanRow plan, RuleRow rule) {
         var hosts = targets.generations(plan.definition(), plan.actorId());
-        return store.instances(rule.id()).stream().filter(i -> !"RETIRED".equals(i.status())
+        var probes = store.instances(rule.id()).stream().filter(i -> !"RETIRED".equals(i.status())
                         && i.ruleVersion() == rule.probeRevision() && Objects.equals(hosts.get(i.agentId()), i.generation()))
                 .sorted(Comparator.comparing(Instance::agentId))
                 .map(i -> new ProbeGrant(i.probeId(), i.agentId(), i.generation())).toList();
+        if (!"cluster".equals(plan.definition().targetType())) return probes;
+        // Never submit a smaller request by silently dropping the stale part of an existing rule.
+        var current = continuous(plan, rule, probes, true);
+        return current.size() == probes.size() ? current : List.of();
+    }
+
+    private List<ProbeGrant> continuous(PlanRow plan, RuleRow rule, List<ProbeGrant> probes, boolean lock) {
+        if (probes.isEmpty()) return List.of();
+        var membership = new AiOpsMembership(store.jdbc, plan.definition());
+        var agents = probes.stream().map(ProbeGrant::agentId).toList();
+        var joined = lock ? membership.authoritySince(agents) : membership.membershipSince(agents);
+        var valid = new HashSet<ProbeGrant>();
+        store.jdbc.query("""
+                SELECT i.probe_id,i.agent_id,i.generation,p.target_agent_id,p.created_at
+                FROM ai_ops_rule_instance i JOIN monitor_probe p ON p.id=i.probe_id
+                WHERE i.plan_id=? AND i.rule_id=? AND i.rule_version=? AND i.status IN ('ACTIVE','PAUSED')
+                    AND p.target_generation=i.generation AND p.created_by=? AND p.managed=TRUE
+                    AND p.kind='SHELL' AND p.retired_at IS NULL
+                """, rs -> {
+            String agent = rs.getString("agent_id");
+            var since = joined.get(agent);
+            if (agent.equals(rs.getString("target_agent_id")) && since != null
+                    && !since.isAfter(AiOpsStore.time(rs, "created_at"))) {
+                valid.add(new ProbeGrant(rs.getLong("probe_id"), agent, rs.getLong("generation")));
+            }
+        }, plan.id(), rule.id(), rule.probeRevision(), plan.actorId());
+        return probes.stream().filter(valid::contains).toList();
     }
 
     private String fingerprint(RuleRow rule) {

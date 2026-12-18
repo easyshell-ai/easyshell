@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.model.entity.Workflow;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
@@ -44,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles("test")
 @TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @DisplayName("工作流仓储 — 关键查询与条件 UPDATE（真实 H2）")
-class WorkflowRepositoryTest {
+class WorkflowRepositoryTest extends MigratedH2TestSupport {
 
     @Autowired
     private WorkflowRepository workflowRepository;

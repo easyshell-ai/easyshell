@@ -55,9 +55,10 @@ class LiteBusinessRoleArchTest {
     }
 
     @Test
-    @DisplayName("@PreAuthorize 只能使用登录门槛，不得按业务角色区分")
-    void preAuthorizeOnlyUsesLoginGate() throws IOException {
-        List<String> violations = new ArrayList<>();
+    @DisplayName("@PreAuthorize only checks login and ownership of individual operations plans")
+    void preAuthorizeOnlyUsesLoginAndPlanOwnershipGates() throws IOException, ReflectiveOperationException {
+        record Gate(Path source, String expression) {}
+        List<Gate> resourceGates = new ArrayList<>();
         int scanned = 0;
         for (Path file : productionSources()) {
             Matcher matcher = PRE_AUTHORIZE.matcher(Files.readString(file));
@@ -65,14 +66,23 @@ class LiteBusinessRoleArchTest {
                 scanned++;
                 String expression = matcher.group(1).trim();
                 if (!ALLOWED_LOGIN_GATES.contains(expression)) {
-                    violations.add(PRODUCTION_SOURCES.relativize(file) + " uses " + expression);
+                    resourceGates.add(new Gate(PRODUCTION_SOURCES.relativize(file), expression));
                 }
             }
         }
         assertThat(scanned).as("the @PreAuthorize scan must not silently match nothing").isPositive();
-        assertThat(violations)
-                .as("only hasRole('USER') and isAuthenticated() are allowed login gates")
-                .isEmpty();
+        // Pin delete, the versioned run entry and the controller's composed annotation.
+        Path ops = Path.of("com/easyshell/server/ai/ops");
+        var planOwner = new Gate(ops.resolve("AiOpsPlans.java"),
+                "@monitorProbeAccess.ownsPlan(authentication.principal, #p0)");
+        var endpointOwner = new Gate(ops.resolve("AiOpsController.java"),
+                "hasRole('USER') and @monitorProbeAccess.ownsPlan(authentication.principal, #planId)");
+        assertThat(resourceGates).containsExactlyInAnyOrder(planOwner, planOwner, endpointOwner);
+        var plans = Class.forName("com.easyshell.server.ai.ops.AiOpsPlans");
+        var gate = org.springframework.security.access.prepost.PreAuthorize.class;
+        assertThat(plans.getMethod("delete", long.class).getAnnotation(gate).value()).isEqualTo(planOwner.expression());
+        assertThat(plans.getMethod("run", long.class, long.class, Long.class).getAnnotation(gate).value())
+                .isEqualTo(planOwner.expression());
     }
 
     private static List<Path> productionSources() throws IOException {

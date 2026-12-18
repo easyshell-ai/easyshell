@@ -32,6 +32,11 @@ public class AgentDefinition {
     @Column(length = 100)
     private String modelName;
 
+    /** Per-run override on a frozen delegation, never a workspace setting. */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String reasoningEffort;
+
     @Column(columnDefinition = "TEXT", nullable = false)
     private String systemPrompt;
 
