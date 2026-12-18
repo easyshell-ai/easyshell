@@ -5,7 +5,6 @@ import { expect, it, vi } from "vitest";
 import { EasyShellClient } from "../src/client.js";
 import { registerAiChatTools } from "../src/tools/ai-chat.js";
 import { registerAuditTools } from "../src/tools/audit.js";
-import { registerNotificationTools } from "../src/tools/notification.js";
 
 const config = { url: "http://localhost:18080", username: "test-user", password: "test-password" };
 const chatRuns = "/api/v1/ai/chat/runs";
@@ -59,7 +58,6 @@ it("preserves relay identity and waits for finalization even after a terminal-lo
   const client = new Client({ name: "test", version: "1.0.0" });
   const api = new EasyShellClient(config);
   registerAiChatTools(server, api);
-  registerNotificationTools(server, api);
   const [peer, transport] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(transport);
@@ -68,21 +66,12 @@ it("preserves relay identity and waits for finalization even after a terminal-lo
     expect(Object.keys(tools.tools.find(tool => tool.name === "ai_chat")!.inputSchema.properties!).sort())
       .toEqual(["executionMode", "message", "requestId", "sessionId", "targetAgentIds"]);
     const chat = await client.callTool({ name: "ai_chat", arguments: { message: "Summarize status" } });
-    const notice = await client.callTool({
-      name: "send_notification",
-      arguments: { message: "Maintenance reminder", requestId: "notice-original-123" },
-    });
     expect(submissions).toEqual([
       { key: expect.stringMatching(/^[0-9a-f-]{36}$/), body: { message: "Summarize status", enableTools: true } },
-      { key: "notice-original-123", body: { message: "Send notification: Maintenance reminder", enableTools: true } },
     ]);
-    for (const [index, response] of [chat, notice].entries()) {
-      expect(response).toMatchObject({ content: [{
-        text: JSON.stringify({
-          requestId: submissions[index].key, ...result, contentTruncated: false,
-        }, null, 2),
-      }] });
-    }
+    expect(chat).toMatchObject({ content: [{
+      text: JSON.stringify({ requestId: submissions[0].key, ...result, contentTruncated: false }, null, 2),
+    }] });
   } finally {
     await client.close();
     await server.close();

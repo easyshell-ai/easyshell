@@ -47,6 +47,11 @@ export class EasyShellClient {
     return this.request<T>("POST", path, body);
   }
 
+  public async notification(requestId: string, body?: { message: string; channels: string[] }) {
+    return this.request(body ? "POST" : "GET", "/api/v1/ai/notifications/deliveries", body, undefined,
+      { idempotencyKey: requestId, signal: AbortSignal.timeout(20_000) });
+  }
+
   public async put<T>(path: string, body?: unknown): Promise<T> {
     return this.request<T>("PUT", path, body);
   }
@@ -128,6 +133,7 @@ export class EasyShellClient {
     headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Accept", "application/json");
     const chatSubmission = method === "POST" && path === CHAT_RUNS;
+    const replayable = method === "GET" || (!chatSubmission && !options.idempotencyKey);
     if (chatSubmission) headers.set("X-EasyShell-Relay", "mcp");
     if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
     if (body !== undefined) {
@@ -141,7 +147,7 @@ export class EasyShellClient {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options.signal,
-        redirect: chatSubmission ? "error" : "follow",
+        redirect: replayable ? "follow" : "error",
       });
     } catch (error) {
       throw new EasyShellError(
@@ -151,7 +157,7 @@ export class EasyShellClient {
       );
     }
 
-    if (response.status === 401 && retryOnUnauthorized && !chatSubmission) {
+    if (response.status === 401 && retryOnUnauthorized && replayable) {
       await this.refreshOrLogin(options.signal);
       return this.request(method, path, body, params, options, false);
     }

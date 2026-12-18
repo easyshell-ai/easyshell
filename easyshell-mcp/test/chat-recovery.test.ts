@@ -4,7 +4,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { EasyShellClient } from "../src/client.js";
 import { registerAiChatTools } from "../src/tools/ai-chat.js";
-import { registerNotificationTools } from "../src/tools/notification.js";
 
 const chatPath = "/api/v1/ai/chat";
 const key = "original-request:2026-12-11";
@@ -33,7 +32,6 @@ async function withChat(run: (client: Client) => Promise<void>) {
     url: "http://localhost:18080", username: "test-user", password: "test-password",
   });
   registerAiChatTools(server, api);
-  registerNotificationTools(server, api);
   try {
     await server.connect(transport);
     await client.connect(peer);
@@ -216,12 +214,11 @@ it("recovers an unacknowledged PLAN from its original key and reads its successo
   ]);
 });
 
-it.each(["ai_chat", "send_notification"])("recovers the assistant reply with GET after %s stops waiting", async tool => {
+it.each([false, true])("recovers the assistant reply by GET with contentTruncated=%s", async contentTruncated => {
   const budget = new AbortController();
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 20_000 ? budget.signal : timeout(ms));
   const ids = { runId: "run_after_timeout", sessionId: "session_1" };
-  const contentTruncated = tool === "send_notification";
   const fetch = vi.fn(async (url: URL, _init: RequestInit) => {
     if (url.pathname === "/api/v1/auth/login") return envelope(login);
     if (url.pathname === `${chatPath}/runs`) {
@@ -239,7 +236,7 @@ it.each(["ai_chat", "send_notification"])("recovers the assistant reply with GET
   vi.stubGlobal("fetch", fetch);
 
   await withChat(async client => {
-    const submitted = await client.callTool({ name: tool, arguments: { message: "Report status", requestId: key } });
+    const submitted = await client.callTool({ name: "ai_chat", arguments: { message: "Report status", requestId: key } });
     expect(submitted).toMatchObject({ content: [{ text: JSON.stringify({
       requestId: key, ...ids, status: "RUNNING", finalized: false,
     }, null, 2) }] });

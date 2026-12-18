@@ -9,7 +9,7 @@ import { pickFields, readOnlyHints, toolResult } from "./result.js";
 const chatPath = "/api/v1/ai/chat";
 const sessionInput = { sessionId: idParam("Existing EasyShell chat session ID") };
 const submissionRequestId = chatRequestId.unwrap()
-  .describe("Original requestId from ai_chat or send_notification (16–128 ASCII token characters)");
+  .describe("Original chat requestId (16–128 ASCII token characters)");
 
 function chatSessionPath(sessionId: string | null | undefined): string | undefined {
   return sessionId ? `/ai/chat?session=${encodeURIComponent(sessionId)}` : undefined;
@@ -43,7 +43,7 @@ export function registerAiChatTools(server: McpServer, client: EasyShellClient) 
 
   server.tool(
     "get_chat_submission",
-    "Look up the original Chat or notification submission by requestId for this account. Returns receipt and original run status only. NOT_FOUND or UNKNOWN does not prove the submission did not start; do not resend to recover.",
+    "Look up the original chat submission by requestId for this account. Returns receipt and original run status only. NOT_FOUND or UNKNOWN does not prove the submission did not start; do not resend to recover.",
     { requestId: submissionRequestId },
     readOnlyHints,
     ({ requestId }) => chatResult(client.getChatSubmission(requestId).then(submission => ({
