@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -108,19 +109,19 @@ type uploadState struct {
 	lastActivity  time.Time
 }
 
-// uploadReceipt remembers the commit result so a final chunk whose acknowledgement was
-// lost can be retransmitted without reporting a committed upload as failed.
+// Only a committed protocol-2 final chunk has a replayable receipt.
 type uploadReceipt struct {
-	result    FileOperationResult
+	index     int
+	chunkSHA  [sha256.Size]byte
+	fileSHA   string
 	expiresAt time.Time
 }
 
 type Handler struct {
-	config     *SecurityConfig
-	uploads    map[string]*uploadState
-	uploadsMu  sync.Mutex
-	receipts   map[string]uploadReceipt
-	receiptsMu sync.Mutex
+	config    *SecurityConfig
+	uploads   map[string]*uploadState
+	uploadsMu sync.Mutex // Guards both active uploads and committed receipts.
+	receipts  map[string]uploadReceipt
 }
 
 const ChunkSize = 256 * 1024
@@ -144,12 +145,7 @@ func (h *Handler) HandleMessage(data []byte, send func(interface{})) {
 	reqID, _ := raw["requestId"].(string)
 
 	if !h.config.Enabled {
-		send(FileOperationResult{
-			Type:      "file_result",
-			RequestID: reqID,
-			Success:   false,
-			Error:     "file server is disabled",
-		})
+		send(OperationFailed(reqID))
 		return
 	}
 
@@ -161,7 +157,10 @@ func (h *Handler) HandleMessage(data []byte, send func(interface{})) {
 	case "file_upload_start":
 		h.handleUploadStart(data, reqID, send)
 	case "file_upload_chunk":
-		h.handleUploadChunk(data, reqID, send)
+		_, hasIndex := raw["index"].(float64)
+		_, hasData := raw["data"].(string)
+		_, hasFinal := raw["final"].(bool)
+		h.handleUploadChunk(data, reqID, hasIndex && hasData && hasFinal, send)
 	case "file_mkdir":
 		h.handleMkdir(data, reqID, send)
 	case "file_delete":
@@ -169,31 +168,26 @@ func (h *Handler) HandleMessage(data []byte, send func(interface{})) {
 	case "file_rename":
 		h.handleRename(data, reqID, send)
 	default:
-		send(FileOperationResult{
-			Type:      "file_result",
-			RequestID: reqID,
-			Success:   false,
-			Error:     "unknown file operation type",
-		})
+		send(OperationFailed(reqID))
 	}
 }
 
 func (h *Handler) handleList(data []byte, reqID string, send func(interface{})) {
 	var req FileListRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid list request", send)
+		send(OperationFailed(reqID))
 		return
 	}
 
 	absPath, err := h.config.ValidatePath(req.Path)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	entries, err := os.ReadDir(absPath)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
@@ -234,33 +228,33 @@ func (h *Handler) handleList(data []byte, reqID string, send func(interface{})) 
 func (h *Handler) handleDownload(data []byte, reqID string, send func(interface{})) {
 	var req FileDownloadRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid download request", send)
+		send(OperationFailed(reqID))
 		return
 	}
 
 	absPath, err := h.config.ValidatePath(req.Path)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	info, err := os.Stat(absPath)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 	if info.IsDir() {
-		h.sendError(reqID, "cannot download directory", send)
+		send(OperationFailed(reqID))
 		return
 	}
 	if err := h.config.ValidateFileSize(info.Size()); err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	file, err := os.Open(absPath)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 	defer file.Close()
@@ -281,7 +275,7 @@ func (h *Handler) handleDownload(data []byte, reqID string, send func(interface{
 		send(chunk)
 	})
 	if err != nil {
-		h.sendError(reqID, "read error: "+err.Error(), send)
+		send(fileFailure(reqID, err))
 	}
 }
 
@@ -313,32 +307,32 @@ func streamDownloadChunks(reader io.Reader, totalSize int64, emit func(index int
 
 func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interface{})) {
 	var req FileUploadStartRequest
-	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid upload start request", send)
+	if err := json.Unmarshal(data, &req); err != nil || reqID == "" {
+		send(OperationFailed(reqID))
 		return
 	}
 
 	absPath, err := h.config.ValidateWriteTarget(req.Path)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 	if isProtectedPath(absPath, h.config.RootPath) {
-		h.sendError(reqID, "cannot write to system protected path", send)
+		send(fileFailure(reqID, ErrAccessDenied))
 		return
 	}
 	if req.Size < 0 {
-		h.sendError(reqID, "invalid upload size", send)
+		send(OperationFailed(reqID))
 		return
 	}
 	if err := h.config.ValidateFileSize(req.Size); err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	tempFile, err := os.CreateTemp(filepath.Dir(absPath), ".easyshell_upload_*")
 	if err != nil {
-		h.sendError(reqID, "failed to create temp file: "+err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
@@ -362,6 +356,14 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 	}
 
 	h.uploadsMu.Lock()
+	if receipt, found := h.receipts[reqID]; h.uploads[reqID] != nil || (found && time.Now().Before(receipt.expiresAt)) {
+		h.uploadsMu.Unlock()
+		_ = tempFile.Close()
+		_ = os.Remove(state.tempPath)
+		send(OperationFailed(reqID))
+		return
+	}
+	delete(h.receipts, reqID)
 	h.uploads[reqID] = state
 	h.uploadsMu.Unlock()
 
@@ -372,51 +374,42 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 	send(result)
 }
 
-func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interface{})) {
+func (h *Handler) handleUploadChunk(data []byte, reqID string, explicitFields bool, send func(interface{})) {
 	var req FileUploadChunkRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid upload chunk request", send)
+		send(OperationFailed(reqID))
 		return
+	}
+	fail := func(result FileOperationResult) {
+		index := req.Index
+		result.Index = &index
+		send(result)
 	}
 
 	h.uploadsMu.Lock()
-	state, ok := h.uploads[reqID]
+	state := h.uploads[reqID]
 	h.uploadsMu.Unlock()
-
-	if !ok {
-		// The commit acknowledgement may have been lost. Only the final chunk is replayed:
-		// answering an arbitrary retry with the commit receipt would confirm bytes that the
-		// server may never have sent.
-		if req.Final {
-			if receipt, found := h.lookupReceipt(reqID); found {
-				send(receipt)
-				return
-			}
+	if state != nil {
+		state.mu.Lock()
+	}
+	if state == nil || state.phase != uploadReceiving {
+		if state != nil {
+			state.mu.Unlock()
 		}
-		h.sendError(reqID, "upload session not found", send)
+		if explicitFields && h.matchesReceipt(reqID, &req) {
+			index := req.Index
+			send(FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true})
+		} else {
+			fail(OperationFailed(reqID))
+		}
 		return
 	}
-
-	state.mu.Lock()
 	state.lastActivity = time.Now()
-
-	if state.phase != uploadReceiving {
-		state.mu.Unlock()
-		if req.Final {
-			if receipt, found := h.lookupReceipt(reqID); found {
-				send(receipt)
-				return
-			}
-		}
-		h.sendError(reqID, "upload session is not receiving", send)
-		return
-	}
-
 	decoded, err := base64.StdEncoding.DecodeString(req.Data)
-	if err != nil {
+	if err != nil || (state.protocol >= uploadProtocolHashed && !explicitFields) {
 		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, "invalid base64 chunk", send)
+		fail(OperationFailed(reqID))
 		return
 	}
 
@@ -424,16 +417,10 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 
 	if state.protocol >= uploadProtocolHashed {
 		want := strings.ToLower(strings.TrimSpace(req.SHA256))
-		if want == "" {
-			h.discardUploadLocked(reqID, state)
-			state.mu.Unlock()
-			h.sendError(reqID, "missing chunk checksum", send)
-			return
-		}
 		if want != hex.EncodeToString(digest[:]) {
 			h.discardUploadLocked(reqID, state)
 			state.mu.Unlock()
-			h.sendError(reqID, "chunk checksum mismatch", send)
+			fail(OperationFailed(reqID))
 			return
 		}
 
@@ -441,10 +428,11 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 		case req.Index == state.nextIndex:
 			// Expected chunk; append below.
 		case req.Index >= 0 && req.Index < state.nextIndex:
-			if state.chunkSHA[req.Index] != digest {
+			// A receiving session has never committed any previous index.
+			if req.Final || state.chunkSHA[req.Index] != digest {
 				h.discardUploadLocked(reqID, state)
 				state.mu.Unlock()
-				h.sendError(reqID, "chunk replay does not match the bytes already written", send)
+				fail(OperationFailed(reqID))
 				return
 			}
 			// Same bytes at the same index: confirm without appending them again.
@@ -453,10 +441,9 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 			send(FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true})
 			return
 		default:
-			expected := state.nextIndex
 			h.discardUploadLocked(reqID, state)
 			state.mu.Unlock()
-			h.sendError(reqID, fmt.Sprintf("out-of-order upload chunk %d (expected %d)", req.Index, expected), send)
+			fail(OperationFailed(reqID))
 			return
 		}
 	}
@@ -465,13 +452,13 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 	if err != nil {
 		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, "write error: "+err.Error(), send)
+		fail(fileFailure(reqID, err))
 		return
 	}
 	if n != len(decoded) {
 		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, "short write", send)
+		fail(OperationFailed(reqID))
 		return
 	}
 	state.received += int64(n)
@@ -485,28 +472,27 @@ func (h *Handler) handleUploadChunk(data []byte, reqID string, send func(interfa
 	// bytes actually received, otherwise a client can write unbounded data to disk. This
 	// also covers expected == 0, where any byte is already too much.
 	if state.received > state.expected {
-		expected := state.expected
 		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, fmt.Sprintf("upload exceeds declared size of %d bytes", expected), send)
+		fail(OperationFailed(reqID))
 		return
 	}
 	if err := h.config.ValidateFileSize(state.received); err != nil {
 		h.discardUploadLocked(reqID, state)
 		state.mu.Unlock()
-		h.sendError(reqID, err.Error(), send)
+		fail(fileFailure(reqID, err))
 		return
 	}
 
 	if req.Final {
 		if err := h.commitUploadLocked(reqID, state, &req); err != nil {
 			state.mu.Unlock()
-			h.sendError(reqID, err.Error(), send)
+			fail(fileFailure(reqID, err))
 			return
 		}
 		index := req.Index
 		result := FileOperationResult{Type: "file_result", RequestID: reqID, Index: &index, Success: true}
-		h.rememberReceipt(reqID, result)
+		h.finishUpload(reqID, state, index, digest)
 		state.mu.Unlock()
 		send(result)
 		return
@@ -569,7 +555,6 @@ func (h *Handler) commitUploadLocked(reqID string, state *uploadState, req *File
 	}
 
 	state.phase = uploadCommitted
-	h.removeUpload(reqID, state)
 	return nil
 }
 
@@ -594,9 +579,14 @@ func (h *Handler) discardUploadLocked(id string, state *uploadState) {
 	h.removeUpload(id, state)
 }
 
-func (h *Handler) rememberReceipt(id string, result FileOperationResult) {
-	h.receiptsMu.Lock()
-	defer h.receiptsMu.Unlock()
+// Publish the receipt atomically with unlinking the session, while holding state.mu.
+func (h *Handler) finishUpload(id string, state *uploadState, index int, digest [sha256.Size]byte) {
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
+	delete(h.uploads, id)
+	if state.protocol < uploadProtocolHashed {
+		return
+	}
 
 	now := time.Now()
 	for key, receipt := range h.receipts {
@@ -617,27 +607,31 @@ func (h *Handler) rememberReceipt(id string, result FileOperationResult) {
 		}
 		delete(h.receipts, oldestKey)
 	}
-	h.receipts[id] = uploadReceipt{result: result, expiresAt: now.Add(uploadReceiptTTL)}
+	h.receipts[id] = uploadReceipt{
+		index: index, chunkSHA: digest, fileSHA: hex.EncodeToString(state.fileHash.Sum(nil)),
+		expiresAt: now.Add(uploadReceiptTTL),
+	}
 }
 
-func (h *Handler) lookupReceipt(id string) (FileOperationResult, bool) {
-	h.receiptsMu.Lock()
-	defer h.receiptsMu.Unlock()
-
+func (h *Handler) matchesReceipt(id string, req *FileUploadChunkRequest) bool {
+	if !req.Final {
+		return false
+	}
+	h.uploadsMu.Lock()
 	receipt, ok := h.receipts[id]
-	if !ok {
-		return FileOperationResult{}, false
+	h.uploadsMu.Unlock()
+	if !ok || !time.Now().Before(receipt.expiresAt) || req.Index != receipt.index ||
+		strings.ToLower(strings.TrimSpace(req.SHA256)) != hex.EncodeToString(receipt.chunkSHA[:]) ||
+		strings.ToLower(strings.TrimSpace(req.FileSHA256)) != receipt.fileSHA {
+		return false
 	}
-	if time.Now().After(receipt.expiresAt) {
-		delete(h.receipts, id)
-		return FileOperationResult{}, false
-	}
-	return receipt.result, true
+	decoded, err := base64.StdEncoding.DecodeString(req.Data)
+	return err == nil && sha256.Sum256(decoded) == receipt.chunkSHA
 }
 
 func (h *Handler) pruneReceipts(now time.Time) {
-	h.receiptsMu.Lock()
-	defer h.receiptsMu.Unlock()
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
 	for key, receipt := range h.receipts {
 		if now.After(receipt.expiresAt) {
 			delete(h.receipts, key)
@@ -648,18 +642,18 @@ func (h *Handler) pruneReceipts(now time.Time) {
 func (h *Handler) handleMkdir(data []byte, reqID string, send func(interface{})) {
 	var req FileMkdirRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid mkdir request", send)
+		send(OperationFailed(reqID))
 		return
 	}
 
 	absPath, err := h.config.ValidateWriteTarget(req.Path)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	if err := os.MkdirAll(absPath, 0755); err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
@@ -669,23 +663,23 @@ func (h *Handler) handleMkdir(data []byte, reqID string, send func(interface{}))
 func (h *Handler) handleDelete(data []byte, reqID string, send func(interface{})) {
 	var req FileDeleteRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid delete request", send)
+		send(OperationFailed(reqID))
 		return
 	}
 
 	absPath, err := h.config.ValidateWrite(req.Path)
 	if err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	if isProtectedPath(absPath, h.config.RootPath) {
-		h.sendError(reqID, "cannot delete system protected path", send)
+		send(fileFailure(reqID, ErrAccessDenied))
 		return
 	}
 
 	if err := os.RemoveAll(absPath); err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
@@ -695,45 +689,57 @@ func (h *Handler) handleDelete(data []byte, reqID string, send func(interface{})
 func (h *Handler) handleRename(data []byte, reqID string, send func(interface{})) {
 	var req FileRenameRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		h.sendError(reqID, "invalid rename request", send)
+		send(OperationFailed(reqID))
 		return
 	}
 
 	oldAbs, err := h.config.ValidateWrite(req.OldPath)
 	if err != nil {
-		h.sendError(reqID, "old path: "+err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 	newAbs, err := h.config.ValidateWriteTarget(req.NewPath)
 	if err != nil {
-		h.sendError(reqID, "new path: "+err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
-	if isProtectedPath(oldAbs, h.config.RootPath) {
-		h.sendError(reqID, "cannot rename system protected path", send)
-		return
-	}
-	if isProtectedPath(newAbs, h.config.RootPath) {
-		h.sendError(reqID, "cannot rename onto a system protected path", send)
+	if isProtectedPath(oldAbs, h.config.RootPath) || isProtectedPath(newAbs, h.config.RootPath) {
+		send(fileFailure(reqID, ErrAccessDenied))
 		return
 	}
 
 	if err := os.Rename(oldAbs, newAbs); err != nil {
-		h.sendError(reqID, err.Error(), send)
+		send(fileFailure(reqID, err))
 		return
 	}
 
 	send(FileOperationResult{Type: "file_result", RequestID: reqID, Success: true})
 }
 
-func (h *Handler) sendError(reqID string, errStr string, send func(interface{})) {
-	send(FileOperationResult{
+// OperationFailed also covers file requests rejected before reaching the handler.
+func OperationFailed(reqID string) FileOperationResult {
+	return FileOperationResult{
 		Type:      "file_result",
 		RequestID: reqID,
 		Success:   false,
-		Error:     errStr,
-	})
+		ErrorCode: "FILE_OPERATION_FAILED",
+		Error:     "file operation failed",
+	}
+}
+
+// Keep fixed diagnostics for older servers. Filesystem errors can contain private paths.
+func fileFailure(reqID string, err error) FileOperationResult {
+	result := OperationFailed(reqID)
+	switch {
+	case errors.Is(err, ErrAccessDenied), errors.Is(err, ErrReadOnly), errors.Is(err, fs.ErrPermission):
+		result.ErrorCode, result.Error = "ACCESS_DENIED", "access denied"
+	case errors.Is(err, ErrPathTraversal), errors.Is(err, ErrSymlinkTraversal), errors.Is(err, ErrUnsafePath):
+		result.ErrorCode, result.Error = "FILE_UNSAFE_PATH", "unsafe path"
+	case errors.Is(err, fs.ErrNotExist):
+		result.ErrorCode, result.Error = "FILE_NOT_FOUND", "no such file"
+	}
+	return result
 }
 
 // StartUploadReaper expires abandoned upload sessions and their temp files.

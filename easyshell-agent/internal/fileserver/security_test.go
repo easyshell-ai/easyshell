@@ -1,6 +1,10 @@
 package fileserver
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +12,64 @@ import (
 
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/config"
 )
+
+func TestFileFailureUsesOnlyTypedCauses(t *testing.T) {
+	for _, test := range []struct {
+		cause error
+		code  string
+	}{
+		{fs.ErrNotExist, "FILE_NOT_FOUND"},
+		{fs.ErrPermission, "ACCESS_DENIED"},
+		{ErrAccessDenied, "ACCESS_DENIED"},
+		{ErrReadOnly, "ACCESS_DENIED"},
+		{ErrSymlinkTraversal, "FILE_UNSAFE_PATH"},
+		{ErrPathTraversal, "FILE_UNSAFE_PATH"},
+		{ErrUnsafePath, "FILE_UNSAFE_PATH"},
+		{ErrFileTooLarge, "FILE_OPERATION_FAILED"},
+		{errors.New("access denied: no such file"), "FILE_OPERATION_FAILED"},
+	} {
+		cause := &fs.PathError{Op: "open", Path: "/private/sandbox", Err: test.cause}
+		result := fileFailure("r", fmt.Errorf("access denied: %w", cause))
+		if result.ErrorCode != test.code || result.Success || result.Error == "" || strings.Contains(result.Error, "/") {
+			t.Errorf("cause %v: got %+v, expected %s", test.cause, result, test.code)
+		}
+	}
+}
+
+func TestFileFailureWireContract(t *testing.T) {
+	root := t.TempDir()
+	config := newConfig(t, root, false)
+	config.ReadOnly = true
+	h := NewHandler(config)
+	for _, test := range []struct{ operation, path, code string }{
+		{"file_list", "access denied", "FILE_NOT_FOUND"},
+		{"file_download", "missing", "FILE_NOT_FOUND"},
+		{"file_download", ".env", "ACCESS_DENIED"},
+		{"file_list", "../private", "FILE_UNSAFE_PATH"},
+		{"file_mkdir", "new", "ACCESS_DENIED"},
+		{"file_delete", "old", "ACCESS_DENIED"},
+		{"file_upload_start", "out", "ACCESS_DENIED"},
+		{"file_unknown", "private", "FILE_OPERATION_FAILED"},
+	} {
+		collector := &resultCollector{}
+		h.HandleMessage(mustJSON(t, map[string]interface{}{
+			"type": test.operation, "requestId": "r", "path": test.path,
+		}), collector.send)
+		data, err := json.Marshal(collector.last(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]interface{}
+		if err := json.Unmarshal(data, &wire); err != nil {
+			t.Fatal(err)
+		}
+		legacy, _ := wire["error"].(string)
+		if wire["type"] != "file_result" || wire["requestId"] != "r" || wire["success"] != false ||
+			wire["errorCode"] != test.code || legacy == "" || strings.Contains(string(data), root) {
+			t.Errorf("%s: got %s, expected %s", test.operation, data, test.code)
+		}
+	}
+}
 
 func newConfig(t *testing.T, root string, allowSystemRoot bool) *SecurityConfig {
 	t.Helper()
@@ -156,7 +218,7 @@ func TestValidatePath_BlacklistAppliesToResolvedPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected /etc/shadow to be blocked through a symlink")
 	}
-	if !strings.Contains(err.Error(), "access denied") && !strings.Contains(err.Error(), "symlink") {
+	if !errors.Is(err, ErrAccessDenied) && !errors.Is(err, ErrSymlinkTraversal) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

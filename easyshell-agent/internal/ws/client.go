@@ -747,12 +747,7 @@ func (c *Client) handleDownloadMessage(data []byte) {
 			RequestID string `json:"requestId"`
 		}
 		_ = json.Unmarshal(data, &req)
-		_ = c.sendJSON(map[string]interface{}{
-			"type":      "file_result",
-			"requestId": req.RequestID,
-			"success":   false,
-			"error":     "too many concurrent downloads",
-		})
+		_ = c.sendJSON(fileserver.OperationFailed(req.RequestID))
 	}
 }
 

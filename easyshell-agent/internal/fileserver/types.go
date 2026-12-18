@@ -61,7 +61,6 @@ type FileListResponse struct {
 	Type      string     `json:"type"`
 	RequestID string     `json:"requestId"`
 	Success   bool       `json:"success"`
-	Error     string     `json:"error,omitempty"`
 	Path      string     `json:"path"`
 	Entries   []FileInfo `json:"entries,omitempty"`
 }
@@ -88,6 +87,7 @@ type FileOperationResult struct {
 	RequestID string `json:"requestId"`
 	Index     *int   `json:"index,omitempty"`
 	Success   bool   `json:"success"`
+	ErrorCode string `json:"errorCode,omitempty"`
 	Error     string `json:"error,omitempty"`
 	// UploadProtocol is 2 on a file_upload_start response when the agent supports the
 	// checksummed, idempotent upload protocol. Servers that do not see it must not retry
