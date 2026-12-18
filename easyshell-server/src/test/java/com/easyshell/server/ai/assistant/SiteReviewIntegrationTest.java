@@ -2,8 +2,10 @@ package com.easyshell.server.ai.assistant;
 
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.knowledge.KnowledgeBaseService;
+import com.easyshell.server.ai.ops.OpsApprovalWait;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.ChatMessageServerSegments;
+import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
@@ -33,6 +35,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.net.URI;
@@ -59,6 +62,9 @@ import static org.mockito.Mockito.when;
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class SiteReviewIntegrationTest {
+    private static final String SOURCE_MARKER = "private-original-marker";
+    private static final String REPAIR_SESSION = "private-repair-session";
+
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
         String url = TemplateH2Database.newUrl();
@@ -76,6 +82,8 @@ class SiteReviewIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired UserRepository users;
     @Autowired KnowledgeBaseService knowledge;
+    @Autowired ChatNotificationService notifications;
+    @Autowired TransactionTemplate transactions;
     @Autowired ExtensionService extensions;
     @Autowired JwtUtils jwt;
     @LocalServerPort int port;
@@ -449,13 +457,106 @@ class SiteReviewIntegrationTest {
         assertThat(history).hasSize(6);
         assertThat(history.get(0).getText()).isEqualTo("First review");
         assertThat(history.get(1).getText()).contains("ops:81", "INTERRUPTED", "RECOVERED", asOf)
-                .doesNotContain("ops:82", "private-original-marker", "private-model-marker", "serverSegments");
+                .doesNotContain("ops:82", SOURCE_MARKER, "private-model-marker", "serverSegments");
         assertThat(history.get(2).getText()).isEqualTo("Offline");
         assertThat(history.get(3).getText()).isEqualTo("Other detail");
         assertThat(history.get(5).getText()).isEqualTo("Follow up");
         assertThat(prompts.get(3).getInstructions()).noneMatch(AssistantMessage.class::isInstance);
         assertThat(prompts.get(4).getInstructions().toString()).contains("MATERIAL_UNAVAILABLE", "Follow up")
-                .doesNotContain(asOf, "private-original-marker", "private-model-marker");
+                .doesNotContain(asOf, SOURCE_MARKER, "private-model-marker");
+    }
+
+    @Test
+    void sharedManualEditsAreAttributedToTheReviewer() throws Exception {
+        var owner = actor("runbook-author");
+        var viewer = actor("runbook-reviewer");
+        var token = jwt.generateAccessToken(viewer.getId(), viewer.getUsername(), 0L);
+        var base = knowledge.createBase(owner.getId(), new KnowledgeBaseService.BaseRequest(
+                "Incident handover", null, true, null)).id();
+        var entry = knowledge.createEntry(owner.getId(), base, new KnowledgeBaseService.EntryRequest(
+                "Handover", null, "Check the incident timeline", true, 0));
+        var path = "/api/v1/knowledge/bases/" + base;
+        var document = api(token, path + "/documents/" + entry.id(), null);
+        assertThat(document.required("operatedBy").asLong()).isEqualTo(owner.getId());
+        assertThat(document.at("/entry/content").asText()).isEqualTo(entry.content());
+
+        var before = sideEffects();
+        String revision = "Check the timeline and the repair receipt";
+        request(token, "PATCH", path + "/entries/" + entry.id(), Map.of("content", revision,
+                "expectedVersion", document.required("entry").required("version").asLong()), 200);
+        var saved = knowledge.readDocument(owner.getId(), base, entry.id());
+        assertThat(saved.entry().content()).isEqualTo(revision);
+        assertThat(saved.entry().version()).isEqualTo(entry.version() + 1);
+        assertThat(saved.operatedBy()).isEqualTo(viewer.getId());
+        assertThat(sideEffects()).isEqualTo(before);
+    }
+
+    @Test
+    void sharedIncidentReviewDoesNotGrantPlanControlOrPersonalApproval() throws Exception {
+        var owner = actor("repair-author");
+        var viewer = actor("repair-reviewer");
+        var author = jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
+        var token = jwt.generateAccessToken(viewer.getId(), viewer.getUsername(), 0L);
+        String task = "task_0123456789abcdef";
+        transactions.executeWithoutResult(tx -> {
+            OpsApprovalWait.pendingRepair(jdbc, owner.getId(), REPAIR_SESSION, task);
+            jdbc.update("UPDATE ai_ops_start SET error=? WHERE session_id=?", SOURCE_MARKER, REPAIR_SESSION);
+            jdbc.update("UPDATE ai_ops_incident SET started_at=? WHERE session_id=?",
+                    StorageTime.encode(Instant.parse("2026-08-01T00:00:00Z")), REPAIR_SESSION);
+        });
+        long incident = jdbc.queryForObject("SELECT id FROM ai_ops_incident WHERE session_id=?", Long.class, REPAIR_SESSION);
+        String ops = "/api/v1/ai/ops";
+        String source = ops + "/incidents/" + incident;
+        var original = api(author, source, null);
+        assertThat(original.at("/start/error").asText()).isEqualTo(SOURCE_MARKER);
+        long id = original.required("planId").asLong();
+        String plan = ops + "/plans/" + id;
+        var initial = api(author, plan, null);
+        String page = ops + "/incidents/page?planId=" + id;
+        assertThat(api(author, page, null).at("/counts/FIRING").asInt()).isOne();
+        String inquiry = ops + "/sessions/" + REPAIR_SESSION + "/inquiries?taskId=" + task;
+        var proposal = api(author, inquiry, null);
+        assertThat(proposal.required("taskId").asText()).isEqualTo(task);
+        notifications.operationsNotice(owner.getId(), REPAIR_SESSION, incident, true, "Review", SOURCE_MARKER, "review:" + task);
+        assertThat(call(author, "/notifications?unreadOnly=true", null).toString()).contains(SOURCE_MARKER);
+
+        var before = sideEffects();
+        String records = "/api/v1/ai/activity/records/";
+        var shared = api(token, records + "ops_plan:" + id, null);
+        var ref = shared.at("/incidents/0/ref").asText();
+        assertThat(ref).isEqualTo("ops:" + incident);
+        var detail = api(token, records + ref, null);
+        assertThat(detail.required("planOwnerId").asLong()).isEqualTo(owner.getId());
+        assertThat(detail.required("planId").asLong()).isEqualTo(id);
+        assertThat(detail.at("/repairAttempts/0/approvalStatus").asText()).isEqualTo("PENDING");
+        var personal = api(token, page, null);
+        assertThat(personal.required("counts")).isEmpty();
+        assertThat(personal.required("items")).isEmpty();
+        var notices = call(token, "/notifications?unreadOnly=true", null);
+        assertThat(notices.required("unread").asInt()).isZero();
+        assertThat(notices.required("items")).isEmpty();
+        assertThat(call(author, "/pending-approvals/count", null).asInt()).isOne();
+        assertThat(call(author, "/pending-approvals", null).required(0).required("id").asText()).isEqualTo(task);
+        assertThat(call(token, "/pending-approvals/count", null).asInt()).isZero();
+        assertThat(call(token, "/pending-approvals", null)).isEmpty();
+        assertThat(call(token, "/pending-approvals?status=all", null)).isEmpty();
+        assertThat(shared.toString() + detail + personal + notices).doesNotContain(SOURCE_MARKER, REPAIR_SESSION, task);
+
+        request(token, "GET", source, null, 404);
+        request(token, "GET", inquiry, null, 403);
+        request(token, "PUT", plan, Map.of("name", "Changed", "objective", "Observe", "targetType", "agent",
+                "targetIds", List.of("host"), "enabled", true), 403);
+        request(token, "POST", plan + "/run", Map.of(), 403);
+        request(token, "PUT", plan + "/auto-approve", Map.of("version", 1, "approvalRevision", 0,
+                "levels", List.of("LOW")), 403);
+        request(token, "POST", "/api/v1/ai/chat/approve/" + task, Map.of("decision", "ONCE"), 403);
+        assertThat(jdbc.queryForList("""
+                SELECT user_id FROM audit_log WHERE resource_type='task' AND resource_id=?
+                    AND action='DISPATCH_CONFIRMATION_APPROVE' AND result='failure'
+                """, Long.class, task)).containsExactly(viewer.getId());
+        assertThat(api(author, plan, null)).isEqualTo(initial);
+        assertThat(api(author, inquiry, null)).isEqualTo(proposal);
+        assertThat(sideEffects()).isEqualTo(before);
     }
 
     @Test
@@ -463,7 +564,7 @@ class SiteReviewIntegrationTest {
         var owner = actor("origin");
         var viewer = actor("handover");
         var token = jwt.generateAccessToken(viewer.getId(), viewer.getUsername(), 0L);
-        seed(owner.getId(), 77, 1, 7, "2026-12-14T01:00:00Z");
+        seed(owner.getId(), 77, 11, 17, "2026-12-14T01:00:00Z");
         var before = sideEffects();
         var received = new ConcurrentLinkedQueue<Prompt>();
         var model = mock(ChatModel.class);
@@ -503,7 +604,7 @@ class SiteReviewIntegrationTest {
                         "readKnowledgeBlock", "toolCatalog", "manageTools");
         String path = "/sessions/" + session + "/evidence?runId=";
         var cards = call(token, path + first.required("runId").asText(), null).required("items");
-        assertThat(cards.toString()).doesNotContain("private-original-marker");
+        assertThat(cards.toString()).doesNotContain(SOURCE_MARKER);
         JsonNode displayed = null;
         for (var card : cards) if (card.path("kind").asText().equals("SITE")) displayed = card.required("value");
         assertThat(displayed).isNotNull();
@@ -517,10 +618,10 @@ class SiteReviewIntegrationTest {
         assertThat(facts(second, "detail")).contains(ref, "RECOVERED", "INTERRUPTED")
                 .doesNotContain("已修复", "77");
         assertThat(call(token, path + second.required("runId").asText(), null).toString())
-                .contains("DETAIL", ref).doesNotContain("private-original-marker");
+                .contains("DETAIL", ref).doesNotContain(SOURCE_MARKER);
         var selected = completed(token, call(token, "/runs", Map.of("sessionId", session,
-                "message", "@record:ops:1 第二条呢？", "viewerZone", "Asia/Shanghai")));
-        assertThat(facts(selected, "detail")).contains("ops:1", "RECOVERED", "FAILED")
+                "message", "@record:ops:11 第二条呢？", "viewerZone", "Asia/Shanghai")));
+        assertThat(facts(selected, "detail")).contains("ops:11", "RECOVERED", "FAILED")
                 .doesNotContain(ref, "已修复", "77");
         var continued = completed(token, call(token, "/runs", Map.of("sessionId", session,
                 "message", "继续", "viewerZone", "America/New_York")));
@@ -559,6 +660,8 @@ class SiteReviewIntegrationTest {
         var verified = evidenceAfterInventedAnswer(token, "OPS_INCIDENT", "2026-12-14",
                 "Asia/Shanghai", "AI 已修复 77 起。");
         assertThat(verified).isEqualTo(displayed.required("counts"));
+        assertThat(received).allSatisfy(p -> assertThat(p.getInstructions().toString()).doesNotContain(SOURCE_MARKER));
+        assertThat(review.toString()).doesNotContain(SOURCE_MARKER);
         assertThat(sideEffects()).isEqualTo(before);
     }
 
@@ -603,15 +706,22 @@ class SiteReviewIntegrationTest {
     }
 
     private JsonNode api(String token, String path, Object body) throws Exception {
+        return request(token, body == null ? "GET" : "POST", path, body, 200).required("data");
+    }
+
+    private JsonNode request(String token, String method, String path, Object body, int status) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(20)).header("Authorization", "Bearer " + token);
+        if (method.equals("PUT")) request.header("X-Plan-Version", "1").header("X-Approval-Revision", "0");
         if (body != null) request.header("Content-Type", "application/json")
                 .header("Idempotency-Key", UUID.randomUUID().toString())
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+                .method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s %s", method, path).isEqualTo(status);
+        if (status != 200) assertThat(response.body()).doesNotContain(SOURCE_MARKER, REPAIR_SESSION);
         var envelope = json.readTree(response.body());
-        assertThat(envelope.path("code").asInt()).as("%s: %s", path, envelope.path("message")).isEqualTo(200);
-        return envelope.required("data");
+        assertThat(envelope.path("code").asInt()).as("%s: %s", path, envelope.path("message")).isEqualTo(status);
+        return envelope;
     }
 
     private User actor(String username) {
@@ -638,8 +748,8 @@ class SiteReviewIntegrationTest {
                     """, id, plan, id, owner, session, start, start.plusMinutes(1), start.plusMinutes(1));
             jdbc.update("""
                     INSERT INTO ai_ops_start(session_id,plan_id,plan_version,incident_id,actor_id,status,error)
-                    VALUES (?,?,1,?,?,?,'private-original-marker')
-                    """, session, plan, id, owner, id <= 5 ? "FAILED" : "INTERRUPTED");
+                    VALUES (?,?,1,?,?,?,?)
+                    """, session, plan, id, owner, id < last - 1 ? "FAILED" : "INTERRUPTED", SOURCE_MARKER);
         }
     }
 
@@ -655,6 +765,8 @@ class SiteReviewIntegrationTest {
                 SELECT (SELECT COUNT(*) FROM job) AS jobs,
                        (SELECT COUNT(*) FROM task) AS tasks,
                        (SELECT COUNT(*) FROM ai_ops_repair_attempt) AS attempts,
+                       (SELECT COUNT(*) FROM ai_ops_start) AS starts,
+                       (SELECT COUNT(*) FROM job_send_attempt) AS sends,
                        (SELECT COUNT(*) FROM monitor_probe_run) AS probes,
                        (SELECT COUNT(*) FROM ai_ops_start WHERE status='FAILED') AS failed
                 """);

@@ -104,11 +104,11 @@ public class AiExecutionService {
         };
     }
 
-    public long pendingApprovalCount() {
-        return taskRepository.countByApprovalStatus("pending");
+    public long pendingApprovalCount(long actor) {
+        return taskRepository.countByCreatedByAndApprovalStatus(actor, "pending");
     }
 
-    public List<ApprovalTaskVO> approvalInbox(String status) {
+    public List<ApprovalTaskVO> approvalInbox(long actor, String status) {
         List<String> statuses = switch (status == null ? "all" : status) {
             case "pending" -> List.of("pending");
             case "approved" -> List.of("approved");
@@ -117,7 +117,7 @@ public class AiExecutionService {
             default -> List.of("pending", "approved", "rejected", "expired");
         };
         var page = "pending".equals(status) ? Pageable.unpaged() : Pageable.ofSize(100);
-        var rows = taskRepository.findByApprovalStatusInOrderByCreatedAtDescIdDesc(statuses, page);
+        var rows = taskRepository.findByCreatedByAndApprovalStatusInOrderByCreatedAtDescIdDesc(actor, statuses, page);
         var confirmations = summaries(rows.stream().map(TaskRepository.InboxTask::id).toList());
         return rows.stream().map(row -> ApprovalTaskVO.from(row, confirmations.get(row.id()))).toList();
     }

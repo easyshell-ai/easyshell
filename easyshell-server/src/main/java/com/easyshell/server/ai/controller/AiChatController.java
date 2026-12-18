@@ -291,13 +291,13 @@ public class AiChatController {
     @PreAuthorize("hasRole('USER')")
     public R<List<ApprovalTaskVO>> getPendingApprovals(
             @RequestParam(defaultValue = "pending") String status, @CurrentUser ActiveUser actor) {
-        return R.ok(aiExecutionService.approvalInbox(status));
+        return R.ok(aiExecutionService.approvalInbox(actor.id(), status));
     }
 
     @GetMapping("/pending-approvals/count")
     @PreAuthorize("hasRole('USER')")
     public R<Long> pendingApprovalCount(@CurrentUser ActiveUser actor) {
-        return R.ok(aiExecutionService.pendingApprovalCount());
+        return R.ok(aiExecutionService.pendingApprovalCount(actor.id()));
     }
 
     @GetMapping("/sessions/{sessionId}/approvals")
