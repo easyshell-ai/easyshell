@@ -38,6 +38,7 @@ public class ChatModelFactory {
 
     /** Matches the previous RestClient read timeout for long model calls. */
     private static final Duration MODEL_TIMEOUT = Duration.ofSeconds(180);
+    private static final int COPILOT_REASONING_DEFAULT_TOKENS = 16384;
     public static final Duration OPERATIONS_MODEL_IDLE_TIMEOUT = MODEL_TIMEOUT;
     public static final Duration OPERATIONS_MODEL_DEADLINE = MODEL_TIMEOUT.multipliedBy(2);
 
@@ -77,18 +78,31 @@ public class ChatModelFactory {
     private final Map<String, ResolvedModel> resolvedModelCache = new ConcurrentHashMap<>();
 
     /** Identity captured when the model is constructed, never inferred from a terminal response. */
-    public record ResolvedModel(ChatModel chatModel, String provider, String model) { }
+    public record ResolvedModel(ChatModel chatModel, String provider, String model, ModelCapabilities capabilities) {
+        public ResolvedModel(ChatModel chatModel, String provider, String model) {
+            this(chatModel, provider, model, ModelCapabilities.UNKNOWN);
+        }
+        public ResolvedModel(ChatModel chatModel, String provider, String model, int maxTools) {
+            this(chatModel, provider, model, ModelCapabilities.UNKNOWN.restrictedBy(maxTools, null, null, null));
+        }
+    }
+
+    /** Admission checks local metadata without constructing a provider client. */
+    public Integer maxTools(@Nullable String provider, @Nullable String modelOverride) {
+        var connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, modelOverride);
+        return connection == null ? null : connection.capabilities().maxTools();
+    }
 
     public ResolvedModel resolveModel(@Nullable String provider, @Nullable String modelOverride) {
         ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, modelOverride);
         if (connection != null) {
-            String key = connectionKey(connection, null);
-            if ("GITHUB_COPILOT".equals(connection.protocol())) {
-                return new ResolvedModel(createConnectionChatModel(connection, null),
-                        connection.connectionId(), connection.modelId());
+            // Only cache the client. A catalog refresh can change limits without rotating the connection.
+            var capabilities = connection.capabilities();
+            if ("GITHUB_COPILOT".equals(connection.protocol()) && requiresResponsesApi(connection.modelId())) {
+                capabilities = CopilotResponsesChatModel.transportCapabilities(capabilities);
             }
-            return resolvedModelCache.computeIfAbsent(key, ignored -> new ResolvedModel(
-                    createConnectionChatModel(connection, null), connection.connectionId(), connection.modelId()));
+            return new ResolvedModel(connectionModel(connection, null), connection.connectionId(),
+                    connection.modelId(), capabilities);
         }
         String effectiveProvider = provider == null || provider.isBlank() || "default".equals(provider)
                 ? getConfigValue("ai.default.provider", "openai") : provider;
@@ -106,7 +120,9 @@ public class ChatModelFactory {
         var defaults = instance.getDefaultOptions();
         String selectedModel = defaults != null && defaults.getModel() != null && !defaults.getModel().isBlank()
                 ? defaults.getModel() : requestedModel;
-        return new ResolvedModel(instance, provider, selectedModel);
+        var capabilities = "github-copilot".equals(provider) && requiresResponsesApi(selectedModel)
+                ? CopilotResponsesChatModel.transportCapabilities(ModelCapabilities.UNKNOWN) : ModelCapabilities.UNKNOWN;
+        return new ResolvedModel(instance, provider, selectedModel, capabilities);
     }
 
     private static String defaultModel(String provider) {
@@ -121,31 +137,18 @@ public class ChatModelFactory {
     }
 
     public int getContextWindowSize(String provider) {
-        ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, null);
-        if (connection != null) {
-            if (connection.contextWindow() != null && connection.contextWindow() > 0) return connection.contextWindow();
-            return switch (connection.protocol()) {
-                case "ANTHROPIC_MESSAGES" -> 200_000;
-                case "OLLAMA" -> 8_000;
-                case "GEMINI_COMPATIBLE" -> 1_000_000;
-                default -> 128_000;
-            };
-        }
+        return getContextWindowSize(provider, null);
+    }
+
+    /** A non-positive result means no window was declared for this selection. */
+    public int getContextWindowSize(String provider, String model) {
+        var connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, model);
+        if (connection != null) return connection.contextWindow() == null ? -1 : connection.contextWindow();
         if (provider == null || provider.isBlank() || "default".equals(provider)) {
             provider = getConfigValue("ai.default.provider", "openai");
         }
         String configKey = "ai." + provider + ".context-window";
-        int configured = agenticConfigService.getInt(configKey, -1);
-        if (configured > 0) return configured;
-
-        return switch (provider) {
-            case "openai" -> 128_000;
-            case "anthropic" -> 200_000;
-            case "ollama" -> 8_000;
-            case "gemini" -> 1_000_000;
-            case "github-copilot" -> 128_000;
-            default -> 8_000;
-        };
+        return agenticConfigService.getInt(configKey, -1);
     }
 
     public ChatModel getChatModel(@Nullable String provider) {
@@ -167,13 +170,7 @@ public class ChatModelFactory {
     public ChatModel getChatModel(@Nullable String provider, @Nullable String modelOverride,
                                   @Nullable Double temperature) {
         ProviderConnectionService.Runtime connection = providerConnections == null ? null : providerConnections.resolveRuntime(provider, modelOverride);
-        if (connection != null) {
-            if ("GITHUB_COPILOT".equals(connection.protocol())) {
-                return createConnectionChatModel(connection, temperature);
-            }
-            return modelCache.computeIfAbsent(connectionKey(connection, temperature),
-                    ignored -> createConnectionChatModel(connection, temperature));
-        }
+        if (connection != null) return connectionModel(connection, temperature);
         if (provider == null || provider.isBlank() || "default".equals(provider)) {
             provider = getConfigValue("ai.default.provider", "openai");
         }
@@ -210,22 +207,25 @@ public class ChatModelFactory {
             case "anthropic" -> createAnthropicModel(modelOverride, temperature);
             case "ollama" -> createOllamaModel(modelOverride, temperature);
             case "gemini" -> createGeminiModel(modelOverride, temperature);
-            case "github-copilot" -> createGithubCopilotModel(modelOverride, temperature);
+            case "github-copilot" -> createGithubCopilotModel(modelOverride, resolveOptions(provider, temperature));
             default -> throw new BusinessException(400, "不支持的 AI Provider: " + provider);
         });
     }
 
-    private String connectionKey(ProviderConnectionService.Runtime connection, Double temperature) {
-        return "conn:" + connection.connectionId() + ":rev:" + connection.revision() + ":"
+    private ChatModel connectionModel(ProviderConnectionService.Runtime connection, @Nullable Double temperature) {
+        if ("GITHUB_COPILOT".equals(connection.protocol())) return createConnectionChatModel(connection, temperature);
+        String key = "conn:" + connection.connectionId() + ":rev:" + connection.revision() + ":"
                 + connection.modelId() + ":t=" + temperature + ":p=" + connection.temperature()
                 + ":" + connection.topP() + ":" + connection.maxTokens();
+        return modelCache.computeIfAbsent(key, ignored -> createConnectionChatModel(connection, temperature));
     }
 
     private ChatModel createConnectionChatModel(ProviderConnectionService.Runtime connection,
                                                 @Nullable Double temperature) {
         if ("GITHUB_COPILOT".equals(connection.protocol())) {
+            var options = copilotConnectionOptions(connection, temperature);
             return new AiCallAdmission(systemConfigRepository).guard(
-                    createGithubCopilotModel(connection.modelId(), temperature));
+                    createGithubCopilotModel(connection.modelId(), options));
         }
         double resolvedTemperature = temperature != null ? temperature
                 : connection.temperature() != null ? connection.temperature() : 0.7;
@@ -363,9 +363,20 @@ public class ChatModelFactory {
                 .build();
     }
 
-    private ChatModel createGithubCopilotModel(@Nullable String modelOverride,
-                                               @Nullable Double temperature) {
-        var options = resolveOptions("github-copilot", temperature);
+    private ResolvedOptions copilotConnectionOptions(ProviderConnectionService.Runtime connection,
+                                                      @Nullable Double temperature) {
+        var defaults = resolveOptions("github-copilot", temperature);
+        Integer tokens = connection.maxTokens() != null ? connection.maxTokens() : defaults.maxTokens();
+        if (tokens == null && isCopilotReasoningModel(connection.modelId())) {
+            tokens = COPILOT_REASONING_DEFAULT_TOKENS;
+        }
+        // The runtime validates explicit values, but inherited defaults must also fit the model.
+        Integer limit = connection.capabilities().maxOutputTokens();
+        if (limit != null && (tokens == null || tokens > limit)) tokens = limit;
+        return new ResolvedOptions(defaults.temperature(), defaults.topP(), tokens);
+    }
+
+    private ChatModel createGithubCopilotModel(@Nullable String modelOverride, ResolvedOptions options) {
         String bearerToken = copilotAuthService.getCopilotBearerToken();
         String baseUrl = copilotAuthService.getCopilotApiBaseUrl();
         String model = modelOverride != null ? modelOverride : getConfigValue("ai.github-copilot.model", defaultModel("github-copilot"));
@@ -425,7 +436,8 @@ public class ChatModelFactory {
 
     public static OpenAiChatOptions copilotOptions(String model, ResolvedOptions options) {
         var builder = OpenAiChatOptions.builder().model(model);
-        if (isCopilotReasoningModel(model)) builder.maxCompletionTokens(options.maxTokens() == null ? 16384 : options.maxTokens());
+        if (isCopilotReasoningModel(model)) builder.maxCompletionTokens(options.maxTokens() == null
+                ? COPILOT_REASONING_DEFAULT_TOKENS : options.maxTokens());
         else builder.temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens());
         return builder.build();
     }
@@ -463,7 +475,7 @@ public class ChatModelFactory {
     static OpenAiChatOptions buildCopilotChatOptions(String model, @Nullable Double temperature) {
         var builder = OpenAiChatOptions.builder().model(model);
         if (isCopilotReasoningModel(model)) {
-            builder.maxCompletionTokens(16384);
+            builder.maxCompletionTokens(COPILOT_REASONING_DEFAULT_TOKENS);
         } else {
             builder.temperature(temperatureOr(temperature));
         }
@@ -548,8 +560,13 @@ public class ChatModelFactory {
         if (defaults == null) {
             return toolOptions;
         }
-        String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
         ChatOptions.Builder builder = defaults.mutate().combineWith(toolOptions.mutate());
+        return applyReasoning(builder, reasoningEffort, backgroundOperations);
+    }
+
+    static ChatOptions applyReasoning(ChatOptions.Builder builder, @Nullable String reasoningEffort,
+                                      boolean backgroundOperations) {
+        String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
         // These SDKs otherwise impose a whole-call limit at the normal idle deadline.
         if (builder instanceof OpenAiChatOptions.Builder openAiBuilder) {
             if (backgroundOperations) openAiBuilder.timeout(OPERATIONS_MODEL_DEADLINE);

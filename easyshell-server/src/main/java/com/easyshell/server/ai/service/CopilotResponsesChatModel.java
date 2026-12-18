@@ -15,6 +15,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.content.MediaContent;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.codec.ServerSentEvent;
@@ -38,6 +39,11 @@ public class CopilotResponsesChatModel implements ChatModel {
     private final ObjectMapper objectMapper;
     private final WebClient webClient;
     private final Integer maxOutputTokens;
+
+    static ModelCapabilities transportCapabilities(ModelCapabilities declared) {
+        return new ModelCapabilities(declared.maxTools(), declared.contextWindow(), declared.maxOutputTokens(),
+                false, false, declared.chat());
+    }
 
     public CopilotResponsesChatModel(String baseUrl, String bearerToken, String model) {
         this(baseUrl, bearerToken, model, null);
@@ -280,6 +286,9 @@ public class CopilotResponsesChatModel implements ChatModel {
         List<Message> messages = prompt.getInstructions();
 
         for (Message message : messages) {
+            if (message instanceof MediaContent content && !content.getMedia().isEmpty()) {
+                throw new ResponsesApiException("Copilot Responses API adapter does not support media input");
+            }
             MessageType type = message.getMessageType();
 
             switch (type) {

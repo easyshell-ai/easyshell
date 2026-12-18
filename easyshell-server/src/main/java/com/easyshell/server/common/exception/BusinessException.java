@@ -8,6 +8,10 @@ public class BusinessException extends RuntimeException {
     private final int code;
     private final String errorCode;
 
+    public static BusinessException coded(int status, String errorCode) {
+        return new BusinessException(status, errorCode, errorCode);
+    }
+
     public BusinessException(String message) {
         this(500, null, message);
     }

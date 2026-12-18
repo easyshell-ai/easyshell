@@ -6850,6 +6850,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "利用できるチャットモデルがありません。設定を確認してください。",
+    "MODEL_CONNECTION_CHANGED": "同期中に接続が変更されました。モデル一覧を更新してください。",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "設定した出力長がモデルの上限を超えています。",
+    "INVALID_MODEL_PARAMETERS": "モデルのパラメーターを確認してください。",
+    "INVALID_MODEL_CHAT_SUPPORT": "チャット対応には true または false を指定してください。",
+    "INVALID_MODEL_MAX_TOOLS": "ツール数の上限には 0 以上の整数を指定してください。",
     "MODEL_STREAM_TIMEOUT": "モデルの応答がタイムアウトしました。保存済みのメッセージやツールの結果は引き続き確認できます。",
     "MEMORY_DISABLED": "まず AI 設定で長期記憶を有効にしてください。",
     "EXPERIENCE_NOT_FOUND": "この経験が見つかりませんでした。",

@@ -10,12 +10,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.ai.chat.prompt.Prompt;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -112,6 +115,60 @@ class ChatModelSettingsWireTest {
         } finally { server.stop(0); }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "gpt-4o,   max_tokens,            123, 4096, 2048, 123",
+            "o3-mini,  max_completion_tokens, 456, 4096, 2048, 456",
+            "gpt-5.4,  max_output_tokens,     789,  128, 2048, 789",
+            "gpt-4o,   max_tokens,,               4096, 2048, 2048",
+            "o3-mini,  max_completion_tokens,,,         2048, 2048",
+            "gpt-5.4,  max_output_tokens,,        4096, 2048, 2048",
+            "gpt-5.4,  max_output_tokens,,,             2048, 2048",
+            "gpt-4o,   max_tokens,,                256, 2048, 256"
+    })
+    void copilotConnectionSendsEffectiveOutputLimitOnTheSelectedTransport(String modelId, String field,
+            Integer configured, String inherited, int limit, int expected) throws Exception {
+        var requests = new LinkedBlockingQueue<JsonNode>();
+        var json = new ObjectMapper();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        boolean responses = "max_output_tokens".equals(field);
+        server.createContext(responses ? "/responses" : "/chat/completions", exchange -> {
+            requests.add(json.readTree(exchange.getRequestBody()));
+            String body = responses ? "data: {\"type\":\"response.completed\"}\n\n" : """
+                    {"id":"fixture","object":"chat.completion","created":1,"model":"fixture-model",
+                     "choices":[{"index":0,"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+                    """;
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", responses ? "text/event-stream" : "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            var values = new ConcurrentHashMap<String, String>();
+            if (inherited != null) values.put("ai.github-copilot.max-tokens", inherited);
+            var connections = mock(ProviderConnectionService.class);
+            var capabilities = new ModelCapabilities(7, 64000, limit, true, true, true);
+            when(connections.resolveRuntime("conn_copilot", modelId)).thenReturn(new ProviderConnectionService.Runtime(
+                    "conn_copilot", "Copilot", "GITHUB_COPILOT", "COPILOT_OAUTH", "", "", 1, modelId,
+                    null, null, configured, capabilities));
+            var factory = factory(values, connections, "http://127.0.0.1:" + server.getAddress().getPort());
+            var resolved = factory.resolveModel("conn_copilot", modelId);
+            assertEquals(responses ? new ModelCapabilities(7, 64000, limit, false, false, true) : capabilities,
+                    resolved.capabilities());
+            var model = resolved.chatModel();
+            model.call(new Prompt("synthetic", ChatModelFactory.toolChatOptions(model, List.of())));
+            var wire = requests.poll(3, TimeUnit.SECONDS);
+            assertNotNull(wire);
+            assertEquals(modelId, wire.path("model").asText());
+            assertEquals(expected, wire.path(field).asInt());
+            for (String other : List.of("max_tokens", "max_completion_tokens", "max_output_tokens")) {
+                if (!field.equals(other)) assertFalse(wire.has(other), other);
+            }
+        } finally { server.stop(0); }
+    }
+
     @Test void realOllamaAdapterSerializesProviderDefaultsAndNodeOverrideAndRetainedAdmission() throws Exception {
         var requests = new LinkedBlockingQueue<JsonNode>();
         var json = new ObjectMapper();
@@ -177,6 +234,11 @@ class ChatModelSettingsWireTest {
     }
 
     static ChatModelFactory factory(Map<String, String> values) {
+        return factory(values, null, "http://127.0.0.1:1");
+    }
+
+    private static ChatModelFactory factory(Map<String, String> values, ProviderConnectionService connections,
+                                             String copilotBaseUrl) {
         values.putIfAbsent(ModelOutboundPolicy.ALLOWLIST_KEY, "127.0.0.1/32");
         var repository = mock(SystemConfigRepository.class);
         when(repository.findByConfigKey(anyString())).thenAnswer(invocation -> {
@@ -188,12 +250,12 @@ class ChatModelSettingsWireTest {
         when(crypto.decrypt("synthetic-ciphertext")).thenReturn("synthetic-key-not-a-real-credential");
         var copilot = mock(CopilotAuthService.class);
         when(copilot.getCopilotBearerToken()).thenReturn("synthetic-copilot-token");
-        when(copilot.getCopilotApiBaseUrl()).thenReturn("http://127.0.0.1:1");
+        when(copilot.getCopilotApiBaseUrl()).thenReturn(copilotBaseUrl);
         var policy = new ModelOutboundPolicy(
                 () -> values.getOrDefault(ModelOutboundPolicy.ALLOWLIST_KEY, ""),
                 ChatModelSettingsWireTest::resolveForTest,
                 new OutboundAddressPolicy());
-        return new ChatModelFactory(repository, crypto, mock(AgenticConfigService.class), copilot, null, policy);
+        return new ChatModelFactory(repository, crypto, mock(AgenticConfigService.class), copilot, connections, policy);
     }
 
     /** Keeps construction tests offline: public names resolve to a synthetic public address. */

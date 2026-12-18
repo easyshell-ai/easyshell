@@ -6933,6 +6933,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "No compatible chat model is available. Check the model settings.",
+    "MODEL_CONNECTION_CHANGED": "The connection changed during discovery. Refresh the model list.",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "The configured output exceeds the model limit.",
+    "INVALID_MODEL_PARAMETERS": "Check the model parameters.",
+    "INVALID_MODEL_CHAT_SUPPORT": "Chat support must be true or false.",
+    "INVALID_MODEL_MAX_TOOLS": "The tool limit must be a non-negative integer.",
     "MODEL_STREAM_TIMEOUT": "The model response timed out. Saved messages and tool results remain available.",
     "MEMORY_DISABLED": "Enable long-term memory in AI settings first.",
     "EXPERIENCE_NOT_FOUND": "This experience could not be found.",

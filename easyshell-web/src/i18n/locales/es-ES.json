@@ -6850,6 +6850,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "No hay un modelo de chat compatible. Revise la configuración.",
+    "MODEL_CONNECTION_CHANGED": "La conexión cambió durante la sincronización. Actualice la lista de modelos.",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "La longitud de salida configurada supera el límite del modelo.",
+    "INVALID_MODEL_PARAMETERS": "Revise los parámetros del modelo.",
+    "INVALID_MODEL_CHAT_SUPPORT": "La compatibilidad con el chat debe ser true o false.",
+    "INVALID_MODEL_MAX_TOOLS": "El límite de herramientas debe ser un entero no negativo.",
     "MODEL_STREAM_TIMEOUT": "El modelo no respondió a tiempo. Los mensajes y resultados de herramientas guardados siguen disponibles.",
     "MEMORY_DISABLED": "Activa primero la memoria a largo plazo en los ajustes de IA.",
     "EXPERIENCE_NOT_FOUND": "No se encontró esta experiencia.",

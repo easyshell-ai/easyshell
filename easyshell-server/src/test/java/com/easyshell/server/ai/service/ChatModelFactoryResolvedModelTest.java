@@ -8,6 +8,25 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChatModelFactoryResolvedModelTest {
+    @Test void catalogRefreshReusesClientButNotItsPreviousLimits() {
+        var connections = mock(ProviderConnectionService.class);
+        var factory = new ChatModelFactory(null, null, null, null, connections, mock(ModelOutboundPolicy.class));
+        var limits = new ModelCapabilities(0, 64000, 2048, false, true, null);
+        when(connections.resolveRuntime("conn_a", "alternate")).thenReturn(runtime(ModelCapabilities.UNKNOWN), runtime(limits));
+        var previous = factory.resolveModel("conn_a", "alternate");
+        var current = factory.resolveModel("conn_a", "alternate");
+        assertThat(current.chatModel()).isSameAs(previous.chatModel());
+        assertThat(previous.capabilities()).isEqualTo(ModelCapabilities.UNKNOWN);
+        assertThat(current.capabilities()).isEqualTo(limits);
+        assertThat(factory.getContextWindowSize("conn_a", "alternate")).isEqualTo(64000);
+        verify(connections, never()).resolveRuntime("conn_a", null);
+    }
+
+    private static ProviderConnectionService.Runtime runtime(ModelCapabilities capabilities) {
+        return new ProviderConnectionService.Runtime("conn_a", "A", "OPENAI_CHAT_COMPATIBLE", "API_KEY",
+                "https://example.invalid/v1", "fixture", 1, "alternate", null, null, null, capabilities);
+    }
+
     @Test void inheritedIdentityIsFrozenAtConstructionAndCacheInvalidationRefreshesIt() {
         var factory = spy(new ChatModelFactory(null, null, null, null));
         doReturn("openai").when(factory).getConfigValue("ai.default.provider", "openai");

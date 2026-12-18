@@ -6850,6 +6850,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "Kein passendes Chatmodell verfügbar. Prüfen Sie die Einstellungen.",
+    "MODEL_CONNECTION_CHANGED": "Die Verbindung hat sich während der Synchronisierung geändert. Aktualisieren Sie die Modellliste.",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "Die konfigurierte Ausgabelänge überschreitet das Modelllimit.",
+    "INVALID_MODEL_PARAMETERS": "Prüfen Sie die Modellparameter.",
+    "INVALID_MODEL_CHAT_SUPPORT": "Die Chatunterstützung muss true oder false sein.",
+    "INVALID_MODEL_MAX_TOOLS": "Das Werkzeuglimit muss eine nicht negative ganze Zahl sein.",
     "MODEL_STREAM_TIMEOUT": "Das Modell hat nicht rechtzeitig geantwortet. Gespeicherte Nachrichten und Werkzeugergebnisse bleiben verfügbar.",
     "MEMORY_DISABLED": "Aktiviere zuerst das Langzeitgedächtnis in den KI-Einstellungen.",
     "EXPERIENCE_NOT_FOUND": "Diese Erfahrung wurde nicht gefunden.",

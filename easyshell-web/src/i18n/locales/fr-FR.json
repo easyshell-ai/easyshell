@@ -6850,6 +6850,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "Aucun modèle de discussion compatible. Vérifiez les paramètres.",
+    "MODEL_CONNECTION_CHANGED": "La connexion a changé pendant la synchronisation. Actualisez la liste des modèles.",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "La longueur de sortie configurée dépasse la limite du modèle.",
+    "INVALID_MODEL_PARAMETERS": "Vérifiez les paramètres du modèle.",
+    "INVALID_MODEL_CHAT_SUPPORT": "La prise en charge de la discussion doit valoir true ou false.",
+    "INVALID_MODEL_MAX_TOOLS": "La limite d’outils doit être un entier positif ou nul.",
     "MODEL_STREAM_TIMEOUT": "Le délai de réponse du modèle est dépassé. Les messages et résultats d’outils enregistrés restent disponibles.",
     "MEMORY_DISABLED": "Activez d’abord la mémoire à long terme dans les paramètres de l’IA.",
     "EXPERIENCE_NOT_FOUND": "Cette expérience est introuvable.",

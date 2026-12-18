@@ -8,20 +8,26 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.content.Media;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.util.MimeTypeUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,6 +61,38 @@ class CopilotResponsesChatModelTest {
         logger.detachAppender(logs);
         logger.setLevel(previousLevel);
         logs.stop();
+    }
+
+    @Test
+    void legacyCopilotResponsesRejectsImagesAndPdfsAtPreflight() {
+        var factory = ChatModelSettingsWireTest.factory(new ConcurrentHashMap<>());
+        var capabilities = factory.resolveModel("github-copilot", "gpt-5.4").capabilities();
+        for (String mime : List.of("image/png", "application/pdf")) {
+            var message = UserMessage.builder().text("attachment").media(List.of(media(mime))).build();
+            assertThatThrownBy(() -> capabilities.requireSupportedMedia(List.of(message)))
+                    .isInstanceOf(ModelCapabilities.UnsupportedMedia.class);
+        }
+        assertThat(factory.resolveModel("github-copilot", "gpt-4o").capabilities()).isEqualTo(ModelCapabilities.UNKNOWN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"image/png", "application/pdf", "audio/wav"})
+    void directAdapterRejectsMediaBeforeSendingAnyRequest(String mime) {
+        respond(200, sse("response.completed", "{}"));
+        var attachment = media(mime);
+        var user = UserMessage.builder().text("upstream-private-detail").media(List.of(attachment)).build();
+        var assistant = AssistantMessage.builder().content("history").media(List.of(attachment)).build();
+        var prompt = new Prompt(user, new UserMessage("follow-up"));
+        assertSafeFailure(() -> model.call(prompt));
+        assertSafeFailure(() -> model.stream(prompt).blockLast());
+        assertSafeFailure(() -> model.call(new Prompt(assistant, new UserMessage("follow-up"))));
+        assertThat(requestBody.get()).isNull();
+        assertSafeLogs();
+    }
+
+    private static Media media(String mime) {
+        return Media.builder().mimeType(MimeTypeUtils.parseMimeType(mime))
+                .data(new ByteArrayResource(new byte[]{1})).build();
     }
 
     @Test

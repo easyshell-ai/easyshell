@@ -129,7 +129,8 @@ public class AgentDefinitionController {
             m.put("key", connection.id());
             m.put("label", connection.displayName());
             m.put("configured", true);
-            m.put("model", catalog.models().isEmpty() ? "" : catalog.models().get(0).modelId());
+            m.put("model", catalog.models().stream().filter(model -> !Boolean.FALSE.equals(model.capabilities().chat()))
+                    .map(model -> model.modelId()).findFirst().orElse(""));
             result.add(m);
         }
         return R.ok(result);

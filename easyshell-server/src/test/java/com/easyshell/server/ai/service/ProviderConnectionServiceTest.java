@@ -67,6 +67,40 @@ class ProviderConnectionServiceTest {
     }
 
     @Test
+    void refreshKeepsOperatorLimitsSeparateAndAppliesTheStricterDeclaredBound() throws Exception {
+        var discovered = new ModelCapabilities(null, 90000, 2048, false, true, null);
+        String metadata = new ObjectMapper().writeValueAsString(discovered);
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 2, true)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("fixture");
+        when(discovery.discover(any())).thenReturn(List.of(new ProviderModelDiscoveryService.DiscoveredModel("m", "M", discovered)));
+        when(repository.lockDiscoveryTarget("conn_a", 2)).thenReturn(true);
+        var row = new ProviderConnectionRepository.ModelRow(1L, "conn_a", "m", "M", "PROVIDER", true, false,
+                metadata, 32000, 4096, "{\"maxTools\":0}", Instant.now(), Instant.now());
+        when(repository.listModels("conn_a", false)).thenReturn(List.of(row));
+        when(repository.findModel("conn_a", "m")).thenReturn(Optional.of(row));
+        var catalog = service.syncModels("conn_a", 7L);
+        verify(repository).upsertDiscoveredModel("conn_a", "m", "M", metadata);
+        assertThat(catalog).singleElement().satisfies(model -> {
+            assertThat(model.contextWindow()).isEqualTo(32000);
+            assertThat(model.maxOutputTokens()).isEqualTo(2048);
+        });
+        assertThat(service.resolveRuntime("conn_a", "m").capabilities())
+                .isEqualTo(new ModelCapabilities(0, 32000, 2048, false, true, null));
+    }
+
+    @Test
+    void lateDiscoveryCannotReplaceTheCatalogAfterTheEndpointChanged() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 2, true)));
+        when(discovery.discover(any())).thenReturn(List.of(new ProviderModelDiscoveryService.DiscoveredModel("old", "Old")));
+        when(repository.lockDiscoveryTarget("conn_a", 2)).thenReturn(false);
+        assertThatThrownBy(() -> service.syncModels("conn_a", 7L)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getCode()).isEqualTo(409));
+        verify(repository, org.mockito.Mockito.never()).upsertDiscoveredModel(any(), any(), any(), any());
+        verify(repository, org.mockito.Mockito.never()).markMissingExcept(any(), any());
+        verify(repository, org.mockito.Mockito.never()).setDiscovery(any(), any(), any());
+    }
+
+    @Test
     void twoSameProtocolConnectionsNeverShareIdentityOrCredentials() {
         when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
         when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
@@ -107,7 +141,7 @@ class ProviderConnectionServiceTest {
         when(repository.listConnections(false)).thenReturn(List.of(
                 connection("conn_a", "A", 1, true), connection("conn_b", "B", 1, true)));
         when(repository.listModels("conn_a", false)).thenReturn(List.of(
-                model(1, "conn_a", "text-embedding-3-small", null, null)));
+                model(1, "conn_a", "text-embedding-3-small", null, "{\"chat\":false}")));
         when(repository.listModels("conn_b", false)).thenReturn(List.of(
                 model(2, "conn_b", "chat-model-a", null, null)));
         when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
@@ -255,6 +289,57 @@ class ProviderConnectionServiceTest {
 
         verify(repository, org.mockito.Mockito.never()).insertConnection(
                 anyString(), anyString(), any(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void storedSelectionsCannotBypassTheCurrentChatCatalog() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        for (String id : List.of("disabled", "missing", "text-embedding-3-small", "unavailable")) {
+            var row = new ProviderConnectionRepository.ModelRow(1L, "conn_a", id, id, "PROVIDER",
+                    !id.equals("disabled"), id.equals("missing"), id.equals("unavailable") ? "{\"chat\":false}" : null,
+                    null, null, id.equals("text-embedding-3-small") ? "{\"chat\":false}" : null, Instant.now(), Instant.now());
+            when(repository.findModel("conn_a", id)).thenReturn(Optional.of(row));
+            assertThatThrownBy(() -> service.resolveRuntime("conn_a", id)).isInstanceOf(BusinessException.class);
+        }
+        assertThatThrownBy(() -> service.resolveRuntime("conn_a", "deleted")).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(cryptoUtils);
+    }
+
+    @Test
+    void unknownAndExplicitChatModelsAreNotClassifiedByName() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "embed-chat")).thenReturn(Optional.of(model(1, "conn_a", "embed-chat", null, null)));
+        when(repository.findModel("conn_a", "bge-chat")).thenReturn(Optional.of(model(2, "conn_a", "bge-chat", null, "{\"chat\":true}")));
+        assertThat(service.resolveRuntime("conn_a", "embed-chat").capabilities().chat()).isNull();
+        assertThat(service.resolveRuntime("conn_a", "bge-chat").capabilities().chat()).isTrue();
+    }
+
+    @Test
+    void onlyAnAbsentRegistryPermitsLegacyDefaultResolution() {
+        when(systemConfigRepository.findByConfigKey(ProviderConnectionService.DEFAULT_CHAT_KEY)).thenReturn(Optional.empty());
+        assertThat(service.resolveRuntime(null, null)).isNull();
+        String marker = ProviderConnectionService.MIGRATION_MARKER;
+        when(systemConfigRepository.findByConfigKey(marker)).thenReturn(Optional.of(config(marker, "1")));
+        assertThatThrownBy(() -> service.resolveRuntime("default", null))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
+        verifyNoInteractions(cryptoUtils);
+    }
+
+    @Test
+    void incompatibleCatalogCannotFallThroughToLegacyCredentialsWithOrWithoutAStoredDefault() {
+        var connection = connection("conn_a", "A", 1, true);
+        var disabled = model(1, "conn_a", "model-a", null, "{\"chat\":false}");
+        when(repository.listConnections(false)).thenReturn(List.of(connection));
+        when(repository.listModels("conn_a", false)).thenReturn(List.of(disabled));
+        assertThatThrownBy(() -> service.resolveRuntime(null, null))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
+        String key = ProviderConnectionService.DEFAULT_CHAT_KEY;
+        when(systemConfigRepository.findByConfigKey(key)).thenReturn(Optional.of(config(key, "conn_a|model-a")));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection));
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(disabled));
+        assertThatThrownBy(() -> service.resolveRuntime("default", "model-a"))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
+        verifyNoInteractions(cryptoUtils);
     }
 
     @Test

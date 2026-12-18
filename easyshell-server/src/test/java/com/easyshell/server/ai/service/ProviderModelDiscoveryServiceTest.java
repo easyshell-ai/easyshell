@@ -84,6 +84,32 @@ class ProviderModelDiscoveryServiceTest {
     }
 
     @Test
+    void anthropicReportsOnlyDeclaredLimitsAndNeverInfersClientTools() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            byte[] bytes = """
+                    {"data":[{"id":"a","max_input_tokens":100000,"max_tokens":4096,
+                      "capabilities":{"image_input":{"supported":false},"pdf_input":{"supported":true},
+                                      "server_tools":{"supported":false}}},
+                      {"id":"b","max_input_tokens":-1,"max_tokens":2147483648,
+                      "capabilities":{"image_input":{"supported":"false"},"async_tools":{"supported":true}}}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var out = exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try {
+            var service = new ProviderModelDiscoveryService(null, null, new ObjectMapper(), null, policy("127.0.0.1/32"));
+            var models = service.discover(new ProviderModelDiscoveryService.ConnectionSpec(
+                    "ANTHROPIC_MESSAGES", "http://127.0.0.1:" + server.getAddress().getPort(), "fixture"));
+            assertThat(models).extracting(ProviderModelDiscoveryService.DiscoveredModel::capabilities)
+                    .containsExactly(new ModelCapabilities(null, 100000, 4096, false, true, null), ModelCapabilities.UNKNOWN);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void privateDiscoveryIsDeniedBeforeConnectingByDefault() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

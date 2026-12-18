@@ -42,16 +42,30 @@ class ProviderRegistryMigrationH2Test {
         assertThat(updated.revision()).isEqualTo(2);
         assertThat(repository.updateConnection("conn_1", 1, "Stale", null, null, null, false)).isZero();
 
-        repository.upsertDiscoveredModel("conn_1", "model-a", "Model A", null, null, null);
+        repository.upsertDiscoveredModel("conn_1", "model-a", "Model A", "{\"imageInput\":true}");
         var manual = repository.findModel("conn_1", "model-a").orElseThrow();
         repository.updateModel(manual.id(), true, "Custom A", 64000, null, "{\"temperature\":0.3}");
-        repository.upsertDiscoveredModel("conn_1", "model-a", "Provider A", null, null, null);
+        repository.upsertDiscoveredModel("conn_1", "model-a", "Provider A", "{\"imageInput\":false}");
         var preserved = repository.findModel("conn_1", "model-a").orElseThrow();
         assertThat(preserved.displayName()).isEqualTo("Custom A");
         assertThat(preserved.contextWindow()).isEqualTo(64000);
+        assertThat(preserved.capabilitiesJson()).isEqualTo("{\"imageInput\":false}");
         assertThat(preserved.paramsJson()).contains("0.3");
+        assertThat(repository.lockDiscoveryTarget("conn_1", 1)).isFalse();
+        assertThat(repository.lockDiscoveryTarget("conn_1", 2)).isTrue();
+        repository.addModel("conn_1", "manual", "Custom", "MANUAL", true, null, 4096, null, null);
+        repository.invalidateDiscovery("conn_1");
+        var reset = repository.findModel("conn_1", "model-a").orElseThrow();
+        assertThat(reset.missing()).isTrue();
+        assertThat(repository.listModels("conn_1", false))
+                .extracting(ProviderConnectionRepository.ModelRow::modelId).containsExactly("manual");
+        assertThat(reset.capabilitiesJson()).isNull();
+        assertThat(reset.contextWindow()).isEqualTo(64000);
+        assertThat(reset.paramsJson()).isEqualTo(preserved.paramsJson());
+        repository.upsertDiscoveredModel("conn_1", "model-a", "Model A", null);
+        assertThat(repository.findModel("conn_1", "model-a").orElseThrow().missing()).isFalse();
 
-        repository.upsertDiscoveredModel("conn_1", "model-b", "Model B", null, null, null);
+        repository.upsertDiscoveredModel("conn_1", "model-b", "Model B", null);
         repository.markMissingExcept("conn_1", List.of("model-b"));
         assertThat(repository.findModel("conn_1", "model-a").orElseThrow().missing()).isTrue();
         var discovered = repository.findModel("conn_1", "model-b").orElseThrow();
@@ -59,6 +73,6 @@ class ProviderRegistryMigrationH2Test {
         assertThat(discovered.enabled()).isTrue();
         repository.updateModel(discovered.id(), true, null, null, null, null);
         assertThat(repository.listModels("conn_1", false))
-                .extracting(ProviderConnectionRepository.ModelRow::modelId).containsExactly("model-b");
+                .extracting(ProviderConnectionRepository.ModelRow::modelId).containsExactly("manual", "model-b");
     }
 }

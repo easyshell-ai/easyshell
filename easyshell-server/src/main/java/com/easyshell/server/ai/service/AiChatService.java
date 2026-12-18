@@ -1148,7 +1148,7 @@ public class AiChatService {
             }
         }
 
-        if (allMessages.isEmpty()) return allMessages;
+        if (allMessages.isEmpty() || contextWindow <= 0) return allMessages;
 
         int totalTokens = allMessages.stream()
                 .mapToInt(tokenEstimator::estimateMessage)

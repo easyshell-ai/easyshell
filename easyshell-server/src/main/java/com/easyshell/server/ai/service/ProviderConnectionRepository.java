@@ -80,6 +80,26 @@ public class ProviderConnectionRepository {
                 status, trim(error, 200), id);
     }
 
+    /** Lock only after discovery I/O, in the same order as a connection update. */
+    public boolean lockDiscoveryTarget(String id, long revision) {
+        return !jdbc.queryForList("""
+                SELECT id FROM ai_provider_connection
+                WHERE id=? AND revision=? AND enabled=TRUE AND archived_at IS NULL FOR UPDATE
+                """, String.class, id, revision).isEmpty();
+    }
+
+    public void invalidateDiscovery(String id) {
+        jdbc.update("""
+                UPDATE ai_provider_model SET capabilities_json=NULL,
+                    missing=CASE WHEN source='PROVIDER' THEN TRUE ELSE missing END
+                WHERE connection_id=?
+                """, id);
+        jdbc.update("""
+                UPDATE ai_provider_connection SET discovery_status='NEVER',discovery_error=NULL,last_discovery_at=NULL
+                WHERE id=?
+                """, id);
+    }
+
     public List<ModelRow> listModels(String connectionId, boolean includeDisabled) {
         String sql = "SELECT * FROM ai_provider_model WHERE connection_id=?"
                 + (includeDisabled ? "" : " AND enabled=TRUE AND missing=FALSE")
@@ -128,20 +148,18 @@ public class ProviderConnectionRepository {
         return id.longValue();
     }
 
-    /** Discovery only touches provider-owned rows; manual fields and enabled state stay intact. */
-    public void upsertDiscoveredModel(String connectionId, String modelId, String displayName,
-                                      String capabilitiesJson, Integer contextWindow, Integer maxOutputTokens) {
+    /** Replace the discovery snapshot. Dedicated limit columns belong to the operator. */
+    public void upsertDiscoveredModel(String connectionId, String modelId, String displayName, String capabilitiesJson) {
         int updated = jdbc.update("UPDATE ai_provider_model SET display_name=COALESCE(display_name,?),"
                         + "missing=FALSE,last_seen_at=CURRENT_TIMESTAMP(6),"
-                        + "capabilities_json=COALESCE(capabilities_json,?),"
-                        + "context_window=COALESCE(context_window,?),max_output_tokens=COALESCE(max_output_tokens,?) "
+                        + "capabilities_json=? "
                         + "WHERE connection_id=? AND model_id=?",
-                displayName, capabilitiesJson, contextWindow, maxOutputTokens, connectionId, modelId);
+                displayName, capabilitiesJson, connectionId, modelId);
         if (updated == 0) {
             // A newly discovered model is usable by default. Existing rows keep their
             // operator-selected enabled state; discovery never re-enables a disabled model.
             addModel(connectionId, modelId, displayName, "PROVIDER", true,
-                    capabilitiesJson, contextWindow, maxOutputTokens, null);
+                    capabilitiesJson, null, null, null);
         }
     }
 

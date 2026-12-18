@@ -6850,6 +6850,12 @@
     }
   },
   "errors": {
+    "CHAT_MODEL_UNAVAILABLE": "沒有可用的對話模型，請檢查模型設定。",
+    "MODEL_CONNECTION_CHANGED": "同步期間連線已變更，請重新整理模型清單。",
+    "MODEL_OUTPUT_LIMIT_EXCEEDED": "設定的輸出長度超過模型上限。",
+    "INVALID_MODEL_PARAMETERS": "請檢查模型參數。",
+    "INVALID_MODEL_CHAT_SUPPORT": "對話功能必須設為 true 或 false。",
+    "INVALID_MODEL_MAX_TOOLS": "工具上限必須是非負整數。",
     "MODEL_STREAM_TIMEOUT": "等待模型回覆逾時。已儲存的訊息和工具結果仍可查看。",
     "MEMORY_DISABLED": "請先在 AI 設定中啟用長期記憶。",
     "EXPERIENCE_NOT_FOUND": "找不到這條經驗。",

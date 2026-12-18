@@ -20,7 +20,6 @@ import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +56,13 @@ public class ProviderModelDiscoveryService {
     }
 
     public record ConnectionSpec(String protocol, String baseUrl, String apiKey) { }
-    public record DiscoveredModel(String id, String name) { }
+    public record DiscoveredModel(String id, String name, ModelCapabilities capabilities) {
+        public DiscoveredModel(String id, String name) { this(id, name, ModelCapabilities.UNKNOWN); }
+
+        Map<String, Object> preview() {
+            return Map.of("id", id, "name", name, "capabilities", capabilities);
+        }
+    }
 
     public List<Map<String, Object>> listSaved(String provider) {
         if (provider == null || !PROVIDERS.contains(provider)) {
@@ -83,12 +88,7 @@ public class ProviderModelDiscoveryService {
             default -> "";
         };
         return discover(new ConnectionSpec(protocol, baseUrl, apiKey)).stream()
-                .map(model -> {
-                    Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("id", model.id());
-                    out.put("name", model.name());
-                    return out;
-                }).toList();
+                .map(DiscoveredModel::preview).toList();
     }
 
     /** Discovery for a saved or draft connection; credentials stay in the server process. */
@@ -189,7 +189,8 @@ public class ProviderModelDiscoveryService {
                 for (JsonNode node : data) {
                     String id = node.path("id").asText("").trim();
                     if (id.isEmpty() || !seen.add(id)) continue;
-                    models.add(new DiscoveredModel(id, node.path("display_name").asText(id)));
+                    models.add(new DiscoveredModel(id, node.path("display_name").asText(id),
+                            ModelCapabilities.anthropic(node)));
                     if (models.size() >= MAX_MODELS) break;
                 }
             }
