@@ -126,7 +126,6 @@ public final class DraftReceipts {
             if (stored == null) return null;
             var receipt = stored.acceptance();
             var targets = decode(receipt.targets(), DraftTargets.Snapshot.class);
-            if (targets.generations() == null || targets.generations().size() > 50 || targets.revisions() == null) return null;
             boolean current = switch (receipt.type()) {
                 case PLAN -> currentPlan(jdbc, receipt, targets);
                 case SCAN -> currentScan(jdbc, receipt, targets);
@@ -228,7 +227,7 @@ public final class DraftReceipts {
     }
 
     private static boolean currentHosts(JdbcTemplate jdbc, DraftTargets.Snapshot targets, String type, List<String> ids) {
-        if (ids.isEmpty()) return type == null && targets.equals(DraftTargets.Snapshot.EMPTY);
+        if (ids.isEmpty()) return type == null && targets.matches(DraftTargets.Snapshot.EMPTY);
         var named = new NamedParameterJdbcTemplate(jdbc);
         if (targets.generations().isEmpty()) return false;
         String scope = "i.agent_id IN (:ids)";

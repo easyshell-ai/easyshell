@@ -13,7 +13,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -38,6 +37,8 @@ public class BusinessDrafts {
     public void prepare(OrchestratorRequest request, String type, int stepOrdinal, Map<String, String> suggestions) {
         if (request.readOnlyTurn() || AssistantTools.retrievalOnly(request) || request.getToolContext() == null
                 || stepOrdinal < 1 || type == null || !STEPS.contains(type)) throw new BusinessException(403, "CHAT_DRAFT_RESTRICTED");
+        var hints = suggestions == null ? Map.<String, String>of() : suggestions;
+        if (!DraftInputs.validSuggestions(type, hints)) throw DraftInputs.invalid();
         // Resolve the lock from server-owned identifiers, then check the full proof under that lock.
         var locked = jdbc.queryForList("""
                 SELECT run_id FROM ai_chat_human_turn WHERE actor_id=? AND session_id=? AND turn_id=(
@@ -54,9 +55,8 @@ public class BusinessDrafts {
                 proof.actor(), proof.submissionDigest(), stepOrdinal);
         if (existing.equals(List.of(new Owner(admission.producer(), type)))) return;
         if (!existing.isEmpty()) throw conflict();
-        var hints = suggestions == null ? Map.<String, String>of() : suggestions;
         var selected = MANUAL.equals(type) ? DraftTargets.Snapshot.EMPTY
-                : targets.initial(request.getToolContext(), hints.get("host"));
+                : targets.initial(request.getToolContext(), type, hints);
         var fields = inputs.suggest(type, hints, List.copyOf(selected.generations().keySet()));
         jdbc.update("""
                 INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,step_ordinal,session_id,
@@ -92,7 +92,7 @@ public class BusinessDrafts {
 
     private DraftReceipts.Verified verifiedReceipt(long actor, DraftPublication.Row row) {
         if (row.cancelled()) return DraftCancellation.verified(jdbc, actor, row);
-        if (row.businessId() == null || row.stale() || !row.targets().equals(targets.review(actor, row.fields(), false))) return null;
+        if (row.businessId() == null || row.stale() || !targets.review(actor, row, false)) return null;
         return DraftReceipts.verified(jdbc, row.id(), actor);
     }
 
@@ -174,9 +174,10 @@ public class BusinessDrafts {
 
     private BusinessDraft view(long actor, DraftPublication.Row row) {
         if (row.businessId() != null || row.cancelled()) {
-            return new BusinessDraft(row.id(), row.version(), row.type(), DraftInputs.empty(), false, row.businessId(), row.cancelled());
+            return new BusinessDraft(row.id(), row.version(), row.type(), DraftInputs.empty(), false,
+                    row.businessId(), row.cancelled(), null);
         }
-        if (!row.stale() && !row.targets().equals(targets.review(actor, row.fields(), false))) {
+        if (!row.stale() && !targets.review(actor, row, false)) {
             // Invalidate once, including the version. An old tab echoing the same host IDs cannot
             // rebind a reinstalled host; the new version starts with an empty selector.
             var cleared = row.fields().withoutTargets();
@@ -188,7 +189,8 @@ public class BusinessDrafts {
             }
             return new BusinessDraft(row.id(), row.version() + 1, row.type(), cleared, true, null);
         }
-        return new BusinessDraft(row.id(), row.version(), row.type(), row.fields(), row.stale(), null);
+        return new BusinessDraft(row.id(), row.version(), row.type(), row.fields(), row.stale(), null, false,
+                row.targets().targetSource());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -215,18 +217,24 @@ public class BusinessDrafts {
         var edit = inputs.edit(row.type(), body);
         if (edit.version() != row.version()) throw conflict();
         var fields = edit.fields();
-        boolean same = Objects.equals(row.fields().targetType(), fields.targetType())
-                && Objects.equals(row.fields().targetIds(), fields.targetIds());
+        boolean plan = PLAN.equals(row.type());
+        boolean same = row.fields().sameHosts(fields, plan);
         var reviewed = targets.selection(actor, edit, !same);
         // Check the original selection last. A description-only edit must never refresh a
         // generation, including when a reinstall races the selection lookup itself.
-        if (!row.targets().equals(same ? reviewed : targets.review(actor, row.fields(), false))) throw conflict();
+        boolean current = same ? row.targets().matches(reviewed) : targets.review(actor, row, false);
+        if (!current) throw conflict();
+        if (plan) {
+            boolean switchedToNetwork = !fields.hasHosts() && fields.hasOtherTargets() && !row.fields().hasOtherTargets();
+            reviewed = reviewed.withSource(same && !switchedToNetwork ? row.targets().targetSource()
+                    : BusinessDraft.TargetSource.MANUAL);
+        }
         boolean stale = row.stale() && !fields.hasHosts() && !fields.hasOtherTargets();
         if (jdbc.update("""
                 UPDATE ai_chat_business_draft SET fields_json=?,targets_json=?,stale_targets=?,version=version+1
                 WHERE draft_id=? AND actor_id=? AND version=? AND business_id IS NULL AND cancelled_at IS NULL
                 """, encode(fields), encode(reviewed), stale, id, actor, row.version()) != 1) throw conflict();
-        return new BusinessDraft(id, row.version() + 1, row.type(), fields, stale, null);
+        return new BusinessDraft(id, row.version() + 1, row.type(), fields, stale, null, false, reviewed.targetSource());
     }
 
     /** Only an existing admission transaction may attach its exact receipt to the reviewed version. */
@@ -242,7 +250,7 @@ public class BusinessDrafts {
         if (row.businessId() == null) {
             // Scan admission already holds its host locks. Take the same order for a plan
             // from this answer, then reauthorize and fence the version under the source locks.
-            if (!row.targets().equals(targets.review(actor, row.fields(), true))) throw conflict();
+            if (!targets.review(actor, row, true)) throw conflict();
             row = require(actor, draftId, true);
             if (row.version() != version || row.cancelled()) throw conflict();
         }

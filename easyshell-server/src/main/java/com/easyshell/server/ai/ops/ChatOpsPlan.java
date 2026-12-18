@@ -13,7 +13,7 @@ public class ChatOpsPlan implements BusinessFormTools.Source {
             "Prepare an editable AI Operations (AI 运维) plan for ongoing monitoring and alerts, "
                     + "such as watching CPU or service availability. AI will configure rules only after user submission. "
                     + "For a one-time check or an existing plan use read tools instead.",
-            "name", "objective", "host", "model");
+            "name", "objective", "host", "targetSelector", "model");
     private static final Form MANUAL = Form.of(Step.MANUAL_PLAN,
             "Offer a link to the AI Operations (AI 运维) manual plan editor when the user wants to configure "
                     + "monitoring rules themselves. Navigation only; no plan or rules are created.");

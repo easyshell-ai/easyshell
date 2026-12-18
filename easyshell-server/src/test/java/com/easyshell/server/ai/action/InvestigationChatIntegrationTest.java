@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.action;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.model.vo.ChatTargetRef;
@@ -36,7 +37,6 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
@@ -269,7 +269,7 @@ class InvestigationChatIntegrationTest {
     }
 
     private static ChatResponse response(AssistantMessage message) {
-        return new ChatResponse(List.of(new Generation(message)));
+        return ModelReply.completed(message);
     }
 
     @AfterEach
@@ -280,6 +280,89 @@ class InvestigationChatIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM task WHERE created_by IN (?,?)",
                 Integer.class, actor, reader.id())).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job WHERE agent_id=?", Integer.class, host)).isZero();
+    }
+
+    @Test
+    void ordinaryPlanFollowUpPreparesOnlineTargetsWhileAnIndependentInventoryReadPublishesNoForm() throws Exception {
+        String session = emptySession(token);
+        String inventory = emptySession(token);
+        String request = "Prepare a TCP monitoring plan.";
+        String supplement = "Use all currently online hosts. Check edge.example.test:8443 every five minutes and notify on failure.";
+        var planPrompts = new CopyOnWriteArrayList<Prompt>();
+        var readPrompts = new CopyOnWriteArrayList<Prompt>();
+        var model = models.getChatModel("fixture");
+        org.mockito.Mockito.doAnswer(call -> {
+            Prompt prompt = call.getArgument(0);
+            var run = OrchestrationRun.current();
+            if (run != null && session.equals(run.sessionId())) {
+                planPrompts.add(prompt);
+                return switch (planPrompts.size()) {
+                    case 1 -> Flux.just(response(new AssistantMessage("Which hosts, endpoint, period and notification policy?")));
+                    case 2 -> toolReply("bind-plan", "manageTools", "{\"operation\":\"bind\",\"ids\":[\"prepareOpsPlan\"]}");
+                    case 3 -> toolReply("draft", PLAN, json.writeValueAsString(Map.of(
+                            "name", "TCP watch", "objective", supplement, "targetSelector", "ONLINE")));
+                    default -> Flux.just(response(new AssistantMessage("Unexpected request")));
+                };
+            }
+            if (run != null && inventory.equals(run.sessionId())) {
+                readPrompts.add(prompt);
+                return switch (readPrompts.size()) {
+                    case 1 -> toolReply("bind-read", "manageTools", "{\"operation\":\"bind\",\"ids\":[\"listHostsByStatus\"]}");
+                    case 2 -> toolReply("online", "listHostsByStatus", "{\"status\":1}");
+                    default -> Flux.just(response(new AssistantMessage("Inventory reviewed.")));
+                };
+            }
+            return Flux.just(response(new AssistantMessage("Unrelated request")));
+        }).when(model).stream(any(Prompt.class));
+
+        // Earlier tests leave synthetic hosts in this suite's shared database.
+        var previous = jdbc.queryForList("SELECT id FROM agent WHERE id LIKE 'investigation-%' AND id<>? AND status=1",
+                String.class, host);
+        try {
+            previous.forEach(id -> jdbc.update("UPDATE agent SET status=0 WHERE id=?", id));
+            var first = ordinaryTurn(session, request);
+            assertThat(forms(session, "runId=" + first.required("runId").asText())).isEmpty();
+            var answer = ordinaryTurn(session, supplement);
+            assertThat(planPrompts).hasSize(3);
+            var draftPrompt = planPrompts.get(2);
+            assertThat(draftPrompt.getInstructions().stream().filter(UserMessage.class::isInstance)
+                    .map(message -> message.getText()).toList()).containsSubsequence(request, supplement);
+            assertThat(definitions(draftPrompt)).extracting(ToolDefinition::name).contains(PLAN);
+            String run = answer.required("runId").asText();
+            var published = forms(session, "runId=" + run);
+            assertThat(published).hasSize(1);
+            var draft = new Draft(session, run, answer.required("assistantMessageId").asLong(), published.get(0));
+            assertThat(draft.value().required("type").asText()).isEqualTo("OPS_PLAN");
+            assertThat(draft.value().required("targetSource").asText()).isEqualTo("ONLINE_GLOBAL");
+            assertThat(draft.fields().required("targetIds")).containsExactly(json.getNodeFactory().textNode(host));
+            assertThat(draft.fields().required("objective").asText()).isEqualTo(supplement);
+            assertThat(get(draft.path())).isEqualTo(draft.value());
+
+            var read = ordinaryTurn(inventory, "Which hosts are currently online?");
+            assertThat(readPrompts).hasSize(3);
+            assertThat(readPrompts.get(2).getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                    .map(ToolResponseMessage.class::cast).flatMap(message -> message.getResponses().stream()).toList())
+                    .anyMatch(result -> "listHostsByStatus".equals(result.name()) && result.responseData().contains(host));
+            assertThat(forms(inventory, "runId=" + read.required("runId").asText())).isEmpty();
+            assertThat(jdbc.queryForList("SELECT draft_id FROM ai_chat_business_draft WHERE actor_id=?", String.class, actor))
+                    .containsExactly(draft.id());
+            assertNoBusinessRecords();
+        } finally {
+            previous.forEach(id -> jdbc.update("UPDATE agent SET status=1 WHERE id=?", id));
+        }
+    }
+
+    private static Flux<ChatResponse> toolReply(String id, String name, String arguments) {
+        var call = new AssistantMessage.ToolCall(id, "function", name, arguments);
+        return Flux.just(response(AssistantMessage.builder().content("").toolCalls(List.of(call)).build()));
+    }
+
+    private JsonNode ordinaryTurn(String session, String message) throws Exception {
+        var body = build(message, false, true);
+        body.put("sessionId", session);
+        var admitted = sendAs(token, "/ai/chat/runs", submission(UUID.randomUUID().toString(), body)).required("data");
+        assertThat(admitted.required("sessionId").asText()).isEqualTo(session);
+        return completed(admitted.required("runId").asText());
     }
 
     @Test
@@ -1475,8 +1558,13 @@ class InvestigationChatIntegrationTest {
             assertThat(schema.required("additionalProperties").asBoolean()).isFalse();
             assertThat(schema.path("required").size()).isZero();
             var properties = schema.required("properties");
+            var expected = PLAN.equals(name) ? List.of("objective", "host", "model", "name", "targetSelector")
+                    : List.of("objective", "host", "model", "scope");
             assertThat(properties.properties().stream().map(Map.Entry::getKey).toList())
-                    .containsExactlyInAnyOrder("objective", "host", "model", PLAN.equals(name) ? "name" : "scope");
+                    .containsExactlyInAnyOrderElementsOf(expected);
+            if (PLAN.equals(name)) {
+                assertThat(properties.at("/targetSelector/enum")).containsExactly(json.getNodeFactory().textNode("ONLINE"));
+            }
             assertThat(properties).allMatch(property -> "string".equals(property.path("type").asText()));
         }
     }

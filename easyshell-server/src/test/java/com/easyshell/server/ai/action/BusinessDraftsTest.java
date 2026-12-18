@@ -1,9 +1,11 @@
 package com.easyshell.server.ai.action;
 
+import com.easyshell.server.ai.action.BusinessDraft.TargetSource;
 import com.easyshell.server.ai.context.AiMessageContextRepository;
 import com.easyshell.server.ai.context.AiMessageContextService;
 import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.ops.AiOpsModels.PlanInput;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.resource.ResourceAgentService;
@@ -15,6 +17,8 @@ import com.easyshell.server.ai.service.ChatRunEndedEvent;
 import com.easyshell.server.ai.service.ChatTurnService;
 import com.easyshell.server.ai.service.HumanTurnProof;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.HostSelection;
+import com.easyshell.server.ai.tool.scope.ResourceSelection;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.HostPermissionQueryService;
@@ -22,6 +26,8 @@ import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -47,6 +53,7 @@ class BusinessDraftsTest {
     private static final String KEY = "a".repeat(64);
     private static final String DIGEST = "b".repeat(64);
     private static final long ACTOR = 701;
+    private static final Map<String, String> ONLINE = Map.of("targetSelector", "ONLINE");
     private final OrchestratorRequest request = new OrchestratorRequest();
     private final HumanTurnProof proofs = mock(HumanTurnProof.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
@@ -297,14 +304,215 @@ class BusinessDraftsTest {
         tx.executeWithoutResult(status -> commit());
         finish();
         var plan = drafts.get(ACTOR, id(PLAN)).fields();
+        assertThat(drafts.get(ACTOR, id(PLAN)).targetSource()).isEqualTo(TargetSource.HINT);
         assertThat(plan.targetIds()).containsExactly("h1");
         assertThat(plan.model()).isEqualTo("atlas-pro");
         assertThat(plan.provider()).isEqualTo("conn_demo");
         var scan = drafts.get(ACTOR, id(SCAN)).fields();
+        assertThat(drafts.get(ACTOR, id(SCAN)).targetSource()).isNull();
         assertThat(scan.targetIds()).containsExactly("h2");
         assertThat(scan.model()).isEqualTo("atlas");
         assertThat(scan.provider()).isNull();
         verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
+    }
+
+    @Test
+    void selectorIsPlanOnlyAndNeitherCallerCanSupplyProvenance() {
+        for (String type : List.of(SCAN, MANUAL)) {
+            assertThatThrownBy(() -> prepare(type, 1, ONLINE)).hasMessage("CHAT_DRAFT_INVALID");
+        }
+        for (var hints : List.of(Map.of("targetSelector", "ONLINE", "host", "h1"), Map.of("targetSelector", "online"),
+                Map.of("targetSelector", ""), Map.of("targetSource", "ONLINE_GLOBAL"))) {
+            assertThatThrownBy(() -> prepare(PLAN, 1, hints)).hasMessage("CHAT_DRAFT_INVALID");
+        }
+        String id = publish(PLAN, ONLINE);
+        for (String key : List.of("targetSource", "targetSelector")) {
+            assertThatThrownBy(() -> edit(ACTOR, id, 1, "{\"" + key + "\":\"MANUAL\"}")).hasMessage("CHAT_DRAFT_INVALID");
+            assertThatThrownBy(() -> drafts.edit(ACTOR, id, "{\"version\":1,\"fields\":{},\"" + key + "\":null}"))
+                    .hasMessage("CHAT_DRAFT_INVALID");
+        }
+        var card = cards().get(0).value();
+        assertThat(card.path("targetSource").asText()).isEqualTo("ONLINE_GLOBAL");
+        assertThat(card.path("fields").toString()).doesNotContain("targetSource", "targetSelector", "generations");
+        assertThat(drafts.get(ACTOR, id).version()).isOne();
+    }
+
+    @Test
+    void onlineMatchesOnlyLiveExactIdentitiesAndNeverAddsNewcomers() {
+        db.update("UPDATE agent SET status=2 WHERE id='h2'");
+        db.update("""
+                INSERT INTO agent(id,hostname,ip,status) VALUES
+                ('inactive','web-1','192.0.2.31',1),('missing','web-1','192.0.2.32',1),('gone','web-1','192.0.2.33',1)
+                """);
+        db.update("UPDATE agent SET lifecycle_state='DELETING' WHERE id='gone'");
+        db.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('inactive',1,0),('gone',1,1)");
+        prepare(PLAN, 1, ONLINE);
+        db.update("UPDATE agent SET status=1 WHERE id='h2'");
+        prepare(PLAN, 1, ONLINE);
+        tx.executeWithoutResult(status -> commit());
+        finish();
+        String id = id(PLAN);
+        assertThat(drafts.get(ACTOR, id).fields().targetIds()).containsExactly("h1");
+        assertThatThrownBy(() -> accept(PLAN, id, 1, 61, Map.of("h1", 3L, "h2", 7L))).hasMessage("CHAT_DRAFT_CHANGED");
+        accept(PLAN, id, 1, 61, Map.of("h1", 3L));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 50, 51})
+    void onlineCandidateLimitIsAllOrNothing(int count) {
+        db.update("UPDATE agent SET status=0");
+        for (int i = 0; i < count; i++) {
+            String host = "node-" + i;
+            db.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,'same',?,1)", host, "192.0.2." + (100 + i));
+            db.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,1,1)", host);
+        }
+        String id = publish(PLAN, ONLINE);
+        var draft = drafts.get(ACTOR, id);
+        if (count == 50) {
+            assertThat(draft.targetSource()).isEqualTo(TargetSource.ONLINE_GLOBAL);
+            assertThat(draft.fields().targetIds()).hasSize(50).doesNotHaveDuplicates().contains("node-0", "node-49");
+        } else {
+            assertThat(draft.fields().targetIds()).isEmpty();
+            var source = count == 0 ? TargetSource.ONLINE_EMPTY : TargetSource.ONLINE_LIMIT;
+            assertThat(draft.targetSource()).isEqualTo(source);
+            assertThatThrownBy(() -> accept(PLAN, id, 1, 61, Map.of())).hasMessage("CHAT_DRAFT_CHANGED");
+            assertThat(edit(ACTOR, id, 1, "{\"targetType\":\"agent\",\"targetIds\":[]}").targetSource()).isEqualTo(source);
+            var manual = selectHost(id, 2, "{\"targetType\":\"agent\",\"targetIds\":[\"h1\"]}", 3);
+            assertThat(manual.targetSource()).isEqualTo(TargetSource.MANUAL);
+            accept(PLAN, id, 3, 61, Map.of("h1", 3L));
+        }
+    }
+
+    @Test
+    void onlineIntersectsTheFrozenSelectionEvenWhenEmpty() {
+        var proof = new ResourceScope("resource", ResourceType.CLUSTER, "8", 0, ACTOR, null,
+                List.of(new ResourceScope.HostTarget("h1", 3), new ResourceScope.HostTarget("h2", 7)), 1);
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(proof))).thenReturn(List.of(proof));
+        var subset = new AiToolContext.Selected(ResourceSelection.select(proof, List.of("h2")));
+        request.setToolContext(new AiToolContext(ACTOR, null, "chat", subset));
+        prepare(PLAN, 1, ONLINE);
+        db.update("UPDATE agent SET status=0 WHERE id='h2'");
+        prepare(PLAN, 2, ONLINE);
+        prepare(PLAN, 3, Map.of());
+        request.setToolContext(new AiToolContext(ACTOR, null, "chat", new AiToolContext.Hosts(new HostSelection(List.of()))));
+        prepare(PLAN, 4, ONLINE);
+        tx.executeWithoutResult(status -> commit());
+        finish();
+        var rows = db.queryForList("SELECT draft_id FROM ai_chat_business_draft ORDER BY step_ordinal", String.class)
+                .stream().map(id -> drafts.get(ACTOR, id)).toList();
+        assertThat(rows).extracting(BusinessDraft::targetSource).containsExactly(TargetSource.ONLINE_SCOPED,
+                TargetSource.ONLINE_EMPTY, TargetSource.SCOPED, TargetSource.ONLINE_EMPTY);
+        assertThat(rows.get(0).fields().targetIds()).containsExactly("h2");
+        assertThat(rows.get(1).fields().targetIds()).isEmpty();
+        assertThat(rows.get(2).fields().targetIds()).containsExactly("h2");
+        assertThat(rows.get(3).fields().targetIds()).isEmpty();
+        assertThatThrownBy(() -> accept(PLAN, rows.get(0).id(), 1, 61, Map.of("h2", 7L))).hasMessage("CHAT_DRAFT_CHANGED");
+        verify(resources, times(3)).requireExactReadScopesInCurrentTransaction(List.of(proof));
+    }
+
+    @Test
+    void onlineNeverReplacesAnOlderScopedGenerationWithTheCurrentCatalogGeneration() {
+        var host = new ResourceScope("resource", ResourceType.HOST, "h1", 3, ACTOR, null,
+                List.of(new ResourceScope.HostTarget("h1", 3)));
+        request.setToolContext(new AiToolContext(ACTOR, null, "chat", new AiToolContext.Resource(host)));
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(host))).thenReturn(List.of(host));
+        db.update("UPDATE host_identity SET generation=4 WHERE agent_id='h1'");
+        assertThatThrownBy(() -> prepare(PLAN, 1, ONLINE)).hasMessage("CHAT_DRAFT_CHANGED");
+        assertThat(db.queryForList("SELECT draft_id FROM ai_chat_business_draft")).isEmpty();
+    }
+
+    @Test
+    void onlineOrderOnlyEditsKeepStatusFenceUntilAnExplicitSelectionChange() {
+        db.update("UPDATE agent SET hostname='web-1'");
+        String id = publish(PLAN, ONLINE);
+        assertThat(drafts.get(ACTOR, id).fields().targetIds()).containsExactly("h1", "h2");
+        var reordered = edit(ACTOR, id, 1, """
+                {"name":"Monitor","targetType":"agent","targetIds":["h2","h1"]}
+                """);
+        assertThat(reordered.targetSource()).isEqualTo(TargetSource.ONLINE_GLOBAL);
+        db.update("UPDATE agent SET status=0 WHERE id='h1'");
+        assertThatThrownBy(() -> accept(PLAN, id, 2, 61, Map.of("h1", 3L, "h2", 7L))).hasMessage("CHAT_DRAFT_CHANGED");
+        assertThat(drafts.get(ACTOR, id)).isEqualTo(reordered);
+        var manual = selectHost(id, 2, "{\"targetType\":\"agent\",\"targetIds\":[\"h1\"]}", 3);
+        assertThat(manual.targetSource()).isEqualTo(TargetSource.MANUAL);
+        assertThat(drafts.get(ACTOR, id)).isEqualTo(manual);
+        accept(PLAN, id, 3, 61, Map.of("h1", 3L));
+    }
+
+    @Test
+    void onlineGenerationOrPermissionDriftRejectsAdmissionAndCannotRebindOnEdit() {
+        String id = publish(PLAN, ONLINE);
+        when(users.requireActive(ACTOR)).thenThrow(new BusinessException(403, "ACCESS_DENIED")).thenReturn(null);
+        var frozen = Map.of("h1", 3L, "h2", 7L);
+        assertThatThrownBy(() -> accept(PLAN, id, 1, 61, frozen)).hasMessage("ACCESS_DENIED");
+        db.update("UPDATE host_identity SET generation=4 WHERE agent_id='h1'");
+        assertThatThrownBy(() -> accept(PLAN, id, 1, 61, frozen)).hasMessage("CHAT_DRAFT_CHANGED");
+        assertThatThrownBy(() -> accept(PLAN, id, 1, 61, Map.of("h1", 4L, "h2", 7L))).hasMessage("CHAT_DRAFT_CHANGED");
+        assertThatThrownBy(() -> selectHost(id, 1, "{\"targetType\":\"agent\",\"targetIds\":[\"h1\"]}", 4))
+                .hasMessage("CHAT_DRAFT_CHANGED");
+        var stale = drafts.get(ACTOR, id);
+        assertThat(stale.staleTargets()).isTrue();
+        assertThat(stale.fields().targetIds()).isEmpty();
+        assertThat(stale.businessId()).isNull();
+        assertThat(db.queryForList("SELECT draft_id FROM ai_chat_draft_receipt")).isEmpty();
+        assertThat(db.queryForList("SELECT plan_id FROM ai_ops_start")).isEmpty();
+    }
+
+    @Test
+    void onlineStatusDriftRollsBackNewAdmissionButDoesNotWithdrawAnAcceptedReceipt() {
+        String id = publish(PLAN, ONLINE);
+        var hosts = Map.of("h1", 3L, "h2", 7L);
+        var plan = new PlanInput("Watch", "Monitor", "agent", List.of("h1", "h2"), List.of(), false,
+                false, List.of(), null, null, List.of(), List.of(), true);
+        Runnable submit = () -> tx.executeWithoutResult(status -> {
+            db.update("INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled) VALUES(61,701,1,'Watch',?,FALSE)",
+                    DraftInputs.encode(plan));
+            db.update("""
+                    INSERT INTO ai_ops_plan_submission(actor_id,key_digest,request_digest,plan_id,submitted_version)
+                    VALUES(701,?,?,61,1)
+                    """, cn.hutool.crypto.digest.DigestUtil.sha256Hex(id), DIGEST);
+            drafts.accept(ACTOR, PLAN, id, 1, id, DIGEST, 61, hosts);
+            drafts.recordPlan(ACTOR, id, 1, DIGEST, 61, 1, plan, null);
+        });
+        db.update("UPDATE agent SET status=0 WHERE id='h1'");
+        assertThatThrownBy(submit::run).hasMessage("CHAT_DRAFT_CHANGED");
+        assertThat(db.queryForList("SELECT id FROM ai_ops_plan")).isEmpty();
+        assertThat(db.queryForList("SELECT plan_id FROM ai_ops_plan_submission")).isEmpty();
+        assertThat(db.queryForList("SELECT draft_id FROM ai_chat_draft_receipt")).isEmpty();
+        assertThat(db.queryForList("SELECT plan_id FROM ai_ops_start")).isEmpty();
+        db.update("UPDATE agent SET status=1 WHERE id='h1'");
+        submit.run();
+        var receipt = drafts.verifiedReceipt(ACTOR, id);
+        assertThat(receipt).isNotNull();
+        db.update("UPDATE agent SET status=0");
+        accept(PLAN, id, 1, 61, hosts);
+        assertThat(drafts.verifiedReceipt(ACTOR, id)).isEqualTo(receipt);
+        assertThat(db.queryForList("SELECT draft_id FROM ai_chat_draft_receipt", String.class)).containsExactly(id);
+    }
+
+    @Test
+    void malformedStoredSourcesCannotBeTreatedAsLegacyTargets() {
+        String id = publish(PLAN, ONLINE);
+        for (String invalid : List.of("2", "\"UNKNOWN\"", "\"ONLINE_EMPTY\"", "\"ONLINE_LIMIT\"")) {
+            db.update("UPDATE ai_chat_business_draft SET targets_json=?", """
+                    {"generations":{"h1":3,"h2":7},"revisions":{},"targetSource":%s}
+                    """.formatted(invalid));
+            assertThatThrownBy(() -> accept(PLAN, id, 1, 61, Map.of("h1", 3L, "h2", 7L)))
+                    .as(invalid).hasMessage("CHAT_DRAFT_INVALID");
+        }
+    }
+
+    @Test
+    void legacyTargetsHaveNoInferredSourceOrOnlinePrecondition() {
+        String id = publish(PLAN, Map.of("host", "web-1"));
+        String legacy = "{\"generations\":{\"h1\":3},\"revisions\":{}}";
+        db.update("UPDATE ai_chat_business_draft SET targets_json=?", legacy);
+        db.update("UPDATE agent SET status=0");
+        assertThat(cards().get(0).value().has("targetSource")).isFalse();
+        var saved = edit(ACTOR, id, 1, "{\"name\":\"Watch\",\"targetType\":\"agent\",\"targetIds\":[\"h1\"]}");
+        assertThat(saved.targetSource()).isNull();
+        assertThat(db.queryForObject("SELECT targets_json FROM ai_chat_business_draft", String.class)).isEqualTo(legacy);
+        accept(PLAN, id, 2, 61, Map.of("h1", 3L));
     }
 
     @Test

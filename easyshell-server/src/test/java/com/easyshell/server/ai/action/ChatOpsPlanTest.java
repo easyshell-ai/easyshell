@@ -58,6 +58,26 @@ class ChatOpsPlanTest {
     }
 
     @Test
+    void onlyThePlanToolAcceptsAnExclusiveOnlineSelector() {
+        var turn = registered("Monitor");
+        turn.freeze().dispatch().get("manageTools").call("{\"operation\":\"bind\",\"ids\":[\"prepareOpsPlan\"]}");
+        var plan = ((BusinessFormTools.Preparation) turn.freeze().dispatch().get("prepareOpsPlan")).atStep(1);
+        assertThat(plan.getToolDefinition().inputSchema()).contains("\"targetSelector\"", "\"enum\":[\"ONLINE\"]")
+                .doesNotContain("targetSource", "targetIds");
+        assertThat(new FormalInvestigation().forms()).allSatisfy(form ->
+                assertThat(form.definition().inputSchema()).doesNotContain("targetSelector"));
+        for (String invalid : List.of("null", "true", "1", "[]", "{}", "\"online\"", "\"ONLINE \"", "\"ALL\"")) {
+            assertThat(plan.call("{\"targetSelector\":" + invalid + "}")).as(invalid).contains("INVALID_ARGUMENTS");
+        }
+        for (String extra : List.of("\"host\":\"\"", "\"host\":\"h1\"", "\"targetSelector\":\"ONLINE\"", "\"targetSource\":\"MANUAL\"")) {
+            assertThat(plan.call("{\"targetSelector\":\"ONLINE\"," + extra + "}")).as(extra).contains("INVALID_ARGUMENTS");
+        }
+        verifyNoInteractions(drafts);
+        assertThat(plan.call("{\"targetSelector\":\"ONLINE\"}")).contains("PREPARED");
+        verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of("targetSelector", "ONLINE"));
+    }
+
+    @Test
     void manualConfigurationIsNavigationOnlyAndTakesNoModelArguments() {
         var turn = registered("我要自己配置监控规则");
         turn.freeze().dispatch().get("manageTools").call("{\"operation\":\"bind\",\"ids\":[\"openManualOpsPlan\"]}");
@@ -65,6 +85,7 @@ class ChatOpsPlanTest {
         assertThat(link.getToolDefinition().description()).contains("Navigation only");
         assertThat(link.call("{\"url\":\"/plan\"}")).contains("INVALID_ARGUMENTS");
         assertThat(link.call("{\"objective\":\"My rules\"}")).contains("INVALID_ARGUMENTS");
+        assertThat(link.call("{\"targetSelector\":\"ONLINE\"}")).contains("INVALID_ARGUMENTS");
         assertThat(link.call("{}")).contains("PREPARED");
         verify(drafts).prepare(request, "MANUAL_PLAN", 1, Map.of());
         verifyNoMoreInteractions(drafts);

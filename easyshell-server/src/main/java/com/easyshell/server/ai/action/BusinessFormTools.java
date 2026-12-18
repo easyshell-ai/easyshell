@@ -56,13 +56,16 @@ public class BusinessFormTools {
                 "objective", "Describe the user's monitoring or investigation goal, without commands",
                 "scope", "Describe what to investigate, without commands",
                 "host", "Exact host name, IP or ID only if explicitly named by the user",
+                "targetSelector", "Use ONLINE instead of host to propose all authorized online hosts, limited to any current "
+                        + "selection. The list is frozen for review; more than 50 matches require manual selection.",
                 "model", "Exact model only if explicitly requested by the user");
 
         public static Form of(Step step, String description, String... fields) {
             var schema = JSON.createObjectNode().put("type", "object").put("additionalProperties", false);
             var properties = schema.putObject("properties");
             for (String field : fields) {
-                properties.putObject(field).put("type", "string").put("description", Objects.requireNonNull(HINTS.get(field)));
+                var property = properties.putObject(field).put("type", "string").put("description", Objects.requireNonNull(HINTS.get(field)));
+                if (field.equals("targetSelector")) property.putArray("enum").add("ONLINE");
             }
             var definition = ToolDefinition.builder().name(step.toolName).description(description)
                     .inputSchema(schema.toString()).build();
@@ -166,7 +169,7 @@ public class BusinessFormTools {
                     if (!form.fields().contains(field.getKey()) || !field.getValue().isTextual()) return null;
                     values.put(field.getKey(), field.getValue().textValue());
                 }
-                return Map.copyOf(values);
+                return DraftInputs.validSuggestions(form.step().name(), values) ? Map.copyOf(values) : null;
             } catch (JsonProcessingException malformed) {
                 return null;
             }

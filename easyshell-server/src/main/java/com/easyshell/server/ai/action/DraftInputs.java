@@ -27,13 +27,14 @@ import static com.easyshell.server.ai.action.BusinessDrafts.*;
 @Component
 @RequiredArgsConstructor
 class DraftInputs {
-    private static final Set<String> SUGGESTIONS = Set.of("name", "objective", "scope", "model", "host");
+    private static final Set<String> SUGGESTIONS = Set.of("name", "objective", "scope", "model", "host", "targetSelector");
     private static final Pattern USER_INFO = Pattern.compile("://[^/\\s?#]*@");
     // The application mapper allows unknown properties and scalar conversions. A saved edit must
     // be an exact form snapshot, even when a client posts a nested approval or a duplicate key.
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .withCoercionConfig(LogicalType.Textual, c -> c
@@ -70,8 +71,12 @@ class DraftInputs {
         return edit;
     }
 
+    static boolean validSuggestions(String type, Map<String, String> hints) {
+        return SUGGESTIONS.containsAll(hints.keySet()) && (!hints.containsKey("targetSelector")
+                || PLAN.equals(type) && "ONLINE".equals(hints.get("targetSelector")) && !hints.containsKey("host"));
+    }
+
     DraftFields suggest(String type, Map<String, String> hints, List<String> hosts) {
-        if (!SUGGESTIONS.containsAll(hints.keySet())) throw invalid();
         if (MANUAL.equals(type)) return empty();
         String model = hints.get("model");
         if (model != null && (model.isBlank() || model.length() > 256 || !model.equals(model.strip()))) model = null;
