@@ -56,13 +56,17 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     @Query(value = """
             SELECT CASE WHEN EXISTS (SELECT 1 FROM host_security_scan
-                                     WHERE ai_session_id=:session OR active_session_id=:session)
-                          OR EXISTS (SELECT 1 FROM ai_chat_scan_action WHERE investigation_session_id=:session)
+                                     WHERE ai_session_id IN (:ids) OR active_session_id IN (:ids))
+                          OR EXISTS (SELECT 1 FROM ai_chat_scan_action WHERE investigation_session_id IN (:ids))
                         THEN 1
-                        WHEN EXISTS (SELECT 1 FROM host_security_script_generation WHERE session_id=:session)
+                        WHEN EXISTS (SELECT 1 FROM host_security_script_generation WHERE session_id IN (:ids))
                         THEN 2 ELSE 0 END
             """, nativeQuery = true)
-    int protectedSession(@Param("session") String session);
+    int protectedSessions(@Param("ids") Collection<String> ids);
+
+    default int protectedSession(String session) {
+        return protectedSessions(List.of(session));
+    }
 
     default int investigationSession(String session) {
         return protectedSession(session) == INVESTIGATION_SESSION ? 1 : 0;

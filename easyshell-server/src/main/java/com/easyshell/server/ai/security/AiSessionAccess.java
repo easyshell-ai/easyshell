@@ -15,7 +15,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -23,6 +24,7 @@ import java.util.Objects;
 @Component
 @RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
 public class AiSessionAccess {
+    private static final int TREE_BATCH = 500;
     private final AiChatSessionRepository sessions;
     private final LiteUserAccess users;
     private final ResourceAgentService resources;
@@ -40,7 +42,10 @@ public class AiSessionAccess {
     /** A private business transcript cannot be reopened as an ordinary turn after settlement. */
     public void requireOrdinaryTurn(String sessionId) {
         if (scans == null || sessionId == null || sessionId.isBlank()) return;
-        int owner = scans.protectedSession(sessionId);
+        requireUnprotected(scans.protectedSession(sessionId));
+    }
+
+    private static void requireUnprotected(int owner) {
         if (owner == HostSecurityScanRepository.GENERATION_SESSION) {
             throw new ChatAdmissionRejection(409, "FINDING_GENERATION_PROTECTED");
         }
@@ -73,17 +78,32 @@ public class AiSessionAccess {
      * A tree may include archived descendants or sessions attributed to another actor. */
     public void requireDeletableTree(String root) {
         if (scans == null) return;
-        var seen = new HashSet<String>();
+        var seen = new LinkedHashSet<String>();
+        seen.add(root);
         var level = List.of(root);
         while (!level.isEmpty()) {
-            seen.addAll(level);
-            level = sessions.lockChildren(level).stream().map(AiChatSession::getId)
-                    .filter(id -> !seen.contains(id)).toList();
+            var next = new ArrayList<String>();
+            for (int start = 0; start < level.size(); start += TREE_BATCH) {
+                var parents = level.subList(start, Math.min(start + TREE_BATCH, level.size()));
+                for (var child : sessions.lockChildren(parents)) {
+                    if (seen.add(child.getId())) next.add(child.getId());
+                }
+            }
+            level = next;
         }
-        seen.forEach(this::requireOrdinaryTurn);
-        seen.remove(root);
-        if (!seen.isEmpty() && sessions.findUnsettledChild(seen).isPresent()) {
-            throw new BusinessException(409, "CHAT_CHILD_PENDING", "A delegated task or its report is still pending");
+        var locked = List.copyOf(seen);
+        boolean generation = false;
+        for (int start = 0; start < locked.size(); start += TREE_BATCH) {
+            int owner = scans.protectedSessions(locked.subList(start, Math.min(start + TREE_BATCH, locked.size())));
+            if (owner == HostSecurityScanRepository.GENERATION_SESSION) generation = true;
+            else requireUnprotected(owner);
+        }
+        if (generation) requireUnprotected(HostSecurityScanRepository.GENERATION_SESSION);
+        var children = locked.subList(1, locked.size());
+        for (int start = 0; start < children.size(); start += TREE_BATCH) {
+            if (sessions.findUnsettledChild(children.subList(start, Math.min(start + TREE_BATCH, children.size()))).isPresent()) {
+                throw new BusinessException(409, "CHAT_CHILD_PENDING", "A delegated task or its report is still pending");
+            }
         }
     }
 
