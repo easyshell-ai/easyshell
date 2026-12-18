@@ -8,7 +8,6 @@ import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
@@ -23,7 +22,7 @@ class AiExecutionServiceConfirmationTest {
     }
     @Test void missingParametersFailBeforeAssessmentOrDispatch() {
         var risks = mock(CommandRiskEngine.class); var tasks = mock(TaskService.class);
-        var service = new AiExecutionService(risks, tasks, mock(TaskRepository.class), mock(AuditLogService.class), new ObjectMapper());
+        var service = new AiExecutionService(risks, tasks, mock(TaskRepository.class), mock(AuditLogService.class), mock(SessionApprovalQuery.class));
         injectUsers(service);
         var request = new AiExecutionRequest(); request.setUserId(42L);
         request.setScriptContent("echo {{A}} {{B}}"); request.setParameters(Map.of("A", "one"));
@@ -36,7 +35,7 @@ class AiExecutionServiceConfirmationTest {
             var tasks = mock(TaskService.class);
             var repository = mock(TaskRepository.class);
             var audit = mock(AuditLogService.class);
-            var service = new AiExecutionService(risks, tasks, repository, audit, new ObjectMapper());
+            var service = new AiExecutionService(risks, tasks, repository, audit, mock(SessionApprovalQuery.class));
             injectUsers(service);
             AiExecutionRequest request = new AiExecutionRequest();
             request.setScriptContent("echo {{A}}"); request.setParameters(Map.of("A", "{{B}}", "B", "twice"));

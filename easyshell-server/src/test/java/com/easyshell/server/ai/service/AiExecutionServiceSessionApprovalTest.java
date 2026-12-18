@@ -13,7 +13,6 @@ import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.DispatchProvenanceCodec;
 import com.easyshell.server.service.TaskService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -24,15 +23,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 class AiExecutionServiceSessionApprovalTest {
-    private final TaskRepository tasks = mock(TaskRepository.class);
+    private final SessionApprovalQuery query = mock(SessionApprovalQuery.class);
     private final TaskService taskService = mock(TaskService.class);
     private final AiExecutionService service = new AiExecutionService(
-            mock(CommandRiskEngine.class), taskService, tasks,
-            mock(AuditLogService.class), new ObjectMapper());
+            mock(CommandRiskEngine.class), taskService, mock(TaskRepository.class),
+            mock(AuditLogService.class), query);
 
     private Task task(String id, String sessionId, boolean malformed) {
         var task = new Task();
         task.setId(id);
+        task.setCreatedBy(1L);
         task.setName("Pending " + id);
         task.setRiskLevel("MEDIUM");
         task.setApprovalStatus("pending");
@@ -49,7 +49,9 @@ class AiExecutionServiceSessionApprovalTest {
     }
 
     @Test void sessionApprovalsUseFrozenProvenanceAndNeverLeakCommands() {
-        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))).thenReturn(List.of(
+        var wrongActor = task("changed", "chat_1", false);
+        wrongActor.setCreatedBy(2L);
+        when(query.candidates(anySet(), any())).thenReturn(List.of(wrongActor,
                 task("one", "chat_1", false), task("other", "chat_2", false), task("broken", "chat_1", true)));
         var result = service.getPendingApprovalsForSession("chat_1");
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::id).containsExactly("one");
@@ -60,7 +62,7 @@ class AiExecutionServiceSessionApprovalTest {
     }
 
     @Test void treeApprovalsMatchEverySessionInTheScope() {
-        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))).thenReturn(List.of(
+        when(query.candidates(anySet(), any())).thenReturn(List.of(
                 task("root", "chat_1", false), task("child", "child_1", false), task("other", "chat_2", false)));
 
         var result = service.getPendingApprovalsForSessions(List.of("chat_1", "child_1"));
@@ -87,7 +89,7 @@ class AiExecutionServiceSessionApprovalTest {
         ordinary.setSource("ai_auto");
         var repair = task("repair", "legacy", false);
         repair.setSource("ai_ops");
-        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(shell, ordinary, repair));
+        when(query.candidates(anySet(), any())).thenReturn(List.of(shell, ordinary, repair));
         var views = service.getPendingApprovalsForSessions(List.of("ops_incident_1", "opaque", "legacy"));
         assertThat(views).extracting(view -> view.opsSession()).containsExactly(OpsSession.INCIDENT, null, OpsSession.INCIDENT);
         assertThat(views.get(0).source()).isEqualTo("ai_auto");
@@ -112,7 +114,7 @@ class AiExecutionServiceSessionApprovalTest {
         work.setProvenanceJson(new DispatchProvenanceCodec().encode(new DispatchProvenance(
                 1, DispatchProvenance.Mode.GLOBAL, 1L, DispatchSource.teamWork("other-chat", "call", "ip"),
                 "real-chat", "root", null, "snapshot", "a".repeat(64), 0, 0, null)));
-        when(tasks.findByApprovalStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(work));
+        when(query.candidates(anySet(), any())).thenReturn(List.of(work));
         assertThat(service.getPendingApprovalsForSession("other-chat")).isEmpty();
         assertThat(service.getPendingApprovalsForSession("real-chat")).singleElement()
                 .satisfies(view -> assertThat(view.sessionId()).isEqualTo("real-chat"));

@@ -16,7 +16,7 @@ import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.TaskService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.easyshell.server.service.DispatchProvenanceCodec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -37,9 +37,8 @@ public class AiExecutionService {
     private final TaskService taskService;
     private final TaskRepository taskRepository;
     private final AuditLogService auditLogService;
-    private final ObjectMapper objectMapper;
-    private final com.easyshell.server.service.DispatchProvenanceCodec provenanceCodec =
-            new com.easyshell.server.service.DispatchProvenanceCodec();
+    private final SessionApprovalQuery sessionApprovals;
+    private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
 
     private com.easyshell.server.security.LiteUserAccess liteUsers;
     private AiOpsRepairService opsRepairs;
@@ -119,8 +118,7 @@ public class AiExecutionService {
         };
         var page = "pending".equals(status) ? Pageable.unpaged() : Pageable.ofSize(100);
         var rows = taskRepository.findByApprovalStatusInOrderByCreatedAtDescIdDesc(statuses, page);
-        var confirmations = summaries(rows.stream().filter(row -> "pending".equals(row.approvalStatus()))
-                .map(TaskRepository.InboxTask::id).toList());
+        var confirmations = summaries(rows.stream().map(TaskRepository.InboxTask::id).toList());
         return rows.stream().map(row -> ApprovalTaskVO.from(row, confirmations.get(row.id()))).toList();
     }
 
@@ -145,17 +143,15 @@ public class AiExecutionService {
         if (scope.isEmpty()) return List.of();
         var cutoff = java.time.LocalDateTime.now().minusMinutes(15);
         var result = new java.util.ArrayList<ApprovalCandidate>();
-        for (Task task : taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))) {
-            if ("expired".equals(task.getApprovalStatus()) && task.getCreatedAt() != null
-                    && !task.getCreatedAt().isAfter(cutoff)) continue;
+        for (Task task : sessionApprovals.candidates(scope, cutoff)) {
             try {
                 var provenance = provenanceCodec.decode(task.getProvenanceJson());
                 // A team work ID belongs to a different namespace than its chat session ID.
                 String session = provenance.sessionId();
-                if (session == null || !scope.contains(session)) continue;
+                if (session == null || !scope.contains(session) || !provenance.actorUserId().equals(task.getCreatedBy())) continue;
                 boolean incident = provenance.incident() != null || AiOpsRepairService.SOURCE.equals(task.getSource());
                 result.add(new ApprovalCandidate(task, session, incident ? OpsSession.INCIDENT : null));
-            } catch (RuntimeException invalidOrLegacy) {
+            } catch (IllegalArgumentException invalidOrLegacy) {
                 // Invalid or legacy provenance never authorizes an approval projection.
             }
         }

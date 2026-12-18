@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @TestPropertySource(properties = "spring.jpa.show-sql=false")
-@Import({AiExecutionService.class, TaskServiceImpl.class, TaskCounterService.class,
+@Import({AiExecutionService.class, SessionApprovalQuery.class, TaskServiceImpl.class, TaskCounterService.class,
         CommandRiskEngine.class, AiExecutionServiceApprovalRollbackTest.MapperConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AiExecutionServiceApprovalRollbackTest extends MigratedH2TestSupport {

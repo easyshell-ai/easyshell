@@ -18,6 +18,7 @@ import com.easyshell.server.security.ScriptAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -27,7 +28,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -54,7 +57,7 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
     @Autowired DispatchConfirmationRepository confirmations;
     @Autowired TaskRepository tasks;
     @Autowired PlatformTransactionManager transactionManager;
-    @Autowired DispatchConfirmationHmac signatures;
+    @MockitoSpyBean DispatchConfirmationHmac signatures;
     @Autowired JdbcTemplate jdbc;
     @MockitoBean TaskService dispatcher;
     @MockitoBean TaskTargetSnapshotRepository snapshots;
@@ -86,6 +89,28 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
     }
     DispatchConfirmation evidence(Task pending) {
         return new TransactionTemplate(transactionManager).execute(tx -> confirmations.lockByPendingTaskId(pending.getId()).orElseThrow());
+    }
+
+    @Test void signerOutageDiscardsPartialSummariesWithoutRollingBackTheJoinedSnapshot() {
+        assertThat(AopUtils.isAopProxy(service)).isTrue();
+        var first = submit().getId();
+        var second = submit().getId();
+        var unavailable = new DispatchConfirmationHmac("invalid");
+        doCallRealMethod().doAnswer(call -> unavailable.valid(call.getArgument(0)))
+                .when(signatures).valid(any(DispatchConfirmation.class));
+
+        var snapshot = new TransactionTemplate(transactionManager);
+        snapshot.setReadOnly(true);
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        snapshot.executeWithoutResult(status -> {
+            assertThat(service.summaries(List.of(first, second))).isEmpty();
+            assertThat(status.isRollbackOnly()).isFalse();
+            assertThat(tasks.findById(first)).isPresent();
+        });
+        verify(signatures, times(2)).valid(any(DispatchConfirmation.class));
+        assertThatThrownBy(() -> service.summary(second)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getCode()).isEqualTo(503));
+        verifyNoInteractions(dispatcher);
     }
 
     @Test void summaryReadsScaleByDistinctRequestedIdsAndUseOneSelectForScalar() {

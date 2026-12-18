@@ -8,9 +8,9 @@ import com.easyshell.server.repository.TaskRepository.InboxTask;
 public record ApprovalTaskVO(String id, String name, Long createdBy, String createdAt, String source,
                              String approvalStatus, String riskLevel, String scriptContent, Confirmation confirmation) {
     public static ApprovalTaskVO from(InboxTask task, Confirmation confirmation) {
-        String script = "pending".equals(task.approvalStatus())
-                ? (confirmation == null ? null : confirmation.scriptPreview()) : task.scriptContent();
+        String script = confirmation == null ? null : confirmation.scriptPreview();
         return new ApprovalTaskVO(task.id(), task.name(), task.createdBy(), ChatTimestamps.toOffsetIso(task.createdAt()),
-                task.source(), task.approvalStatus(), task.riskLevel(), script, confirmation);
+                task.source(), task.approvalStatus(), task.riskLevel(), script,
+                "pending".equals(task.approvalStatus()) ? confirmation : null);
     }
 }

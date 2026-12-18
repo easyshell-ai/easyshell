@@ -632,7 +632,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                     var view = projectSummary(row, true);
                     if (view != null) result.put(id, view);
                 } catch (BusinessException invalid) {
-                    // Invalid target JSON is row-local; a missing deployment signer is not.
+                    // Fail the whole projection before a signer outage can mark a joined snapshot rollback-only.
+                    if (invalid.getCode() == 503) return Map.of();
                     if (invalid.getCode() != 449) throw invalid;
                 }
             }

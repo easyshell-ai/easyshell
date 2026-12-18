@@ -7,7 +7,6 @@ import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.support.MigratedH2TestSupport;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.Test;
@@ -36,7 +35,7 @@ class ApprovalInboxTest extends MigratedH2TestSupport {
     @Test void pendingIsUncappedAndOnlySignedMaterialIsShownWhileHistoryUsesASingleLimitedRead() {
         var service = mock(TaskService.class);
         var inbox = new AiExecutionService(mock(CommandRiskEngine.class), service, tasks,
-                mock(AuditLogService.class), new ObjectMapper());
+                mock(AuditLogService.class), new SessionApprovalQuery(db));
         var now = LocalDateTime.now().withNano(0);
         db.batchUpdate("""
                 INSERT INTO task(id,name,status,timeout_seconds,created_at,created_by,approval_status,script_content)
@@ -58,10 +57,15 @@ class ApprovalInboxTest extends MigratedH2TestSupport {
         var history = inbox.approvalInbox("all");
         assertThat(history).hasSize(100);
         assertThat(history.get(0).id()).isEqualTo("item-104");
-        assertThat(history.get(0).scriptContent()).isEqualTo("unsigned");
+        assertThat(history.get(0).scriptContent()).isNull();
         assertThat(history.get(99).id()).isEqualTo("item-5");
-        verify(service).confirmationSummaries(history.stream().skip(1).map(ApprovalTaskVO::id).toList());
-        assertThat(inbox.approvalInbox("approved")).hasSize(1);
+        verify(service).confirmationSummaries(history.stream().map(ApprovalTaskVO::id).toList());
+        when(service.confirmationSummaries(List.of("item-104"))).thenReturn(Map.of("item-104", proof));
+        assertThat(inbox.approvalInbox("approved")).singleElement().satisfies(row -> {
+            assertThat(row.scriptContent()).isEqualTo("preview");
+            assertThat(row.confirmation()).isNull();
+        });
+        verify(service).confirmationSummaries(List.of("item-104"));
         verifyNoMoreInteractions(service);
         assertThat(stats.getPrepareStatementCount()).isEqualTo(4);
         assertThat(stats.getEntityLoadCount()).isZero();
