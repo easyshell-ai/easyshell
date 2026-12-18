@@ -56,7 +56,7 @@ export function draftEdits(initial: BusinessDraft, actor: VerifiedSession, sameO
   const check = async () => {
     if (!active()) throw new DraftConflict();
     const next = await getBusinessDraft(current, controller.signal);
-    if (next.businessId != null) replaceWith(next);
+    if (next.businessId != null || next.cancelled) replaceWith(next);
     if (!active()) throw new DraftConflict();
     return next;
   };
@@ -65,7 +65,7 @@ export function draftEdits(initial: BusinessDraft, actor: VerifiedSession, sameO
     if (!active()) return;
     conflict = true;
     report('conflict');
-    // Only an accepted receipt replaces local input without an explicit reload.
+    // Only a terminal decision replaces local input without an explicit reload.
     await check().catch(() => undefined);
   };
 
@@ -80,7 +80,7 @@ export function draftEdits(initial: BusinessDraft, actor: VerifiedSession, sameO
         });
         if (!saved) continue;
         if (!canWrite()) return;
-        if (saved.businessId != null) return replaceWith(saved);
+        if (saved.businessId != null || saved.cancelled) return replaceWith(saved);
         current = saved;
         if (pending === snapshot) pending = undefined;
       }

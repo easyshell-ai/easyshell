@@ -12,6 +12,8 @@
     "checkFailed": "Couldn’t verify the draft. Nothing was submitted.",
     "reload": "Discard local edits and reload",
     "reopen": "Reopen draft",
+    "discard": "Discard draft",
+    "discarded": "Draft discarded · Not submitted",
     "unavailable": "Couldn’t open this draft.",
     "receiptFailed": "Couldn’t verify the result. Check again without resubmitting.",
     "sessionHint": "Handle questions and approvals in the task conversation. Its own approval settings apply."
@@ -29,6 +31,8 @@
     "checkFailed": "无法核实草稿，本次未提交。",
     "reload": "放弃本地修改并重新加载",
     "reopen": "重新打开草稿",
+    "discard": "丢弃草稿",
+    "discarded": "草稿已丢弃 · 未提交",
     "unavailable": "无法打开此草稿。",
     "receiptFailed": "暂时无法核实结果，请再次核对，无需重复提交。",
     "sessionHint": "请在任务会话中答复问题或处理审批。该会话使用任务自己的审批设置。"
@@ -46,6 +50,8 @@
     "checkFailed": "無法核實草稿，本次未提交。",
     "reload": "捨棄本機修改並重新載入",
     "reopen": "重新開啟草稿",
+    "discard": "捨棄草稿",
+    "discarded": "草稿已捨棄 · 未提交",
     "unavailable": "無法開啟此草稿。",
     "receiptFailed": "暫時無法核實結果，請再次核對，無需重複提交。",
     "sessionHint": "請在任務對話中回答問題或處理審批。該對話使用任務本身的審批設定。"
@@ -63,6 +69,8 @@
     "checkFailed": "下書きを確認できなかったため、送信しませんでした。",
     "reload": "手元の変更を破棄して再読み込み",
     "reopen": "下書きを再度開く",
+    "discard": "下書きを破棄",
+    "discarded": "下書きを破棄しました · 未送信",
     "unavailable": "この下書きを開けませんでした。",
     "receiptFailed": "結果を確認できませんでした。再送信せずにもう一度確認してください。",
     "sessionHint": "質問への回答や承認はタスクの会話で行います。タスク固有の承認設定が適用されます。"
@@ -80,6 +88,8 @@
     "checkFailed": "초안을 확인할 수 없어 제출하지 않았습니다.",
     "reload": "로컬 변경 사항을 버리고 다시 불러오기",
     "reopen": "초안 다시 열기",
+    "discard": "초안 삭제",
+    "discarded": "초안 삭제됨 · 제출하지 않음",
     "unavailable": "이 초안을 열 수 없습니다.",
     "receiptFailed": "결과를 확인하지 못했습니다. 다시 제출하지 말고 결과를 다시 확인하세요.",
     "sessionHint": "질문과 승인은 작업 대화에서 처리하세요. 해당 작업의 승인 설정이 적용됩니다."
@@ -97,6 +107,8 @@
     "checkFailed": "Der Entwurf konnte nicht geprüft werden. Es wurde nichts gesendet.",
     "reload": "Lokale Änderungen verwerfen und neu laden",
     "reopen": "Entwurf erneut öffnen",
+    "discard": "Entwurf verwerfen",
+    "discarded": "Entwurf verworfen · Nicht gesendet",
     "unavailable": "Der Entwurf konnte nicht geöffnet werden.",
     "receiptFailed": "Ergebnis nicht bestätigt. Prüfen Sie es erneut, ohne die Anfrage noch einmal zu senden.",
     "sessionHint": "Bearbeiten Sie Fragen und Freigaben im Chat der Aufgabe. Dort gelten die Freigabeeinstellungen dieser Aufgabe."
@@ -114,6 +126,8 @@
     "checkFailed": "Impossible de vérifier le brouillon. Rien n’a été envoyé.",
     "reload": "Ignorer les modifications locales et recharger",
     "reopen": "Rouvrir le brouillon",
+    "discard": "Supprimer le brouillon",
+    "discarded": "Brouillon supprimé · Non envoyé",
     "unavailable": "Impossible d’ouvrir ce brouillon.",
     "receiptFailed": "Résultat non confirmé. Vérifiez à nouveau sans renvoyer la demande.",
     "sessionHint": "Répondez aux questions et traitez les approbations dans la conversation de la tâche. Ses propres paramètres d’approbation s’appliquent."
@@ -131,6 +145,8 @@
     "checkFailed": "No se pudo verificar el borrador. No se envió nada.",
     "reload": "Descartar los cambios locales y volver a cargar",
     "reopen": "Volver a abrir el borrador",
+    "discard": "Descartar borrador",
+    "discarded": "Borrador descartado · Sin enviar",
     "unavailable": "No se pudo abrir el borrador.",
     "receiptFailed": "No se pudo confirmar el resultado. Compruébalo de nuevo sin reenviar la solicitud.",
     "sessionHint": "Gestiona las preguntas y aprobaciones en el chat de la tarea. Allí se aplican los ajustes de aprobación de esa tarea."
@@ -148,6 +164,8 @@
     "checkFailed": "Não foi possível verificar o rascunho. Nada foi enviado.",
     "reload": "Descartar alterações locais e recarregar",
     "reopen": "Reabrir rascunho",
+    "discard": "Descartar rascunho",
+    "discarded": "Rascunho descartado · Não enviado",
     "unavailable": "Não foi possível abrir este rascunho.",
     "receiptFailed": "Não foi possível confirmar o resultado. Verifique de novo sem reenviar a solicitação.",
     "sessionHint": "Responda às perguntas e gerencie as aprovações no chat da tarefa. As configurações de aprovação da própria tarefa se aplicam lá."
@@ -165,6 +183,8 @@
     "checkFailed": "Не удалось проверить черновик. Запрос не отправлен.",
     "reload": "Отменить локальные изменения и загрузить заново",
     "reopen": "Снова открыть черновик",
+    "discard": "Удалить черновик",
+    "discarded": "Черновик удалён · Не отправлен",
     "unavailable": "Не удалось открыть черновик.",
     "receiptFailed": "Результат не подтверждён. Проверьте ещё раз, не отправляя запрос повторно.",
     "sessionHint": "Отвечайте на вопросы и рассматривайте запросы на одобрение в чате задачи. Там действуют настройки одобрения этой задачи."

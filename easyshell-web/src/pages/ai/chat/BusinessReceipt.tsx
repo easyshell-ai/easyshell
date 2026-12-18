@@ -22,6 +22,7 @@ type Receipt = {
   uncertain?: boolean;
   session?: string;
   runId?: string | null;
+  cancelled?: boolean;
 };
 type Props = { id: number; draftId: string; type: BusinessDraft['type']; actor: VerifiedSession };
 const setupStates = new Set(['PENDING', 'QUEUED', 'INITIALIZING', 'STARTING', 'RUNNING', 'WAITING']);
@@ -106,8 +107,9 @@ function replyReader(draftId: string, epoch: number, publish: (reply?: DraftRepl
     active = controller;
     const current = () => !controller.signal.aborted && pageVisible() && getSessionEpoch() === epoch;
     try {
-      const reply = await getBusinessDraftReply(draftId, controller.signal);
+      const result = await getBusinessDraftReply(draftId, controller.signal);
       if (!current()) return;
+      const reply: DraftReply = last?.cancelled ? { status: result.status, content: result.content } : result;
       publish(reply);
       if (reply.watching && last?.live) {
         mode = 'watch';
@@ -149,8 +151,9 @@ function PrivateReplies({ draftId, epoch, visible, label, receipt }: {
   useEffect(() => {
     if (visible) return reader.pause;
   }, [reader, visible]);
-  // Resume only on a fresh owner-verified snapshot, never on visibility alone.
-  useEffect(() => reader.observe(receipt), [reader, receipt]);
+  // A discarded draft is terminal. Live receipts resume only on a fresh domain snapshot.
+  const snapshot = receipt.cancelled && !visible ? undefined : receipt;
+  useEffect(() => { if (snapshot) reader.observe(snapshot); }, [reader, snapshot]);
 
   if (!reply) return null;
   const entries = [{ id: 'acceptance', content: reply.content }, ...(reply.updates ?? [])];
@@ -160,27 +163,45 @@ function PrivateReplies({ draftId, epoch, visible, label, receipt }: {
   </div>);
 }
 
-export default function BusinessReceipt({ id, draftId, type, actor: { epoch, userId } }: Props) {
-  const { t, i18n } = useTranslation();
-  const locale = normalizeLanguage(i18n.resolvedLanguage || i18n.language);
-  const copy = translations[locale];
-  const scan = type === 'SECURITY_SCAN';
-  const hintId = useId();
+function useReceiptVisibility() {
   const root = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const visible = useSyncExternalStore(watchVisibility, pageVisible) && inView;
-  const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ revision: number; data?: Receipt }>();
-  const newest = useRef<number | null>(null);
-  const data = result?.data;
-  const loading = result?.revision !== revision;
-
   useEffect(() => {
     if (!root.current || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
     observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
+  return { root, visible };
+}
+
+export function CancelledReceipt({ draftId, actor, refresh }: Pick<Props, 'draftId' | 'actor'> & { refresh: () => void }) {
+  const { t, i18n } = useTranslation();
+  const copy = translations[normalizeLanguage(i18n.resolvedLanguage || i18n.language)];
+  const { root, visible } = useReceiptVisibility();
+  const [receipt] = useState<Receipt>({ live: false, waiting: false, cancelled: true });
+  return <div className="business-receipt" ref={root}>
+    <div className="business-draft-actions">
+      <span role="status">{copy.discarded}</span>
+      <button type="button" onClick={refresh}><ReloadOutlined aria-hidden /> {t('common.refresh')}</button>
+    </div>
+    <PrivateReplies receipt={receipt} draftId={draftId} epoch={actor.epoch} visible={visible} label={copy.privateReply} />
+  </div>;
+}
+
+export default function BusinessReceipt({ id, draftId, type, actor: { epoch, userId } }: Props) {
+  const { t, i18n } = useTranslation();
+  const locale = normalizeLanguage(i18n.resolvedLanguage || i18n.language);
+  const copy = translations[locale];
+  const scan = type === 'SECURITY_SCAN';
+  const hintId = useId();
+  const { root, visible } = useReceiptVisibility();
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<{ revision: number; data?: Receipt }>();
+  const newest = useRef<number | null>(null);
+  const data = result?.data;
+  const loading = result?.revision !== revision;
 
   useEffect(() => {
     if (!visible) return;

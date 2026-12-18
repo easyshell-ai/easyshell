@@ -24,6 +24,7 @@ export interface BusinessDraft {
   fields: DraftFields;
   staleTargets?: boolean;
   businessId?: number | null;
+  cancelled?: boolean;
 }
 
 export interface BusinessFormProps {
@@ -105,10 +106,15 @@ export function readBusinessDraft(value: BusinessDraft): BusinessDraft | null {
   if (!value || !validId(value.id) || !positive(value.version)
     || !['OPS_PLAN', 'SECURITY_SCAN', 'MANUAL_PLAN'].includes(value.type)
     || (value.staleTargets != null && typeof value.staleTargets !== 'boolean')
+    || (value.cancelled !== undefined && typeof value.cancelled !== 'boolean')
     || (value.businessId != null && (!positive(value.businessId) || value.type === 'MANUAL_PLAN'))) return null;
-  const { id, type, version, staleTargets, businessId } = value;
+  const { id, type, version, staleTargets, businessId, cancelled } = value;
   try {
     const fields = draftFields(value.fields);
+    if (cancelled) {
+      if (version < 2 || type === 'MANUAL_PLAN' || businessId != null || staleTargets || Object.keys(value.fields).length) return null;
+      return { id, type, version, fields: {}, cancelled };
+    }
     // The server omits null properties. Only the network editor writes a network selection without a host type.
     if (type === 'OPS_PLAN' && fields.targetType === undefined && fields.networkTargets && !fields.targetIds?.length) {
       fields.targetType = null;
@@ -129,13 +135,27 @@ function checked(result: ApiResponse<BusinessDraft>, expected: BusinessDraft, sa
   const current = result.code === 200 && readBusinessDraft(result.data);
   if (!current || current.id !== expected.id || current.type !== expected.type) throw new Error('Draft unavailable');
   if (current.version < expected.version || (saved && current.version === expected.version && current.businessId == null)
+    || (expected.cancelled && (!current.cancelled || current.version !== expected.version))
+    || (current.cancelled && !expected.cancelled && current.version === expected.version)
     || (expected.businessId != null && current.businessId !== expected.businessId)) throw new DraftConflict();
   return current;
 }
 
 export async function getBusinessDraft(expected: BusinessDraft, signal: AbortSignal) {
-  const result = await request.get<never, ApiResponse<BusinessDraft>>(path(expected.id), { signal });
+  const result = await request.get<never, ApiResponse<BusinessDraft>>(path(expected.id), {
+    signal, reject4xxEnvelope: true, headers: { 'Cache-Control': 'no-store' },
+  });
   return checked(result, expected, false);
+}
+
+export async function cancelBusinessDraft(expected: BusinessDraft, signal: AbortSignal) {
+  if (expected.cancelled || expected.businessId != null || expected.type === 'MANUAL_PLAN'
+    || !positive(expected.version) || !positive(expected.version + 1)) throw new DraftConflict();
+  const result = await request.post<never, ApiResponse<BusinessDraft>>(`${path(expected.id)}/cancel`,
+    { version: expected.version }, { signal, reject4xxEnvelope: true });
+  const cancelled = checked(result, expected, false);
+  if (!cancelled.cancelled || cancelled.version !== expected.version + 1) throw new DraftConflict();
+  return cancelled;
 }
 
 type Reply = {
@@ -177,7 +197,7 @@ export async function getBusinessDraftReply(id: string, signal: AbortSignal): Pr
 }
 
 export async function saveBusinessDraft(expected: BusinessDraft, fields: DraftFields, signal: AbortSignal) {
-  if (expected.type === 'MANUAL_PLAN' || expected.businessId != null) throw new DraftConflict();
+  if (expected.type === 'MANUAL_PLAN' || expected.businessId != null || expected.cancelled) throw new DraftConflict();
   const { expectedGenerations } = fields;
   if (expectedGenerations && !Object.values(expectedGenerations).every(positive)) {
     throw new DraftSelectionError('targetsChanged');
