@@ -193,7 +193,7 @@ public final class TurnToolContext {
         var selected = new LinkedHashMap<Entry, String>();
         rebind(batch).stream().filter(entry -> entry.origin() != Origin.BUSINESS_FORM)
                 .forEach(entry -> selected.put(entry, "rebound"));
-        return new ToolSnapshot(selected);
+        return new ToolSnapshot(selected, null);
     }
 
     public ToolSnapshot freeze() {
@@ -202,7 +202,7 @@ public final class TurnToolContext {
             selected.put(entry, !managed ? "registered" : initial.contains(entry.name()) ? "core" : "selected");
         }
         if (maxTools != null && selected.size() > maxTools) throw new OfferTooLarge(selected.size(), maxTools);
-        var snapshot = new ToolSnapshot(selected);
+        var snapshot = new ToolSnapshot(selected, revision > 0 ? revision : null);
         batch = snapshot.identities();
         return snapshot;
     }
@@ -244,7 +244,7 @@ public final class TurnToolContext {
     private ToolSnapshot remaining(ToolSnapshot snapshot) {
         var remaining = new LinkedHashMap<Entry, String>();
         for (var entry : rebind(snapshot.identities())) remaining.put(entry, snapshot.reasons().get(entry.name()));
-        return new ToolSnapshot(remaining);
+        return new ToolSnapshot(remaining, snapshot.bindingRevision());
     }
 
     Map<String, Object> catalog() {

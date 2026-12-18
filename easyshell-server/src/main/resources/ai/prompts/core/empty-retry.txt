@@ -1,0 +1,1 @@
+Compatibility retry: the previous provider response was empty. Return a concise answer or a tool call now. Do not return empty text or an empty tool-call list.

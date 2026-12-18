@@ -64,6 +64,11 @@ class TurnToolContextTest {
         assertThat(offered.names()).containsExactly("listHosts", "toolCatalog", "manageTools");
         assertThat(first.manage("unbind", List.of("listHosts"))).containsEntry("revision", 2L);
         assertThat(offered.names()).contains("listHosts");
+        assertThat(offered.bindingRevision()).isEqualTo(1L);
+        assertThat(first.freeze().bindingRevision()).isEqualTo(2L);
+        var narrowed = first.narrow(offered, true, false);
+        assertThat(narrowed.bindingRevision()).isEqualTo(1L);
+        assertThat(narrowed.names()).doesNotContain("listHosts");
 
         var second = new TurnToolContext(registry, true, null, store, "chat");
         assertThat(second.freeze().names()).containsExactly("toolCatalog", "manageTools");
@@ -116,7 +121,7 @@ class TurnToolContextTest {
         prior.register(Origin.CLUSTERS, tool("listClusters", "revoked"));
         prior.register(Origin.WORKFLOW, tool("readWorkflow", "workflow"));
         var suspended = new TurnToolContext(prior, true, null);
-        suspended.freeze();
+        assertThat(suspended.freeze().bindingRevision()).isNull();
         suspended.manage("bind", List.of("readWorkflow"));
 
         var current = catalog();
@@ -132,9 +137,11 @@ class TurnToolContextTest {
 
         var resumed = new TurnToolContext(current, true, suspended.state(), store, "chat");
         var replay = resumed.replay();
+        assertThat(replay.bindingRevision()).isNull();
         assertThat(replay.names()).containsExactly("listHosts", "toolCatalog", "manageTools");
         assertThat(replay.dispatch().get("listHosts")).isSameAs(fresh);
         var next = resumed.freeze();
+        assertThat(next.bindingRevision()).isEqualTo(9L);
         assertThat(resumed.state().staged()).isEmpty();
         assertThat(resumed.state().batch()).isEqualTo(next.identities());
         assertThat(next.names()).containsExactly("getTaskStatus", "toolCatalog", "manageTools");
@@ -150,6 +157,7 @@ class TurnToolContextTest {
         var review = CapabilityRegistry.incidentReview(new Selection(7, identities(operations)));
         review.register(Origin.OPERATIONS, incident, tool("readOpsRuleSample", "changed"), tool("createOpsRule", "write"));
         var turn = new TurnToolContext(review, true, null, store, "chat");
+        assertThat(turn.freeze().bindingRevision()).isEqualTo(7L);
         assertThat(turn.freeze().names()).containsExactly("readOpsIncident", "toolCatalog", "manageTools");
         assertThat(turn.catalog()).containsEntry("revision", 7L);
         assertThat(CapabilityRegistry.incidentReview(null).interactive()).isFalse();

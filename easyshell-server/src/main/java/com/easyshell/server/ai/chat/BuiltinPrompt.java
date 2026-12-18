@@ -23,6 +23,7 @@ public enum BuiltinPrompt {
     MCP("core", "selected-mcp"),
     KNOWLEDGE("core", "selected-knowledge"),
     EMPTY_TARGETS("core", "empty-targets"),
+    EMPTY_RETRY("core", "empty-retry"),
     PLAN("modes", "plan"),
     CHILD_PLAN("modes", "child-plan"),
     NO_TOOLS("modes", "no-tools"),

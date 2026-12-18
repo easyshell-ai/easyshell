@@ -13,8 +13,10 @@ public final class ToolSnapshot {
     private final List<CapabilityRegistry.Identity> identities;
     private final Map<String, String> reasons;
     private final int schemaBytes;
+    private final Long bindingRevision;
 
-    ToolSnapshot(Map<CapabilityRegistry.Entry, String> selected) {
+    ToolSnapshot(Map<CapabilityRegistry.Entry, String> selected, Long bindingRevision) {
+        this.bindingRevision = bindingRevision;
         var tools = new LinkedHashMap<String, ToolCallback>();
         var why = new LinkedHashMap<String, String>();
         selected.forEach((entry, reason) -> {
@@ -33,6 +35,8 @@ public final class ToolSnapshot {
     public List<ToolCallback> callbacks() { return List.copyOf(dispatch.values()); }
     public List<String> names() { return List.copyOf(dispatch.keySet()); }
     public List<CapabilityRegistry.Identity> identities() { return identities; }
+    /** Null for a transient catalog or a restored dispatch batch with no revision proof. */
+    public Long bindingRevision() { return bindingRevision; }
     public boolean isRead(String name, String arguments) {
         if (dispatch.get(name) instanceof OperationTool operation) return operation.isRead(arguments);
         return identities.stream().anyMatch(id -> id.capabilityKey().equals(name)

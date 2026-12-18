@@ -154,8 +154,7 @@ final class InferenceHistory {
             }
         }
         if (retry) {
-            messages.add(new UserMessage("Compatibility retry: the previous provider response was empty. "
-                    + "Return a concise answer or a tool call now. Do not return empty text or an empty tool-call list."));
+            messages.add(new UserMessage(com.easyshell.server.ai.chat.BuiltinPrompt.EMPTY_RETRY.content()));
         }
         return new Prompt(List.copyOf(messages), options);
     }
