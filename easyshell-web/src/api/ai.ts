@@ -32,8 +32,6 @@ import type {
   AiScheduledTask,
   AiScheduledTaskRequest,
   AiInspectReport,
-  AiAlertRequest,
-  AiAlertAnalysis,
   BuiltInTemplate,
   AgentEvent,
 } from '../types';
@@ -1040,10 +1038,6 @@ export function runScheduledTask(id: number): Promise<ApiResponse<null>> {
 
 export function getTemplates(): Promise<ApiResponse<BuiltInTemplate[]>> {
   return request.get('/v1/ai/scheduled-tasks/templates');
-}
-
-export function analyzeAlert(data: AiAlertRequest): Promise<ApiResponse<AiAlertAnalysis>> {
-  return request.post('/v1/ai/scheduled-tasks/alert/analyze', data);
 }
 
 export function getInspectReports(page: number = 0, size: number = 10): Promise<ApiResponse<PageResponse<AiInspectReport>>> {

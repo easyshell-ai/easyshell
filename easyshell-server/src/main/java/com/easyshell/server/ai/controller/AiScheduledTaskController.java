@@ -1,13 +1,10 @@
 package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.security.AuditUsers;
-import com.easyshell.server.ai.model.dto.AiAlertRequest;
 import com.easyshell.server.ai.model.dto.AiScheduledTaskRequest;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
-import com.easyshell.server.ai.model.vo.AiAlertAnalysis;
 import com.easyshell.server.ai.model.vo.AiScheduledTaskVO;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
-import com.easyshell.server.ai.service.AiAlertResponder;
 import com.easyshell.server.ai.service.AiSchedulerService;
 import com.easyshell.server.ai.service.SecurityScanPlanKey;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
@@ -35,7 +32,6 @@ public class AiScheduledTaskController {
     private final AiScheduledTaskRepository taskRepository;
     private final AiSchedulerService schedulerService;
     private final AiScheduleOccurrenceService occurrences;
-    private final AiAlertResponder alertResponder;
     private final AuditLogService auditLogService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
@@ -225,12 +221,6 @@ public class AiScheduledTaskController {
                 ))
                 .collect(Collectors.toList());
         return R.ok(templates);
-    }
-
-    @PostMapping("/alert/analyze")
-    public R<AiAlertAnalysis> analyzeAlert(@RequestBody AiAlertRequest request) {
-        AiAlertAnalysis analysis = alertResponder.analyzeAlert(request);
-        return R.ok(analysis);
     }
 
     private Long requireUserId(Authentication auth) {

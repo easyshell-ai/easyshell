@@ -3,7 +3,6 @@ package com.easyshell.server.ai.controller;
 import com.easyshell.server.ai.model.dto.AiScheduledTaskRequest;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
-import com.easyshell.server.ai.service.AiAlertResponder;
 import com.easyshell.server.ai.service.AiSchedulerService;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
 import com.easyshell.server.common.exception.BusinessException;
@@ -32,7 +31,6 @@ class AiScheduledTaskControllerTest {
     @Mock AiScheduledTaskRepository repository;
     @Mock AiSchedulerService scheduler;
     @Mock AiScheduleOccurrenceService occurrences;
-    @Mock AiAlertResponder responder;
     @Mock AuditLogService audit;
     @Mock com.easyshell.server.security.LiteUserAccess users;
     AiScheduledTaskController controller;
@@ -40,7 +38,7 @@ class AiScheduledTaskControllerTest {
 
     @BeforeEach
     void setup() {
-        controller = new AiScheduledTaskController(repository, scheduler, occurrences, responder, audit);
+        controller = new AiScheduledTaskController(repository, scheduler, occurrences, audit);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
         request = new MockHttpServletRequest();
     }

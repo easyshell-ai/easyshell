@@ -1012,21 +1012,6 @@ export interface AiInspectReport {
   createdAt: string;
 }
 
-export interface AiAlertRequest {
-  alertDescription: string;
-  agentId?: string;
-  alertSource?: string;
-  severity?: string;
-}
-
-export interface AiAlertAnalysis {
-  analysis: string;
-  suggestedAction: string;
-  riskLevel: string;
-  autoFixAvailable: boolean;
-  autoFixScript: string | null;
-}
-
 export interface BuiltInTemplate {
   type: string;
   name: string;
