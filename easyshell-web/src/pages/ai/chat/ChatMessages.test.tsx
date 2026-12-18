@@ -637,14 +637,16 @@ it('renders a platform operation card with exact targets and forwards both decis
 it('renders cluster creation and update cards without a cluster id', () => {
   const callbacks = props();
   callbacks.pendingPlatformOperations = [
-    { operationId: 'op-c', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge' },
-    { operationId: 'op-u', action: 'UPDATE_CLUSTER', target: 'prod → prod2', name: 'prod2' },
+    { operationId: 'op-c', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge', description: 'new description' },
+    { operationId: 'op-u', action: 'UPDATE_CLUSTER', target: 'prod → prod2', name: 'prod2', description: '' },
   ];
   callbacks.onPlatformOperation = vi.fn();
   render(<ChatMessages {...callbacks} />);
   expect(screen.getByText(/workspace\.platformOperation\.action\.create/)).toBeTruthy();
   expect(screen.getByText(/workspace\.platformOperation\.action\.update/)).toBeTruthy();
   expect(screen.getByText(/prod → prod2/)).toBeTruthy();
+  expect(screen.getByText(/new description/)).toBeTruthy();
+  expect(screen.getByText(/workspace.platformOperation.ruleEmptyDescription/)).toBeTruthy();
 });
 
 it('shows the server preview on the rule-cluster approval card before sending a decision', () => {

@@ -566,6 +566,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         {operation.action === 'TAKEOVER_HOST' && <div>{t('workspace.platformOperation.replaceExisting')}</div>}
         {operation.tagName && <div>{operation.tagName}</div>}
         {operation.action === 'CREATE_SCRIPT' && operation.description && <div>{operation.description}</div>}
+        {(operation.action === 'CREATE_CLUSTER' || operation.action === 'UPDATE_CLUSTER')
+          && typeof operation.description === 'string' && <div>
+            {t('cluster.field.description')}: {operation.description || t('workspace.platformOperation.ruleEmptyDescription')}
+          </div>}
+        {operation.action === 'DELETE_CLUSTER' && Array.isArray(operation.memberIds) && <div>
+          {t('workspace.platformOperation.ruleVisibleMembers', { count: operation.memberIds.length })}
+          {operation.memberIds.length > 0 && <div>{operation.memberIds.join(', ')}</div>}
+        </div>}
         {ruleChange && <div className="workspace-rule-approval">
           {rulePublish && (operation.description || operation.action === 'UPDATE_RULE_CLUSTER') && <div>
             {t('cluster.field.description')}: {operation.description || t('workspace.platformOperation.ruleEmptyDescription')}
@@ -593,7 +601,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             ? 'workspace.platformOperation.rulePreviewExpired' : 'workspace.platformOperation.rulePreviewUnavailable')}</div>}
         </div>}
         {(operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
-          {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
+          {operation.agentIds?.join(', ') || (operation.hostname && operation.agentId
+            ? `${operation.hostname} (${operation.agentId})` : operation.hostname || operation.agentId)}
         </div> : null}
         <div>{t(operation.action === 'DELETE_CLUSTER' || ruleDelete ? 'workspace.platformOperation.riskDelete'
           : rulePublish ? 'workspace.platformOperation.rulePublish'

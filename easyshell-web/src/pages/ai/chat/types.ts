@@ -54,6 +54,7 @@ export interface PlatformOperationRequest {
   clusterName?: string;
   name?: string;
   agentIds?: string[];
+  memberIds?: string[];
   agentId?: string;
   hostname?: string;
   ip?: string;
