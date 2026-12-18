@@ -3,6 +3,7 @@ package db.support;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -20,6 +21,51 @@ public final class ChatRequestEvidenceAssertions {
     private static final String CALL = " WHERE invocation_id='proof-call'";
 
     private ChatRequestEvidenceAssertions() {}
+
+    /** Destructive DDL rehearsal for a disposable migrated schema, outside any data transaction. */
+    public static void verifyGuardReplay(Connection connection) throws SQLException {
+        boolean h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
+        String dropCheck = "ALTER TABLE ai_chat_request_evidence DROP " + (h2 ? "CONSTRAINT" : "CHECK")
+                + " ck_chat_request_position";
+        String addCheck = "ALTER TABLE ai_chat_request_evidence ADD CONSTRAINT ck_chat_request_position CHECK ";
+        String dropUpdate = "DROP TRIGGER " + (h2 ? "trg_chat_request" : "trg_chat_request_update");
+        try (var sql = connection.createStatement()) {
+            ChatRequestEvidenceMigration.install(connection);
+            sql.execute(dropUpdate);
+            // Leave a missing guard alongside the wrong definition to prove preflight precedes repair.
+            if (!h2) sql.execute("DROP TRIGGER trg_chat_request_insert");
+            sql.execute(h2 ? """
+                    CREATE TRIGGER trg_chat_request BEFORE INSERT, UPDATE, DELETE ON ai_chat_request_evidence
+                    FOR EACH ROW AS 'org.h2.api.Trigger create() { return new org.h2.api.Trigger() {
+                        public void fire(java.sql.Connection c, Object[] o, Object[] n) {}
+                    }; }'
+                    """ : """
+                    CREATE TRIGGER trg_chat_request_update BEFORE UPDATE ON ai_chat_request_evidence FOR EACH ROW
+                    BEGIN
+                        IF FALSE THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='CHAT_REQUEST_IMMUTABLE'; END IF;
+                    END
+                    """);
+            assertConflict(connection, "INVALID_TRIGGER:ai_chat_request_evidence." + (h2 ? "trg_chat_request" : "update"));
+            sql.execute(dropUpdate);
+            sql.execute(dropCheck);
+            sql.execute(addCheck + "(attempt_no > 0 AND iteration_no > 0 OR retry_no IN (0,1))");
+            assertConflict(connection, "INVALID_CHECK:ai_chat_request_evidence.ck_chat_request_position");
+            sql.execute(dropCheck);
+            assertConflict(connection, "MISSING_CHECK:ai_chat_request_evidence.ck_chat_request_position");
+            sql.execute(addCheck + "(attempt_no > 0 AND iteration_no > 0 AND retry_no IN (0,1))");
+            ChatRequestEvidenceMigration.install(connection);
+            ChatRequestEvidenceMigration.install(connection);
+            assertThat(FinalSchemaContract.verifyBusinessActions(connection)).isEmpty();
+        }
+    }
+
+    private static void assertConflict(Connection connection, String failure) throws SQLException {
+        var before = FinalSchemaContract.verifyBusinessActions(connection);
+        assertThat(before).contains(failure, "MISSING_TRIGGER:ai_chat_request_evidence.insert");
+        assertThatThrownBy(() -> ChatRequestEvidenceMigration.install(connection))
+                .isInstanceOf(SQLException.class).hasMessageContaining(failure);
+        assertThat(FinalSchemaContract.verifyBusinessActions(connection)).containsExactlyInAnyOrderElementsOf(before);
+    }
 
     public static void verify(JdbcTemplate db) {
         db.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('proof-chat',42,'Evidence',1)");

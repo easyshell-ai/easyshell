@@ -53,6 +53,7 @@ class FinalChainMySqlTest {
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             assertThat(FinalSchemaContract.verifyCurrent(connection)).isEmpty();
+            ChatRequestEvidenceAssertions.verifyGuardReplay(connection);
             connection.setAutoCommit(false);
             try {
                 var db = new JdbcTemplate(new SingleConnectionDataSource(connection, true));

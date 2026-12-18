@@ -31,9 +31,11 @@ class ChatRequestEvidenceMigrationTest {
             assertThat(inventory(track, connection)).contains("MISSING_TABLE:ai_chat_request_evidence");
             var upgrade = Flyway.configure().dataSource(source).locations(path).target(target).load();
             assertThat(upgrade.migrate().migrationsExecuted).isOne();
-            assertThat(upgrade.info().current().getChecksum()).isNotNull();
+            assertThat(upgrade.info().current().getChecksum()).isEqualTo(-916207509);
             assertThat(db.queryForList("SELECT * FROM ai_chat_request_evidence")).isEmpty();
             assertThat(db.queryForObject("SELECT outcome FROM ai_chat_actual_usage", String.class)).isEqualTo("UNKNOWN");
+            assertThat(inventory(track, connection)).isEmpty();
+            ChatRequestEvidenceAssertions.verifyGuardReplay(connection);
             assertThat(inventory(track, connection)).isEmpty();
             ChatRequestEvidenceAssertions.verify(db);
             upgrade.validate();

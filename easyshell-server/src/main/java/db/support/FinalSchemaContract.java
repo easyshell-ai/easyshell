@@ -455,17 +455,7 @@ public final class FinalSchemaContract {
             }
         }
         for (String column : missing) failures.add("INVALID_FOREIGN_KEY:" + REQUEST_EVIDENCE + "." + column);
-        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
-                SELECT 1 FROM information_schema.table_constraints
-                WHERE table_schema=SCHEMA() AND LOWER(table_name)='ai_chat_request_evidence'
-                    AND LOWER(constraint_name)='ck_chat_request_position' AND constraint_type='CHECK' AND enforced='YES'
-                """)) {
-            if (!rows.next()) failures.add("MISSING_CHECK:" + REQUEST_EVIDENCE + ".ck_chat_request_position");
-        }
-        var guarded = ChatRequestEvidenceMigration.guardedEvents(c);
-        for (String event : List.of("insert", "update", "delete")) {
-            if (!guarded.contains(event)) failures.add("MISSING_TRIGGER:" + REQUEST_EVIDENCE + "." + event);
-        }
+        ChatRequestEvidenceMigration.verify(c, failures);
     }
 
     private static void checkBusinessColumns(Connection c, List<String> failures) throws SQLException {
