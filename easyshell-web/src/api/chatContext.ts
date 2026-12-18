@@ -6,6 +6,7 @@ export type ChatContextMessage = AiChatMessage & { sourceSessionId?: string };
 export interface ChatContextView {
   sessionId: string;
   revision: number;
+  appendBaseRevision?: number | null;
   hasMore: boolean;
   nextBeforeId?: number | null;
   assistantId?: number | null;

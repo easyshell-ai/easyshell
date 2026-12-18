@@ -217,6 +217,31 @@ describe('history pagination', () => {
     expect(mocks.messages).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { base: 6, newest: [5, 6, 7], expected: [3, 4, 5, 6, 7] },
+    { base: 7, newest: [5, 6, 7], expected: [3, 4, 5, 6, 7] },
+    { base: 8, newest: [5, 6, 7], expected: [5, 6, 7] },
+    { base: 9, newest: [5, 6, 7], expected: [5, 6, 7] },
+    { base: null, newest: [5, 6, 7], expected: [5, 6, 7] },
+    { base: 6, newest: [8, 9], expected: [8, 9] },
+    { base: 6, newest: [5, 8, 9], expected: [5, 8, 9] },
+  ])('revalidates only a continuous prefix after 409 at revision 7: base=$base, newest=$newest', async ({ base, newest, expected }) => {
+    mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(5), message(6)], {
+      revision: 7, hasMoreMessages: true, nextBeforeId: 5,
+    })).mockResolvedValueOnce(recoveryPage('session', newest.map(id => message(id)), {
+      revision: 9, appendBaseRevision: base, hasMoreMessages: true, nextBeforeId: newest[0],
+    }));
+    mocks.page.mockResolvedValueOnce({ code: 200, data: {
+      revision: 7, items: [message(3), message(4)], hasMore: true, nextBeforeId: 3,
+    } }).mockResolvedValueOnce({ code: 409 });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    await act(async () => { await hook.result.current.loadOlderMessages(); });
+    await act(async () => { await hook.result.current.loadOlderMessages(); });
+    expect(hook.result.current.history).toMatchObject({ revision: 9, nextBeforeId: expected[0] });
+    expect(hook.result.current.messages.map(row => row.id)).toEqual(expected);
+  });
+
   it('drops a disconnected cached prefix and does not replay a finalized assistant outside the recovery window', async () => {
     mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(2)]))
       .mockResolvedValueOnce(recoveryPage('session', [message(8)], { hasMoreMessages: true, nextBeforeId: 8,
@@ -310,25 +335,21 @@ describe('history pagination', () => {
     expect(mocks.send.mock.calls[0][4]).toMatchObject({ runId: 'run-2' });
   });
 
-  it('finalizes with the newest persisted page and keeps loaded older pagination', async () => {
+  it.each([
+    { detached: false, initial: 0, revision: 0, appendBaseRevision: null },
+    { detached: false, initial: 7, revision: 9, appendBaseRevision: 4 },
+    { detached: true, initial: 7, revision: 9, appendBaseRevision: 4 },
+  ])('keeps expanded history through terminal completion at revision $revision (detached=$detached)', async ({ detached, initial, revision, appendBaseRevision }) => {
     mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(4), message(5)], {
-      hasMoreMessages: true, nextBeforeId: 4,
+      revision: initial, appendBaseRevision, hasMoreMessages: true, nextBeforeId: 4,
     }));
-    mocks.page
-      .mockResolvedValueOnce({
-        code: 200,
-        data: { revision: 0, items: [message(2), message(3)], hasMore: true, nextBeforeId: 2 },
-      })
-      .mockResolvedValueOnce({
-        code: 200,
-        data: {
-          revision: 0, items: [
-            message(4), message(5),
-            message(6, 'user'), message(7, 'assistant'),
-          ],
-          hasMore: true, nextBeforeId: 4,
-        },
-      });
+    const newest = [message(5), message(6, 'user'), message(7, 'assistant')];
+    mocks.page.mockResolvedValueOnce({ code: 200, data: {
+      revision: initial, appendBaseRevision, items: [message(2), message(3)], hasMore: true, nextBeforeId: 2,
+    } });
+    if (!detached) mocks.page.mockResolvedValueOnce({ code: 200, data: {
+      revision, appendBaseRevision, items: newest, hasMore: true, nextBeforeId: 5,
+    } });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
@@ -344,23 +365,31 @@ describe('history pagination', () => {
         recoveryScope: 'PERSISTENT' });
       event({ type: 'CONTENT', content: 'answer' });
     });
+    if (detached) hook.unmount();
     await act(async () => { complete(); });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-
-    expect(mocks.page).toHaveBeenLastCalledWith('session', { limit: 50 });
+    const current = detached ? renderHook(() => useAiChat()) : hook;
+    if (!detached) {
+      expect(mocks.page).toHaveBeenLastCalledWith('session', { limit: 50 });
+      expect(current.result.current.history).toMatchObject({ revision, nextBeforeId: 2 });
+    }
+    const reply = current.result.current.terminalReply;
+    expect(reply?.assistantMessageId).toBe(7);
+    act(() => { current.result.current.acceptContext(contextPage(newest, {
+      revision, appendBaseRevision, assistantId: 7, assistantState: 'ACTIVE',
+    }), reply, true); });
     expect(mocks.messages).not.toHaveBeenCalled();
-    expect(hook.result.current.messages.map(item => item.id)).toEqual([2, 3, 4, 5, 6, 7]);
-    expect(hook.result.current.hasOlderMessages).toBe(true);
-    expect(hook.result.current.oldestMessageId).toBe(2);
+    expect(current.result.current.messages.map(item => item.id)).toEqual([2, 3, 4, 5, 6, 7]);
+    expect(current.result.current.history).toMatchObject({ revision, nextBeforeId: 2 });
+    expect(current.result.current.oldestMessageId).toBe(2);
 
     mocks.page.mockResolvedValueOnce({
       code: 200,
-      data: { revision: 0, items: [message(1)], hasMore: false, nextBeforeId: null },
+      data: { revision, appendBaseRevision, items: [message(1)], hasMore: false, nextBeforeId: null },
     });
-    await act(async () => { await hook.result.current.loadOlderMessages('session'); });
-    expect(mocks.page).toHaveBeenLastCalledWith('session', { beforeId: 2, expectedRevision: 0, limit: 50 });
-    expect(hook.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(hook.result.current.hasOlderMessages).toBe(false);
+    await act(async () => { await current.result.current.loadOlderMessages('session'); });
+    expect(mocks.page).toHaveBeenLastCalledWith('session', { beforeId: 2, expectedRevision: revision, limit: 50 });
+    expect(current.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(current.result.current.hasOlderMessages).toBe(false);
   });
 
   it('keeps the provisional reply for exact bounded reconciliation when the page misses it', async () => {

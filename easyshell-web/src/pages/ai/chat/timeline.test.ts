@@ -26,6 +26,35 @@ function pending(id: number, content: string, submittedAt: number, baselineMessa
 }
 
 describe('chronological chat timeline', () => {
+  it('preserves the server page boundary within a millisecond and places cards between exact instants', () => {
+    const newest = [message(2, 'assistant', 'reply', '2026-11-18T10:00:00.123900Z')];
+    const older = [message(80, 'user', 'request', '2026-11-18T10:00:00.123100Z')];
+    const prepended = [...older, ...newest];
+    expect(sortChatMessages(prepended)).toEqual(prepended);
+    const entries = buildChatTimeline({
+      messages: prepended,
+      pendingQuestions: [question('q', '2026-11-18T10:00:00.123400001Z')],
+      approvals: [{ taskId: 'z', description: 'review', status: 'approved', createdAt: '2026-11-18T11:00:00.1234+01:00' }],
+      pendingMessages: [pending(-1, 'follow up', 1000, [])],
+    });
+    expect(entries.map(entry => entry.id)).toEqual(['80', 'z', 'q', '2', '-1']);
+    expect(entries[3]).toMatchObject({ kind: 'message', message: newest[0] });
+  });
+
+  it('keeps prepended undated rows first, dated cards inline, and an undated card at the tail', () => {
+    const dated = message(3, 'assistant', 'newest', '2026-11-18T10:00:00Z');
+    const page = [message(51, 'user', 'legacy', ''), dated];
+    const older = [message(49, 'user', 'oldest', ''), message(50, 'assistant', 'older', '')];
+    const messages = [...older, ...page];
+    const entries = buildChatTimeline({ messages,
+      pendingQuestions: [question('undated', ''), question('q', '2026-11-18T09:59:59Z')],
+      pendingMessages: [pending(-1, 'new turn', 1000, [])],
+    });
+    expect(entries.map(entry => entry.id)).toEqual(['49', '50', '51', 'q', '3', '-1', 'undated']);
+    expect(sortChatMessages(messages)[0]).toBe(older[0]);
+    expect(sortChatMessages(messages).slice(older.length)).toEqual(page);
+  });
+
   it('keeps managed order through the card merge and appends local additions in chronological order', () => {
     const managed = [
       { ...message(2, 'assistant', 'inherited', '2026-11-18T10:00:00Z'), contextOrdinal: 1 },

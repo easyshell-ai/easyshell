@@ -141,13 +141,16 @@ const COMPACTION_POLL_INTERVAL_MS = 2_000;
 interface HistoryPage {
   messages: AiChatMessage[];
   revision: number;
+  appendBaseRevision?: number | null;
   nextBeforeId: number | null;
 }
 
-function historyPage(messages: AiChatMessage[], revision: number, hasMore: boolean, cursor?: number | null): HistoryPage {
+function historyPage(messages: AiChatMessage[], { revision, appendBaseRevision, nextBeforeId: cursor }: {
+  revision: number; appendBaseRevision?: number | null; nextBeforeId?: number | null;
+}, hasMore: boolean): HistoryPage {
   if (!Array.isArray(messages) || (hasMore && (!Number.isSafeInteger(revision) || revision < 0
     || !Number.isSafeInteger(cursor) || cursor == null || cursor <= 0 || cursor !== messages[0]?.id))) throw new Error('Invalid history page');
-  return { messages, revision, nextBeforeId: hasMore ? cursor ?? null : null };
+  return { messages, revision, appendBaseRevision, nextBeforeId: hasMore ? cursor ?? null : null };
 }
 
 function historyProcesses(sessionId: string, messages: AiChatMessage[]) {
@@ -186,19 +189,32 @@ function cacheSessionTranscript(
 
 function mergeCachedOlderPages(sessionId: string, epoch: number, page: HistoryPage): HistoryPage {
   const cached = sessionMessageCache.get(sessionId);
-  if (!cached || cached.epoch !== epoch || cached.revision !== page.revision || page.nextBeforeId == null) return page;
-  // Ordinary sessions can advance by many turns at revision zero. Without
-  // overlap, reusing an old cursor could silently skip an entire page.
+  if (!cached || cached.epoch !== epoch || page.nextBeforeId == null) return page;
+  if (cached.revision !== page.revision) {
+    // The server certifies an unbroken run of appends after this base. A
+    // revert, restore or commit moves the base past the previously read page.
+    const base = page.appendBaseRevision;
+    if (base == null || !Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(cached.revision)
+      || base > cached.revision || cached.revision >= page.revision
+      || cached.messages.some(row => row.sessionId !== sessionId) || page.messages.some(row => row.sessionId !== sessionId)) return page;
+  }
+  // Even an append-only history can advance by more than one page. Require
+  // the entire cached suffix to overlap the incoming prefix in server order.
   const boundary = cached.messages.findIndex(row => row.id === page.nextBeforeId);
-  if (boundary < 0) return page;
-  if (boundary === 0) return page;
+  if (boundary <= 0 || cached.messages.length - boundary > page.messages.length) return page;
+  for (let index = boundary; index < cached.messages.length; index++) {
+    const previous = cached.messages[index];
+    const incoming = page.messages[index - boundary];
+    if (previous.id !== incoming.id || previous.sessionId !== incoming.sessionId
+      || previous.contextOrdinal !== incoming.contextOrdinal) return page;
+  }
   return { ...page, messages: [...cached.messages.slice(0, boundary), ...page.messages], nextBeforeId: cached.nextBeforeId };
 }
 
 async function requestHistoryPage(sessionId: string, cursor?: { beforeId: number; expectedRevision: number }) {
   const { code, data } = await aiApi.getChatMessagesPage(sessionId, { ...cursor, limit: CHAT_HISTORY_PAGE_SIZE });
   if (code !== 200 || !data) throw { code };
-  return historyPage(data.items, data.revision, data.hasMore, data.nextBeforeId);
+  return historyPage(data.items, data, data.hasMore);
 }
 
 async function loadNewestHistoryPage(sessionId: string): Promise<HistoryPage | null> {
@@ -211,8 +227,7 @@ async function loadNewestHistoryPage(sessionId: string): Promise<HistoryPage | n
       if (denied(recovery?.code)) throw recovery;
       if (recovery?.code === 200 && recovery.data?.sessionId === sessionId
         && typeof recovery.data.hasMoreMessages === 'boolean') {
-        const { messages, revision, hasMoreMessages, nextBeforeId } = recovery.data;
-        return historyPage(messages, revision, hasMoreMessages, nextBeforeId);
+        return historyPage(recovery.data.messages, recovery.data, recovery.data.hasMoreMessages);
       }
     } catch (error) { if (denied(readStatus(error))) throw error; }
   }
@@ -642,12 +657,12 @@ export function useAiChat(options?: {
   const viewVersionRef = useRef(0);
   const historyRequestRef = useRef(0);
   const acceptContext = useCallback((view: ChatContextView, reply?: TerminalChatReply, settle = false) => {
-    const { sessionId, revision, activeMessages, hasMore, nextBeforeId } = view;
+    const { sessionId, revision, activeMessages, hasMore } = view;
     const cached = sessionMessageCache.get(sessionId);
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || currentSessionIdRef.current !== sessionId
       || activeStream?.sessionId === sessionId || terminalReplyRef.current !== reply
       || (cached?.epoch === sessionEpoch && cached.revision > revision)) return false;
-    const page = mergeCachedOlderPages(sessionId, sessionEpoch, historyPage(activeMessages, revision, hasMore, nextBeforeId));
+    const page = mergeCachedOlderPages(sessionId, sessionEpoch, historyPage(activeMessages, view, hasMore));
     const processes = historyProcesses(sessionId, page.messages);
     cacheSessionTranscript(sessionId, sessionEpoch, page, processes);
     setMessagePagination(sessionId, page);
@@ -1148,7 +1163,7 @@ export function useAiChat(options?: {
   const loadMessages = useCallback(async (
     sessionId: string,
     preservedReply?: TerminalChatReply,
-    preserveOlder = false,
+    preserveOlder: boolean | 'afterConflict' = false,
     snapshot?: ChatRecoverySnapshot,
   ) => {
     const epoch = getSessionEpoch();
@@ -1167,8 +1182,8 @@ export function useAiChat(options?: {
           const recovery = snapshot ? { code: 200, data: snapshot } : await aiApi.getChatRecovery(sessionId, CHAT_HISTORY_PAGE_SIZE);
           if (!isCurrentView()) return false;
           if (recovery?.code === 200 && verifiedRecovery(sessionId, recovery.data)) {
-            const { messages, revision, hasMoreMessages, nextBeforeId } = recovery.data;
-            newest = historyPage(messages, revision, hasMoreMessages, nextBeforeId);
+            const { messages, revision, hasMoreMessages } = recovery.data;
+            newest = historyPage(messages, recovery.data, hasMoreMessages);
             const cached = sessionMessageCache.get(sessionId);
             if (cached?.epoch === epoch && cached.revision > revision) return false;
             run = recovery.data.run?.sessionId === sessionId ? recovery.data.run : null;
@@ -1194,7 +1209,10 @@ export function useAiChat(options?: {
       if (!isCurrentView()) return false;
       const cached = sessionMessageCache.get(sessionId);
       if (cached?.epoch === epoch && cached.revision > newest.revision) return false;
-      const page = preserveOlder ? mergeCachedOlderPages(sessionId, epoch, newest) : newest;
+      // A rejected cursor cannot be reused at the same revision. A newer
+      // append-only revision can revalidate the cached prefix independently.
+      const reusePrefix = preserveOlder === true || (preserveOlder === 'afterConflict' && cached?.revision !== newest.revision);
+      const page = reusePrefix ? mergeCachedOlderPages(sessionId, epoch, newest) : newest;
       const history = page.messages;
       const currentReply = preservedReply && terminalReplyRef.current === preservedReply ? preservedReply : undefined;
       const sameTerminal = currentReply && (!run || (run.runId === currentReply.runId
@@ -1276,10 +1294,9 @@ export function useAiChat(options?: {
         setLoadingOlderMessages(false);
         if (readStatus(error) === 409) {
           setMessagePagination(target);
-          sessionMessageCache.delete(target);
           if (activeStream?.sessionId !== target) {
             setMessages([]);
-            await loadMessages(target, terminalReplyRef.current);
+            await loadMessages(target, terminalReplyRef.current, 'afterConflict');
           }
         } else if (denied(readStatus(error))) setRunIssue('denied');
         else message.error(t('workspace.history.loadFailed'));

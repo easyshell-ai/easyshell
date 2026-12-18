@@ -3,14 +3,18 @@ import type { ChatQuestion } from '../../../api/questions';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import type { ApprovalRequest, PendingChatMessage } from './types';
 
-/**
- * Server timestamps are local "YYYY-MM-DD HH:mm:ss" or a LocalDateTime with up to
- * nanosecond precision. Normalize both before asking the browser to parse them.
- */
+/** Milliseconds for display and client clocks. Ordering also needs the fractional remainder. */
 export function parseChatTimestamp(value?: string | null): number {
   if (!value) return Number.NaN;
   const normalized = value.trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
   return Date.parse(normalized);
+}
+
+// Epoch nanoseconds exceed Number's exact range. Compare the remaining six
+// digits separately, and only when two instants share a millisecond.
+function subMillisecond(value?: string | null): number {
+  const digits = value?.match(/\.\d{3}(\d{1,6})/)?.[1];
+  return digits ? Number(digits.padEnd(6, '0')) : 0;
 }
 
 export type ChatTimelineEntry =
@@ -29,20 +33,25 @@ export function compareStableId(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function compareTimelineOrder(left: { at: number | null; id: string }, right: { at: number | null; id: string }): number {
-  if (left.at != null && right.at != null) {
-    if (left.at !== right.at) return left.at - right.at;
-    return compareStableId(left.id, right.id);
-  }
-  // Undated legacy rows keep their supplied relative order at the end.
-  if (left.at != null) return -1;
-  if (right.at != null) return 1;
-  return 0;
+type TimelineOrder = { at: number | null; id: string; createdAt?: string | null };
+
+function compareTimelineOrder(left: TimelineOrder, right: TimelineOrder): number {
+  // Only cards are sorted here. Undated cards stay at the tail, while the
+  // merge skips undated persisted messages at the head of local history.
+  if (left.at == null) return right.at == null ? 0 : 1;
+  if (right.at == null) return -1;
+  return left.at - right.at || subMillisecond(left.createdAt) - subMillisecond(right.createdAt)
+    || compareStableId(left.id, right.id);
+}
+
+function cardOrder(card: ChatQuestion | ApprovalRequest): TimelineOrder {
+  const { createdAt } = card;
+  return { at: finiteTimestamp(createdAt), id: 'taskId' in card ? card.taskId : card.id, createdAt };
 }
 
 export function sortChatMessages<T extends AiChatMessage>(messages: T[]): T[] {
   return messages
-    .map((message, index) => ({ message, index, at: parseChatTimestamp(message.createdAt) }))
+    .map((message, index) => ({ message, index, at: finiteTimestamp(message.createdAt) }))
     .sort((left, right) => {
       // Managed branches can inherit rows with later clocks or larger IDs. Local
       // additions (including a provisional reply) follow the ordered projection.
@@ -53,11 +62,12 @@ export function sortChatMessages<T extends AiChatMessage>(messages: T[]): T[] {
         if (b == null) return -1;
         return a - b || left.index - right.index;
       }
-      const dated = compareTimelineOrder(
-        { at: Number.isFinite(left.at) ? left.at : null, id: String(left.message.id) },
-        { at: Number.isFinite(right.at) ? right.at : null, id: String(right.message.id) },
-      );
-      return dated || left.index - right.index;
+      // Local pages arrive oldest first (NULL dates first). Keep the server's
+      // relative order for undated rows, including across prepended pages.
+      if (left.at == null) return right.at == null ? left.index - right.index : -1;
+      if (right.at == null) return 1;
+      return left.at - right.at || subMillisecond(left.message.createdAt) - subMillisecond(right.message.createdAt)
+        || left.message.id - right.message.id;
     })
     .map(entry => entry.message);
 }
@@ -95,10 +105,7 @@ export function mergeTimelineQuestions(
   for (const question of pendingQuestions) {
     if ((byId.get(question.id)?.version ?? 0) <= question.version) byId.set(question.id, question);
   }
-  return [...byId.values()].sort((left, right) => compareTimelineOrder(
-    { at: finiteTimestamp(left.createdAt), id: left.id },
-    { at: finiteTimestamp(right.createdAt), id: right.id },
-  ));
+  return [...byId.values()].sort((a, b) => compareTimelineOrder(cardOrder(a), cardOrder(b)));
 }
 
 function finiteTimestamp(value?: string | null): number | null {
@@ -165,10 +172,7 @@ export function mergeTimelineApprovals(
       createdAt: approval.createdAt ?? existing?.createdAt ?? null,
     });
   }
-  return [...byTask.values()].sort((left, right) => compareTimelineOrder(
-    { at: finiteTimestamp(left.createdAt), id: left.taskId },
-    { at: finiteTimestamp(right.createdAt), id: right.taskId },
-  ));
+  return [...byTask.values()].sort((a, b) => compareTimelineOrder(cardOrder(a), cardOrder(b)));
 }
 
 export function buildChatTimeline(input: {
@@ -181,7 +185,7 @@ export function buildChatTimeline(input: {
 }): ChatTimelineEntry[] {
   const orderedMessages = sortChatMessages(input.messages);
   const pending = filterPendingMessages(input.pendingMessages || [], orderedMessages);
-  const entries: ChatTimelineEntry[] = [];
+  const entries: Extract<ChatTimelineEntry, { kind: 'message' }>[] = [];
   const seenMessages = new Set<number>();
   let latestPersistedAt: number | null = null;
   let firstMessageAt: number | null = null;
@@ -236,13 +240,12 @@ export function buildChatTimeline(input: {
   const visibleApprovalHistory = (input.approvalHistory || []).filter(approval =>
     (approval.assistantMessageId != null && seenMessages.has(approval.assistantMessageId))
     || historyIsCurrent(approval.createdAt));
-  const cards: ChatTimelineEntry[] = [];
+  const cards: (ChatTimelineEntry & TimelineOrder)[] = [];
   for (const question of mergeTimelineQuestions(input.pendingQuestions || [], visibleQuestionHistory)) {
     cards.push({
       kind: 'question',
       key: `question:${question.id}`,
-      at: finiteTimestamp(question.createdAt),
-      id: question.id,
+      ...cardOrder(question),
       question,
     });
   }
@@ -250,8 +253,7 @@ export function buildChatTimeline(input: {
     cards.push({
       kind: 'approval',
       key: `approval:${approval.taskId}`,
-      at: finiteTimestamp(approval.createdAt),
-      id: approval.taskId,
+      ...cardOrder(approval),
       approval,
     });
   }
@@ -262,7 +264,10 @@ export function buildChatTimeline(input: {
   const merged: ChatTimelineEntry[] = [];
   let next = 0;
   for (const entry of entries) {
-    while (next < cards.length && compareTimelineOrder(cards[next], entry) < 0) merged.push(cards[next++]);
+    if (entry.at != null && next < cards.length) {
+      const order = { at: entry.at, id: entry.id, createdAt: entry.message.createdAt };
+      while (next < cards.length && compareTimelineOrder(cards[next], order) < 0) merged.push(cards[next++]);
+    }
     merged.push(entry);
   }
   return merged.concat(cards.slice(next));

@@ -152,6 +152,7 @@ export interface ChatRecoverySnapshot {
   /** Latest page of persisted history; the UI loads older pages by cursor. */
   messages: AiChatMessage[];
   revision: number;
+  appendBaseRevision?: number | null;
   hasMoreMessages: boolean;
   nextBeforeId?: number | null;
 }
@@ -160,6 +161,7 @@ export interface ChatRecoverySnapshot {
 export interface AiChatMessagePage {
   items: AiChatMessage[];
   revision: number;
+  appendBaseRevision?: number | null;
   hasMore: boolean;
   /** Cursor for the next older page; null when the beginning is reached. */
   nextBeforeId: number | null;
