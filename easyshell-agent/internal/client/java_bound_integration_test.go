@@ -62,7 +62,7 @@ func TestJavaLoopbackBoundIntegration(t *testing.T) {
 		}
 		t.Fatal("real Java bind/challenge/proof failed: " + category)
 	}
-	if _, err := c.GetConfig(f.AgentID); err != nil {
+	if _, err := c.GetConfig(ctx, f.AgentID); err != nil {
 		t.Fatal("BOUND bearer rejected by real authenticated endpoint")
 	}
 	if err := c.SendHeartbeat(&HeartbeatRequest{AgentID: f.AgentID, CPUUsage: 12.5, MemUsage: 23.5, DiskUsage: 34.5}); err != nil {
@@ -117,7 +117,7 @@ func TestJavaLoopbackBoundIntegration(t *testing.T) {
 	}
 	legacy := NewHTTPClient(f.APIServer, "")
 	legacy.SetAgentToken(string(legacyBytes))
-	if _, err := legacy.GetConfig(f.AgentID); err == nil {
+	if _, err := legacy.GetConfig(ctx, f.AgentID); err == nil {
 		t.Fatal("server permitted legacy bearer after binding")
 	}
 	if f.Phase == "restart" {

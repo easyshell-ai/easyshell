@@ -12,7 +12,6 @@ type Config struct {
 	Server    ServerConfig    `yaml:"server"`
 	Agent     AgentConfig     `yaml:"agent"`
 	Heartbeat HeartbeatConfig `yaml:"heartbeat"`
-	Metrics   MetricsConfig   `yaml:"metrics"`
 	Log       LogConfig       `yaml:"log"`
 }
 
@@ -63,10 +62,6 @@ type HeartbeatConfig struct {
 	Interval int `yaml:"interval"`
 }
 
-type MetricsConfig struct {
-	Interval int `yaml:"interval"`
-}
-
 type LogConfig struct {
 	Level string `yaml:"level"`
 }
@@ -111,7 +106,6 @@ func Load(path string) (*Config, error) {
 			},
 		},
 		Heartbeat: HeartbeatConfig{Interval: 30},
-		Metrics:   MetricsConfig{Interval: 60},
 		Log:       LogConfig{Level: "info"},
 	}
 
@@ -122,6 +116,9 @@ func Load(path string) (*Config, error) {
 
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
+	}
+	if cfg.Heartbeat.Interval < 1 || cfg.Heartbeat.Interval > 86400 {
+		return nil, fmt.Errorf("heartbeat.interval must be between 1 and 86400 seconds")
 	}
 
 	if cfg.Server.RegistrationSecret == "" {

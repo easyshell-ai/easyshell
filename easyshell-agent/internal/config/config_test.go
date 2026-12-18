@@ -1,10 +1,29 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestHeartbeatIntervalBoundsWithLegacyMetricsSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, seconds := range []int{-1, 0, 1, 30, 86400, 86401} {
+		data := fmt.Sprintf("heartbeat:\n  interval: %d\nmetrics:\n  interval: 60\n", seconds)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if seconds < 1 || seconds > 86400 {
+			if err == nil {
+				t.Fatalf("invalid heartbeat interval accepted: %d", seconds)
+			}
+		} else if err != nil || cfg.Heartbeat.Interval != seconds {
+			t.Fatalf("heartbeat interval %d not retained: %v", seconds, err)
+		}
+	}
+}
 
 func TestAuthModeExplicitAndLegacyDefault(t *testing.T) {
 	for _, tc := range []struct {

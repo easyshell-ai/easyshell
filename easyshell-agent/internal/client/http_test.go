@@ -62,9 +62,9 @@ func TestCredentialRequestsRejectRedirects(t *testing.T) {
 					case "pending":
 						_, err = c.GetPendingJobs("synthetic-agent")
 					case "config":
-						_, err = c.GetConfig("synthetic-agent")
+						_, err = c.GetConfig(t.Context(), "synthetic-agent")
 					case "config-v2":
-						_, err = c.GetConfigV2()
+						_, err = c.GetConfigV2(t.Context())
 					}
 					if err == nil || !strings.Contains(err.Error(), "redirects are disabled") {
 						t.Fatalf("expected redirect rejection, got %v", err)

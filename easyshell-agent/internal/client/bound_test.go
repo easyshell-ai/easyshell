@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -102,16 +103,22 @@ func TestBoundLifecycleRealSignatures(t *testing.T) {
 	}))
 	defer server.Close()
 	var businessCalls int
+	var boundBearer string
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/agent/identity/") {
 			t.Error("identity sent to business connector")
 			http.Error(w, "wrong connector", 403)
 			return
 		}
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer e30.") {
-			t.Error("missing bound credential")
+		if r.Header.Get("Authorization") != boundBearer || r.Header.Get("X-Agent-Register-Secret") != "" || r.Header.Get("X-Agent-Bootstrap-Token") != "" {
+			t.Error("business request must use only the bound credential")
 		}
 		businessCalls++
+		if r.URL.Path == "/api/v1/agent/config/v2" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":404,"errorCode":"NOT_FOUND"}`)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]string{}})
 	}))
 	defer api.Close()
@@ -137,13 +144,20 @@ func TestBoundLifecycleRealSignatures(t *testing.T) {
 	if c.ServerURL != api.URL {
 		t.Fatal("business origin overwritten")
 	}
-	if _, err = c.GetConfig("ag_test"); err != nil {
+	boundBearer = "Bearer " + c.AgentToken()
+	if !strings.HasPrefix(boundBearer, "Bearer e30.") {
+		t.Fatal("missing bound credential")
+	}
+	if _, err = c.GetConfigV2(ctx); !errors.Is(err, ErrConfigV2Unsupported) {
+		t.Fatalf("missing versioned route: %v", err)
+	}
+	if _, err = c.GetConfig(ctx, "ag_test"); err != nil {
 		t.Fatal(err)
 	}
 	if err = c.SendHeartbeat(&HeartbeatRequest{AgentID: "ag_test"}); err != nil {
 		t.Fatal(err)
 	}
-	if businessCalls != 2 {
+	if businessCalls != 3 {
 		t.Fatalf("business requests=%d", businessCalls)
 	}
 	// Reusing an already consumed proof, even with a valid signature, is refused.

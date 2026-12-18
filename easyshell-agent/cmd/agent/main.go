@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,11 +35,6 @@ var (
 )
 
 const protocolVersion = 2
-
-var (
-	logLevelVar     = new(slog.LevelVar)
-	appliedLogLevel atomic.Value // string
-)
 
 func main() {
 	startedAt := time.Now()
@@ -83,7 +77,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLogger(cfg.Log.Level)
+	remoteCfg := remoteconfig.New(cfg.Heartbeat.Interval, cfg.Log.Level)
+	handler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: remoteCfg})
+	slog.SetDefault(slog.New(handler))
 	warnIfWorldReadableConfig(*configPath)
 
 	// The registration phase must be interruptible too: a SIGTERM while bound
@@ -169,10 +165,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	hbService := heartbeat.NewService(httpClient, agentID, cfg.Heartbeat.Interval)
-	remoteCfg := remoteconfig.New(httpClient, agentID, hbService, applyLogLevel, currentLogLevel())
-	hbService.SetRuntimeProvider(func(interval time.Duration) *client.RuntimeInfo {
-		configHash, configAppliedAt := remoteCfg.State()
+	hbService := heartbeat.NewService(httpClient, agentID, remoteCfg, func() *client.RuntimeInfo {
 		return &client.RuntimeInfo{
 			AgentVersion:       version,
 			BuildCommit:        buildCommit,
@@ -182,16 +175,11 @@ func main() {
 			AuthMode:           cfg.Agent.AuthMode,
 			ServerURL:          cfg.Server.URL,
 			IdentityServerURL:  cfg.Agent.IdentityServerURL,
-			HeartbeatInterval:  int(interval / time.Second),
-			MetricsInterval:    cfg.Metrics.Interval,
-			LogLevel:           remoteCfg.LogLevel(),
 			FileRoot:           cfg.Agent.File.Root,
 			FileReadOnly:       cfg.Agent.File.ReadOnly,
 			FileMaxSizeMb:      cfg.Agent.File.MaxSizeMB,
 			FileMaxListEntries: cfg.Agent.File.MaxListEntries,
 			AllowSystemRoot:    cfg.Agent.File.AllowSystemRoot,
-			ConfigHash:         configHash,
-			ConfigAppliedAt:    configAppliedAt,
 			UptimeSeconds:      int64(time.Since(startedAt).Seconds()),
 			HostUptimeSeconds:  hostUptimeSeconds(),
 			Capabilities:       runtimeCapabilities(),
@@ -220,7 +208,7 @@ func main() {
 	}()
 	go func() {
 		defer background.Done()
-		remoteCfg.Run(ctx)
+		remoteCfg.Run(ctx, httpClient, agentID)
 	}()
 
 	slog.Info("easyshell-agent is running", "agent_id", agentID)
@@ -326,54 +314,6 @@ func runtimeCapabilities() []string {
 		}
 	}
 	return capabilities
-}
-
-func setupLogger(level string) {
-	normalized, logLevel, ok := parseLogLevel(level)
-	if !ok {
-		normalized, logLevel = "info", slog.LevelInfo
-	}
-	logLevelVar.Set(logLevel)
-	appliedLogLevel.Store(normalized)
-
-	// LevelVar is shared with remote config, so a server override takes effect
-	// immediately without rebuilding the handler.
-	handler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevelVar})
-	slog.SetDefault(slog.New(handler))
-}
-
-// applyLogLevel changes the live logger level and reports whether the value is
-// one of the supported levels.
-func applyLogLevel(level string) bool {
-	normalized, logLevel, ok := parseLogLevel(level)
-	if !ok {
-		return false
-	}
-	logLevelVar.Set(logLevel)
-	appliedLogLevel.Store(normalized)
-	return true
-}
-
-func currentLogLevel() string {
-	if level, ok := appliedLogLevel.Load().(string); ok && level != "" {
-		return level
-	}
-	return "info"
-}
-
-func parseLogLevel(level string) (string, slog.Level, bool) {
-	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "debug":
-		return "debug", slog.LevelDebug, true
-	case "info", "":
-		return "info", slog.LevelInfo, true
-	case "warn", "warning":
-		return "warn", slog.LevelWarn, true
-	case "error":
-		return "error", slog.LevelError, true
-	default:
-		return "", 0, false
-	}
 }
 
 // hostUptimeSeconds is a reboot marker, not process uptime. It is reported as

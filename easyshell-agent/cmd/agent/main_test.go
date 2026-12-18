@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,29 +118,6 @@ func TestEnsureFileRootAllowsSystemRootOnlyWithOptIn(t *testing.T) {
 	}
 	if err := ensureFileRoot("/", true); err != nil {
 		t.Fatalf("explicit system-root opt-in should be accepted: %v", err)
-	}
-}
-
-func TestApplyLogLevelUpdatesLiveLevelVar(t *testing.T) {
-	oldLevel := logLevelVar.Level()
-	oldApplied := currentLogLevel()
-	defer func() {
-		logLevelVar.Set(oldLevel)
-		appliedLogLevel.Store(oldApplied)
-	}()
-
-	setupLogger("info")
-	if !applyLogLevel("DEBUG") {
-		t.Fatal("debug level rejected")
-	}
-	if logLevelVar.Level() != slog.LevelDebug || currentLogLevel() != "debug" {
-		t.Fatalf("level=%s applied=%q", logLevelVar.Level(), currentLogLevel())
-	}
-	if applyLogLevel("loud") {
-		t.Fatal("invalid level accepted")
-	}
-	if logLevelVar.Level() != slog.LevelDebug || currentLogLevel() != "debug" {
-		t.Fatal("invalid level changed the live logger")
 	}
 }
 

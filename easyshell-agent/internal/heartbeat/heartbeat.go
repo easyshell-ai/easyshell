@@ -4,80 +4,66 @@ import (
 	"context"
 	"crypto/rand"
 	"log/slog"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/client"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/collector"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/remoteconfig"
 )
+
+type Settings interface {
+	Snapshot() remoteconfig.Snapshot
+	IntervalChanged() <-chan struct{}
+}
 
 type Service struct {
 	client          *client.HTTPClient
 	agentID         string
-	interval        time.Duration
-	changed         chan struct{}
-	mu              sync.RWMutex
-	runtimeProvider func(time.Duration) *client.RuntimeInfo
+	settings        Settings
+	runtimeProvider func() *client.RuntimeInfo
 }
 
-func NewService(c *client.HTTPClient, agentID string, intervalSec int) *Service {
+func NewService(c *client.HTTPClient, agentID string, settings Settings, runtimeProvider func() *client.RuntimeInfo) *Service {
 	return &Service{
-		client:   c,
-		agentID:  agentID,
-		interval: time.Duration(intervalSec) * time.Second,
-		changed:  make(chan struct{}, 1),
+		client:          c,
+		agentID:         agentID,
+		settings:        settings,
+		runtimeProvider: runtimeProvider,
 	}
-}
-
-// SetRuntimeProvider installs the optional runtime snapshot builder. Keeping it a
-// setter preserves the existing constructor contract used by tests and embedders.
-func (s *Service) SetRuntimeProvider(provider func(time.Duration) *client.RuntimeInfo) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.runtimeProvider = provider
-}
-
-func (s *Service) UpdateInterval(newInterval time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if newInterval != s.interval && newInterval >= 1*time.Second {
-		slog.Info("heartbeat interval updated", "old", s.interval, "new", newInterval)
-		s.interval = newInterval
-		select {
-		case s.changed <- struct{}{}:
-		default:
-		}
-	}
-}
-
-func (s *Service) getInterval() time.Duration {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.interval
 }
 
 func (s *Service) Start(ctx context.Context) {
-	slog.Info("heartbeat service starting", "interval", s.getInterval())
 	s.run(ctx, s.sendHeartbeat)
 }
 
-func (s *Service) run(ctx context.Context, send func()) {
-	send()
-
-	ticker := time.NewTicker(s.getInterval())
-	defer ticker.Stop()
+func (s *Service) run(ctx context.Context, send func(remoteconfig.Snapshot)) {
+	current := s.settings.Snapshot()
+	slog.Info("heartbeat service starting", "interval", current.Interval)
+	send(current)
+	timer := time.NewTimer(current.Interval)
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			slog.Info("heartbeat service stopped")
 			return
-		case <-s.changed:
-			ticker.Reset(s.getInterval())
-		case <-ticker.C:
-			send()
-			ticker.Reset(s.getInterval())
+		case <-s.settings.IntervalChanged():
+			next := s.settings.Snapshot()
+			if next.Interval == current.Interval {
+				continue
+			}
+			// Advertise a longer cadence before the server's old deadline.
+			if next.Interval > current.Interval {
+				send(next)
+			}
+			current = next
+		case <-timer.C:
+			current = s.settings.Snapshot()
+			send(current)
 		}
+		timer.Reset(current.Interval)
 	}
 }
 
@@ -97,17 +83,14 @@ func heartbeatRequest(agentID string, sample collector.Metrics) *client.Heartbea
 	}
 }
 
-func (s *Service) sendHeartbeat() {
+func (s *Service) sendHeartbeat(applied remoteconfig.Snapshot) {
 	req := heartbeatRequest(s.agentID, collector.CollectMetrics())
-
-	s.mu.RLock()
-	provider := s.runtimeProvider
-	interval := s.interval
-	s.mu.RUnlock()
-
-	if provider != nil {
-		req.Runtime = provider(interval)
-	}
+	req.Runtime = s.runtimeProvider()
+	req.Runtime.HeartbeatInterval = int(applied.Interval / time.Second)
+	req.Runtime.MetricsInterval = req.Runtime.HeartbeatInterval
+	req.Runtime.LogLevel = strings.ToLower(applied.LogLevel.String())
+	req.Runtime.ConfigHash = applied.Hash
+	req.Runtime.ConfigAppliedAt = applied.AppliedAt
 
 	if err := s.client.SendHeartbeat(req); err != nil {
 		slog.Error("heartbeat failed", "error", err)

@@ -18,45 +18,39 @@ import (
 
 const pollInterval = 10 * time.Second
 
-// HeartbeatUpdater is the subset of the heartbeat service this package needs.
-type HeartbeatUpdater interface {
-	UpdateInterval(time.Duration)
+// Snapshot is one applied version. Metrics are collected once per heartbeat.
+type Snapshot struct {
+	Interval  time.Duration
+	LogLevel  slog.Level
+	Hash      string
+	AppliedAt string
 }
 
-// Applier owns the polling loop and the applied configuration snapshot.
+// Applier publishes immutable snapshots to the logger and heartbeat. Only
+// writers serialize; a slow poll never stalls either reader.
 type Applier struct {
-	client      *client.HTTPClient
-	agentID     string
-	heartbeat   HeartbeatUpdater
-	setLogLevel func(string) bool
-
-	mu        sync.RWMutex
-	hash      string
-	appliedAt time.Time
-	logLevel  atomic.Value // string
+	pollMu  sync.Mutex
+	current atomic.Pointer[Snapshot]
+	changed chan struct{}
 }
 
-// New builds an Applier. setLogLevel applies a validated level to the live
-// logger and reports whether the value was understood. initialLogLevel is
-// reported until the server supplies a valid level.
-func New(c *client.HTTPClient, agentID string, heartbeat HeartbeatUpdater, setLogLevel func(string) bool, initialLogLevel string) *Applier {
-	a := &Applier{
-		client:      c,
-		agentID:     agentID,
-		heartbeat:   heartbeat,
-		setLogLevel: setLogLevel,
-	}
-	level, ok := normalizeLogLevel(initialLogLevel)
-	if !ok {
-		level = "info"
-	}
-	a.logLevel.Store(level)
+func New(intervalSeconds int, initialLogLevel string) *Applier {
+	a := &Applier{changed: make(chan struct{}, 1)}
+	level, _ := parseLogLevel(initialLogLevel)
+	a.current.Store(&Snapshot{Interval: time.Duration(intervalSeconds) * time.Second, LogLevel: level})
 	return a
 }
 
+// Level implements slog.Leveler directly against the published version.
+func (a *Applier) Level() slog.Level { return a.current.Load().LogLevel }
+
+func (a *Applier) Snapshot() Snapshot { return *a.current.Load() }
+
+func (a *Applier) IntervalChanged() <-chan struct{} { return a.changed }
+
 // Run polls immediately, then every 10 seconds until ctx is cancelled.
-func (a *Applier) Run(ctx context.Context) {
-	a.Poll()
+func (a *Applier) Run(ctx context.Context, c *client.HTTPClient, agentID string) {
+	a.Poll(ctx, c, agentID)
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
@@ -64,102 +58,87 @@ func (a *Applier) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.Poll()
+			a.Poll(ctx, c, agentID)
 		}
 	}
 }
 
 // Poll fetches config v2 and falls back to the legacy endpoint when an older
 // server does not implement it.
-func (a *Applier) Poll() {
-	cfg, err := a.client.GetConfigV2()
+func (a *Applier) Poll(ctx context.Context, c *client.HTTPClient, agentID string) {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	cfg, err := c.GetConfigV2(ctx)
 	if err == nil {
-		if cfg.Hash != "" && a.applyValues(cfg.Values) {
-			a.markApplied(cfg.Hash)
+		if cfg.Hash != "" && cfg.Hash != a.current.Load().Hash {
+			a.apply(cfg.Values, cfg.Hash)
 		}
 		return
 	}
 	// A transient failure must not replace a known per-host override with global defaults.
-	if hash, _ := a.State(); hash != "" || !errors.Is(err, client.ErrConfigV2Unsupported) {
+	if a.current.Load().Hash != "" || !errors.Is(err, client.ErrConfigV2Unsupported) {
 		slog.Warn("versioned agent config unavailable; retaining current settings")
 		return
 	}
 
-	values, err := a.client.GetConfig(a.agentID)
+	values, err := c.GetConfig(ctx, agentID)
 	if err != nil {
 		slog.Warn("failed to poll config", "error", err)
 		return
 	}
-	a.applyValues(values)
+	a.apply(values, "")
 }
 
-func (a *Applier) applyValues(values map[string]string) bool {
-	// Validate before changing either setting. Metrics share the heartbeat cadence.
+func (a *Applier) apply(values map[string]string, hash string) {
+	previous := a.Snapshot()
+	next := previous
 	raw, hasInterval := values["agent.heartbeat.interval"]
-	seconds, err := strconv.Atoi(strings.TrimSpace(raw))
-	if hasInterval && (err != nil || seconds < 1 || seconds > 3600 || a.heartbeat == nil) {
-		return false
+	if hasInterval {
+		seconds, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || seconds < 1 || seconds > 3600 {
+			return
+		}
+		next.Interval = time.Duration(seconds) * time.Second
 	}
 	if value, ok := values["agent.log.level"]; ok {
-		level, valid := normalizeLogLevel(value)
-		if !valid || a.setLogLevel == nil || !a.setLogLevel(level) {
-			return false
+		level, valid := parseLogLevel(value)
+		if !valid {
+			return
 		}
-		a.logLevel.Store(level)
+		next.LogLevel = level
 	} else if !hasInterval {
-		return false
-	}
-	if hasInterval {
-		a.heartbeat.UpdateInterval(time.Duration(seconds) * time.Second)
-	}
-	return true
-}
-
-func (a *Applier) markApplied(hash string) {
-	if hash == "" {
 		return
 	}
-	a.mu.Lock()
-	if a.hash == hash {
-		a.mu.Unlock()
+	if hash != "" {
+		next.Hash = hash
+		next.AppliedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if next == previous {
 		return
 	}
-	a.hash = hash
-	a.appliedAt = time.Now().UTC()
-	a.mu.Unlock()
-	// Never log configuration values: an override could contain operator data.
-	slog.Info("applied remote config", "hash", hash)
-}
-
-// State returns the applied configuration hash and RFC3339 application time.
-func (a *Applier) State() (hash, appliedAt string) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.hash == "" {
-		return "", ""
+	a.current.Store(&next)
+	if next.Interval != previous.Interval {
+		select {
+		case a.changed <- struct{}{}:
+		default:
+		}
 	}
-	return a.hash, a.appliedAt.Format(time.RFC3339)
-}
-
-// LogLevel returns the currently applied level.
-func (a *Applier) LogLevel() string {
-	if level, ok := a.logLevel.Load().(string); ok && level != "" {
-		return level
+	if hash != "" {
+		slog.Info("applied remote config", "hash", hash)
 	}
-	return "info"
 }
 
-func normalizeLogLevel(value string) (string, bool) {
+func parseLogLevel(value string) (slog.Level, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "debug":
-		return "debug", true
+		return slog.LevelDebug, true
 	case "info", "":
-		return "info", true
+		return slog.LevelInfo, true
 	case "warn", "warning":
-		return "warn", true
+		return slog.LevelWarn, true
 	case "error":
-		return "error", true
+		return slog.LevelError, true
 	default:
-		return "", false
+		return slog.LevelInfo, false
 	}
 }

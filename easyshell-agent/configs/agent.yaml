@@ -44,8 +44,5 @@ agent:
 heartbeat:
   interval: 30
 
-metrics:
-  interval: 60
-
 log:
   level: info

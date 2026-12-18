@@ -464,9 +464,9 @@ func (c *HTTPClient) GetPendingJobs(agentID string) ([]PendingJob, error) {
 	return jobs, nil
 }
 
-func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
+func (c *HTTPClient) GetConfig(ctx context.Context, agentID string) (map[string]string, error) {
 	url := c.ServerURL + "/api/v1/agent/config?agentId=" + url.QueryEscape(agentID)
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build config request: %w", err)
 	}
@@ -522,8 +522,8 @@ type ConfigV2 struct {
 var ErrConfigV2Unsupported = errors.New("configuration v2 endpoint not found")
 
 // GetConfigV2 distinguishes a missing endpoint from an unavailable configuration.
-func (c *HTTPClient) GetConfigV2() (*ConfigV2, error) {
-	req, err := http.NewRequest(http.MethodGet, c.ServerURL+"/api/v1/agent/config/v2", nil)
+func (c *HTTPClient) GetConfigV2(ctx context.Context) (*ConfigV2, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ServerURL+"/api/v1/agent/config/v2", nil)
 	if err != nil {
 		return nil, fmt.Errorf("build config v2 request: %w", err)
 	}
@@ -541,7 +541,7 @@ func (c *HTTPClient) GetConfigV2() (*ConfigV2, error) {
 		return nil, fmt.Errorf("read config v2 response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusNotFound && c.bound == nil {
+		if resp.StatusCode == http.StatusNotFound {
 			var missing struct {
 				Code      int    `json:"code"`
 				ErrorCode string `json:"errorCode"`
