@@ -7,19 +7,35 @@ PROGRAM=easyshell
 COMMANDS="install update upgrade start stop restart status logs url token uninstall version help"
 
 find_dir() {
-  if [ -n "${EASHELL_DIR:-}" ] && [ -f "${EASHELL_DIR}/install.sh" ]; then
+  if [ -n "${EASHELL_DIR:-}" ]; then
+    [ -f "${EASHELL_DIR}/install.sh" ] || return 1
     printf '%s\n' "$EASHELL_DIR"
     return 0
   fi
+  selected=''
   for file in /etc/easyshell/install-dir "${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/easyshell/install-dir"; do
+    if [ "${1:-}" = uninstall ] && [ -L "$file" ]; then
+      return 1
+    fi
     if [ -r "$file" ]; then
-      candidate=$(cat "$file")
+      candidate=$(cat "$file") || return 1
+      if [ "${1:-}" = uninstall ]; then
+        [ -n "$candidate" ] && [ -f "$candidate/install.sh" ] || return 1
+        [ -z "$selected" ] || [ "$candidate" = "$selected" ] || return 1
+        selected=$candidate
+        continue
+      fi
       if [ -n "$candidate" ] && [ -f "$candidate/install.sh" ]; then
         printf '%s\n' "$candidate"
         return 0
       fi
     fi
   done
+  if [ "${1:-}" = uninstall ]; then
+    [ -n "$selected" ] || return 1
+    printf '%s\n' "$selected"
+    return 0
+  fi
   if command -v docker >/dev/null 2>&1; then
     for container in easyshell-server easyshell-web; do
       candidate=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null || true)
@@ -69,7 +85,7 @@ COMMANDS
   logs [service] Follow Compose logs (optionally one service)
   url            Print the access and setup URLs
   token          Print the one-time setup token
-  uninstall      Remove containers, data, images and the installation
+  uninstall      Remove verified instance resources and the installation
   version        Show installed version
   help [command] Show help, optionally for one command
 
@@ -152,11 +168,14 @@ EOF
       ;;
     uninstall)
       cat <<'EOF'
-Usage: easyshell uninstall [--keep-data] [--yes]
+Usage: easyshell uninstall [--keep-data] [--dry-run] [--yes]
 
-Remove EasyShell completely: containers, networks, data volumes (including
-MySQL/Redis data), EasyShell images, the installation directory and the
-easyshell command.
+Remove verified containers, networks, data volumes (including MySQL/Redis
+data), the installation directory and the matching easyshell command. Docker
+images remain shared across installations. Existing backups stay in backups/
+under the installation directory. Use --dry-run to check ownership.
+If the installation records conflict, specify EASHELL_DIR explicitly. Missing
+ownership records or incomplete cleanup require manual review and exit nonzero.
 
 Use --keep-data to remove only containers and networks; volumes, images and
 the installation remain, so `easyshell start` can bring it back. Use --yes to
@@ -203,7 +222,7 @@ _easyshell() {
     'logs:Follow logs'
     'url:Print access URLs'
     'token:Print setup token'
-    'uninstall:Remove EasyShell completely'
+    'uninstall:Remove verified instance resources'
     'version:Show version'
     'help:Show help'
   )
@@ -230,7 +249,28 @@ EOF
 }
 
 run_installer() {
-  dir=$(find_dir 2>/dev/null || true)
+  dir=$(find_dir "$1" 2>/dev/null || true)
+  if [ "$1" = uninstall ]; then
+    if [ -z "$dir" ] || [ -L "$dir/install.sh" ] || [ "$(cd -P -- "$dir" && pwd -P)" != "$dir" ] \
+        || [ ! -f "$dir/.easyshell-ownership.json" ] || [ -L "$dir/.easyshell-ownership.json" ]; then
+      printf 'Cannot verify installation directory. Check EASHELL_DIR and installation records.\n' >&2
+      exit 1
+    fi
+    # Do not delegate a destructive command to an old or replaced installer.
+    python3 -I - "$dir" <<'PY'
+from pathlib import Path
+import hashlib, json, sys
+root = Path(sys.argv[1])
+saved = json.loads((root / '.easyshell-ownership.json').read_text())
+script = root / 'install.sh'
+st = script.stat()
+stamp = [st.st_dev, st.st_ino, hashlib.sha256(script.read_bytes()).hexdigest()]
+if saved['directory'] != str(root) or saved['files']['install.sh'] != stamp:
+    sys.exit('Unverified installer; review installation records.')
+PY
+    export EASHELL_UNINSTALL_DIR="$dir"
+    export EASHELL_UNINSTALL_COMMAND="$0"
+  fi
   if [ -z "${dir:-}" ]; then
     printf 'EasyShell installation not found. Run the installer first:\n' >&2
     printf '  curl -fsSL https://easyshell.ai/install.sh | bash\n' >&2

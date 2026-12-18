@@ -43,6 +43,7 @@ INIT_SYSTEM=""
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then SUDO=""; elif command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else SUDO=""; fi
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/easyshell"
 STATE_FILE="$STATE_DIR/install-dir"
+SYSTEM_STATE_FILE=/etc/easyshell/install-dir
 INSTANCE_FOUND=0
 
 say() {
@@ -145,7 +146,7 @@ Options:
   --dry-run                  Read-only preflight and plan; no files/containers/volumes
   --install-docker           Allow Docker Engine/Compose installation
   --maintenance-confirmed    Update: confirm writers are fenced and active work reviewed
-  --keep-data                Uninstall: remove containers only; keep data, images and files
+  --keep-data                Uninstall: remove verified containers and networks only
   --yes                      Uninstall: skip the destructive confirmation prompt
   --print-os                 Print detected OS, architecture, init system and Docker plan
   --build                    Source tree only: use docker-compose.build.yml
@@ -159,9 +160,9 @@ Lifecycle (after installation):
   install.sh url             Print the access and setup URLs
   install.sh token           Print the one-time setup token
   install.sh status          Show version, containers and health
-  install.sh uninstall       Remove containers, volumes, images, the installation and the CLI
+  install.sh uninstall       Remove verified instance resources; shared image references stay
   install.sh uninstall --keep-data
-                             Remove containers only; keep data, images and files
+                             Keep data, images and files
   easyshell ...              Same commands from any directory after install
 
 Supported distributions (Docker auto-install):
@@ -189,7 +190,7 @@ parse_args() {
       install|auto|update|status|uninstall|start|stop|restart|logs|url|token) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
       help) usage; exit 0 ;;
       --version) (($# >= 2)) || die "缺少 --version 参数。" "Missing value for --version."; PRODUCT_VERSION="$2"; shift 2 ;;
-      --dir) (($# >= 2)) || die "缺少 --dir 参数。" "Missing value for --dir."; TARGET_DIR="$2"; shift 2 ;;
+      --dir) [[ -n "${2:-}" && -z "$TARGET_DIR" && "${2:-}" != *$'\n'* ]] || die "需要唯一的 --dir 路径。" "Specify one nonempty --dir path."; TARGET_DIR="$2"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
       --install-docker) INSTALL_DOCKER=1; shift ;;
       --maintenance-confirmed) MAINTENANCE=1; shift ;;
@@ -715,6 +716,14 @@ project_from_labels() {
 
 active_compose_files() {
   local raw file printed=0
+  if [[ -f "$ROOT/.easyshell-instance.json" && -f "$ROOT/.easyshell-ownership.json" ]]; then
+    printf '%s\n' "$ROOT/$COMPOSE_FILE" "$ROOT/.easyshell-instance.json"
+    return 0
+  fi
+  if [[ -f "$ROOT/.easyshell-legacy-update.json" ]]; then
+    printf '%s\n' "$ROOT/docker-compose.yml"
+    return 0
+  fi
   raw=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' easyshell-server 2>/dev/null || true)
   if [[ -n "$raw" && "$raw" != "<no value>" ]]; then
     IFS=',' read -ra files <<< "$raw"
@@ -736,6 +745,9 @@ compose() {
 }
 
 active_compose() {
+  case "$ACTION" in
+    start|restart|stop) compose "$@"; return ;;
+  esac
   local -a args=()
   local file
   while IFS= read -r file; do
@@ -746,9 +758,14 @@ active_compose() {
 
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
 
-install_cli() {
-  local target="${EASHELL_CLI_TARGET:-}" source="$ROOT/scripts/easyshell-cli.sh"
-  [[ -f "$source" ]] || return 1
+prepare_install() {
+  instance_resources prepare "$(cli_target)" || die "无法核实项目归属，拒绝安装。" \
+    "Cannot verify project ownership; refusing installation. For a legacy installation use the guarded update path."
+  COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE" -f "$ROOT/.easyshell-instance.json")
+}
+
+cli_target() {
+  local target="${EASHELL_CLI_TARGET:-}"
   if [[ -z "$target" ]]; then
     if [[ ${EUID:-$(id -u)} -eq 0 || -n "$SUDO" ]]; then
       target=/usr/local/bin/easyshell
@@ -756,45 +773,86 @@ install_cli() {
       target="$HOME/.local/bin/easyshell"
     fi
   fi
+  printf '%s' "$target"
+}
+
+install_cli() {
+  local target staged source="$ROOT/scripts/easyshell-cli.sh"
+  local -a elevate=()
+  target=$(cli_target)
+  [[ -f "$source" && ! -L "$source" && ! -L "$target" && ! -d "$target" ]] || return 1
+  [[ "$target" == /* && "$(realpath -m -- "$target")" == "$target" ]] || return 1
+  if [[ -e "$target" ]]; then
+    # A previous command may have been replaced, or may serve another root.
+    python3 -I - "$ROOT" "$target" <<'PY' || return 1
+import hashlib, json, sys
+from pathlib import Path
+root, target = map(Path, sys.argv[1:])
+receipt = root / '.easyshell-ownership.json'
+if receipt.resolve() != receipt or not receipt.is_file() or not target.is_file():
+    sys.exit(1)
+saved = json.loads(receipt.read_text())
+st = target.stat()
+stamp = [st.st_dev, st.st_ino, hashlib.sha256(target.read_bytes()).hexdigest()]
+if (saved.get('directory') != str(root.resolve()) or saved.get('cli') != str(target)
+        or st.st_nlink != 1 or saved.get('command') != stamp):
+    sys.exit(1)
+PY
+    cmp -s -- "$source" "$target" && return 0
+  fi
   if [[ "$target" == /usr/local/bin/* ]]; then
-    $SUDO install -m 0755 "$source" "$target" || return 1
+    if [[ -n "$SUDO" ]]; then elevate=("$SUDO"); fi
   else
     mkdir -p "$(dirname "$target")" || return 1
-    install -m 0755 "$source" "$target" || return 1
   fi
+  if [[ ! -e "$target" && -f "$ROOT/.easyshell-ownership.json" ]]; then
+    # Bind the inode before publishing it. A crash after rename leaves a
+    # verifiable command without granting a pending installation delete rights.
+    staged=$("${elevate[@]}" mktemp "$target.XXXXXXXX") || return 1
+    if ! "${elevate[@]}" install -m 0755 "$source" "$staged" \
+        || ! instance_resources stage "$target" "$staged" \
+        || ! "${elevate[@]}" mv -nT -- "$staged" "$target" || [[ -e "$staged" ]]; then
+      "${elevate[@]}" rm -f -- "$staged"
+      return 1
+    fi
+    return 0
+  fi
+  "${elevate[@]}" install -m 0755 "$source" "$target"
 }
 
 record_instance() {
+  local installed_cli=""
+  if [[ -L "$STATE_FILE" || -L "$SYSTEM_STATE_FILE" || -L "$ROOT/.easyshell-installed" \
+      || "$(realpath -m -- "$STATE_FILE")" != "$STATE_FILE" || "$(realpath -m -- "$SYSTEM_STATE_FILE")" != "$SYSTEM_STATE_FILE" ]] \
+      || { [[ -e "$STATE_FILE" ]] && ! printf '%s\n' "$ROOT" | cmp -s - "$STATE_FILE"; } \
+      || { [[ -e "$SYSTEM_STATE_FILE" ]] && ! printf '%s\n' "$ROOT" | $SUDO cmp -s - "$SYSTEM_STATE_FILE"; }; then
+    say "安装记录存在冲突，保留原命令和记录。" "Conflicting installation records; retaining the existing command and records."
+    return 1
+  fi
   mkdir -p "$STATE_DIR"
   printf '%s\n' "$ROOT" > "$STATE_FILE"
   chmod 600 "$STATE_FILE"
-  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-    mkdir -p /etc/easyshell 2>/dev/null || true
-    printf '%s\n' "$ROOT" > /etc/easyshell/install-dir 2>/dev/null || true
-    chmod 600 /etc/easyshell/install-dir 2>/dev/null || true
-  elif [[ -n "$SUDO" ]]; then
-    $SUDO mkdir -p /etc/easyshell 2>/dev/null || true
-    printf '%s\n' "$ROOT" | $SUDO tee /etc/easyshell/install-dir >/dev/null 2>&1 || true
-    $SUDO chmod 600 /etc/easyshell/install-dir 2>/dev/null || true
+  if [[ -z "${EASHELL_CLI_TARGET:-}" && ( $EUID -eq 0 || -n "$SUDO" ) && ! -L "$SYSTEM_STATE_FILE" ]]; then
+    $SUDO mkdir -p "$(dirname "$SYSTEM_STATE_FILE")" || return 1
+    printf '%s\n' "$ROOT" | $SUDO tee "$SYSTEM_STATE_FILE" >/dev/null || return 1
+    $SUDO chmod 600 "$SYSTEM_STATE_FILE" || return 1
   fi
   printf '%s\n' "${PRODUCT_VERSION:-installed}" > "$ROOT/.easyshell-installed"
   chmod 600 "$ROOT/.easyshell-installed"
-  install_cli || say "警告：无法安装 easyshell 命令；请重新运行安装器。" "Warning: could not install the easyshell command; rerun the installer."
-}
-
-forget_instance() {
-  local recorded
-  if [[ -f "$STATE_FILE" ]]; then
-    IFS= read -r recorded < "$STATE_FILE" || true
-    [[ "$recorded" == "$ROOT" ]] && rm -f "$STATE_FILE"
+  if install_cli; then
+    installed_cli=$(cli_target)
+  else
+    say "警告：无法安装 easyshell 命令；请重新运行安装器。" "Warning: could not install the easyshell command; rerun the installer."
   fi
-  if [[ -f /etc/easyshell/install-dir ]]; then
-    IFS= read -r recorded < /etc/easyshell/install-dir || true
-    if [[ "$recorded" == "$ROOT" ]]; then
-      $SUDO rm -f /etc/easyshell/install-dir 2>/dev/null || rm -f /etc/easyshell/install-dir 2>/dev/null || true
+  if [[ -f "$ROOT/.easyshell-ownership.json" ]]; then
+    instance_resources record "$installed_cli" "${1:-}" "${2:-}" || die "未能保存安装归属，请手动核对。" \
+      "Installation incomplete: could not finalize ownership. Review the retained installation."
+  else
+    if [[ -n "${1:-}" ]]; then
+      instance_resources legacy "$installed_cli" "$1" "$2" || die "无法核实升级配置。" "Cannot verify legacy upgrade configuration."
     fi
+    say "旧安装缺少归属记录，卸载需手动核对。" "Legacy installation has no ownership receipt; automatic removal remains disabled."
   fi
-  rm -f "$ROOT/.easyshell-installed" 2>/dev/null || true
 }
 
 docker_instance_dir() {
@@ -874,7 +932,6 @@ ensure_env() {
   fi
   if ((env_created)); then
     mv -f "$ROOT/.env.tmp.$$" "$ROOT/.env"
-    ENV_CREATED=1
   fi
 }
 
@@ -1016,6 +1073,28 @@ wait_health() {
   return 1
 }
 
+server_health_up() {
+  curl -q -fsS -m 3 -w '\n%{http_code}' "http://127.0.0.1:$1/actuator/health" 2>/dev/null | python3 -I -c '
+import json, sys
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError()
+    return result
+
+def invalid(_):
+    raise ValueError()
+
+try:
+    body, code = sys.stdin.buffer.read().rsplit(b"\n", 1)
+    data = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    sys.exit(0 if code == b"200" and isinstance(data, dict) and data.get("status") == "UP" else 1)
+except (ValueError, RecursionError):
+    sys.exit(1)
+'
+}
+
 wait_all() {
   local web server web_port server_port
   web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
@@ -1026,8 +1105,8 @@ wait_all() {
     wait_health "$service" "${HEALTH_TIMEOUT:-300}" || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
   done
   for _ in $(seq 1 30); do
-    curl -fsS -m 3 "http://127.0.0.1:${server_port}/actuator/health" 2>/dev/null | grep -q '"status":"UP"' \
-      && curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${web_port}/" 2>/dev/null && return 0
+    server_health_up "$server_port" \
+      && curl -q -fsS -m 3 -o /dev/null "http://127.0.0.1:${web_port}/" 2>/dev/null && return 0
     sleep 2
   done
   compose ps; return 1
@@ -1038,7 +1117,7 @@ start_fresh_stack() {
   [[ "$INSTALL_WAIT" =~ ^[0-9]+$ ]] && ((INSTALL_WAIT >= 60)) || INSTALL_WAIT=900
   deadline=$((SECONDS + INSTALL_WAIT))
   say "==> 启动 secrets 初始化" "==> starting the secrets initializer"
-  compose up -d --no-deps --force-recreate --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
+  compose up -d --no-deps --force-recreate easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
   if ! wait_exited_ok easyshell-secrets 180; then
     compose logs --no-color --tail=120 easyshell-secrets || true
     die "secrets 初始化失败；请检查上面的日志。" "secrets initialization failed; inspect the logs above."
@@ -1077,7 +1156,7 @@ start_existing_stack() {
   local deadline
   [[ "$INSTALL_WAIT" =~ ^[0-9]+$ ]] && ((INSTALL_WAIT >= 60)) || INSTALL_WAIT=900
   deadline=$((SECONDS + INSTALL_WAIT))
-  active_compose up -d --no-deps --force-recreate --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
+  active_compose up -d --no-deps --force-recreate easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
   wait_exited_ok easyshell-secrets 180 || die "secrets 初始化失败。" "secrets initialization failed."
   active_compose up -d --no-deps easyshell-mysql easyshell-redis || die "MySQL/Redis 启动失败。" "MySQL/Redis start failed."
   wait_health easyshell-mysql 300 || die "MySQL 未健康。" "MySQL did not become healthy."
@@ -1101,13 +1180,11 @@ cleanup_failed_install() {
   local rc=$?
   trap - EXIT
   if ((rc != 0)); then
-    say "安装未完成；输出容器状态并清理本次容器（保留数据卷）。" "Installation did not complete; showing state and removing this attempt's containers (volumes retained)."
+    say "安装未完成；保留现有资源以便继续安装。" "Installation did not complete; retaining resources for a retry."
     compose ps 2>/dev/null || true
     for service in easyshell-secrets easyshell-db-user easyshell-server; do
       compose logs --no-color --tail=100 "$service" 2>/dev/null || true
     done
-    compose down --remove-orphans >/dev/null 2>&1 || true
-    if [[ "${ENV_CREATED:-0}" == "1" ]]; then rm -f "$ROOT/.env"; fi
   fi
   exit "$rc"
 }
@@ -1134,6 +1211,7 @@ fresh_install() {
     fi
     return 0
   fi
+  prepare_install
   ensure_env
   adapt_resources_env
   local install_version="$PRODUCT_VERSION" env_version
@@ -1144,13 +1222,6 @@ fresh_install() {
   export EASYSHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$install_version"
   export EASYSHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$install_version"
   export EASYSHELL_CODE_SANDBOX_IMAGE="laolupaojiao/easyshell-code-sandbox:$install_version"
-  local project
-  project=$(project_name)
-  if volume_exists "${project}_mysql84_data"; then
-    for volume in easyshell_secrets db_root_secret; do
-      volume_exists "${project}_${volume}"         || die "检测到 MySQL 数据卷，但缺少 ${project}_${volume}。请恢复原来的 secrets 卷，或在确认无数据后删除数据卷再重装。"              "MySQL data exists but ${project}_${volume} is missing. Restore the original secrets volume, or remove the data volume only if you accept data loss."
-    done
-  fi
   trap cleanup_failed_install EXIT
   say "==> 校验 Compose 配置" "==> validating Compose configuration"
   compose config --quiet
@@ -1161,6 +1232,8 @@ fresh_install() {
     say "==> 拉取固定版本镜像 $PRODUCT_VERSION" "==> pulling fixed image version $PRODUCT_VERSION"
     compose pull
   fi
+  # Pull/build can be long: repeat the inventory immediately before recreation.
+  prepare_install
   say "==> 启动 EasyShell" "==> starting EasyShell"
   start_fresh_stack
   trap - EXIT
@@ -1536,18 +1609,21 @@ refresh_installed_bundle() {
 # Normal update for 1.2+/2.x: back up, pull fixed images, preserve MySQL/Redis
 # containers and volumes, then restart application services. No schema reset.
 update_guarded() {
-  local old="$1" app_only="${2:-0}" stamp backup_dir file
+  local old="$1" app_only="${2:-0}" stamp backup_dir
   local -a compose_args=()
   ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
   [[ -x "$ROOT/scripts/upgrade.sh" ]] || die "缺少 scripts/upgrade.sh。" "scripts/upgrade.sh is missing."
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   backup_dir="$ROOT/backups/easyshell-upgrade-$stamp"
   say "==> 使用守卫升级路径：$old → $PRODUCT_VERSION" "==> using guarded upgrade path: $old → $PRODUCT_VERSION"
-  PROJECT="$(project_from_labels || true)"
-  while IFS= read -r file; do
-    [[ -n "$file" ]] && compose_args+=(--compose-file "$file")
-  done < <(active_compose_files)
-  local extra=() updater_tmp rc=0 image_override
+  PROJECT=""
+  instance_resources update "$(cli_target)" || die "更新前无法核实安装归属。" "Cannot verify installation ownership before update."
+  adapt_resources_env
+  compose_args=(--compose-file "$ROOT/docker-compose.yml")
+  if [[ -f "$ROOT/.easyshell-ownership.json" ]]; then
+    compose_args+=(--compose-file "$ROOT/.easyshell-instance.json")
+  fi
+  local extra=() updater_tmp rc=0 image_override override_digest current_digest
   ((app_only)) && extra+=(--app-only)
   image_override=$(mktemp "${TMPDIR:-/tmp}/easyshell-images.XXXXXX.yml")
   cat >"$image_override" <<EOF
@@ -1561,11 +1637,18 @@ services:
   easyshell-code-sandbox:
     image: laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION
 EOF
+  override_digest=$(sha256sum < "$image_override") || return 1
+  override_digest=${override_digest%% *}
   compose_args+=(--compose-file "$image_override")
   updater_tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-updater.XXXXXX")
   if ! download_bundle_to "$updater_tmp"; then
     rm -rf "$updater_tmp" "$image_override"
     return 1
+  fi
+  if ! instance_resources update "$(cli_target)" || ! current_digest=$(sha256sum < "$image_override") \
+      || [[ "${current_digest%% *}" != "$override_digest" ]]; then
+    rm -rf "$updater_tmp" "$image_override"
+    die "升级前安装归属或配置发生变化。" "Installation ownership or configuration changed before upgrade."
   fi
   bash "$updater_tmp/out/scripts/upgrade.sh" "${compose_args[@]}" \
     --project "$(project_name)" \
@@ -1582,9 +1665,10 @@ EOF
     say "警告：无法更新已安装的安装器和脚本；请重新运行官方安装命令。" \
         "Warning: could not refresh the installed installer and scripts; rerun the official install command."
   fi
-  rm -rf "$updater_tmp" "$image_override"
   pin_env_version
-  record_instance
+  ( record_instance "$image_override" "$override_digest" ) || rc=$?
+  rm -rf "$updater_tmp" "$image_override"
+  ((rc == 0)) || return "$rc"
   print_ready
 }
 
@@ -1606,9 +1690,8 @@ update_install() {
     say "dry-run：旧版本 $old，将备份并升级到 $PRODUCT_VERSION。" "dry-run: old version $old; would back up and upgrade to $PRODUCT_VERSION."
     return 0
   fi
-  adapt_resources_env
   case "$old" in
-    1.1.2*) update_112 "$old" ;;
+    1.1.2*) adapt_resources_env; update_112 "$old" ;;
     1.2.*) update_guarded "$old" 0 ;;
     2.*) update_guarded "$old" 1 ;;
     *) die "不支持从 $old 自动升级。如果实际版本是 2.x，请设置 EASHELL_OLD_VERSION=2.0.2 后重试。" \
@@ -1618,12 +1701,33 @@ update_install() {
 
 instance_dir() {
   local recorded dir
-  if [[ -n "$TARGET_DIR" && -f "$TARGET_DIR/.env" ]]; then printf '%s' "$TARGET_DIR"; return 0; fi
+  if [[ "$REQUESTED_ACTION" == uninstall && -n "${EASHELL_UNINSTALL_DIR:-}" ]]; then
+    [[ -z "$TARGET_DIR" || "$TARGET_DIR" == "$EASHELL_UNINSTALL_DIR" ]] || return 1
+    [[ -f "$EASHELL_UNINSTALL_DIR/.env" ]] || return 1
+    printf '%s' "$EASHELL_UNINSTALL_DIR"; return 0
+  fi
+  if [[ -n "$TARGET_DIR" ]]; then
+    [[ -f "$TARGET_DIR/.env" ]] || return 1
+    printf '%s' "$TARGET_DIR"; return 0
+  fi
   if [[ -f "$ROOT/.env" ]]; then printf '%s' "$ROOT"; return 0; fi
+  # Never redirect an explicit bundle install to another root discovered by
+  # container name or the per-user state file.
+  if [[ "$REQUESTED_ACTION" == install && -f "$ROOT/$COMPOSE_FILE" ]]; then return 1; fi
+  if [[ "$REQUESTED_ACTION" == uninstall && ( -e "$ROOT/.easyshell-installed" || -e "$ROOT/.easyshell-ownership.json" ) ]]; then
+    return 1
+  fi
   if [[ -f "$STATE_FILE" ]]; then
-    IFS= read -r recorded < "$STATE_FILE" || true
+    if [[ "$REQUESTED_ACTION" == uninstall ]]; then
+      [[ ! -L "$STATE_FILE" && "$(realpath -- "$STATE_FILE")" == "$STATE_FILE" ]] || return 1
+      IFS= read -r recorded < "$STATE_FILE" || return 1
+      printf '%s\n' "$recorded" | cmp -s - "$STATE_FILE" || return 1
+    else
+      IFS= read -r recorded < "$STATE_FILE" || true
+    fi
     if [[ -n "$recorded" && -f "$recorded/.env" ]]; then printf '%s' "$recorded"; return 0; fi
   fi
+  [[ "$REQUESTED_ACTION" != uninstall ]] || return 1
   if dir=$(docker_instance_dir); then printf '%s' "$dir"; return 0; fi
   if [[ -f "$HOME/easyshell/.env" ]]; then printf '%s' "$HOME/easyshell"; return 0; fi
   return 1
@@ -1644,6 +1748,11 @@ choose_action() {
   ROOT="$dir"
   if ((!BUILD)); then COMPOSE_FILES=(-f "$ROOT/docker-compose.yml"); fi
   if [[ "$REQUESTED_ACTION" != "auto" ]]; then return 0; fi
+  if [[ -f "$ROOT/.easyshell-ownership.json" && ! -L "$ROOT/.easyshell-ownership.json" ]] \
+      && python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin).get("phase") != "pending")' < "$ROOT/.easyshell-ownership.json"; then
+    ACTION=install
+    return 0
+  fi
   if ! interactive_shell; then
     # Non-interactive reruns keep the existing auto-update behavior, which still
     # requires an explicit --maintenance-confirmed on the command line.
@@ -1663,7 +1772,7 @@ choose_action() {
       fi
       say "  1) 更新" "  1) Update"
       say "  2) 状态" "  2) Status"
-      say "  3) 卸载（删除数据、镜像和安装目录）" "  3) Uninstall (delete data, images and installation)"
+      say "  3) 卸载（删除数据和安装目录）" "  3) Uninstall (delete data and installation)"
       say "  4) 退出" "  4) Exit"
     } >/dev/tty
     prompt "选择 [$default_choice]: " "Choice [$default_choice]: " >/dev/tty
@@ -1685,7 +1794,7 @@ choose_action() {
         ACTION="status"
         return 0 ;;
       3)
-        prompt '完整卸载会永久删除容器、数据卷、镜像和安装目录；继续？[y/N] ' 'Full uninstall permanently removes containers, data volumes, images and the installation; continue? [y/N] ' >/dev/tty
+        prompt '卸载会永久删除容器、数据卷和安装目录；继续？[y/N] ' 'Uninstall permanently removes containers, data volumes and the installation; continue? [y/N] ' >/dev/tty
         read -r answer </dev/tty || answer=""
         [[ "$answer" =~ ^[Yy]$ ]] || { say "已取消。" "Cancelled."; exit 0; }
         ASSUME_YES=1
@@ -1797,7 +1906,14 @@ remote_bundle() {
 
 lifecycle_action() {
   local action="$1"
-  PROJECT="$(project_from_labels || true)"
+  case "$action" in
+    start|restart|stop)
+      instance_resources lifecycle "$(cli_target)" || die "无法核实安装归属。" "Cannot verify installation ownership."
+      COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE")
+      if [[ -f "$ROOT/.easyshell-ownership.json" ]]; then COMPOSE_FILES+=(-f "$ROOT/.easyshell-instance.json"); fi
+      ;;
+    *) PROJECT="$(project_from_labels || true)" ;;
+  esac
   adapt_resources_env
   case "$action" in
     start)
@@ -1845,128 +1961,473 @@ confirm_full_uninstall() {
     say "完整卸载将永久删除：" "Full uninstall permanently removes:"
     say "  - 容器和网络" "  - containers and networks"
     say "  - MySQL/Redis、密钥和沙箱数据卷" "  - MySQL/Redis, secret and sandbox volumes"
-    say "  - EasyShell 应用镜像" "  - EasyShell application images"
-    say "  - 安装目录 $ROOT 和 easyshell 命令" "  - the installation at $ROOT and the easyshell command"
+    say "  - 共享镜像保留" "  Shared image references are retained."
+    say "  - 安装文件和命令（保留备份目录）" "  - installation files at $ROOT and the command (backups retained)"
   } >/dev/tty
   prompt '确认完整卸载？[y/N] ' 'Confirm full uninstall? [y/N] ' >/dev/tty
   read -r answer </dev/tty || answer=""
   [[ "$answer" =~ ^[Yy]$ ]]
 }
 
-uninstall_guard() {
-  case "$ROOT" in
-    ""|"/"|"/root"|"/home"|"/usr"|"/etc"|"/var"|"$HOME")
-      die "拒绝删除系统目录：$ROOT" "Refusing to remove a system directory: $ROOT" ;;
-  esac
-  if [[ -d "$ROOT/.git" ]]; then
-    die "拒绝删除源码目录：$ROOT。请在发布安装目录中卸载，或使用 --keep-data。" \
-        "Refusing to remove a source checkout: $ROOT. Run uninstall from the release installation or use --keep-data."
-  fi
-  [[ -f "$ROOT/.env" && -f "$ROOT/docker-compose.yml" ]] \
-    || die "拒绝删除：$ROOT 不是完整的 EasyShell 安装目录。" \
-         "Refusing to remove $ROOT: it is not a complete EasyShell installation."
-}
+# Keep this with the standalone installer: never source cleanup code from --dir.
+# Compose down reselects an entire project. Select immutable container/network
+# IDs instead, and bind named volumes to the installation across --keep-data.
+instance_resources() {
+  python3 -I - "$1" "$ROOT" "$(project_name)" "$STATE_FILE" "$SYSTEM_STATE_FILE" "$2" "$DRY_RUN" "$KEEP_DATA" "$SUDO" "$COMPOSE_FILE" "${3:-}" "${4:-}" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
 
-remove_installed_cli() {
-  local target
-  for target in "${EASHELL_CLI_TARGET:-}" /usr/local/bin/easyshell "$HOME/.local/bin/easyshell"; do
-    [[ -n "$target" && -f "$target" ]] || continue
-    grep -q 'EasyShell command line interface' "$target" 2>/dev/null || continue
-    if [[ "$target" == /usr/local/bin/* && ${EUID:-$(id -u)} -ne 0 && -n "$SUDO" ]]; then
-      $SUDO rm -f -- "$target" 2>/dev/null || true
-    else
-      rm -f -- "$target" 2>/dev/null || true
-    fi
-    say "已删除命令：$target" "Removed command: $target"
-  done
-}
+mode, directory, project, state, system, target, dry, keep, sudo, filename, override, digest = sys.argv[1:]
+root = Path(directory)
+compose = root / filename
+overlay = root / '.easyshell-instance.json'
+backups = root / 'backups'
+owner_label = 'ai.easyshell.instance'
+marker = root / '.easyshell-installed'
+receipt = root / '.easyshell-ownership.json'
+legacy = root / '.easyshell-legacy-update.json'
+source = root / 'scripts/easyshell-cli.sh'
+prefix = 'com.docker.compose.'
+services = ['easyshell-' + name for name in (
+    'web', 'server', 'code-sandbox', 'db-user', 'redis', 'mysql', 'secrets')]
 
-uninstall_full() {
-  local image image_id project volume network
-  local -a images=()
-  project="$(project_name)"
+def require(condition, message):
+    if not condition:
+        sys.exit('Ownership check failed: ' + str(message))
 
-  # Resolve the images before removing the compose file.
-  if [[ -f "$ROOT/docker-compose.yml" ]]; then
-    while IFS= read -r image; do
-      [[ -n "$image" ]] && images+=("$image")
-    done < <(active_compose config --images 2>/dev/null | sort -u)
-  fi
-  # Also catch EasyShell tags left by earlier releases, not just this compose file.
-  while IFS= read -r image; do
-    [[ -n "$image" ]] && images+=("$image")
-  done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
-    | grep -E '(^|/)easyshell-(server|web|code-sandbox):' || true)
+def regular(path):
+    require(path.is_absolute() and path.resolve() == path and path.is_file()
+            and path.stat().st_nlink == 1, path)
+    return path
 
-  say "==> 停止并删除容器、网络和数据卷" "==> stopping and removing containers, networks and volumes"
-  active_compose down --volumes --remove-orphans \
-    || say "警告：Compose 未能完全清理，继续删除剩余资源。" \
-            "Warning: Compose cleanup was incomplete; removing remaining resources."
+def identity(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino]
 
-  # Compose removes declared volumes; this also catches volumes left by older releases.
-  while IFS= read -r volume; do
-    [[ -n "$volume" ]] || continue
-    docker volume rm -f -- "$volume" >/dev/null 2>&1 || true
-  done < <(docker volume ls -q --filter "label=com.docker.compose.project=${project}" 2>/dev/null || true)
+def fingerprint(path):
+    return identity(regular(path)) + [hashlib.sha256(path.read_bytes()).hexdigest()]
 
-  while IFS= read -r network; do
-    [[ -n "$network" ]] || continue
-    docker network rm "$network" >/dev/null 2>&1 || true
-  done < <(docker network ls -q --filter "label=com.docker.compose.project=${project}" 2>/dev/null || true)
+def docker(*args):
+    return subprocess.check_output(['docker', *args], stdin=subprocess.DEVNULL).decode()
 
-  for image in "${images[@]}"; do
-    image_id=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
-    [[ -n "$image_id" ]] || continue
-    # Never remove an image that another stack still references.
-    if [[ -n "$(docker ps -aq --filter "ancestor=${image_id}" 2>/dev/null || true)" ]]; then
-      say "保留仍被其他容器使用的镜像：$image" "Keeping image still used by another container: $image"
-      continue
-    fi
-    if docker image rm -f -- "$image_id" >/dev/null 2>&1; then
-      say "已删除镜像：$image" "Removed image: $image"
-    fi
-  done
+def inspect(kind, key):
+    item, = json.loads(docker(kind, 'inspect', key))
+    require(item['Name' if kind == 'volume' else 'Id'] == key, key)
+    return item
 
-  remove_installed_cli
-  forget_instance || true
-  rmdir "$STATE_DIR" 2>/dev/null || true
-  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-    rmdir /etc/easyshell 2>/dev/null || true
-  elif [[ -n "$SUDO" ]]; then
-    $SUDO rmdir /etc/easyshell 2>/dev/null || true
-  fi
+def listed(kind):
+    args = ['ps', '-aq', '--no-trunc'] if kind == 'container' else [kind, 'ls', '-q']
+    if kind == 'network':
+        args.append('--no-trunc')
+    keys = docker(*args, '--filter', 'label=' + prefix + 'project=' + project).splitlines()
+    for key in keys:
+        require(re.fullmatch(r'[a-zA-Z0-9_.-]+' if kind == 'volume' else '[a-f0-9]{64}', key), kind)
+    return set(keys)
 
-  say "已完整卸载 EasyShell：容器、网络、数据卷、镜像、安装目录和 easyshell 命令均已删除。" \
-      "EasyShell is fully uninstalled: containers, networks, volumes, images, the installation and the easyshell command were removed."
-  trap 'rm -rf -- "$ROOT" 2>/dev/null || true' EXIT
+def shipped_override(item, service, files):
+    # v2.0.7 removed its generated image override before recording the new
+    # bundle. Never load that path or use this handover for deletion.
+    require(saved is None and mode in ('update', 'lifecycle') and not os.path.lexists(legacy), files)
+    parts = files.split(',')
+    require(parts[0] == str(compose) and len(parts) in (2, 3) and parts[2:] in ([], ['-']), files)
+    temp = Path(parts[1])
+    require(str(temp) == parts[1] and temp.is_absolute() and temp.parent in (Path('/tmp'), Path(os.getenv('TMPDIR', '/tmp')))
+            and temp.resolve() == temp and not os.path.lexists(temp)
+            and re.fullmatch(r'easyshell-images\.[a-zA-Z0-9]{6}\.yml', temp.name), files)
+    regular(root / 'docker-compose.pre-upgrade.yml')
+    require(regular(Path(target)).read_bytes() == source.read_bytes(), 'legacy command')
+    version = regular(marker).read_text().strip()
+    require(regular(root / 'VERSION').read_text().strip() == version and
+            [line for line in (root / '.env').read_text().splitlines() if line.startswith('EASHELL_VERSION=')]
+            == ['EASHELL_VERSION=' + version], 'legacy version')
+    image = 'easyshell-server' if service == 'easyshell-secrets' else service
+    require(image in ('easyshell-server', 'easyshell-web', 'easyshell-code-sandbox')
+            and item['Config']['Image'] == 'laolupaojiao/' + image + ':' + version, 'legacy image')
+    state_files()
+    handover.add(files)
+    require(len(handover) == 1, 'conflicting legacy overrides')
+
+def owned_container(cid):
+    item = inspect('container', cid)
+    labels = item['Config']['Labels']
+    service = labels[prefix + 'service']
+    require(service in declared['services'] and service in services
+            and declared['services'][service]['container_name'] == service
+            and item['Name'] == '/' + service and labels[prefix + 'project'] == project
+            and labels[prefix + 'project.working_dir'] == directory
+            and labels.get(owner_label) == owner
+            and labels[prefix + 'oneoff'].lower() == 'false', cid)
+    files = labels[prefix + 'project.config_files']
+    if files not in configurations:
+        shipped_override(item, service, files)
+    return service, item
+
+def resource(kind, key):
+    item = inspect(kind, key)
+    labels = item['Labels']
+    name = labels[prefix + kind]
+    spec = declared[kind + 's'][name]
+    require(labels[prefix + 'project'] == project and labels.get(owner_label) == owner and not spec.get('external')
+            and item['Name'] == spec['name'] == project + '_' + name, key)
+    if kind == 'network':
+        require(isinstance(item['Containers'], dict) and set(item['Containers']) <= container_ids, key)
+        return key
+    require(item['Driver'] == 'local' and not item.get('Options') and item['CreatedAt'], key)
+    return [item['CreatedAt'], item['Labels']]
+
+def references(kind, key):
+    ids = docker('ps', '-aq', '--no-trunc', '--filter', kind + '=' + key).splitlines()
+    require(set(ids) <= container_ids, 'shared ' + key)
+
+def validate_root():
+    require(directory == str(root.resolve()) and len(root.parts) >= 3 and root.is_dir()
+            and root != Path.home().resolve() and root not in Path.home().resolve().parents
+            and not os.path.ismount(root) and (mode != 'remove' or not os.path.lexists(root / '.git'))
+            and '\n' not in directory and ',' not in directory, directory)
+    for path in (compose, root / 'install.sh', source):
+        regular(path)
+    if mode != 'prepare' or os.path.lexists(root / '.env'):
+        regular(root / '.env')
+    if mode in ('record', 'remove') or os.path.lexists(marker):
+        require(re.fullmatch(r'(?:installed|v?\d+\.\d+\.\d+([.-][A-Za-z0-9_.-]+)?)\n',
+                             regular(marker).read_text()), marker)
+    if os.path.lexists(backups):
+        require(backups.is_dir() and backups.resolve() == backups and not os.path.ismount(backups), backups)
+    require(re.fullmatch('[a-z0-9][a-z0-9_-]*', project), 'project')
+
+def bundle_files(recording=False):
+    # Never recursively claim backups, other installations or added user files.
+    names = {'.env', '.env.example', 'VERSION', 'verified-release-set.json', 'install.sh',
+             'docker-compose.yml', 'docker-compose.pre-upgrade.yml', 'docker-compose.build.yml',
+             'docker-compose.trial.yml', marker.name, receipt.name, overlay.name}
+    scripts = {'backup-common', 'backup', 'deploy', 'easyshell-cli', 'init-secrets',
+               'mysql84-entrypoint', 'server-entrypoint', 'upgrade-db-app-user', 'upgrade',
+               'test-docker-upgrade', 'test-install-os', 'test-install-resume', 'test-release-discovery',
+               'test-sandbox-runtime', 'test-sandbox-secrets', 'test-uninstall'}
+    scripts = {s + '.sh' for s in scripts}
+    files = {}
+    for path in root.iterdir():
+        if path == backups or (recording and path == receipt):
+            continue
+        if path == source.parent:
+            require(path.resolve() == path and not os.path.ismount(path), path)
+            for script in path.iterdir():
+                require(script.name in scripts, script)
+                files[script] = fingerprint(script)
+        else:
+            require(path.name in names, path)
+            files[path] = fingerprint(path)
+    return files
+
+def manifest(files):
+    # Lifecycle commands update .env in place; bind its identity, not its values.
+    return {str(p.relative_to(root)): stamp[:2] if p == root / '.env' else stamp
+            for p, stamp in files.items() if p != receipt}
+
+def state_bytes(path):
+    regular(path)
+    if str(path) == system and sudo:
+        return subprocess.check_output([sudo, 'cat', '--', system])
+    return path.read_bytes()
+
+def remove_file(path):
+    if sudo and str(path) in (system, '/usr/local/bin/easyshell'):
+        subprocess.check_call([sudo, 'rm', '--', str(path)])
+    else:
+        path.unlink()
+    require(not os.path.lexists(path), path)
+
+def state_files():
+    expected = os.fsencode(directory + '\n')
+    paths = [Path(p) for p in dict.fromkeys((state, system)) if os.path.lexists(p)]
+    require(Path(state) in paths and all(state_bytes(p) == expected for p in paths),
+            'conflicting installation records')
+    if target == '/usr/local/bin/easyshell':
+        require(Path(system) in paths, 'missing system installation record')
+    return {str(p): identity(p) for p in paths}
+
+def cli_files(saved):
+    require(state_files() == saved['records'], 'changed installation records')
+    require(saved['cli'] == target and target, 'CLI path')
+    require(os.environ.get('EASHELL_UNINSTALL_COMMAND', target) == target, 'invoked command path')
+    cli = Path(target)
+    require(root not in cli.parents and fingerprint(cli) == saved['command']
+            and cli.read_bytes() == regular(source).read_bytes(), cli)
+    return cli, [Path(p) for p in saved['records']]
+
+def write_receipt(value, destination=receipt):
+    with tempfile.NamedTemporaryFile(mode='w', dir=root, delete=False) as out:
+        json.dump(value, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, destination)
+
+def owner_config(token):
+    return {section: {name: {'labels': {owner_label: token}} for name in declared.get(section, {})}
+            for section in ('services', 'networks', 'volumes')}
+
+def check_names():
+    # Compose can reuse an existing name even if its project label is absent.
+    # This census can only veto creation; its output never selects a deletion.
+    for kind, known in [('volume', volumes), ('network', networks)]:
+        names = set()
+        for name, spec in declared.get(kind + 's', {}).items():
+            require(not spec.get('external') and spec['name'] == project + '_' + name, name)
+            names.add(spec['name'])
+        if kind == 'volume':
+            require(names.intersection(docker('volume', 'ls', '-q').splitlines()) <= set(known),
+                    'unattributed volume name')
+        else:
+            for row in docker('network', 'ls', '--no-trunc', '--format', '{{.Name}} {{.ID}}').splitlines():
+                name, key = row.split()
+                require(name not in names or key in known, 'unattributed network ' + name)
+    for row in docker('ps', '-a', '--no-trunc', '--format', '{{.Names}} {{.ID}}').splitlines():
+        name, key = row.split()
+        require(name not in declared['services'] or containers.get(name) == key, 'unattributed container ' + name)
+
+def prepare():
+    # Use the verified inventory: a failed volume lookup must not be interpreted
+    # as a fresh database. Check only services declared by this installation.
+    declared_volumes = declared.get('volumes', {})
+    if project + '_mysql84_data' in volumes:
+        for secret in ('easyshell_secrets', 'db_root_secret'):
+            if secret in declared_volumes:
+                require(declared_volumes[secret]['name'] in volumes, 'missing MySQL secret volume ' + secret)
+    for path in (Path(state), Path(system)):
+        if os.path.lexists(path):
+            require(state_bytes(path) == os.fsencode(directory + '\n'), 'conflicting installation records')
+    if saved is not None:
+        require(saved['compose'] == fingerprint(compose), 'changed Compose file')
+        if saved['phase'] == 'installed' or os.path.lexists(target):
+            cli_files(saved)
+            require(saved['marker'] == fingerprint(marker), 'changed installation marker')
+        else:
+            require(saved['cli'] == target, 'pending command path')
+        return
+    require(not (container_ids or networks or volumes or os.path.lexists(marker)
+                 or os.path.lexists(overlay) or os.path.lexists(target)), 'existing project without ownership proof')
+    token = secrets.token_hex(24)
+    # Compose carries the nonce on every resource, including resources created
+    # before the first container. A partial receipt never authorizes removal.
+    with overlay.open('x') as out:
+        json.dump(owner_config(token), out)
+        out.flush()
+        os.fsync(out.fileno())
+    write_receipt(dict(instance, phase='pending', cli=target, owner=token, overlay=fingerprint(overlay),
+                       compose=fingerprint(compose), configurations=[]))
+
+def record():
+    cli = Path(target)
+    require(target and regular(cli).read_bytes() == regular(source).read_bytes(), 'CLI')
+    if saved['phase'] == 'pending':
+        cli_files(saved)
+    require('easyshell-server' in containers and set(volumes) == mounted, 'live instance')
+    files = {} if os.path.lexists(root / '.git') else manifest(bundle_files(recording=True))
+    write_receipt(dict(instance, phase='installed', owner=owner, overlay=fingerprint(overlay),
+                       compose=fingerprint(compose), marker=fingerprint(marker), configurations=sorted(observed),
+                       records=state_files(), cli=target, command=fingerprint(cli), volumes=volumes, files=files))
+
+def remove():
+    receipt_stamp = fingerprint(receipt)
+    require(saved['compose'] == fingerprint(compose) and saved['marker'] == fingerprint(marker), 'installation identity')
+    retained = identity(backups) if backups.exists() else None
+    if keep == '0':
+        files = bundle_files()
+        require(manifest(files) == saved['files'], 'changed installation files')
+    if keep == '0' or 'EASHELL_UNINSTALL_COMMAND' in os.environ:
+        cli, records = cli_files(saved)
+    for kind, keys in [('network', networks), ('volume', volumes if keep == '0' else {})]:
+        for key in keys:
+            references(kind, key)
+    # Neither a published tag nor its digest proves exclusive ownership. A
+    # stopped or containerless installation may still need the very same tag.
+    print('Retaining Docker image references (shared cache).')
+    if dry == '1':
+        print('dry-run: verified containers:', *containers, 'networks:', *networks)
+        if keep == '0':
+            print('dry-run: verified volumes:', *volumes, 'command:', cli, 'installation:', root)
+            if retained:
+                print('dry-run: preserving backups at', backups)
+        return
+    def check_instance():
+        require(identity(root) == instance['root'] and fingerprint(receipt) == receipt_stamp
+                and fingerprint(compose) == saved['compose'] and fingerprint(marker) == saved['marker']
+                and fingerprint(overlay) == saved['overlay'],
+                'installation changed during cleanup')
+    for service in services:
+        if service not in containers:
+            continue
+        cid = containers[service]
+        require(owned_container(cid)[0] == service, cid)
+        check_instance()
+        docker('stop', cid)
+        require(owned_container(cid)[0] == service, cid)
+        check_instance()
+        docker('rm', cid)
+    require(not listed('container'), 'containers remain')
+    container_ids.clear()
+    for kind, keys in [('network', networks), ('volume', volumes)]:
+        if kind == 'volume' and keep == '1':
+            return
+        for key, stamp in keys.items():
+            references(kind, key)
+            require(resource(kind, key) == stamp, key)
+            check_instance()
+            docker(kind, 'rm', key)
+        require(not listed(kind), kind + 's remain')
+    validate_root()
+    require(identity(root) == instance['root'] and bundle_files() == files, directory)
+    require(cli_files(saved) == (cli, records), 'CLI ownership changed')
+    check_instance()
+    remove_file(cli)
+    for path in records:
+        require(identity(path) == saved['records'][str(path)] and state_bytes(path) == os.fsencode(directory + '\n'), path)
+        remove_file(path)
+    for path, stamp in files.items():
+        require(fingerprint(path) == stamp, path)
+        path.unlink()
+    require(identity(source.parent) == instance['scripts'], source.parent)
+    source.parent.rmdir()
+    require(identity(root) == instance['root'], directory)
+    if retained:
+        require(backups.resolve() == backups and identity(backups) == retained
+                and list(root.iterdir()) == [backups], 'unexpected remaining files')
+        print('Verified instance resources removed. Backups and their parent directory retained at:', backups)
+        return
+    root.rmdir()
+    require(not os.path.lexists(root), directory)
+
+try:
+    validate_root()
+    engine = docker('info', '--format', '{{.ID}}').strip()
+    require(engine and engine != '<no value>', 'Docker daemon')
+    instance = dict(directory=directory, root=identity(root), scripts=identity(source.parent),
+                    project=project, engine=engine, filename=filename)
+    declared = json.loads(docker('compose', '--project-name', project, '--project-directory',
+                                 directory, '-f', str(compose), 'config', '--format', 'json'))
+    require(declared['name'] == project and 'easyshell-server' in declared['services']
+            and set(declared['services']) <= set(services)
+            and all(s == spec['container_name'] for s, spec in declared['services'].items()), 'Compose project')
+    saved = None
+    owner = None
+    configurations = {str(compose)}
+    observed = set()
+    handover = set()
+    if os.path.lexists(receipt):
+        saved = json.loads(regular(receipt).read_text())
+        require(all(saved[k] == v for k, v in instance.items()), 'installation identity')
+        require(saved['phase'] == 'installed' or (saved['phase'] == 'pending' and mode in ('prepare', 'stage', 'record')),
+                'unfinished installation; rerun install')
+        owner = saved['owner']
+        require(re.fullmatch('[a-f0-9]{48}', owner) and saved['overlay'] == fingerprint(overlay)
+                and json.loads(overlay.read_text()) == owner_config(owner), 'instance labels')
+        base = str(compose) + ',' + str(overlay)
+        configurations = {base, *saved['configurations']}
+        if mode in ('update', 'lifecycle'):
+            require(saved['compose'] == fingerprint(compose) and saved['marker'] == fingerprint(marker),
+                    'changed installation')
+        if mode == 'update':
+            cli_files(saved)
+    else:
+        require(mode in ('prepare', 'update', 'lifecycle', 'legacy') and not os.path.lexists(overlay),
+                'missing ownership receipt')
+        base = str(compose)
+        if os.path.lexists(legacy):
+            prior = json.loads(regular(legacy).read_text())
+            require(mode != 'prepare' and all(prior[k] == v for k, v in instance.items()), 'legacy update identity')
+            configurations.update(prior['configurations'])
+    if mode == 'stage':
+        staged = regular(Path(override))
+        require(saved['phase'] == 'pending' and saved['cli'] == target and not os.path.lexists(target)
+                and staged.parent == Path(target).parent and staged.read_bytes() == source.read_bytes(), 'pending CLI')
+        write_receipt(dict(saved, command=fingerprint(staged), records=state_files(), marker=fingerprint(marker)))
+        sys.exit(0)
+    if override:
+        require(mode in ('record', 'legacy') and ',' not in override and fingerprint(Path(override))[2] == digest,
+                'changed generated override')
+        configurations.add(base + ',' + override)
+        # The guarded updater forwards missing clock fields via -f -.
+        configurations.add(base + ',' + override + ',-')
+    container_ids = listed('container')
+    containers, mounted, attached = {}, set(), set()
+    for cid in container_ids:
+        service, item = owned_container(cid)
+        observed.add(item['Config']['Labels'][prefix + 'project.config_files'])
+        require(service not in containers, service)
+        containers[service] = cid
+        spec = declared['services'][service]
+        expected = {declared['volumes'][m['source']]['name']: m['target']
+                    for m in spec.get('volumes', []) if m['type'] == 'volume'}
+        actual = {m['Name']: m['Destination'] for m in item['Mounts'] if m['Type'] == 'volume'}
+        if mode == 'legacy' or (mode in ('update', 'lifecycle') and saved is None):
+            # The refreshed bundle may introduce new mounts for a future
+            # recreation. The updater used the old project's Compose file.
+            require(actual.items() <= expected.items(), 'legacy volume bindings for ' + service)
+        else:
+            require(expected == actual, 'volume bindings for ' + service)
+        mounted.update(actual)
+        allowed = {declared['networks'][name]['name'] for name in spec['networks']}
+        for name, binding in item['NetworkSettings']['Networks'].items():
+            require(name in allowed, 'network binding for ' + service)
+            attached.add(binding['NetworkID'])
+    networks = {key: resource('network', key) for key in listed('network')}
+    volumes = {key: resource('volume', key) for key in listed('volume')}
+    require(attached - {''} <= set(networks) and mounted <= set(volumes), 'unbound resources')
+    if saved and saved['phase'] == 'installed':
+        require(volumes == saved['volumes'], 'volume identities')
+    if mode in ('prepare', 'update', 'lifecycle', 'legacy'):
+        if saved is None and mode != 'prepare':
+            # Legacy roots can continue to use the guarded updater, but cannot
+            # acquire deletion rights from labels or a version marker alone.
+            require('easyshell-server' in containers and set(volumes) == mounted
+                    and set(networks) <= attached, 'unverified legacy installation')
+        check_names()
+        for kind, keys in [('network', networks), ('volume', volumes)]:
+            for key in keys:
+                references(kind, key)
+        if mode == 'prepare':
+            prepare()
+        elif mode == 'legacy' or handover:
+            # Only remember exact updater inputs for subsequent non-delete
+            # actions. This file is never accepted as uninstall permission.
+            require(saved is None and (override or handover), 'legacy provenance')
+            write_receipt(dict(instance, configurations=sorted(observed)), legacy)
+    elif mode == 'record':
+        record()
+    elif mode == 'remove':
+        remove()
+    else:
+        sys.exit(1)
+except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+    sys.exit('Instance resource check or operation failed: ' + str(error))
+PY
 }
 
 handle_uninstall() {
-  if ((DRY_RUN)); then
-    uninstall_guard
-    say_plan
-    if ((KEEP_DATA)); then
-      say "dry-run：将删除容器和网络，保留数据卷、镜像、安装目录和 easyshell 命令。" \
-          "dry-run: would remove containers and networks, keeping volumes, images, the installation and the easyshell command."
-    else
-      say "dry-run：将删除容器、网络、数据卷、EasyShell 镜像、安装目录和 easyshell 命令。" \
-          "dry-run: would remove containers, networks, volumes, EasyShell images, the installation and the easyshell command."
-    fi
-    exit 0
-  fi
-  if ((KEEP_DATA)); then
-    say "==> 删除容器和网络（保留数据）" "==> removing containers and networks (data is kept)"
-    active_compose down --remove-orphans || die "卸载失败。" "Uninstall failed."
-    say "已删除容器和网络；数据卷、镜像、安装目录和 easyshell 命令保留。使用 easyshell start 可重新启动。" \
-        "Containers and networks removed; volumes, images, the installation and the easyshell command are kept. Use easyshell start to bring it back."
-    exit 0
-  fi
-  uninstall_guard
-  if ! confirm_full_uninstall; then
+  if ((!DRY_RUN && !KEEP_DATA)) && ! confirm_full_uninstall; then
     say "已取消。" "Cancelled."
-    exit 0
+    return 0
   fi
-  uninstall_full
+  if ! instance_resources remove "$(cli_target)"; then
+    say "卸载未完成；请核对保留的资源。" "Uninstall incomplete; review retained resources before retrying." >&2
+    return 1
+  fi
+  if ((DRY_RUN)); then
+    say_plan
+  elif ((KEEP_DATA)); then
+    say "已删除已核实的容器和网络，保留数据和安装目录。" "Verified containers and networks removed; data and installation retained."
+  elif [[ -d "$ROOT/backups" ]]; then
+    say "保留备份目录和共享镜像。" "Backup directory and shared Docker images retained."
+  else
+    say "已删除此实例和安装目录；保留共享镜像。" "Instance and installation directory removed; shared Docker images retained."
+  fi
 }
 
 # ---------- main ----------
@@ -1985,9 +2446,11 @@ if ((BUILD)); then
 fi
 detect_os
 if ((PRINT_OS)); then print_os; exit 0; fi
-ensure_base_commands
-install_docker
-require_commands
+if [[ "$ACTION" != uninstall ]]; then
+  ensure_base_commands
+  install_docker
+  require_commands
+fi
 check_docker
 choose_action
 if ((KEEP_DATA || ASSUME_YES)) && [[ "$ACTION" != "uninstall" ]]; then
@@ -2020,9 +2483,9 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
   [[ -f "$ROOT/.env" ]] \
     || die "未找到 EasyShell 安装（已查找 --dir、当前目录、$STATE_FILE、Docker Compose 标签和 ~/easyshell）。" \
          "No EasyShell installation found (checked --dir, the current directory, $STATE_FILE, Docker Compose labels and ~/easyshell)."
-  PROJECT="$(project_from_labels || true)"
   case "$ACTION" in
     status)
+      PROJECT="$(project_from_labels || true)"
       status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
       status_port=$(port_only "$status_port")
       status_version=$(old_version || echo "${PRODUCT_VERSION:-unknown}")
