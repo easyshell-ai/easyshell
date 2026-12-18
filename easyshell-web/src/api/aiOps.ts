@@ -33,6 +33,7 @@ export interface OpsPlan extends OpsPlanInput {
   actorId?: number;
   firingIncidents?: number;
   version?: number;
+  submittedVersion?: number | null;
   initializationSessionId?: string | null;
   status?: string | null;
   lastError?: string | null;
@@ -106,6 +107,10 @@ export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
 
 export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {
   return request.get(planPath(id));
+}
+
+export function getOpsPlanSubmission(key: string): Promise<ApiResponse<OpsPlan>> {
+  return request.get(`${root}/plans/submission/${encodeURIComponent(key)}`);
 }
 
 export function getOpsConfigurationSession(sessionId: string): Promise<ApiResponse<OpsConfigurationSession>> {

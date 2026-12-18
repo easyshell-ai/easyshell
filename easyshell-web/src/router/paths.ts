@@ -5,6 +5,14 @@ export const MONITOR_PATH = '/monitor';
 export const MONITOR_RULES_PATH = `${MONITOR_PATH}?tab=rules`;
 export const MONITOR_CREATE_PATH = `${MONITOR_PATH}?create=network`;
 
+/** Evidence opens the passive view even when the scan is waiting for approval. */
+export function scanEvidencePath(scanId: unknown): string | undefined {
+  if (typeof scanId !== 'number' && typeof scanId !== 'string') return undefined;
+  const id = String(scanId);
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return undefined;
+  return `/security/scans/${id}?view=evidence`;
+}
+
 export function readOpsPlansPage(params: URLSearchParams): number {
   const value = params.get('plansPage') ?? '';
   const page = Number(value);

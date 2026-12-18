@@ -138,22 +138,42 @@ export async function getBusinessDraft(expected: BusinessDraft, signal: AbortSig
   return checked(result, expected, false);
 }
 
-type DraftReply = {
+type Reply = {
   status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'UNKNOWN' | 'WITHDRAWN';
   content?: string;
 };
+
+const updateKinds = ['WAITING_QUESTION', 'WAITING_APPROVAL', 'COMPLETED', 'PARTIAL', 'CANCELLED', 'FAILED', 'UNKNOWN'] as const;
+type ReplyUpdate = Reply & { id: number; kind: typeof updateKinds[number] };
+export type DraftReply = Reply & { updates?: ReplyUpdate[]; watching?: boolean };
+
+function readReply({ status, content }: Reply): Reply | undefined {
+  switch (status) {
+    case 'COMPLETED': return typeof content === 'string' && content.trim() ? { status, content } : { status };
+    case 'PENDING': case 'RUNNING': case 'FAILED': case 'UNKNOWN': case 'WITHDRAWN': return { status };
+  }
+}
 
 export async function getBusinessDraftReply(id: string, signal: AbortSignal): Promise<DraftReply> {
   const { code, data } = await request.get<never, ApiResponse<DraftReply>>(`${path(id)}/reply`, {
     signal, reject4xxEnvelope: true, headers: { 'Cache-Control': 'no-store' },
   });
   if (code !== 200 || !data) throw new Error('Draft reply unavailable');
-  const { status, content } = data;
-  switch (status) {
-    case 'COMPLETED': return typeof content === 'string' && content.trim() ? { status, content } : { status };
-    case 'PENDING': case 'RUNNING': case 'FAILED': case 'UNKNOWN': case 'WITHDRAWN': return { status };
-    default: throw new Error('Invalid draft reply');
+  const acceptance = readReply(data);
+  if (!acceptance) throw new Error('Invalid draft reply');
+  if (acceptance.status === 'WITHDRAWN' || acceptance.status === 'UNKNOWN') return acceptance;
+  const updates: ReplyUpdate[] = [];
+  const seen = new Set<number>();
+  if (Array.isArray(data.updates)) {
+    for (const row of data.updates.slice(-20)) {
+      if (!row || !positive(row.id) || seen.has(row.id) || !updateKinds.includes(row.kind)) continue;
+      const reply = readReply(row);
+      if (!reply) continue;
+      seen.add(row.id);
+      updates.push({ id: row.id, kind: row.kind, ...reply });
+    }
   }
+  return { ...acceptance, updates, watching: data.watching === true };
 }
 
 export async function saveBusinessDraft(expected: BusinessDraft, fields: DraftFields, signal: AbortSignal) {
