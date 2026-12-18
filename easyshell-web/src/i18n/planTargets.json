@@ -1,0 +1,122 @@
+{
+  "en-US": {
+    "SCOPED": "Source: hosts in the original chat scope.",
+    "HINT": "Source: host suggestion in the draft.",
+    "ONLINE_GLOBAL": "Across all eligible hosts, these were online when the draft was created. Hosts that connect later aren’t added automatically.",
+    "ONLINE_SCOPED": "Within the original chat scope, these hosts were online when the draft was created. Hosts that connect later aren’t added automatically.",
+    "ONLINE_EMPTY": "No eligible hosts were online when the draft was created. Select targets manually.",
+    "ONLINE_LIMIT": "More than 50 eligible hosts were online when the draft was created. None were selected. Choose up to 50.",
+    "MANUAL": "Source: manual selection.",
+    "edited": "You changed the target selection.",
+    "unknown": "Target source unavailable.",
+    "current": "Latest status"
+  },
+  "zh-CN": {
+    "SCOPED": "来源：原会话范围内的主机。",
+    "HINT": "来源：草稿中建议的主机。",
+    "ONLINE_GLOBAL": "已从所有符合条件的主机中选出创建草稿时在线的主机。之后上线的主机不会自动加入。",
+    "ONLINE_SCOPED": "已选出原会话范围内创建草稿时在线的主机。之后上线的主机不会自动加入。",
+    "ONLINE_EMPTY": "创建草稿时没有符合条件的在线主机。请手动选择目标。",
+    "ONLINE_LIMIT": "创建草稿时符合条件的在线主机超过 50 台，未预选任何主机。请手动选择，最多 50 台。",
+    "MANUAL": "来源：手动选择。",
+    "edited": "你已更改目标选择。",
+    "unknown": "目标来源未知。",
+    "current": "最新状态"
+  },
+  "zh-TW": {
+    "SCOPED": "來源：原對話範圍內的主機。",
+    "HINT": "來源：草稿中建議的主機。",
+    "ONLINE_GLOBAL": "已從所有符合條件的主機中選出建立草稿時在線上的主機。之後上線的主機不會自動加入。",
+    "ONLINE_SCOPED": "已選出原對話範圍內建立草稿時在線上的主機。之後上線的主機不會自動加入。",
+    "ONLINE_EMPTY": "建立草稿時沒有符合條件的主機在線上。請手動選擇目標。",
+    "ONLINE_LIMIT": "建立草稿時符合條件的線上主機超過 50 台，未預選任何主機。請手動選擇，最多 50 台。",
+    "MANUAL": "來源：手動選擇。",
+    "edited": "你已變更目標選擇。",
+    "unknown": "目標來源不明。",
+    "current": "最新狀態"
+  },
+  "ja-JP": {
+    "SCOPED": "選択元：元のチャットの対象範囲にあるホスト。",
+    "HINT": "選択元：下書きで提案されたホスト。",
+    "ONLINE_GLOBAL": "条件を満たすすべてのホストのうち、下書き作成時にオンラインだったホストです。その後オンラインになったホストは自動で追加されません。",
+    "ONLINE_SCOPED": "元のチャットの対象範囲で、下書き作成時にオンラインだったホストです。その後オンラインになったホストは自動で追加されません。",
+    "ONLINE_EMPTY": "下書き作成時にオンラインの対象ホストはありませんでした。手動で対象を選択してください。",
+    "ONLINE_LIMIT": "下書き作成時にオンラインの対象ホストが 50 台を超えていたため、どれも選択されていません。50 台まで選択してください。",
+    "MANUAL": "選択方法：手動。",
+    "edited": "対象の選択を変更しました。",
+    "unknown": "対象の選択元は不明です。",
+    "current": "最新の状態"
+  },
+  "ko-KR": {
+    "SCOPED": "출처: 원래 채팅 범위에 포함된 호스트입니다.",
+    "HINT": "출처: 초안에서 제안한 호스트입니다.",
+    "ONLINE_GLOBAL": "조건을 충족하는 전체 호스트 중 초안 작성 시 온라인이었던 호스트입니다. 이후 연결된 호스트는 자동으로 추가되지 않습니다.",
+    "ONLINE_SCOPED": "원래 채팅 범위에서 초안 작성 시 온라인이었던 호스트입니다. 이후 연결된 호스트는 자동으로 추가되지 않습니다.",
+    "ONLINE_EMPTY": "초안 작성 시 조건을 충족하는 온라인 호스트가 없었습니다. 대상을 직접 선택하세요.",
+    "ONLINE_LIMIT": "초안 작성 시 조건을 충족하는 온라인 호스트가 50대를 초과하여 아무 호스트도 선택되지 않았습니다. 최대 50대까지 선택하세요.",
+    "MANUAL": "선택 방법: 직접 선택.",
+    "edited": "대상 선택을 변경했습니다.",
+    "unknown": "대상 출처를 알 수 없습니다.",
+    "current": "최신 상태"
+  },
+  "de-DE": {
+    "SCOPED": "Quelle: Hosts im ursprünglichen Chatbereich.",
+    "HINT": "Quelle: Hostvorschlag im Entwurf.",
+    "ONLINE_GLOBAL": "Von allen infrage kommenden Hosts waren diese beim Erstellen des Entwurfs online. Später verbundene Hosts werden nicht automatisch hinzugefügt.",
+    "ONLINE_SCOPED": "Im ursprünglichen Chatbereich waren diese Hosts beim Erstellen des Entwurfs online. Später verbundene Hosts werden nicht automatisch hinzugefügt.",
+    "ONLINE_EMPTY": "Beim Erstellen des Entwurfs war kein geeigneter Host online. Wählen Sie die Ziele manuell aus.",
+    "ONLINE_LIMIT": "Beim Erstellen des Entwurfs waren mehr als 50 geeignete Hosts online. Keiner wurde vorausgewählt. Wählen Sie bis zu 50 aus.",
+    "MANUAL": "Quelle: manuelle Auswahl.",
+    "edited": "Sie haben die Zielauswahl geändert.",
+    "unknown": "Quelle der Zielauswahl unbekannt.",
+    "current": "Letzter Status"
+  },
+  "fr-FR": {
+    "SCOPED": "Source : hôtes du périmètre initial de la conversation.",
+    "HINT": "Source : hôte suggéré dans le brouillon.",
+    "ONLINE_GLOBAL": "Parmi tous les hôtes admissibles, ceux-ci étaient en ligne à la création du brouillon. Les hôtes connectés ensuite ne sont pas ajoutés automatiquement.",
+    "ONLINE_SCOPED": "Dans le périmètre initial de la conversation, ces hôtes étaient en ligne à la création du brouillon. Les hôtes connectés ensuite ne sont pas ajoutés automatiquement.",
+    "ONLINE_EMPTY": "Aucun hôte admissible n’était en ligne à la création du brouillon. Sélectionnez les cibles manuellement.",
+    "ONLINE_LIMIT": "Plus de 50 hôtes admissibles étaient en ligne à la création du brouillon. Aucun n’a été sélectionné. Choisissez-en 50 au maximum.",
+    "MANUAL": "Source : sélection manuelle.",
+    "edited": "Vous avez modifié la sélection des cibles.",
+    "unknown": "Origine des cibles inconnue.",
+    "current": "Dernier état connu"
+  },
+  "es-ES": {
+    "SCOPED": "Origen: hosts del ámbito original del chat.",
+    "HINT": "Origen: host sugerido en el borrador.",
+    "ONLINE_GLOBAL": "De todos los hosts aptos, estos estaban en línea al crear el borrador. Los que se conecten después no se añadirán automáticamente.",
+    "ONLINE_SCOPED": "Dentro del ámbito original del chat, estos hosts estaban en línea al crear el borrador. Los que se conecten después no se añadirán automáticamente.",
+    "ONLINE_EMPTY": "No había hosts aptos en línea al crear el borrador. Selecciona los destinos manualmente.",
+    "ONLINE_LIMIT": "Había más de 50 hosts aptos en línea al crear el borrador. No se seleccionó ninguno. Elige hasta 50.",
+    "MANUAL": "Origen: selección manual.",
+    "edited": "Has cambiado la selección de destinos.",
+    "unknown": "Se desconoce el origen de los destinos.",
+    "current": "Último estado conocido"
+  },
+  "pt-BR": {
+    "SCOPED": "Origem: hosts no escopo original da conversa.",
+    "HINT": "Origem: host sugerido no rascunho.",
+    "ONLINE_GLOBAL": "Entre todos os hosts elegíveis, estes estavam online quando o rascunho foi criado. Hosts que se conectarem depois não serão adicionados automaticamente.",
+    "ONLINE_SCOPED": "No escopo original da conversa, estes hosts estavam online quando o rascunho foi criado. Hosts que se conectarem depois não serão adicionados automaticamente.",
+    "ONLINE_EMPTY": "Nenhum host elegível estava online quando o rascunho foi criado. Selecione os destinos manualmente.",
+    "ONLINE_LIMIT": "Mais de 50 hosts elegíveis estavam online quando o rascunho foi criado. Nenhum foi selecionado. Escolha até 50.",
+    "MANUAL": "Origem: seleção manual.",
+    "edited": "Você alterou a seleção de destinos.",
+    "unknown": "Origem dos destinos desconhecida.",
+    "current": "Último estado conhecido"
+  },
+  "ru-RU": {
+    "SCOPED": "Источник: хосты из исходной области чата.",
+    "HINT": "Источник: хост, предложенный в черновике.",
+    "ONLINE_GLOBAL": "Из всех подходящих хостов эти были в сети при создании черновика. Хосты, подключившиеся позже, автоматически не добавляются.",
+    "ONLINE_SCOPED": "В исходной области чата эти хосты были в сети при создании черновика. Хосты, подключившиеся позже, автоматически не добавляются.",
+    "ONLINE_EMPTY": "При создании черновика в сети не было подходящих хостов. Выберите цели вручную.",
+    "ONLINE_LIMIT": "При создании черновика в сети было более 50 подходящих хостов. Ни один не выбран. Выберите не более 50.",
+    "MANUAL": "Источник: ручной выбор.",
+    "edited": "Вы изменили выбор целей.",
+    "unknown": "Источник целей неизвестен.",
+    "current": "Последний известный статус"
+  }
+}

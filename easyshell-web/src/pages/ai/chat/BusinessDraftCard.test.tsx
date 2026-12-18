@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getOpsPlanSubmission } from '../../../api/aiOps';
-import type { BusinessDraft, BusinessFormProps, DraftFields } from '../../../api/businessDrafts';
+import { readBusinessDraft, type BusinessDraft, type BusinessFormProps, type DraftFields } from '../../../api/businessDrafts';
 import request, { clearSession, getSessionEpoch } from '../../../api/request';
 import { getSecurityScan } from '../../../api/security';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
@@ -121,6 +121,40 @@ it('allows manual creation only through the fixed plan page and rejects malforme
   expect(screen.queryByRole('link')).toBeNull();
   expect(post).not.toHaveBeenCalled();
   expect(put).not.toHaveBeenCalled();
+});
+
+it('accepts only optional plan provenance at the draft boundary', () => {
+  expect(readBusinessDraft(plan)).not.toHaveProperty('targetSource');
+  expect(readBusinessDraft({ ...scan, targetSource: 'MANUAL' })).toBeNull();
+  expect(readBusinessDraft({ ...plan, type: 'MANUAL_PLAN', targetSource: 'HINT' })).toBeNull();
+  for (const targetSource of [null, 1, [], 'ONLINE', 'online_global', 'UNKNOWN', 'constructor']) {
+    expect(readBusinessDraft({ ...plan, targetSource } as BusinessDraft)).toBeNull();
+  }
+  for (const targetSource of ['SCOPED', 'HINT', 'ONLINE_GLOBAL', 'ONLINE_SCOPED', 'ONLINE_EMPTY', 'ONLINE_LIMIT', 'MANUAL'] as const) {
+    expect(readBusinessDraft({ ...plan, targetSource })?.targetSource).toBe(targetSource);
+  }
+});
+
+it('uses authoritative provenance after save, withdraws it on conflict and replaces it on explicit reload', async () => {
+  const saved = { ...plan, version: 2, targetSource: 'MANUAL', fields: { ...plan.fields, targetIds: ['host-b'] } };
+  const newer = { ...plan, version: 3, targetSource: 'SCOPED' };
+  vi.spyOn(request, 'get').mockResolvedValueOnce(evidence({ ...plan, targetSource: 'HINT' }))
+    .mockResolvedValueOnce(ok({ ...plan, targetSource: 'ONLINE_GLOBAL' })).mockResolvedValue(ok(newer));
+  const put = vi.spyOn(request, 'put').mockResolvedValueOnce(ok(saved)).mockResolvedValueOnce({ code: 409 });
+  render(verified());
+  await screen.findByText(/"targetSource":"ONLINE_GLOBAL"/);
+  fireEvent.click(screen.getByText('Choose host'));
+  await screen.findByText(/"targetSource":"MANUAL"/);
+  expect(put.mock.calls[0][1]).toEqual({ version: 1, fields: saved.fields, expectedGenerations: { 'host-b': 7 } });
+  fireEvent.change(field(), { target: { value: 'Local edit' } });
+  fireEvent.click(screen.getByText('Submit OPS_PLAN'));
+  const reload = await screen.findByText(copy.reload);
+  expect(screen.queryByText(/"targetSource"/)).toBeNull();
+  expect(field().value).toBe('Local edit');
+  fireEvent.click(reload);
+  await screen.findByText(/"targetSource":"SCOPED"/);
+  expect(field().value).toBe('Check disk');
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it('serializes debounced snapshots, flushes the latest version before submit and replaces the editor with the bound receipt', async () => {

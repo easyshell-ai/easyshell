@@ -18,11 +18,14 @@ export interface DraftFields extends AiModelSettings {
   probeIds?: number[];
 }
 
+const targetSources = ['SCOPED', 'HINT', 'ONLINE_GLOBAL', 'ONLINE_SCOPED', 'ONLINE_EMPTY', 'ONLINE_LIMIT', 'MANUAL'] as const;
+
 export interface BusinessDraft {
   id: string;
   version: number;
   type: 'OPS_PLAN' | 'SECURITY_SCAN' | 'MANUAL_PLAN';
   fields: DraftFields;
+  targetSource?: typeof targetSources[number];
   staleTargets?: boolean;
   businessId?: number | null;
   cancelled?: boolean;
@@ -109,7 +112,8 @@ export function readBusinessDraft(value: BusinessDraft): BusinessDraft | null {
     || (value.staleTargets != null && typeof value.staleTargets !== 'boolean')
     || (value.cancelled !== undefined && typeof value.cancelled !== 'boolean')
     || (value.businessId != null && (!positive(value.businessId) || value.type === 'MANUAL_PLAN'))) return null;
-  const { id, type, version, staleTargets, businessId, cancelled } = value;
+  const { id, type, version, staleTargets, businessId, cancelled, targetSource } = value;
+  if (targetSource !== undefined && (type !== 'OPS_PLAN' || !targetSources.includes(targetSource))) return null;
   try {
     const fields = draftFields(value.fields);
     if (cancelled) {
@@ -120,7 +124,7 @@ export function readBusinessDraft(value: BusinessDraft): BusinessDraft | null {
     if (type === 'OPS_PLAN' && fields.targetType === undefined && fields.networkTargets && !fields.targetIds?.length) {
       fields.targetType = null;
     }
-    return { id, type, version, fields, staleTargets, businessId };
+    return { id, type, version, fields, staleTargets, businessId, ...(targetSource && { targetSource }) };
   } catch {
     return null;
   }

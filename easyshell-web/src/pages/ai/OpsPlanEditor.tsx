@@ -17,9 +17,11 @@ import { useWorkspaceModels } from '../../hooks/useWorkspaceModels';
 import type { AiModelSettings } from '../../types';
 import { normalizeLanguage } from '../../i18n/localeResources';
 import monitoringCopy from '../../i18n/planMonitoring.json';
+import targetCopy from '../../i18n/planTargets.json';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
+import { hostStatusMap } from '../../utils/status';
 import { useSubmissionKey } from '../../hooks/useSubmissionKey';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
@@ -87,13 +89,34 @@ function tcpPort(address: string) {
     /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(part))) return port;
 }
 
+function draftScope(fields: DraftFields): Scope {
+  return fields.targetType ?? (fields.networkTargets != null ? 'network' : 'agent');
+}
+
+function TargetSource({ draft, scope, targets, edited }: {
+  draft: BusinessDraft; scope: Scope; targets: string[]; edited: boolean;
+}) {
+  const { i18n } = useTranslation();
+  const copy = targetCopy[normalizeLanguage(i18n?.resolvedLanguage || i18n?.language)];
+  if (draft.staleTargets && !targets.length) return null;
+  const saved = scope === 'network' ? addresses(draft.fields.networkTargets) : draft.fields.targetIds ?? [];
+  const changed = edited || scope !== draftScope(draft.fields) || !sameSelection(targets, saved);
+  const source = draft.targetSource;
+  const empty = source === 'ONLINE_EMPTY' || source === 'ONLINE_LIMIT';
+  const online = source === 'ONLINE_GLOBAL' || source === 'ONLINE_SCOPED';
+  const matches = source === 'MANUAL' || scope === 'agent' && (!empty || !targets.length) && (!online || targets.length > 0);
+  const text = changed || draft.staleTargets ? copy.edited : source && matches ? copy[source] : copy.unknown;
+  return <div className="ops-card-setup" role="status">{text}</div>;
+}
+
 function ProposedScope({ scope, targets, options, hintId }: {
-  scope: Scope; targets: string[]; options: { value: string; label: string }[]; hintId: string;
+  scope: Scope; targets: string[]; options: { value: string; label: string; status?: number }[]; hintId: string;
 }) {
   const { t, i18n } = useTranslation();
-  const copy = monitoringCopy[normalizeLanguage(i18n?.resolvedLanguage || i18n?.language)];
+  const locale = normalizeLanguage(i18n?.resolvedLanguage || i18n?.language);
+  const copy = monitoringCopy[locale];
   const network = scope === 'network';
-  const labels = new Map(network ? [] : options.map(({ value, label }) => [value, label] as const));
+  const byId = new Map(network ? [] : options.map(option => [option.value, option] as const));
   const ports = network ? targets.map(tcpPort) : [];
   const hasTcp = ports.some(port => port != null);
   return <section className="ops-plan-hint" aria-label={copy.scope}>
@@ -101,10 +124,12 @@ function ProposedScope({ scope, targets, options, hintId }: {
     <div>{network ? copy.network : scope === 'cluster' ? copy.cluster : copy.local}</div>
     <div>{t(network ? 'monitor.target' : scope === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts')}:{' '}
       {targets.length ? targets.map((target, index) => {
-        const label = labels.get(target);
+        const { label, status } = byId.get(target) ?? {};
         const value = network ? target.replace(/^(\w+:\/\/)[^/?#]*@/, '$1***@').replace(/[?#].*$/, '…')
-          : label && label !== target ? `${label} (${target})` : target;
+          : label ?? target;
         return <span key={target}>{index > 0 && '; '}<bdi>{maskChatSecrets(value)}</bdi>
+          {scope === 'agent' && <> · {targetCopy[locale].current}: {t(typeof status === 'number'
+            ? hostStatusMap[status]?.text ?? 'common.unknown' : 'common.unknown')}</>}
           {ports[index] != null && <> (TCP · {t('monitor.port')}: {ports[index]})</>}
         </span>;
       }) : copy.unset}
@@ -121,7 +146,7 @@ function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDr
       autoConfigure: !manual && plan?.autoConfigure !== false };
   }
   const fields = draft.fields;
-  const targetType = fields.targetType ?? (fields.networkTargets != null ? 'network' : 'agent');
+  const targetType = draftScope(fields);
   return {
     ...defaults, bindings: {}, targetType,
     name: fields.name ?? '', objective: fields.objective ?? '',
@@ -178,6 +203,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const [params] = useSearchParams();
   const plansPage = readOpsPlansPage(params);
   const [initial] = useState(() => initialFields(plan, startManual, card?.draft));
+  const [targetEditVersion, setTargetEditVersion] = useState<number>();
   const submission = useSubmissionKey('plan', plan ? undefined : owner, card?.draft.id);
   const submissionKey = submission.key;
   const observed = useRef<DraftFields['expectedGenerations']>(undefined);
@@ -263,10 +289,12 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
     return { code: 200, message: '', data: responses.flatMap(response => response.data.agents) };
   }, [selectedClusters]);
   const clusterHosts = useOpsResource(loadClusterHosts);
+  const targetLabel = (label: string, id: string) => card && label !== id ? `${maskChatSecrets(label)} (${id})` : label;
   const targetOptions = type === 'cluster' ? (clusters.data ?? []).map(cluster => ({
-    value: String(cluster.id), label: cluster.ruleSummary ? t('aiOps.ruleCluster', { name: cluster.name }) : cluster.name,
+    value: String(cluster.id), label: targetLabel(cluster.ruleSummary ? t('aiOps.ruleCluster', { name: cluster.name }) : cluster.name, String(cluster.id)),
   })) : (hosts.data ?? []).filter(host => host.lifecycleState !== 'DELETING').map(host => ({
-    value: host.id, label: `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`,
+    value: host.id, label: targetLabel(`${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`, host.id),
+    status: hosts.stale ? undefined : host.status,
   }));
   const pageMonitors = (probes.data?.items ?? []).map(row => row.probe)
     .filter(probe => ['HTTP', 'PING', 'TCP', 'BANDWIDTH'].includes(probe.kind) && !probe.managed);
@@ -307,6 +335,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
 
   const editCard = (model: AiModelSettings, selectionChanged = false) => {
     if (!card) return;
+    if (selectionChanged) setTargetEditVersion(card.draft.version);
     const fields = editableFields(form.getFieldsValue(true), model);
     if (fields.targetType === 'agent') {
       if (selectionChanged) observed.current = observeHosts(fields.targetIds ?? [], hosts.data ?? [], observed.current);
@@ -601,7 +630,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       onValuesChange={(changed: Partial<PlanFields>) => {
         if (changed.targetType) switchScope(changed.targetType);
         if (error) setError(undefined);
-        if (!('autoApproveLevels' in changed)) editCard(modelSelection, 'targetIds' in changed || 'targetType' in changed);
+        if (!('autoApproveLevels' in changed)) editCard(modelSelection,
+          'targetIds' in changed || 'targetType' in changed || 'networkTargets' in changed);
       }}>
       {error && <div ref={summary} tabIndex={-1} className="ops-form-error ops-plan-summary">
         <Alert showIcon type="error" title={error.message} description={error.fields && <ul>{error.fields.map(name => {
@@ -667,6 +697,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       </div>
       {primaryAddress && networkAddress}
       {primaryMonitor && networkChecks}
+      {card && <TargetSource draft={card.draft} scope={type} targets={targets} edited={targetEditVersion === card.draft.version} />}
       <OpsFormField name="objective" fieldId={fieldId('objective')} label={t('aiOps.objective')} rules={[{ required: true, whitespace: true, max: 4000 }]}>
         <Input.TextArea aria-label={t('aiOps.objective')} placeholder={type === 'network' ? undefined : t('aiOps.objectiveExample')} rows={3} maxLength={4000} />
       </OpsFormField>

@@ -5,6 +5,8 @@ import type { BusinessFormProps, DraftFields } from '../../api/businessDrafts';
 import type { OpsPlan } from '../../api/aiOps';
 import { VerifiedSessionContext } from '../../contexts/verifiedSession';
 import monitoring from '../../i18n/planMonitoring.json';
+import targetCopy from '../../i18n/planTargets.json';
+import { SUPPORTED_LANGUAGES } from '../../i18n/localeResources';
 import OpsPlanEditor, { OpsPlanCardForm } from './OpsPlanEditor';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), epoch: 1 }));
@@ -23,7 +25,10 @@ vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
   ],
 }) }));
 vi.mock('../../api/host', () => ({ getHostList: async () => ({
-  code: 200, data: [{ id: 'h1', hostname: 'Alpha', generation: 7 }, { id: 'h2', hostname: 'Beta', generation: 8 }],
+  code: 200, data: [
+    { id: 'h1', hostname: 'Alpha', generation: 7, status: 0 }, { id: 'h2', hostname: 'Beta', generation: 8, status: 1 },
+    { id: 'h3', hostname: 'Gamma', generation: 9, status: 2 }, { id: 'h4', hostname: 'Gamma', generation: 10 },
+  ],
 }) }));
 vi.mock('../../api/cluster', () => ({
   getClusterList: async () => ({ code: 200, data: [{ id: 7, name: 'Production' }] }),
@@ -36,6 +41,7 @@ vi.mock('../monitor/MonitorProbeEditor', () => ({ default: () => null }));
 
 const key = 'ops-plan-evidence-step';
 const scopeCopy = monitoring['en-US'];
+const sources = targetCopy['en-US'];
 const scopePreview = () => screen.getByRole('region', { name: scopeCopy.scope });
 const path = '/v1/ai/ops/plans';
 const plan: OpsPlan = {
@@ -60,10 +66,14 @@ function props(fields: DraftFields = {}) {
   } satisfies BusinessFormProps;
 }
 
-function mount(card: BusinessFormProps) {
-  return render(<MemoryRouter><VerifiedSessionContext.Provider value={{ userId: 12, epoch: http.epoch }}>
+function editorFor(card: BusinessFormProps) {
+  return <MemoryRouter><VerifiedSessionContext.Provider value={{ userId: 12, epoch: http.epoch }}>
     <OpsPlanCardForm {...card} />
-  </VerifiedSessionContext.Provider></MemoryRouter>);
+  </VerifiedSessionContext.Provider></MemoryRouter>;
+}
+
+function mount(card: BusinessFormProps) {
+  return render(editorFor(card));
 }
 
 async function choose(label: string, option: string) {
@@ -91,6 +101,80 @@ afterEach(() => {
   cleanup();
   sessionStorage.clear();
   vi.resetAllMocks();
+});
+
+it('distinguishes captured online hosts by ID and latest status without expanding to other online hosts', async () => {
+  const card = props({ targetIds: ['h3', 'h1', 'h4'] });
+  mount({ ...card, draft: { ...card.draft, targetSource: 'ONLINE_SCOPED' } });
+  await ready();
+  expect(screen.getByText(sources.ONLINE_SCOPED)).toBeTruthy();
+  const preview = scopePreview();
+  expect(preview.textContent).toContain('Gamma (h3) · Latest status: status.host.unstable');
+  expect(preview.textContent).toContain('Alpha (h1) · Latest status: status.host.offline');
+  expect(preview.textContent).toContain('Gamma (h4) · Latest status: common.unknown');
+  expect(preview.textContent).not.toContain('h2');
+  fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'New name' } });
+  expect(screen.getByText(sources.ONLINE_SCOPED)).toBeTruthy();
+  expect(card.onEdit.mock.lastCall?.[0]).not.toHaveProperty('targetSource');
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
+  expect(http.post.mock.calls[0][1].targetIds).toEqual(['h3', 'h1', 'h4']);
+  expect(http.post.mock.calls[0][1]).not.toHaveProperty('targetSource');
+  expect(http.post.mock.calls[0][1]).not.toHaveProperty('targetSelector');
+});
+
+it('retires captured provenance on a target edit and uses only the matching saved selection afterward', async () => {
+  const card = props();
+  const view = mount({ ...card, draft: { ...card.draft, targetSource: 'ONLINE_GLOBAL' } });
+  await ready();
+  expect(screen.getByText(sources.ONLINE_GLOBAL)).toBeTruthy();
+  await choose('aiOps.hosts', 'Gamma (h3)');
+  await waitFor(() => expect(scopePreview().textContent).toContain('Gamma (h3)'));
+  expect(screen.queryByText(sources.ONLINE_GLOBAL)).toBeNull();
+  expect(screen.getByText(sources.edited)).toBeTruthy();
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetIds: ['h1', 'h3'], expectedGenerations: { h1: 7, h3: 9 } });
+  view.rerender(editorFor({ ...card, draft: { ...card.draft, version: 2, targetSource: 'HINT' } }));
+  expect(screen.queryByText(sources.HINT)).toBeNull();
+  expect(screen.getByText(sources.edited)).toBeTruthy();
+  view.rerender(editorFor({ ...card, draft: { ...card.draft, version: 3, targetSource: 'MANUAL',
+    fields: { ...card.draft.fields, targetIds: ['h1', 'h3'] } } }));
+  expect(screen.getByText(sources.MANUAL)).toBeTruthy();
+  expect(screen.queryByText(sources.edited)).toBeNull();
+  await choose('aiOps.targetType', 'aiOps.networkOnly');
+  expect(screen.getByText(sources.edited)).toBeTruthy();
+  await waitFor(() => expect(scopePreview().textContent).toContain(scopeCopy.network));
+  expect(scopePreview().textContent).not.toContain(sources.current);
+});
+
+it.each(['ONLINE_EMPTY', 'ONLINE_LIMIT'] as const)('leaves %s empty until explicit selection', async targetSource => {
+  const card = props({ targetIds: [], targetType: undefined });
+  mount({ ...card, draft: { ...card.draft, targetSource } });
+  expect(screen.getByText(sources[targetSource])).toBeTruthy();
+  expect(submitButton().disabled).toBe(true);
+  expect(card.onEdit).not.toHaveBeenCalled();
+  await choose('aiOps.hosts', 'Beta (h2)');
+  await ready();
+  expect(screen.queryByText(sources[targetSource])).toBeNull();
+  expect(scopePreview().textContent).toContain('Beta (h2) · Latest status: status.host.online');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetIds: ['h2'], expectedGenerations: { h2: 8 } });
+});
+
+it('does not infer legacy sources from the objective or display an online source for a cluster', async () => {
+  const card = props({ objective: sources.ONLINE_GLOBAL, targetType: 'cluster', targetIds: ['7'] });
+  const view = mount(card);
+  await ready();
+  expect(screen.getByText(sources.unknown)).toBeTruthy();
+  view.rerender(editorFor({ ...card, draft: { ...card.draft, targetSource: 'ONLINE_GLOBAL' } }));
+  expect(screen.getByText(sources.unknown)).toBeTruthy();
+  expect(scopePreview().textContent).not.toContain(sources.current);
+  expect(scopePreview().textContent).toContain('Production (7)');
+});
+
+it('provides distinct source and status copy in each supported language', () => {
+  for (const { code } of SUPPORTED_LANGUAGES) {
+    expect(Object.keys(targetCopy[code]).sort()).toEqual(Object.keys(sources).sort());
+    expect(new Set(Object.values(targetCopy[code]).map(value => value.trim()).filter(Boolean)).size).toBe(Object.keys(sources).length);
+  }
 });
 
 it('offers a same-target plan without claiming it, then flushes edits and submits one new AI setup', async () => {
@@ -151,7 +235,7 @@ it('explains local checks without deriving TCP authority, port or frequency from
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: [] });
   await waitFor(() => expect(scopePreview().textContent).toContain('aiOps.clusters: Not set'));
   expect(scopePreview().textContent).not.toContain('Alpha');
-  await choose('aiOps.clusters', 'Production');
+  await choose('aiOps.clusters', 'Production (7)');
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: ['7'] });
   await waitFor(() => expect(scopePreview().textContent).toContain('Production (7)'));
   expect(scopePreview().textContent).toContain(scopeCopy.cluster);
@@ -191,12 +275,14 @@ it('distinguishes URL ports, bare addresses and invalid TCP selections from inde
 
 it('requires stale targets and an unavailable model to be reselected and keeps a paused plan paused', async () => {
   const card = props({ enabled: false, model: 'missing', provider: 'primary' });
-  mount({ ...card, draft: { ...card.draft, staleTargets: true } });
+  mount({ ...card, draft: { ...card.draft, staleTargets: true, targetSource: 'ONLINE_GLOBAL' } });
+  expect(screen.queryByText(sources.ONLINE_GLOBAL)).toBeNull();
   expect(screen.getByText('opsPlanForm.staleTargets')).toBeTruthy();
   expect(scopePreview().textContent).toContain('aiOps.hosts: Not set');
   expect(screen.getByText('opsPlanForm.modelUnavailable')).toBeTruthy();
   expect(submitButton().disabled).toBe(true);
-  await choose('aiOps.hosts', 'Beta');
+  await choose('aiOps.hosts', 'Beta (h2)');
+  expect(await screen.findByText(sources.edited)).toBeTruthy();
   expect(submitButton().disabled).toBe(true);
   await choose('workspaceModels.formLabel', 'Alternate model');
   fireEvent.click(screen.getByText('workspace.reasoningEffort.low'));
@@ -268,7 +354,7 @@ it('refreshes similar plans on a scope change and ignores an obsolete response',
   await choose('aiOps.targetType', 'aiOps.clusters');
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: [] });
   expect(submitButton().disabled).toBe(true);
-  await choose('aiOps.clusters', 'Production');
+  await choose('aiOps.clusters', 'Production (7)');
   const link = await screen.findByRole('link', { name: /Cluster CPU/ });
   await act(async () => first.resolve(ok([plan])));
   expect(screen.queryByText(/CPU alarms/)).toBeNull();
@@ -373,7 +459,7 @@ it('retains local input and focuses the summary only after an unsuccessful draft
   await screen.findByText('aiOps.feedback.targetUnavailable');
   expect(submitButton().disabled).toBe(true);
   fireEvent.click(screen.getByTitle('gone').querySelector('.ant-select-selection-item-remove')!);
-  await choose('aiOps.hosts', 'Alpha');
+  await choose('aiOps.hosts', 'Alpha (h1)');
   const name = screen.getByLabelText<HTMLInputElement>('aiOps.name');
   fireEvent.change(name, { target: { value: 'Still my edits' } });
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetIds: ['h1'], expectedGenerations: { h1: 7 } });

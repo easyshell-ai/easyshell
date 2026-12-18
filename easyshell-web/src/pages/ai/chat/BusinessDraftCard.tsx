@@ -31,6 +31,9 @@ function Editor({ draft, actor, sameOwner, replace, recheck, close }: EditorProp
   const [edits] = useState(() => draftEdits(draft, actor, sameOwner, (next, saved) => {
     setState(next);
     if (saved) setCurrent(saved);
+    else if (next === 'conflict' || next === 'targetsChanged') {
+      setCurrent(previous => previous.targetSource ? { ...previous, targetSource: undefined } : previous);
+    }
   }, replace, recheck, close));
   useLayoutEffect(() => edits.attach(), [edits]);
   const Form = draft.type === 'OPS_PLAN' ? OpsPlanCardForm : ScanCardForm;
