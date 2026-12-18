@@ -46,12 +46,17 @@ public final class ChatRunSegments {
         StringBuilder text = new StringBuilder();
         Map<String, AiChatSegmentVO> pendingByCallId = new LinkedHashMap<>();
         List<AiChatSegmentVO> pendingWithoutId = new ArrayList<>();
-        boolean hasTool = false;
         for (AiChatRuns.Event entry : run.events()) {
             if (entry == null || entry.sequence() <= 0 || entry.event() == null) continue;
             JsonNode event = entry.event();
             switch (event.path("type").asText()) {
                 case "CONTENT", "PLAN_SUMMARY" -> text.append(event.path("content").asText(""));
+                case "FACTS" -> {
+                    var segment = ChatMessageServerSegments.factSegment(event);
+                    if (segment == null) continue;
+                    flushText(segments, text);
+                    segments.add(segment);
+                }
                 case "TOOL_CALL" -> {
                     flushText(segments, text);
                     String callId = textOrNull(event, "callId");
@@ -65,7 +70,6 @@ public final class ChatRunSegments {
                     segments.add(segment);
                     if (callId != null) pendingByCallId.put(callId, segment);
                     else pendingWithoutId.add(segment);
-                    hasTool = true;
                 }
                 case "TOOL_RESULT" -> {
                     String callId = textOrNull(event, "callId");
@@ -120,7 +124,6 @@ public final class ChatRunSegments {
                     text.setLength(0);
                     pendingByCallId.clear();
                     pendingWithoutId.clear();
-                    hasTool = false;
                 }
                 default -> { }
             }
@@ -133,7 +136,7 @@ public final class ChatRunSegments {
             else if (segment.getApprovalTaskId() != null) segment.setPartStatus("WAITING_APPROVAL");
             else segment.setPartStatus("FAILED");
         }
-        return hasTool ? List.copyOf(segments) : List.of();
+        return segments.stream().anyMatch(AiChatSegmentVO::requiresStorage) ? List.copyOf(segments) : List.of();
     }
 
     public static boolean isRiskApprovalTool(String toolName) {

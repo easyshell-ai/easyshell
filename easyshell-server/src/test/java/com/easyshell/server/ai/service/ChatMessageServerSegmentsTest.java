@@ -1,6 +1,9 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.assistant.GuardedAnswer;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -8,6 +11,23 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ChatMessageServerSegmentsTest {
+    private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void factsWithoutToolsSurviveReplayAndCannotBeReplacedByClientMetadata() {
+        var facts = GuardedAnswer.Facts.notice("form_unavailable");
+        var event = AgentEvent.builder().type(AgentEvent.Type.FACTS).facts(facts).build();
+        var snapshot = new AiChatRuns.Snapshot("run", "s", "COMPLETED", 1, 1, "", false,
+                List.of(new AiChatRuns.Event(1, json.valueToTree(event))), "PERSISTENT", 10L);
+        var segments = ChatRunSegments.byMessage(List.of(snapshot)).get(10L);
+        assertThat(segments).singleElement().satisfies(segment -> assertThat(segment.getFacts()).isEqualTo(facts));
+        var data = ChatMessageServerSegments.encodeProcessData(segments);
+        var forged = data.replace("form_unavailable", "form_ready");
+        var merged = ChatMessageServerSegments.mergeClientProcessData(data, forged);
+        assertThat(ChatMessageServerSegments.displayOnly(merged)).isTrue();
+        assertThat(ChatMessageServerSegments.readServerSegments(merged)).isEqualTo(segments);
+        assertThat(ChatMessageServerSegments.mergeClientProcessData(null, forged)).doesNotContain("form_ready");
+    }
 
     @Test
     void encodesAndReadsToolSegmentsAndSkipsTextOnly() {

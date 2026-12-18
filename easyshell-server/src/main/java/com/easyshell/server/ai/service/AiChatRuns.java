@@ -613,6 +613,7 @@ public class AiChatRuns {
                     var displayObject = (com.fasterxml.jackson.databind.node.ObjectNode) display;
                     if (event.getType() == AgentEvent.Type.PLAN_SUMMARY) displayObject.remove("content");
                     if (event.getType() == AgentEvent.Type.TOOL_CALL
+                            || event.getType() == AgentEvent.Type.FACTS
                             || event.getType() == AgentEvent.Type.PLATFORM_OPERATION_CONFIRMATION) {
                         displayObject.put("replyTextOffset", content.length());
                     }
@@ -620,7 +621,7 @@ public class AiChatRuns {
                     Set<String> diagnostics = Set.of("THINKING", "MODEL_REASONING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
                     // Replace superseded singleton state before applying the display budget.
                     Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR", "MODEL_REASONING");
-                    Set<String> sealedSegmentTypes = Set.of("TOOL_CALL", "TOOL_RESULT", "PLAN_SUMMARY", "PLATFORM_OPERATION_CONFIRMATION");
+                    Set<String> sealedSegmentTypes = Set.of("TOOL_CALL", "TOOL_RESULT", "FACTS", "PLAN_SUMMARY", "PLATFORM_OPERATION_CONFIRMATION");
                     var iterator = presentation.iterator();
                     while (iterator.hasNext()) {
                         JsonNode prior = iterator.next();

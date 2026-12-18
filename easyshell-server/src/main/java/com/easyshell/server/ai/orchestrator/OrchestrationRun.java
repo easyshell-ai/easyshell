@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.assistant.GuardedAnswer;
+import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
@@ -138,7 +140,7 @@ public final class OrchestrationRun {
         public boolean hasOutput() {
             return (content != null && !content.isEmpty())
                     || (trustedResults != null && !trustedResults.isEmpty())
-                    || (segments != null && segments.stream().anyMatch(s -> "tool".equals(s.getKind())));
+                    || (segments != null && segments.stream().anyMatch(AiChatSegmentVO::requiresStorage));
         }
     }
 
@@ -157,6 +159,10 @@ public final class OrchestrationRun {
     public synchronized void finishDelegatedResponse(String value) {
         if (!cancelled) response = value == null ? "" : value;
     }
+    synchronized void appendFacts(GuardedAnswer.Facts facts) {
+        if (!cancelled) segmentEntries.add(AiChatSegmentVO.builder().kind("facts").facts(facts).build());
+    }
+
     public synchronized void append(String value) {
         if (cancelled || value == null || value.isEmpty()) return;
         response += value;
@@ -256,6 +262,7 @@ public final class OrchestrationRun {
             if ("text".equals(seg.getKind()) && (seg.getText() == null || seg.getText().isBlank())) continue;
             copy.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
                     .kind(seg.getKind())
+                    .facts(seg.getFacts())
                     .text(seg.getText())
                     .toolCallId(seg.getToolCallId())
                     .toolName(seg.getToolName())

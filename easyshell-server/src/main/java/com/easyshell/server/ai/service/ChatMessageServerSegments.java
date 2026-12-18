@@ -15,22 +15,38 @@ import java.util.List;
  */
 public final class ChatMessageServerSegments {
     static final String FIELD = "serverSegments";
+    private static final String DISPLAY_ONLY = "serverDisplayOnly";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<AiChatSegmentVO>> SEGMENT_LIST = new TypeReference<>() {};
 
     private ChatMessageServerSegments() {}
 
-    /** Encodes ordered segments only when at least one tool segment is present. */
+    /** Plain text is already stored in the message body. */
     public static String encodeProcessData(List<AiChatSegmentVO> segments) {
-        if (segments == null || segments.isEmpty()) return null;
-        boolean hasTool = segments.stream().anyMatch(segment -> segment != null && "tool".equals(segment.getKind()));
-        if (!hasTool) return null;
+        return encodeProcessData(segments, false);
+    }
+
+    /** Persist the model exclusion even on a text-only final segment after a steer. */
+    static String encodeProcessData(List<AiChatSegmentVO> segments, boolean displayOnly) {
+        boolean structured = segments != null && segments.stream().anyMatch(s -> s != null && s.requiresStorage());
+        if (!structured && !displayOnly) return null;
+        if (structured && segments.stream().anyMatch(s -> s != null && s.getFacts() != null)) displayOnly = true;
         try {
             ObjectNode root = JSON.createObjectNode();
-            root.set(FIELD, JSON.valueToTree(segments));
+            if (displayOnly) root.put(DISPLAY_ONLY, true);
+            if (structured) root.set(FIELD, JSON.valueToTree(segments));
             return JSON.writeValueAsString(root);
         } catch (Exception ignored) {
-            return null;
+            return displayOnly ? "{\"serverDisplayOnly\":true}" : null;
+        }
+    }
+
+    public static boolean displayOnly(String processData) {
+        if (processData == null || !processData.contains(DISPLAY_ONLY)) return false;
+        try {
+            return JSON.readTree(processData).path(DISPLAY_ONLY).asBoolean(false);
+        } catch (Exception malformed) {
+            return true;
         }
     }
 
@@ -42,34 +58,45 @@ public final class ChatMessageServerSegments {
             JsonNode node = root == null ? null : root.get(FIELD);
             if (node == null || !node.isArray() || node.isEmpty()) return List.of();
             List<AiChatSegmentVO> segments = JSON.convertValue(node, SEGMENT_LIST);
-            boolean hasTool = segments.stream().anyMatch(segment -> segment != null && "tool".equals(segment.getKind()));
-            return hasTool ? List.copyOf(segments) : List.of();
+            return segments.stream().anyMatch(AiChatSegmentVO::requiresStorage) ? List.copyOf(segments) : List.of();
         } catch (Exception ignored) {
             return List.of();
         }
     }
 
+    static AiChatSegmentVO factSegment(JsonNode event) {
+        try {
+            var facts = JSON.convertValue(event.get("facts"), com.easyshell.server.ai.assistant.GuardedAnswer.Facts.class);
+            return facts == null ? null : AiChatSegmentVO.builder().kind("facts").facts(facts).build();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
     /**
-     * Merges client-supplied process_data while strictly preserving any existing serverSegments
-     * and stripping any client-attempted serverSegments field.
+     * Neither ordered segments nor the model exclusion can be replaced by a client trace update.
      */
     public static String mergeClientProcessData(String existingProcessData, String clientProcessData) {
         JsonNode preserved = extractRawNode(existingProcessData);
+        boolean displayOnly = displayOnly(existingProcessData);
+        boolean protectedData = preserved != null || displayOnly;
         if (clientProcessData == null || clientProcessData.isBlank()) {
-            return preserved == null ? clientProcessData : existingProcessData;
+            return protectedData ? existingProcessData : clientProcessData;
         }
         try {
             JsonNode parsed = JSON.readTree(clientProcessData);
             if (!(parsed instanceof ObjectNode object)) {
-                return preserved == null ? clientProcessData : existingProcessData;
+                return protectedData ? existingProcessData : clientProcessData;
             }
             object.remove(FIELD);
+            object.remove(DISPLAY_ONLY);
+            if (displayOnly) object.put(DISPLAY_ONLY, true);
             if (preserved != null) {
                 object.set(FIELD, preserved);
             }
             return JSON.writeValueAsString(object);
         } catch (Exception ignored) {
-            return preserved == null ? clientProcessData : existingProcessData;
+            return protectedData ? existingProcessData : clientProcessData;
         }
     }
 

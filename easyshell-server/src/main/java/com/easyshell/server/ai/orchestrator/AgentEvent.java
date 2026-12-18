@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.assistant.GuardedAnswer;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -37,6 +38,7 @@ public class AgentEvent {
         TOOL_RESULT,
         /** Final content chunk (streamed tokens) */
         CONTENT,
+        FACTS,
         /** Agent step completed */
         STEP_COMPLETE,
         /** Agentic loop iteration start */
@@ -107,6 +109,7 @@ public class AgentEvent {
 
     /** Text content (for THINKING, CONTENT, ERROR) */
     private String content;
+    private GuardedAnswer.Facts facts;
 
     /** Tool name (for TOOL_CALL, TOOL_RESULT) */
     private String toolName;
