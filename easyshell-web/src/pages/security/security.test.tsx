@@ -2,11 +2,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { InternalAxiosRequestConfig } from 'axios';
 import type { ReactNode } from 'react';
 import { ConfigProvider } from 'antd';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import ScanDetailPage from './ScanDetailPage';
 import SecurityPage from './SecurityPage';
 import ScanLaunchDialog, { ScanCardForm } from './ScanLaunchDialog';
+import { useScanLaunch } from './useScanLaunch';
 import type { BusinessDraft } from '../../api/businessDrafts';
 import launchCopy from '../../i18n/scanLaunch.json';
 import request, { clearSession, getSessionEpoch, setToken } from '../../api/request';
@@ -1901,9 +1902,58 @@ describe('security scan launch card', () => {
     await waitFor(() => expect(card.onAccepted).toHaveBeenCalledExactlyOnceWith(42));
     expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
     expect(createSecurityScan).toHaveBeenCalledOnce();
+    expect(getSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
     expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
     expect(screen.queryByTestId('security-launch-submit')).toBeNull();
     expect(screen.getByTestId('location').textContent).toBe('/ai/chat');
+  });
+
+  it('withholds card acceptance on a substituted session and rechecks only the admitted identity', async () => {
+    const started: SecurityScan = { ...scan, launchState: 'STARTED', status: 'RUNNING' };
+    vi.mocked(startSecurityScan).mockResolvedValueOnce(response({ ...started, aiSessionId: 'other' }));
+    vi.mocked(getSecurityScan)
+      .mockResolvedValueOnce(response({ ...started, actorUserId: 2 }))
+      .mockResolvedValueOnce(response({ ...started, scanType: 'SCHEDULED' }))
+      .mockResolvedValueOnce(response({ ...started, id: 43 }))
+      .mockResolvedValueOnce(response({ ...started, aiSessionId: 'other' }))
+      .mockResolvedValueOnce(response(started));
+    const card = mountCard();
+    await waitFor(() => expect(submitButton().disabled).toBe(false));
+    fireEvent.click(submitButton());
+    await screen.findByText(launchCopy['zh-CN'].unknown);
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    for (let read = 1; read <= 5; read++) {
+      expect(card.onAccepted).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('security-launch-submit')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /recheckStatus/ })); });
+      expect(getSecurityScan).toHaveBeenNthCalledWith(read, 42);
+    }
+    expect(card.onAccepted).toHaveBeenCalledExactlyOnceWith(42);
+    expect(card.beforeSubmit).toHaveBeenCalledOnce();
+    expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(expect.anything(), draft.id, 5);
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(getSecurityScan).toHaveBeenCalledTimes(5);
+    expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
+  });
+
+  it('ignores a matching card receipt if the epoch changes during recovery', async () => {
+    let release!: (value: ApiResponse<SecurityScan>) => void;
+    vi.mocked(startSecurityScan).mockRejectedValueOnce(new Error('timeout'));
+    vi.mocked(getSecurityScan).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const card = mountCard();
+    await waitFor(() => expect(submitButton().disabled).toBe(false));
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(getSecurityScan).toHaveBeenCalledExactlyOnceWith(42));
+    await act(async () => {
+      clearSession();
+      release(response({ ...scan, launchState: 'STARTED', status: 'RUNNING' }));
+    });
+    expect(card.onAccepted).not.toHaveBeenCalled();
+    expect(card.onConflict).not.toHaveBeenCalled();
+    expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(expect.anything(), draft.id, 5);
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(getSecurityScan).toHaveBeenCalledTimes(1);
+    expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
   });
 
   it('recovers the exact winning receipt after a competing confirmation without starting it again', async () => {
@@ -1974,6 +2024,79 @@ describe('security scan launch card', () => {
 });
 
 describe('security scan launch', () => {
+  function launchHook() {
+    const session = { epoch: getSessionEpoch(), userId: 1 };
+    const onLaunched = vi.fn();
+    const { result } = renderHook(() => useScanLaunch({ session, onLaunched }));
+    const submit = () => result.current.submit({ objective: 'Review', targetAgentIds: ['h1'] });
+    return { result, submit, onLaunched };
+  }
+
+  it.each([
+    { errorCode: 'SCAN_SUBMISSION_NOT_BOUND', message: 'Target offline', unknown: true },
+    { errorCode: 'SCAN_RESUME_OUTCOME_UNKNOWN', message: 'Target offline', unknown: true },
+    { errorCode: 'SECURITY_SCAN_START_UNKNOWN', message: 'Target offline', unknown: true },
+    { errorCode: 'TARGET_NOT_ACTIVE', message: 'UNKNOWN', unknown: false },
+    { errorCode: 'TARGET_UNKNOWN_HOST', message: 'Unknown target', unknown: false },
+    { errorCode: null, message: 'SCAN_SUBMISSION_NOT_BOUND', unknown: true },
+    { errorCode: null, message: 'UNKNOWN', unknown: true },
+    { errorCode: null, message: 'UNKNOWN in translated detail', unknown: false },
+  ])('classifies start by exact code: $errorCode / $message', async ({ errorCode, message, unknown }) => {
+    vi.mocked(startSecurityScan).mockResolvedValueOnce({ code: 409, errorCode, message, data: scan });
+    vi.mocked(getSecurityScan).mockResolvedValueOnce(response(scan));
+    const { result, submit, onLaunched } = launchHook();
+    await act(submit);
+    expect(result.current.outcome).toMatchObject({ kind: 'recovery', unknown });
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(createSecurityScan).toHaveBeenCalledOnce();
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(getSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+    expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { errorCode: 'NOT_IDEMPOTENCY_CONFLICT', message: 'IDEMPOTENCY_CONFLICT' },
+    { errorCode: null, message: 'IDEMPOTENCY_CONFLICT is mentioned in a description' },
+  ])('does not recover a lookalike admission conflict: $errorCode / $message', async ({ errorCode, message }) => {
+    vi.mocked(createSecurityScan).mockResolvedValueOnce({ code: 409, errorCode, message, data: scan });
+    const { result, submit, onLaunched } = launchHook();
+    await act(submit);
+    expect(result.current.error?.title).toBe('security.scan.errors.failed');
+    expect(result.current.outcome).toBeNull();
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(createSecurityScan).toHaveBeenCalledOnce();
+    expect(startSecurityScan).not.toHaveBeenCalled();
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
+  });
+
+  it('withdraws the previous scan after denied or mismatched refreshes, then recovers by ID only', async () => {
+    const started: SecurityScan = { ...scan, status: 'RUNNING', launchState: 'STARTED' };
+    vi.mocked(startSecurityScan).mockResolvedValueOnce(response({ ...started, launchState: 'UNKNOWN' }));
+    vi.mocked(getSecurityScan)
+      .mockResolvedValueOnce({ code: 403, errorCode: 'ACCESS_DENIED', message: 'OK', data: started })
+      .mockResolvedValueOnce(response({ ...started, aiSessionId: 'other' }))
+      .mockResolvedValueOnce(response(started));
+    const { result, submit, onLaunched } = launchHook();
+    await act(submit);
+    expect(result.current.outcome).toMatchObject({ kind: 'recovery', unknown: true });
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    for (let read = 1; read <= 2; read++) {
+      await act(result.current.recheck);
+      expect(result.current.outcome?.kind).toBe('unconfirmed');
+      expect(result.current.outcome).not.toHaveProperty('scan');
+      expect(onLaunched).not.toHaveBeenCalled();
+      await act(submit);
+      expect(getSecurityScan).toHaveBeenCalledTimes(read);
+    }
+    await act(result.current.recheck);
+    expect(onLaunched).toHaveBeenCalledExactlyOnceWith(started);
+    expect(vi.mocked(getSecurityScan).mock.calls).toEqual([[42], [42], [42]]);
+    expect(getSecurityScanBySubmission).not.toHaveBeenCalled();
+    expect(createSecurityScan).toHaveBeenCalledOnce();
+    expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42);
+  });
+
   it('offers the workspace default and submits the selected eligible Agent', async () => {
     mountDialog();
     await chooseTargets();
@@ -2268,6 +2391,16 @@ describe('security scan launch', () => {
     fireEvent.click(submitButton());
     await waitFor(() => expect(startSecurityScan).toHaveBeenCalledOnce());
     expect(vi.mocked(createSecurityScan).mock.calls[1][1]).not.toBe(key);
+  });
+
+  it.each([undefined, null, 'false', 1])('never starts a current receipt with canStart=%j', async canStart => {
+    vi.mocked(createSecurityScan).mockResolvedValueOnce(response({ ...scan, launchState: 'NOT_STARTED', canStart }) as never);
+    mountDialog();
+    await chooseTargets();
+    fireEvent.click(submitButton());
+    await screen.findByTestId('security-launch-recovery');
+    expect(createSecurityScan).toHaveBeenCalledOnce();
+    expect(startSecurityScan).not.toHaveBeenCalled();
   });
 
   it('only re-reads the admitted investigation after an unknown start outcome', async () => {
