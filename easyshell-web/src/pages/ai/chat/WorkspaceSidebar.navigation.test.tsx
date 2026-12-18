@@ -111,6 +111,28 @@ it('keeps polling requests serial and pauses while the document is hidden', asyn
   expect(state.workspaceStatus).toHaveBeenCalledTimes(2);
 });
 
+it('immediately replaces a hidden status read and ignores its late settlement', async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  let release!: () => void;
+  state.workspaceStatus.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ code: 500 });
+  }));
+  mount();
+  const first = state.workspaceStatus.mock.calls[0][0] as AbortSignal;
+  await act(async () => {
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(first.aborted).toBe(true);
+  expect(state.workspaceStatus).toHaveBeenCalledTimes(2);
+  await act(async () => { release(); await vi.advanceTimersByTimeAsync(5000); });
+  expect(screen.queryByText('workspace.statusUnavailable')).toBeNull();
+  expect(state.workspaceStatus).toHaveBeenCalledTimes(3);
+});
+
 it('routes a sidebar cluster to a persistent workspace and only preselects hosts', () => {
   mount();
   fireEvent.click(screen.getByRole('button', { name: 'Production (1)' }));

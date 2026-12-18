@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Tabs, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getChatTrace, getChildChatSessions, type SessionApproval } from '../../../api/ai';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import { getShellInvocations, type ShellInvocation } from '../../../api/shellInvocations';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
-import type { AiChatMessage, AiToolCall, ChatTraceEntry } from '../../../types';
+import { subscribeSessionEpoch } from '../../../api/request';
+import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
+import type { AiChatMessage, AiChatSession, AiToolCall, ChatTraceEntry } from '../../../types';
+import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
+import { knownChildren } from '../../../components/conversation/childSessions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
 import { ApprovalScriptDetails } from './components';
@@ -45,10 +48,12 @@ function stateTone(state?: string | null) {
 }
 
 const SessionShellInline = React.memo(function SessionShellInline({
-  sessionId, isStreaming = false, approvals, approvalHistory = EMPTY_HISTORY, invocations = EMPTY_SHELL_INVOCATIONS,
-  messages, completeMessages, liveCalls, approvalLoading, decidingTaskIds, onApprove, onAlwaysApprove, onReject,
+  sessionId: selected, isStreaming = false, approvals, approvalHistory = EMPTY_HISTORY, invocations = EMPTY_SHELL_INVOCATIONS,
+  messages, completeMessages, liveCalls, approvalLoading, decidingTaskIds, onApprove, onAlwaysApprove, onReject, sessions, workspaceStatus,
 }: {
   sessionId: string | null;
+  sessions?: AiChatSession[];
+  workspaceStatus?: WorkspaceStatusSnapshot;
   isStreaming?: boolean;
   approvals: SessionApproval[];
   approvalHistory?: ApprovalHistoryItem[];
@@ -63,25 +68,22 @@ const SessionShellInline = React.memo(function SessionShellInline({
   onReject: (taskId: string) => void;
 }) {
   const { t } = useTranslation();
-  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const view = useChatSessionScope(selected);
+  const { sessionId, epoch } = view;
+  const inventory = useRef({ sessions, workspaceStatus });
+  useLayoutEffect(() => { inventory.current = { sessions, workspaceStatus }; }, [sessions, workspaceStatus]);
   const scope = sessionId ? `${epoch}:${sessionId}` : null;
   const [loaded, setLoaded] = useState<{ scope: string; state: ShellPanelState } | null>(null);
   const visible = scope && (loaded?.scope === scope ? loaded.state : sessionShellCache.get(scope));
   const sources = (visible && visible.sources) || EMPTY_SOURCES;
-  const loadOwnerRef = useRef<{ scope: string | null; loading: boolean } | null>(null);
-  useLayoutEffect(() => {
-    loadOwnerRef.current = { scope, loading: false };
-    return () => { loadOwnerRef.current = null; };
-  }, [scope]);
-
-  const load = useCallback(async () => {
-    const owner = loadOwnerRef.current;
-    if (!sessionId || !scope || !owner || owner.scope !== scope || owner.loading) return;
-    owner.loading = true;
-    const current = () => loadOwnerRef.current === owner && getSessionEpoch() === epoch;
-    try {
+  const read = useChatRead(view);
+  const load = useCallback((reason: ChatReadReason) => {
+    return read(async current => {
+      if (!sessionId || !scope) return;
+      const { sessions, workspaceStatus } = inventory.current;
+      const known = sessions && knownChildren(sessionId, sessions, workspaceStatus);
       const [children, trace] = await Promise.all([
-        getChildChatSessions(sessionId).catch(() => null),
+        known ? { code: 200, data: known } : getChildChatSessions(sessionId).catch(() => null),
         getChatTrace(sessionId).catch(() => null),
       ]);
       if (!current()) return;
@@ -114,12 +116,8 @@ const SessionShellInline = React.memo(function SessionShellInline({
       sessionShellCache.set(scope, state);
       if (sessionShellCache.size > 30) sessionShellCache.delete(sessionShellCache.keys().next().value!);
       setLoaded({ scope, state });
-    } finally {
-      owner.loading = false;
-    }
-  }, [epoch, scope, sessionId]);
-
-  useEffect(() => { void load(); }, [load]);
+    }, reason);
+  }, [read, scope, sessionId]);
 
   const childRows = useMemo(() => sources.filter(source => source.id !== sessionId), [sources, sessionId]);
   const rows = useMemo(() => {
@@ -136,16 +134,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
   }, [sessionId, sources, childRows, invocations, approvalHistory, messages, completeMessages, isStreaming, liveCalls]);
   const hasInFlightRows = rows.some(row => IN_FLIGHT_SHELL_STATUSES.has(row.status));
 
-  useEffect(() => {
-    if (!sessionId) return;
-    const poll = () => { if (!document.hidden) void load(); };
-    const timer = window.setInterval(poll, isStreaming || hasInFlightRows ? 5000 : 15000);
-    document.addEventListener('visibilitychange', poll);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
-    };
-  }, [sessionId, isStreaming, hasInFlightRows, load]);
+  useVisibleChatPoll(load, sessionId ? (isStreaming || hasInFlightRows ? 5000 : 15000) : null);
 
   const pendingApprovals = useMemo(() => {
     const terminalIds = new Set<string>();
@@ -171,20 +160,14 @@ const SessionShellInline = React.memo(function SessionShellInline({
   }, [approvalHistory, approvals, sources]);
 
   const approvalSignature = pendingApprovals.map(item => `${item.id}:${item.approvalStatus || ''}:${item.confirmationStatus || ''}:${item.dispatchedTaskId || ''}`).join('|');
-  const prevApprovalSignatureRef = useRef(approvalSignature);
+  const previous = useRef({ view, approvalSignature, isStreaming, hasInFlightRows });
   useEffect(() => {
-    if (prevApprovalSignatureRef.current !== approvalSignature) {
-      prevApprovalSignatureRef.current = approvalSignature;
-      void load();
-    }
-  }, [approvalSignature, load]);
-
-  const wasStreamingRef = useRef(isStreaming);
-  useEffect(() => {
-    const ended = wasStreamingRef.current && !isStreaming;
-    wasStreamingRef.current = isStreaming;
-    if (ended) void load();
-  }, [isStreaming, load]);
+    const prior = previous.current;
+    previous.current = { view, approvalSignature, isStreaming, hasInFlightRows };
+    // A change of polling cadence already schedules a fresh read.
+    if (prior.view === view && (prior.isStreaming || prior.hasInFlightRows) === (isStreaming || hasInFlightRows)
+      && (prior.approvalSignature !== approvalSignature || (prior.isStreaming && !isStreaming))) void load('hint');
+  }, [approvalSignature, hasInFlightRows, isStreaming, load, view]);
 
   const approved = useMemo(() => approvalHistory.filter(item => {
     const status = (item.approvalStatus || '').toLowerCase();

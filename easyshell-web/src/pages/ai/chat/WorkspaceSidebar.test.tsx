@@ -221,12 +221,44 @@ it('uses global authoritative activity, deduplicates roots, and hides delegated 
   expect(screen.queryByText('Delegated task')).toBeNull();
 });
 
-it('shows unknown status on snapshot failure without continuing stale running claims', () => {
-  render(<WorkspaceSidebar {...props()} runningSessionIds={['direct']} workspaceStatusState="error"
-    workspaceStatus={{ serverTime: 'old', sessions: [status('direct', { active: true })] }} />);
+it('retains the running row and focus on a failed refresh but stops claiming live activity until recovery', () => {
+  const input = props();
+  markRecentSession('1', 'direct', getSessionEpoch());
+  const snapshot = { serverTime: 'old', sessions: [status('direct', { active: true, runStatus: 'RUNNING', finalized: false })] };
+  const view = render(<WorkspaceSidebar {...input} workspaceStatusState="ready" workspaceStatus={snapshot} />);
+  const running = screen.getByRole('region', { name: '进行中' });
+  const row = within(running).getByRole('button', { name: /Direct conversation/ });
+  expect(within(row).getByLabelText('运行中')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /项目.*\d/ }));
+  row.focus();
+  view.rerender(<WorkspaceSidebar {...input} workspaceStatusState="error" workspaceStatus={snapshot} />);
   expect(screen.getByRole('status').textContent).toContain('暂时无法获取运行状态，会话可能仍在运行。');
   expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
-  expect(screen.getByRole('button', { name: /Direct conversation/ })).toBeTruthy();
+  expect(screen.getAllByText('Direct conversation')).toHaveLength(1);
+  expect(document.activeElement).toBe(row);
+  expect(within(row).getByRole('img', { name: '状态未知' })).toBeTruthy();
+  expect(running.querySelector('.workspace-running-dot')).toBeNull();
+  view.rerender(<WorkspaceSidebar {...input} workspaceStatusState="ready" workspaceStatus={snapshot} />);
+  expect(document.activeElement).toBe(row);
+  expect(within(row).getByLabelText('运行中')).toBeTruthy();
+  expect(screen.queryByRole('status')).toBeNull();
+  view.rerender(<WorkspaceSidebar {...input} workspaceStatusState="ready"
+    workspaceStatus={{ serverTime: 'new', sessions: [status('direct')] }} />);
+  expect(screen.queryByRole('region', { name: '进行中' })).toBeNull();
+  const recent = screen.getByRole('region', { name: '最近会话' });
+  expect(within(recent).getByRole('img', { name: '已完成' })).toBeTruthy();
+});
+
+it('keeps a confirmed local stream live on failure without promoting unrelated sessions', () => {
+  const input = props();
+  const view = render(<WorkspaceSidebar {...input} runningSessionIds={['direct']} workspaceStatusState="error" />);
+  const running = screen.getByRole('region', { name: '进行中' });
+  expect(within(running).getByLabelText('运行中')).toBeTruthy();
+  expect(within(running).queryByText('Global conversation')).toBeNull();
+  view.rerender(<WorkspaceSidebar {...input} runningSessionIds={['direct']} workspaceStatusState="error"
+    workspaceStatus={{ serverTime: 'old', sessions: [status('direct')] }} />);
+  expect(within(running).getByLabelText('运行中')).toBeTruthy();
+  expect(within(running).queryByRole('img', { name: '已完成' })).toBeNull();
 });
 
 it('keeps delegated sessions out of ordinary roots even without a loaded status snapshot', () => {

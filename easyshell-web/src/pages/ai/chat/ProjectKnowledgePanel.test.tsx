@@ -38,7 +38,32 @@ const systemBase: KnowledgeBase = { ...personalBase, id: 'kb_system', scope: 'SY
 describe('project knowledge panel', () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.resetAllMocks();
+  });
+  it('pauses while hidden, replaces a stale notebook read once on return and releases it when folded', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const get = vi.mocked(getSessionProjectKnowledge).mockImplementation(() => new Promise(() => {}));
+    const view = render(<ProjectKnowledgePanel active sessionId="s1" clusterId={7} />);
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(get).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    await act(() => vi.advanceTimersByTimeAsync(20000));
+    expect(get).toHaveBeenCalledOnce();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[0][1]?.aborted).toBe(true);
+    view.rerender(<ProjectKnowledgePanel active={false} sessionId="s1" clusterId={7} />);
+    expect(get.mock.calls[1][1]?.aborted).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(get).toHaveBeenCalledTimes(2);
   });
   it.each([
     [null, '当前会话未绑定集群'],

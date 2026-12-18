@@ -269,9 +269,22 @@ export function createChatSession(data?: { title?: string; workspaceClusterId?: 
   return request.post('/v1/ai/chat/sessions', data ?? {});
 }
 
-/** Reads the existing session list; child discovery never starts a run. */
+let childListRead: { epoch: number; request: ReturnType<typeof getChatSessions> } | undefined;
+
+/** Batch simultaneous transcript and Shell reads, never a later refresh or a reopened view. */
 export async function getChildChatSessions(parentSessionId: string): Promise<ApiResponse<AiChatSession[]>> {
-  const response = await getChatSessions();
+  const epoch = getSessionEpoch();
+  if (childListRead?.epoch !== epoch) {
+    const flight = { epoch, request: getChatSessions() };
+    childListRead = flight;
+    const detach = () => {
+      if (childListRead === flight) childListRead = undefined;
+      document.removeEventListener('visibilitychange', detach);
+    };
+    document.addEventListener('visibilitychange', detach);
+    queueMicrotask(detach);
+  }
+  const response = await childListRead.request;
   return { ...response, data: response.data?.filter(session => session.parentSessionId === parentSessionId) };
 }
 

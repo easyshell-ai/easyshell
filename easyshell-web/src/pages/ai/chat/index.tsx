@@ -24,6 +24,7 @@ import { chatTitle, maskChatSecrets } from '../../../utils/chatDisplay';
 import { viewerZone } from '../../../utils/timeZone';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
 import { useChatSnapshot } from '../../../hooks/useChatSnapshot';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
 import SessionInfoPanel from './SessionInfoPanel';
 import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
@@ -168,12 +169,10 @@ const AiChat: React.FC = () => {
   const { settledRunId, workspaceRunning, sessionExecutionActive, active: followUpActive, expectedRunId } = lifecycle;
   useEffect(() => {
     let disposed = false;
-    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     const poll = async () => {
-      if (disposed || inFlight || document.hidden || renderEpoch !== getSessionEpoch()) return;
-      inFlight = true;
+      if (disposed || controller || document.hidden || renderEpoch !== getSessionEpoch()) return;
       const requestController = new AbortController();
       controller = requestController;
       try {
@@ -186,14 +185,19 @@ const AiChat: React.FC = () => {
           setWorkspaceStatus(previous => previous.epoch === renderEpoch ? { ...previous, state: 'error' } : previous);
         }
       } finally {
-        inFlight = false;
-        if (!disposed && !document.hidden && renderEpoch === getSessionEpoch()) timer = setTimeout(() => { void poll(); }, 5000);
+        if (controller === requestController) {
+          controller = undefined;
+          if (!disposed && !document.hidden && renderEpoch === getSessionEpoch()) timer = setTimeout(() => { void poll(); }, 5000);
+        }
       }
     };
     const onVisibility = () => {
-      clearTimeout(timer);
-      if (document.hidden) controller?.abort();
-      else void poll();
+      if (document.hidden) {
+        clearTimeout(timer);
+        timer = undefined;
+        controller?.abort();
+        controller = undefined;
+      } else if (timer === undefined) void poll();
     };
     document.addEventListener('visibilitychange', onVisibility);
     void poll();
@@ -1023,35 +1027,30 @@ const AiChat: React.FC = () => {
   const queueRefreshSeqRef = useRef(0);
   const previousQueueIds = useRef<{ sessionId: string; ids: Set<number> }>({ sessionId: '', ids: new Set() });
   const reconcileQueue = chat.reconcileQueue;
-  const refreshQueue = useCallback(async (sessionId: string, reconcile = false) => {
-    if (!sessionId || !deliveryCurrent() || sessionId !== queueSessionId) return;
-    if (reconcile) deliveryView.requestCheck();
-    const seq = ++queueRefreshSeqRef.current;
-    try {
-      const response = await getChatQueue(sessionId);
-      if (!deliveryCurrent() || seq !== queueRefreshSeqRef.current) return;
+  const readQueue = useChatRead(deliveryView);
+  const pollQueue = useCallback((reason: ChatReadReason) => {
+    return readQueue(async current => {
+      if (!queueSessionId || !deliveryCurrent()) return;
+      const seq = queueRefreshSeqRef.current;
+      const response = await getChatQueue(queueSessionId);
+      if (!current() || !deliveryCurrent() || seq !== queueRefreshSeqRef.current) return;
       if (response.code === 200 && Array.isArray(response.data)) {
-        const rows = response.data.filter(item => item.sessionId === sessionId);
+        const rows = response.data.filter(item => item.sessionId === queueSessionId);
         setQueuedMessages(rows);
         // The queue can drop a row before its SSE event reaches the timeline.
         // Retire placeholders only after admission, explicit removal or stream end.
         if (deliveryView.takeCheck() || !latestDelivery.current.followUpActive) {
-          reconcileQueue?.(sessionId, new Set(rows.filter(item => item.state !== 'FAILED').map(item => item.id)));
+          reconcileQueue?.(queueSessionId, new Set(rows.filter(item => item.state !== 'FAILED').map(item => item.id)));
         }
       }
-    } catch {
-      // Keep the last known queue; the strip is not the source of truth.
-    }
-  }, [deliveryCurrent, deliveryView, reconcileQueue, queueSessionId, setQueuedMessages]);
-  useEffect(() => {
-    let active = true;
-    if (!queueSessionId) return;
-    const load = () => { if (active && !document.hidden) void refreshQueue(queueSessionId); };
-    load();
-    const timer = window.setInterval(load, 5000);
-    document.addEventListener('visibilitychange', load);
-    return () => { active = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', load); };
-  }, [queueSessionId, refreshQueue]);
+    }, reason);
+  }, [deliveryCurrent, deliveryView, readQueue, reconcileQueue, queueSessionId, setQueuedMessages]);
+  useVisibleChatPoll(pollQueue, queueSessionId ? 5000 : null);
+  const refreshQueue = useCallback((sessionId: string, reconcile = false) => {
+    if (!sessionId || !deliveryCurrent() || sessionId !== queueSessionId) return;
+    if (reconcile) deliveryView.requestCheck();
+    return pollQueue('invalidate');
+  }, [deliveryCurrent, deliveryView, pollQueue, queueSessionId]);
   useEffect(() => {
     const handler = (native: Event) => {
       const detail = (native as CustomEvent<{ sessionId?: string }>).detail;
@@ -1597,8 +1596,9 @@ const AiChat: React.FC = () => {
           setupDetails={opsSetup.context && !opsSetup.context.planDeleted && <OpsCollectorProgress
             epoch={renderEpoch} planId={opsSetup.context.planId} rulesPath={setupRulesPath}
             sessionId={opsSetup.context.configuration.sessionId} />}
-          childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
-            running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
+          childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : readableSessionId}
+            running={chat.isStreaming} sessions={chat.sessions}
+            workspaceStatus={currentWorkspaceStatus?.state === 'ready' ? currentWorkspaceStatus.snapshot : undefined}
             onOpenSession={selectSessionFromUi} />}
           childAnchorAt={childAnchorAt}
           loading={chat.loading}
@@ -1808,6 +1808,8 @@ const AiChat: React.FC = () => {
           />}
           {panelVisible && rightMode === 'shell' && !routeMismatch && !chat.runUnavailable && <SessionShellInline
             sessionId={readableSessionId}
+            sessions={chat.sessions}
+            workspaceStatus={currentWorkspaceStatus?.state === 'ready' ? currentWorkspaceStatus.snapshot : undefined}
             isStreaming={chat.isStreaming}
             approvals={chatSnapshot.approvals}
             approvalHistory={chatSnapshot.approvalHistory}

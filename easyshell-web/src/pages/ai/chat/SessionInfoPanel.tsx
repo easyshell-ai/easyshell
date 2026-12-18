@@ -1,10 +1,9 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage } from '../../../api/usage';
 import { getTurnStats } from '../../../api/turnStats';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
-import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
+import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
 import type { AiChatSession, ApiResponse } from '../../../types';
 import type { AiChatCompaction } from './types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
@@ -66,17 +65,17 @@ function speed(value?: number | null): string {
     : `~${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
 }
 
-export default function SessionInfoPanel({ session: metadata, sessionId, isStreaming, compaction: checkpoint }: {
+export default function SessionInfoPanel({ session: metadata, sessionId: selected, isStreaming, compaction: checkpoint }: {
   session?: AiChatSession;
   sessionId: string | null;
   isStreaming: boolean;
   compaction?: AiChatCompaction | null;
 }) {
   const { t } = useTranslation();
+  const scope = useChatSessionScope(selected);
+  const { sessionId } = scope;
   const session = metadata?.id === sessionId ? metadata : undefined;
   const compaction = checkpoint?.sessionId === sessionId ? checkpoint : null;
-  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
-  const scope = useMemo(() => ({ epoch, sessionId }), [epoch, sessionId]);
   const usage = usePanelRead(scope, isStreaming ? 5000 : 15000, usageFor);
   const turn = usePanelRead(scope, isStreaming ? 4000 : 12000, getTurnStats);
   const report = usage?.data;

@@ -15,6 +15,7 @@ import { buildChatTimeline } from './timeline';
 import ChatInput from './ChatInput';
 import ChatMessages from './ChatMessages';
 import WorkspaceSidebar from './WorkspaceSidebar';
+import { CHAT_QUEUE_REFRESH_EVENT } from './queueSendNow';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { classificationGuideFor } from '../../../i18n/classificationGuide';
 import { chatConnectorLabels } from '../../../i18n/chatConnectors';
@@ -115,6 +116,70 @@ function setupTimeline() {
   };
   return { reads, sessionId, sessionPath, sessionsPath, session, messages };
 }
+
+it('joins slow queue polls, defers hidden queue events and restarts the interval after one reconciliation', async () => {
+  const { reads, sessionId } = setupTimeline();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const queue = '/v1/ai/chat/queue';
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === queue && ++calls === 1) await pending;
+    return { code: 200, data: reads[path] };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  await act(() => vi.advanceTimersByTimeAsync(12000));
+  expect(calls).toBe(1);
+  hidden.mockReturnValue(true);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new CustomEvent(CHAT_QUEUE_REFRESH_EVENT, { detail: { sessionId } }));
+    release();
+    await vi.advanceTimersByTimeAsync(12000);
+  });
+  expect(calls).toBe(1);
+  reads[queue] = [{ id: 13, sessionId, state: 'PENDING', delivery: 'queue', message: 'queued in background' }];
+  hidden.mockReturnValue(false);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(screen.getByText('queued in background', { selector: '.workspace-queued-text' })).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(4999));
+  expect(calls).toBe(2);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(calls).toBe(3);
+});
+
+it('releases both info subscriptions when folded, including across foreground events', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const infoReads = () => get.mock.calls.filter(([path]) => path === '/ai/usage' || path === `${sessionPath}/turn-stats`);
+  const key = 'easyshell-right-collapsed';
+  const stored = localStorage.getItem(key);
+  localStorage.setItem(key, 'true');
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+    const toggle = document.querySelector<HTMLButtonElement>('.workspace-header-panel-tools [aria-label="workspace.sessionInfo"]')!;
+    expect(infoReads()).toHaveLength(0);
+    await act(async () => { fireEvent.click(toggle); });
+    expect(infoReads()).toHaveLength(2);
+    fireEvent.click(toggle);
+    await act(async () => {
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(16000);
+    });
+    expect(infoReads()).toHaveLength(2);
+  } finally {
+    if (stored === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, stored);
+  }
+});
 
 it('reconciles Stop through the exact run before allowing a new turn despite a stale RUNNING workspace poll', async () => {
   const { reads, messages, sessionId, sessionPath } = setupTimeline();

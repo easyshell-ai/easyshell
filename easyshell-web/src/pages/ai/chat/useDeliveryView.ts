@@ -3,13 +3,13 @@ import type { AiChatQueueItem } from '../../../api/ai';
 import type { QueueSendNowGate } from './queueSendNow';
 
 /** Only event handlers and committed effects acquire a gate. Late completions release their own gate. */
-function createView(key: string) {
+function createView(key: string, epoch: number) {
   let controller: AbortController | undefined;
   let evidence = 0;
   let reconcile = false;
   const gate: QueueSendNowGate = { inFlight: { current: false }, confirming: { current: false } };
   return {
-    key, gate,
+    key, epoch, gate,
     activate() {
       const owner = new AbortController();
       controller = owner;
@@ -33,14 +33,14 @@ function createView(key: string) {
 
 export function useDeliveryView(epoch: number, session: string | null, view: number, location: string) {
   const key = JSON.stringify([epoch, session, view, location]);
-  const [owner, setOwner] = useState(() => createView(key));
+  const [owner, setOwner] = useState(() => createView(key, epoch));
   const [queuedMessages, setQueuedMessages] = useState<AiChatQueueItem[]>([]);
   const [editingQueue, setEditingQueue] = useState<AiChatQueueItem | null>(null);
   const [queueDraft, setQueueDraft] = useState('');
   const [queueActionPending, setQueueActionPending] = useState(false);
   // Reset before children render. Returning to the same session creates a fresh owner.
   if (owner.key !== key) {
-    setOwner(createView(key));
+    setOwner(createView(key, epoch));
     setQueuedMessages([]);
     setEditingQueue(null);
     setQueueDraft('');

@@ -27,11 +27,58 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
 describe('SessionShellInline', () => {
+  it('uses known child metadata without polling all sessions or restarting on each workspace snapshot', async () => {
+    vi.useFakeTimers();
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const parent = { sessionId: 'known', parentSessionId: null, workspaceClusterId: null, runId: null, runStatus: 'IDLE' as const,
+      finalized: true, statusVersion: 0, active: false, activeDescendantCount: 0, aggregateRunStatus: 'IDLE' as const };
+    const child = { id: 'known-child', parentSessionId: 'known', title: 'Child', provider: '', messageCount: 0, createdAt: '', updatedAt: '' };
+    const panel = () => <SessionShellInline sessionId="known" approvals={[]} approvalLoading={false} sessions={[child]}
+      workspaceStatus={{ serverTime: '', sessions: [parent, { ...parent, sessionId: child.id, parentSessionId: 'known' }] }}
+      onApprove={vi.fn()} onReject={vi.fn()} />;
+    const view = render(panel());
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    view.rerender(panel());
+    await act(() => vi.advanceTimersByTimeAsync(10000));
+    expect(getChildChatSessions).not.toHaveBeenCalled();
+    expect(getChatTrace.mock.calls).toEqual([['known'], ['known-child'], ['known'], ['known-child']]);
+  });
+
+  it('suspends hidden reads and discards the old child list before starting any child requests', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    let release!: () => void;
+    getChildChatSessions.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ code: 200, data: [{ id: 'late-child' }] });
+    })).mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const view = render(<SessionShellInline sessionId="suspended" approvals={[]} approvalLoading={false}
+      onApprove={vi.fn()} onReject={vi.fn()} />);
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(getChatTrace).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(getChatTrace).toHaveBeenCalledOnce();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => { release(); });
+    expect(getShellInvocations).not.toHaveBeenCalled();
+    expect(getChatTrace.mock.calls).toEqual([['suspended'], ['suspended']]);
+    view.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(getChildChatSessions).toHaveBeenCalledTimes(2);
+  });
+
   it('renders two same-name child calls from the projection and de-duplicates exact trace IDs', async () => {
     getChildChatSessions.mockResolvedValue({ code: 200, data: [{ id: 'child-1', title: 'Child', agentName: 'operations' }] });
     getShellInvocations.mockResolvedValue({ code: 200, data: [
@@ -114,6 +161,8 @@ describe('SessionShellInline', () => {
     }] }));
     const props = { approvals: [], approvalLoading: false, onApprove: vi.fn(), onReject: vi.fn() };
     const view = render(<SessionShellInline sessionId="before-switch" {...props} />);
+    await act(async () => {});
+    expect(getChatTrace).toHaveBeenCalledWith('before-switch');
     view.rerender(<SessionShellInline sessionId="after-switch" {...props} />);
     expect(await screen.findByText('echo current')).toBeTruthy();
     await act(async () => resolveOldTrace({ code: 200, data: [{

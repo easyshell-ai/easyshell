@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Collapse, Empty, Form, Input, Modal, Progress, Select, Spin, Tabs, Tag, Typography, message } from 'antd';
 import { ReloadOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { createKnowledgeEntry, getKnowledgeBases } from '../../../api/customKnowledge';
 import { getSessionProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
+import { useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { checked, failureMessage, useRemote } from '../../knowledge/remote';
@@ -83,7 +84,8 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
   clusterId: number | null;
 }) {
   // Reset the displayed entries and tab state before rendering a different session.
-  const visibleSessionId = active ? sessionId : null;
+  const view = useChatSessionScope(sessionId);
+  const visibleSessionId = active ? view.sessionId : null;
   return <SessionNotebook key={visibleSessionId} sessionId={visibleSessionId} clusterId={clusterId} />;
 }
 
@@ -95,8 +97,8 @@ function SessionNotebook({ sessionId, clusterId }: { sessionId: string | null; c
   const [savedBase, setSavedBase] = useState<{ id: string; name: string } | null>(null);
   const pending = useRef<AbortController | null>(null);
 
-  const refresh = useCallback(() => {
-    if (!sessionId) return;
+  const refresh = useCallback((reason: ChatReadReason) => {
+    if (!sessionId || document.hidden || (pending.current && reason === 'poll')) return;
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
@@ -121,17 +123,8 @@ function SessionNotebook({ sessionId, clusterId }: { sessionId: string | null; c
       });
   }, [sessionId, t]);
 
-  useEffect(() => {
-    if (!sessionId) return;
-    refresh();
-    const timer = window.setInterval(() => {
-      if (!pending.current) refresh();
-    }, 10000);
-    return () => {
-      window.clearInterval(timer);
-      pending.current?.abort();
-    };
-  }, [sessionId, refresh]);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+  useVisibleChatPoll(refresh, sessionId ? 10000 : null);
 
   const notes = useMemo(() => items.filter(item => item.kind === 'NOTE'), [items]);
   const plans = useMemo(() => items.filter(item => item.kind === 'PLAN'), [items]);
@@ -193,7 +186,7 @@ function SessionNotebook({ sessionId, clusterId }: { sessionId: string | null; c
     aria-label={t('workspace.knowledge.title')}>
     <div className="workspace-info-heading">
       <Typography.Text strong><RobotOutlined /> {t('workspace.knowledge.title')}</Typography.Text>
-      <Button size="small" type="text" icon={<ReloadOutlined />} onClick={refresh}
+      <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => refresh('invalidate')}
         aria-label={t('common.refresh')} disabled={!sessionId} />
     </div>
     <p className="knowledge-intro">

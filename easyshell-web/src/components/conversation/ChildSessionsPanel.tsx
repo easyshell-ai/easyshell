@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { TeamOutlined } from '@ant-design/icons';
 import { getChildChatSessions } from '../../api/ai';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../hooks/chatRead';
+import { knownChildren } from './childSessions';
 import type { AiChatSession } from '../../types';
 import type { WorkspaceStatusSnapshot } from '../../api/workspaceStatus';
 import { chatTitle, maskChatSecrets } from '../../utils/chatDisplay';
@@ -64,43 +65,32 @@ export function RunningSubagentsStrip({
 }
 
 /** One compact, scrollable line for active child agents; never a fixed drawer above the composer. */
-export default function ChildSessionsPanel({ parentSessionId, running = false, workspaceStatus, onOpenSession }: {
+export default function ChildSessionsPanel({ parentSessionId: selected, running = false, workspaceStatus, sessions, onOpenSession }: {
   parentSessionId: string | null;
   running?: boolean;
   workspaceStatus?: WorkspaceStatusSnapshot;
+  sessions?: AiChatSession[];
   onOpenSession: (sessionId: string) => void;
 }) {
   const { t } = useTranslation();
-  const [sessions, setSessions] = useState<AiChatSession[]>([]);
-  const [epoch, setEpoch] = useState(getSessionEpoch());
-  useEffect(() => subscribeSessionEpoch(() => {
-    setEpoch(getSessionEpoch());
-    setSessions([]);
-  }), []);
-
-  useEffect(() => {
+  const view = useChatSessionScope(selected);
+  const parentSessionId = view.sessionId;
+  const [loaded, setLoaded] = useState<{ view: typeof view; items: AiChatSession[] }>();
+  const read = useChatRead(view);
+  const refresh = useCallback((reason: ChatReadReason) => read(async current => {
     if (!parentSessionId) return;
-    let disposed = false;
-    let busy = false;
-    const refresh = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        const response = await getChildChatSessions(parentSessionId);
-        if (disposed || epoch !== getSessionEpoch()) return;
-        if (response.code === 200) setSessions(response.data || []);
-      } finally {
-        busy = false;
-      }
-    };
-    void refresh();
-    const timer = setInterval(() => { void refresh(); }, running ? 2000 : 8000);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [parentSessionId, running, epoch]);
+    const response = await getChildChatSessions(parentSessionId);
+    if (current() && response.code === 200 && Array.isArray(response.data)) setLoaded({ view, items: response.data });
+  }, reason), [parentSessionId, read, view]);
 
   const statuses = new Map((workspaceStatus?.sessions || []).map(item => [item.sessionId, item]));
-  const visible = sessions.filter(session => session.parentSessionId === parentSessionId && !session.archivedAt).slice(0, 8);
-  if (!parentSessionId || !visible.length) return null;
+  const fallback = loaded?.view === view ? loaded.items : sessions ?? [];
+  const known = parentSessionId && (knownChildren(parentSessionId, sessions ?? [], workspaceStatus)
+    ?? knownChildren(parentSessionId, fallback, workspaceStatus));
+  useVisibleChatPoll(refresh, parentSessionId && !known ? (running ? 2000 : 8000) : null);
+  if (!parentSessionId) return null;
+  const visible = (known || fallback.filter(child => child.parentSessionId === parentSessionId && !child.archivedAt)).slice(0, 8);
+  if (!visible.length) return null;
   return <div className="workspace-child-line" role="group" aria-label={t('workspace.childSessions')}>
     <span className="workspace-child-line-label"><TeamOutlined /> {t('workspace.childSessions')}</span>
     <div className="workspace-child-line-items">

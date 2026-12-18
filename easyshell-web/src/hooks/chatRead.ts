@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
-import { getSessionEpoch } from '../api/request';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 
 type Scope = { epoch: number };
 type ReadOwner = {
@@ -12,6 +12,13 @@ type ReadOwner = {
 // A poll joins an active read. Events need a read started *after* the event;
 // a mutation or foreground reconciliation also invalidates the earlier result.
 export type ChatReadReason = 'poll' | 'hint' | 'invalidate';
+
+/** A new login must select its own locator, even if the panel stays mounted. */
+export function useChatSessionScope(sessionId: string | null) {
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const view = useMemo(() => ({ sessionId, epoch: getSessionEpoch() }), [sessionId]);
+  return useMemo(() => view.epoch === epoch ? view : { epoch, sessionId: null }, [epoch, view]);
+}
 
 /** One flight and at most one trailing read per resource and view. */
 export function useChatRead(scope: Scope) {

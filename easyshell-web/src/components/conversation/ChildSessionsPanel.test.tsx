@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigProvider } from 'antd';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
-import request from '../../api/request';
+import request, { clearSession } from '../../api/request';
 import { getChildChatSessions } from '../../api/ai';
 import type { AiChatSession } from '../../types';
 import ChildSessionsPanel, { RunningSubagentsStrip } from './ChildSessionsPanel';
@@ -40,7 +40,7 @@ beforeEach(() => {
     return { status: 200, statusText: 'OK', headers: {}, config, data: { code: 200, data: await handler(config) } };
   }) satisfies AxiosAdapter;
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); request.defaults.adapter = originalAdapter; });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); request.defaults.adapter = originalAdapter; });
 
 const status = (sessionId: string) => ({ sessionId, parentSessionId: 'parent', workspaceClusterId: null,
   runId: `run-${sessionId}`, runStatus: 'RUNNING' as const, finalized: false, statusVersion: 1, active: true,
@@ -52,10 +52,54 @@ const view = (onOpenSession = vi.fn(), parentSessionId: string | null = 'parent'
   </ConfigProvider>;
 
 describe('child session list boundaries', () => {
+  it('skips full-list reads for known children and reconciles newly advertised children once after foreground', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const parent = { ...status('parent'), parentSessionId: null };
+    const sessions = [session('parent'), session('child', 'parent')];
+    const panel = (added: boolean) => <ChildSessionsPanel parentSessionId="parent" running sessions={sessions}
+      workspaceStatus={{ serverTime: '', sessions: [parent, status('child'), ...(added ? [status('late-child')] : [])] }}
+      onOpenSession={vi.fn()} />;
+    const rendered = render(panel(false));
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(calls).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /Agent child/ })).toBeTruthy();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    rendered.rerender(panel(true));
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(calls).toHaveLength(0);
+    handler = () => [...sessions, session('late-child', 'parent')];
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(screen.getByRole('button', { name: /Agent late-child/ })).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(calls).toHaveLength(1);
+  });
+
   it('filters the real GET session response by exact parent id', async () => {
     const response = await getChildChatSessions('parent');
     expect(response.data.map(item => item.id)).toEqual(['child']);
     expect(calls.map(call => [call.method, call.url])).toEqual([['get', '/v1/ai/chat/sessions']]);
+  });
+
+  it('shares only the in-flight metadata read and separates parents, foreground and account changes', async () => {
+    const first = getChildChatSessions('parent');
+    const second = getChildChatSessions('elsewhere');
+    document.dispatchEvent(new Event('visibilitychange'));
+    const resumed = getChildChatSessions('parent');
+    const results = await Promise.all([first, second, resumed]);
+    expect(results.map(result => result.data.map(item => item.id))).toEqual([['child'], ['other'], ['child']]);
+    expect(calls).toHaveLength(2);
+    const prior = getChildChatSessions('parent');
+    clearSession();
+    const next = getChildChatSessions('parent');
+    await expect(prior).rejects.toBeInstanceOf(Error);
+    expect((await next).data.map(item => item.id)).toEqual(['child']);
+    expect(calls).toHaveLength(4);
   });
 
   it('shows children in one line and opens the main conversation on click', async () => {
@@ -68,6 +112,23 @@ describe('child session list boundaries', () => {
     fireEvent.click(child);
     expect(open).toHaveBeenCalledWith('child');
     expect(calls.every(call => call.method === 'get')).toBe(true);
+  });
+
+  it('does not lend an obsolete pending list to a new view after switching away and back', async () => {
+    let release!: () => void;
+    handler = () => new Promise(resolve => { release = () => resolve([session('stale', 'parent')]); });
+    const rendered = render(view());
+    await act(async () => {});
+    expect(calls).toHaveLength(1);
+    rendered.rerender(view(vi.fn(), null));
+    handler = () => [session('current', 'parent')];
+    rendered.rerender(view());
+    await act(async () => {});
+    expect(calls).toHaveLength(2);
+    expect(screen.getByText('Agent current')).toBeTruthy();
+    await act(async () => { release(); });
+    expect(screen.queryByText('Agent stale')).toBeNull();
+    expect(screen.getByText('Agent current')).toBeTruthy();
   });
 
   it('shows completed children with their final status', async () => {

@@ -72,7 +72,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   useEffect(() => subscribeRecentSessions(accountId, () => {
     setRecent({ accountId, entries: readRecentSessions(accountId) });
   }), [accountId]);
-  const hasRunning = runningSessionIds.length > 0 || !!workspaceStatus?.sessions.some(status => status.active);
+  const unavailable = workspaceStatusState === 'error';
+  const hasRunning = runningSessionIds.length > 0 || (!unavailable && !!workspaceStatus?.sessions.some(status => status.active));
   useEffect(() => {
     if (!hasRunning) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -149,12 +150,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const recentStartedAt = new Map(recentEntries.map(entry => [entry.id, entry.at]));
   const recentSessions = recentIds.map(id => activeRoots.find(session => session.id === id))
     .filter((session): session is AiChatSession => !!session);
-  const isRunning = (session: AiChatSession) => {
-    if (workspaceStatusState === 'error') return false;
-    if (!workspaceStatus) return runningSessionIds.includes(session.id);
-    const status = statuses.get(session.id);
-    return status ? status.active === true : runningSessionIds.includes(session.id);
-  };
+  // Keep the last confirmed grouping while status is unavailable. Only a live
+  // local reader can still confirm activity during the outage.
+  const localRuns = new Set(runningSessionIds);
+  const isRunning = (session: AiChatSession) => (unavailable && localRuns.has(session.id))
+    || (statuses.get(session.id)?.active ?? localRuns.has(session.id));
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
   // Project sessions stay under their project; only global sessions use the cross-cutting
   // running/recent sections so a project conversation never disappears from its folder.
@@ -167,10 +167,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
     const running = isRunning(session);
-    const state = workspaceStatusState === 'error' ? undefined : status?.runStatus;
+    const stale = unavailable && running && !localRuns.has(session.id);
+    const state = unavailable ? 'UNKNOWN' : status?.runStatus;
     const waiting = state === 'WAITING_INPUT';
     const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
-    const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
+    const elapsed = running && !stale ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
     const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
     const hasUpdate = unread > 0 || failed > 0;
@@ -189,7 +190,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         : <span className="workspace-child-toggle-spacer" aria-hidden="true" />}
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
         <span className="workspace-session-title" title={title}>{title}</span>{' '}
-        {running && !waiting && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')} aria-label={t('workspace.runStatus.RUNNING')}>
+        {stale && <span role="img" title={t('workspace.statusUnavailable')} aria-label={t('workspace.runStatus.UNKNOWN')}>
+          <ExclamationCircleOutlined aria-hidden="true" />
+        </span>}
+        {running && !stale && !waiting && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')} aria-label={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
           {elapsed}
         </span>}
@@ -286,7 +290,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       <div className="ai-chat-sidebar-list">
         {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions')}>
           <div className="workspace-sidebar-label workspace-running-label">
-            <span className="workspace-running-dot" aria-hidden="true" />
+            {(!unavailable || runningSessions.some(session => localRuns.has(session.id))) && <span className="workspace-running-dot" aria-hidden="true" />}
             <span>{t('workspace.runningSessions')}</span>
             <span className="workspace-section-count">{runningSessions.length}</span>
           </div>
@@ -320,7 +324,6 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </button>
           {sections.projects && <div className="workspace-sidebar-section-body">
             {children}
-            {workspaceStatusState === 'error' && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
             {loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
             ) : projects.map(group => renderGroup(group))}
@@ -368,6 +371,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </section>}
 
       </div>
+      {unavailable && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
       <Modal open={searchOpen} title={t('workspace.searchTitle')}
         footer={null} width={620} onCancel={closeSearch} destroyOnHidden>
         <Input autoFocus allowClear className="workspace-search-modal-input" prefix={<SearchOutlined />}

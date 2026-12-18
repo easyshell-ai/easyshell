@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { getActualUsage } from '../../../api/usage';
 import { getTurnStats } from '../../../api/turnStats';
+import { clearSession } from '../../../api/request';
 import SessionInfoPanel from './SessionInfoPanel';
 import type { AiChatCompaction } from './types';
 
@@ -33,6 +34,24 @@ it('pauses both reads when hidden and reconciles once on returning', async () =>
   });
   expect(getTurnStats).toHaveBeenCalledTimes(1);
   expect(getActualUsage).toHaveBeenCalledTimes(1);
+});
+
+it('does not subscribe the next account to the previous session on a foreground wake', async () => {
+  vi.useFakeTimers();
+  const view = render(<SessionInfoPanel sessionId="prior" isStreaming />);
+  await act(async () => {});
+  act(() => clearSession());
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(15000);
+  });
+  expect(getTurnStats).toHaveBeenCalledOnce();
+  expect(getActualUsage).toHaveBeenCalledOnce();
+  view.rerender(<SessionInfoPanel sessionId={null} isStreaming={false} />);
+  view.rerender(<SessionInfoPanel sessionId="prior" isStreaming={false} />);
+  await act(async () => {});
+  expect(getTurnStats).toHaveBeenCalledTimes(2);
+  expect(getActualUsage).toHaveBeenCalledTimes(2);
 });
 
 it('discards a late reply from another session while retaining the current metrics', async () => {
