@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -477,6 +478,9 @@ func (c *HTTPClient) GetConfig(agentID string) (map[string]string, error) {
 		return nil, fmt.Errorf("GET config: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("GET config returned %d", resp.StatusCode)
+	}
 
 	respBody, err := readLimited(resp.Body, maxAPIResponseBytes)
 	if err != nil {
@@ -514,8 +518,10 @@ type ConfigV2 struct {
 	Mode      string            `json:"mode"`
 }
 
-// GetConfigV2 fetches the versioned configuration endpoint. Callers that need
-// compatibility with an older server should fall back to GetConfig.
+// ErrConfigV2Unsupported is the legacy server's route-not-found response.
+var ErrConfigV2Unsupported = errors.New("configuration v2 endpoint not found")
+
+// GetConfigV2 distinguishes a missing endpoint from an unavailable configuration.
 func (c *HTTPClient) GetConfigV2() (*ConfigV2, error) {
 	req, err := http.NewRequest(http.MethodGet, c.ServerURL+"/api/v1/agent/config/v2", nil)
 	if err != nil {
@@ -535,6 +541,15 @@ func (c *HTTPClient) GetConfigV2() (*ConfigV2, error) {
 		return nil, fmt.Errorf("read config v2 response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusNotFound && c.bound == nil {
+			var missing struct {
+				Code      int    `json:"code"`
+				ErrorCode string `json:"errorCode"`
+			}
+			if json.Unmarshal(respBody, &missing) == nil && missing.Code == http.StatusNotFound && missing.ErrorCode == "NOT_FOUND" {
+				return nil, ErrConfigV2Unsupported
+			}
+		}
 		return nil, fmt.Errorf("GET config v2 returned %d", resp.StatusCode)
 	}
 

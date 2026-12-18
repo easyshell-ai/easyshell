@@ -5,6 +5,7 @@ package remoteconfig
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -73,11 +74,16 @@ func (a *Applier) Run(ctx context.Context) {
 func (a *Applier) Poll() {
 	cfg, err := a.client.GetConfigV2()
 	if err == nil {
-		a.applyValues(cfg.Values)
-		a.markApplied(cfg.Hash)
+		if cfg.Hash != "" && a.applyValues(cfg.Values) {
+			a.markApplied(cfg.Hash)
+		}
 		return
 	}
-	slog.Debug("config v2 unavailable; falling back to legacy agent config", "error", err)
+	// A transient failure must not replace a known per-host override with global defaults.
+	if hash, _ := a.State(); hash != "" || !errors.Is(err, client.ErrConfigV2Unsupported) {
+		slog.Warn("versioned agent config unavailable; retaining current settings")
+		return
+	}
 
 	values, err := a.client.GetConfig(a.agentID)
 	if err != nil {
@@ -87,25 +93,26 @@ func (a *Applier) Poll() {
 	a.applyValues(values)
 }
 
-func (a *Applier) applyValues(values map[string]string) {
-	if value, ok := values["agent.heartbeat.interval"]; ok && a.heartbeat != nil {
-		if seconds, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && seconds >= 1 && seconds <= 86400 {
-			a.heartbeat.UpdateInterval(time.Duration(seconds) * time.Second)
-		} else {
-			slog.Warn("ignoring invalid remote heartbeat interval", "value", value)
-		}
+func (a *Applier) applyValues(values map[string]string) bool {
+	// Validate before changing either setting. Metrics share the heartbeat cadence.
+	raw, hasInterval := values["agent.heartbeat.interval"]
+	seconds, err := strconv.Atoi(strings.TrimSpace(raw))
+	if hasInterval && (err != nil || seconds < 1 || seconds > 3600 || a.heartbeat == nil) {
+		return false
 	}
 	if value, ok := values["agent.log.level"]; ok {
-		if level, valid := normalizeLogLevel(value); valid {
-			if a.setLogLevel == nil || a.setLogLevel(level) {
-				a.logLevel.Store(level)
-			}
-		} else {
-			slog.Warn("ignoring invalid remote log level", "value", value)
+		level, valid := normalizeLogLevel(value)
+		if !valid || a.setLogLevel == nil || !a.setLogLevel(level) {
+			return false
 		}
+		a.logLevel.Store(level)
+	} else if !hasInterval {
+		return false
 	}
-	// agent.metrics.interval is deliberately not applied: metrics ride on the
-	// heartbeat, and two independent intervals made heartbeats oscillate.
+	if hasInterval {
+		a.heartbeat.UpdateInterval(time.Duration(seconds) * time.Second)
+	}
+	return true
 }
 
 func (a *Applier) markApplied(hash string) {

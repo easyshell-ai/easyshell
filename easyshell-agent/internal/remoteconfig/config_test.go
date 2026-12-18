@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ func TestPollFallsBackToLegacyConfig(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/agent/config/v2":
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = fmt.Fprint(w, `{"code":404,"message":"not found"}`)
+			_, _ = fmt.Fprint(w, `{"code":404,"errorCode":"NOT_FOUND"}`)
 		case "/api/v1/agent/config":
 			legacyCalls++
 			if r.URL.Query().Get("agentId") != "ag test" {
@@ -108,6 +109,73 @@ func TestPollFallsBackToLegacyConfig(t *testing.T) {
 	}
 }
 
+func TestPollDoesNotAmplifyConfigFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"auth", 401, `{"code":401}`},
+		{"denied", 403, `{"code":403}`},
+		{"missing-agent", 404, `{"code":404,"errorCode":"AGENT_NOT_FOUND"}`},
+		{"ambiguous", 404, `{"code":404}`},
+		{"proxy", 404, `<html></html>`},
+		{"rate-limit", 429, `{"code":429}`},
+		{"unavailable", 503, `{"code":503}`},
+		{"gateway-timeout", 504, `{"code":504}`},
+		{"damaged", 200, `{`},
+		{"logical-error", 200, `{"code":403}`},
+		{"disconnect", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/api/v1/agent/config/v2" {
+					fmt.Fprint(w, `{"code":200,"data":{"agent.heartbeat.interval":"5"}}`)
+					return
+				}
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			hb := &fakeHeartbeat{interval: 30 * time.Second}
+			c := client.NewHTTPClient(server.URL, "")
+			c.SetAgentToken("fixture")
+			applier := New(c, "ag", hb, nil, "info")
+			applier.Poll()
+			if calls.Load() != 1 || hb.value() != 30*time.Second {
+				t.Fatalf("requests=%d interval=%v", calls.Load(), hb.value())
+			}
+		})
+	}
+}
+
+func TestPollKeepsVersionedOverridesAcrossMissingRoute(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, `{"code":200,"data":{"hash":"v2","values":{"agent.heartbeat.interval":"45"}}}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"code":404,"errorCode":"NOT_FOUND"}`)
+	}))
+	defer server.Close()
+	c := client.NewHTTPClient(server.URL, "")
+	c.SetAgentToken("fixture")
+	hb := &fakeHeartbeat{interval: 30 * time.Second}
+	a := New(c, "ag", hb, nil, "info")
+	a.Poll()
+	a.Poll()
+	if hash, _ := a.State(); calls.Load() != 2 || hash != "v2" || hb.value() != 45*time.Second {
+		t.Fatal("lost versioned config or attempted a downgrade")
+	}
+}
+
 func TestPollIgnoresInvalidValues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -128,7 +196,49 @@ func TestPollIgnoresInvalidValues(t *testing.T) {
 	if called || applier.LogLevel() != "info" {
 		t.Fatalf("invalid log level applied: called=%t level=%q", called, applier.LogLevel())
 	}
-	if hash, _ := applier.State(); hash != "h1" {
+	if hash, _ := applier.State(); hash != "" {
 		t.Fatalf("hash = %q", hash)
+	}
+}
+
+func TestLegacyFailureCannotOverrideLiveSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/config/v2" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":404,"errorCode":"NOT_FOUND"}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"code":200,"data":{"agent.heartbeat.interval":"5"}}`)
+	}))
+	defer server.Close()
+	c := client.NewHTTPClient(server.URL, "")
+	c.SetAgentToken("fixture")
+	hb := &fakeHeartbeat{interval: 30 * time.Second}
+	New(c, "ag", hb, nil, "info").Poll()
+	if hb.value() != 30*time.Second {
+		t.Fatal("applied settings from unsuccessful legacy response")
+	}
+}
+
+func TestFailedApplicationRetainsPreviousVersionAndCadence(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, `{"code":200,"data":{"hash":"previous","values":{"agent.heartbeat.interval":"45","agent.log.level":"info"}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":200,"data":{"hash":"next","values":{"agent.heartbeat.interval":"5","agent.log.level":"debug"}}}`)
+	}))
+	defer server.Close()
+	c := client.NewHTTPClient(server.URL, "")
+	c.SetAgentToken("fixture")
+	hb := &fakeHeartbeat{interval: 30 * time.Second}
+	a := New(c, "ag", hb, func(level string) bool { return level == "info" }, "info")
+	a.Poll()
+	_, previousTime := a.State()
+	a.Poll()
+	if hash, at := a.State(); hash != "previous" || at != previousTime || hb.value() != 45*time.Second || a.LogLevel() != "info" {
+		t.Fatal("failed application changed the effective settings or acknowledged the rejected version")
 	}
 }

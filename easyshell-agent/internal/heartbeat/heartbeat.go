@@ -15,6 +15,7 @@ type Service struct {
 	client          *client.HTTPClient
 	agentID         string
 	interval        time.Duration
+	changed         chan struct{}
 	mu              sync.RWMutex
 	runtimeProvider func(time.Duration) *client.RuntimeInfo
 }
@@ -24,6 +25,7 @@ func NewService(c *client.HTTPClient, agentID string, intervalSec int) *Service 
 		client:   c,
 		agentID:  agentID,
 		interval: time.Duration(intervalSec) * time.Second,
+		changed:  make(chan struct{}, 1),
 	}
 }
 
@@ -41,6 +43,10 @@ func (s *Service) UpdateInterval(newInterval time.Duration) {
 	if newInterval != s.interval && newInterval >= 1*time.Second {
 		slog.Info("heartbeat interval updated", "old", s.interval, "new", newInterval)
 		s.interval = newInterval
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -51,9 +57,12 @@ func (s *Service) getInterval() time.Duration {
 }
 
 func (s *Service) Start(ctx context.Context) {
-	slog.Info("heartbeat service starting", "interval", s.interval)
+	slog.Info("heartbeat service starting", "interval", s.getInterval())
+	s.run(ctx, s.sendHeartbeat)
+}
 
-	s.sendHeartbeat()
+func (s *Service) run(ctx context.Context, send func()) {
+	send()
 
 	ticker := time.NewTicker(s.getInterval())
 	defer ticker.Stop()
@@ -63,10 +72,11 @@ func (s *Service) Start(ctx context.Context) {
 		case <-ctx.Done():
 			slog.Info("heartbeat service stopped")
 			return
+		case <-s.changed:
+			ticker.Reset(s.getInterval())
 		case <-ticker.C:
-			s.sendHeartbeat()
-			currentInterval := s.getInterval()
-			ticker.Reset(currentInterval)
+			send()
+			ticker.Reset(s.getInterval())
 		}
 	}
 }
