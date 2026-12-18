@@ -421,7 +421,7 @@ class AiOpsRules {
             return targets.generations(plan.definition(), plan.actorId());
         } catch (BusinessException limit) {
             // The reconciler cannot maintain a plan beyond this limit.
-            if (!"AI_OPS_TARGET_LIMIT".equals(limit.getMessage())) throw limit;
+            if (!"AI_OPS_TARGET_LIMIT".equals(limit.getErrorCode())) throw limit;
             return Map.of();
         }
     }

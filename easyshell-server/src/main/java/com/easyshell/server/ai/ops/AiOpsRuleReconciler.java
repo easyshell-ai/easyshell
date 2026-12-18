@@ -104,8 +104,8 @@ class AiOpsRuleReconciler {
             try {
                 hosts = targets.generations(plan.definition(), plan.actorId());
             } catch (BusinessException limit) {
-                if (!"AI_OPS_TARGET_LIMIT".equals(limit.getMessage())) throw limit;
-                error = limit.getMessage();
+                if (!"AI_OPS_TARGET_LIMIT".equals(limit.getErrorCode())) throw limit;
+                error = limit.getErrorCode();
             }
         }
         var membership = new AiOpsMembership(store.jdbc, plan.definition()).membershipSince(hosts.keySet());

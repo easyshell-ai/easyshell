@@ -350,8 +350,7 @@ public class RuleRefreshWorker {
     private static boolean targetBusy(RuntimeException failure) {
         if (failure instanceof BusinessException error) {
             return BUSY.equals(error.getErrorCode()) || FACTS_BUSY.equals(error.getErrorCode())
-                    || FACTS_DEADLINE_EXPIRED.equals(error.getErrorCode())
-                    || FACTS_DEADLINE_EXPIRED.equals(error.getMessage());
+                    || FACTS_DEADLINE_EXPIRED.equals(error.getErrorCode());
         }
         return failure instanceof DataAccessException data && RuleService.transientLock(data);
     }

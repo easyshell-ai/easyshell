@@ -1620,7 +1620,8 @@ class AiOpsPipelineTest {
                 .doesNotContainKeys("host-51", "missing");
         assertThat(targets.generations(input, 999)).isEmpty();
         jdbc.update("UPDATE host_identity SET active=1 WHERE agent_id='host-51'");
-        assertThatThrownBy(() -> targets.generations(input, ACTOR)).hasMessage("AI_OPS_TARGET_LIMIT");
+        assertThatThrownBy(() -> targets.generations(input, ACTOR)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo("AI_OPS_TARGET_LIMIT"));
     }
 
     @Test

@@ -48,7 +48,7 @@ record MonitorTriggerPolicy(AiOpsStore store, AiOpsTargets targets) {
             if (source.passive() == null) throw invalid("CONTRACT");
             var members = source.passive().membership(store);
             if (members.expected() > MonitorPassiveScope.MAX_MEMBERS) {
-                throw new BusinessException(409, "AI_OPS_TARGET_LIMIT");
+                throw BusinessException.coded(409, "AI_OPS_TARGET_LIMIT");
             }
             if (members.scope() == null || members.generations().isEmpty()) throw conflict("TARGET_CHANGED");
             return members;

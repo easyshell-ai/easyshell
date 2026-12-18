@@ -154,7 +154,7 @@ public class HostFactsService {
         LocalDateTime started = now();
         LocalDateTime deadline = StorageTime.encode(batchDeadline)
                 .truncatedTo(ChronoUnit.MICROS);
-        if (!deadline.isAfter(started)) throw new BusinessException(409, "FACTS_DEADLINE_EXPIRED");
+        if (!deadline.isAfter(started)) throw BusinessException.coded(409, "FACTS_DEADLINE_EXPIRED");
         var latest = facts.lockLatestRun(agentId, generation);
         var proof = latest == null ? null : facts.proof(latest.id(), false);
         boolean protectedUse = protectedByBatch(latest, proof, started);

@@ -75,7 +75,7 @@ public class ExtensionController {
         try {
             snapshot = imports.preview(request.url(), request.selectedSkill());
         } catch (BusinessException failure) {
-            if (!"SKILL_CATALOG_SELECTION_REQUIRED".equals(failure.getMessage())) throw failure;
+            if (!"SKILL_CATALOG_SELECTION_REQUIRED".equals(failure.getErrorCode())) throw failure;
             return R.ok(new ImportPreview(null, imports.listCatalog(request.url()), null));
         }
         var definition = Map.<String, Object>of("name", snapshot.name(), "description", snapshot.description(),

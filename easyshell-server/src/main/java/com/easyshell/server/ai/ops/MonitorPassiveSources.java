@@ -93,7 +93,7 @@ public class MonitorPassiveSources {
     /** The caller supplies only the concrete targets in its current plan/session scope. */
     Map<String, Slot> forPlan(long actor, List<Request> requests, Lookup lookup) {
         if (requests.isEmpty() || lookup == Lookup.PINNED && requests.size() != 1) throw invalid("TARGET");
-        if (requests.size() > AiOpsTargets.MAX_HOSTS) throw new BusinessException(409, "AI_OPS_TARGET_LIMIT");
+        if (requests.size() > AiOpsTargets.MAX_HOSTS) throw BusinessException.coded(409, "AI_OPS_TARGET_LIMIT");
         boolean lock = lookup != Lookup.PREVIEW;
         var first = requests.get(0);
         if (requests.size() == 1 && first.generation() == 0) {
@@ -252,7 +252,7 @@ public class MonitorPassiveSources {
             int size = store.jdbc.queryForList("SELECT agent_id FROM cluster_agent WHERE cluster_id=? LIMIT ?",
                     String.class, cluster, MonitorPassiveScope.MAX_MEMBERS + 1).size();
             if (size == 0) throw conflict("TARGET_CHANGED");
-            if (size > MonitorPassiveScope.MAX_MEMBERS) throw new BusinessException(409, "AI_OPS_TARGET_LIMIT");
+            if (size > MonitorPassiveScope.MAX_MEMBERS) throw BusinessException.coded(409, "AI_OPS_TARGET_LIMIT");
             return source(input, "CLUSTER", null, null);
         } else {
             throw invalid("TARGET");

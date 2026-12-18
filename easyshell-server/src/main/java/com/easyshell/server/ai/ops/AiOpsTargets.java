@@ -48,7 +48,7 @@ class AiOpsTargets {
             if (explicit && !requested.contains(host.agentId())) continue;
             if (host.execute()) targets.put(host.agentId(), host.generation());
         }
-        if (targets.size() > MAX_HOSTS) throw new BusinessException(409, "AI_OPS_TARGET_LIMIT");
+        if (targets.size() > MAX_HOSTS) throw BusinessException.coded(409, "AI_OPS_TARGET_LIMIT");
         return targets;
     }
 
