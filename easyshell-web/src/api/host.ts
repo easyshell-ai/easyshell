@@ -29,14 +29,6 @@ export function getAgentMetrics(agentId: string, range: string): Promise<ApiResp
   return request.get(`/v1/host/${agentId}/metrics`, { params: { range } });
 }
 
-export function triggerDetection(agentId: string): Promise<ApiResponse<string>> {
-  return request.post(`/v1/hosts/${agentId}/detect`);
-}
-
-export function parseDetection(agentId: string, taskId: string): Promise<ApiResponse<HostSoftwareInventory[]>> {
-  return request.post(`/v1/hosts/${agentId}/detect/${taskId}/parse`);
-}
-
 export function getHostSoftware(agentId: string): Promise<ApiResponse<HostSoftwareInventory[]>> {
   return request.get(`/v1/hosts/${agentId}/software`);
 }

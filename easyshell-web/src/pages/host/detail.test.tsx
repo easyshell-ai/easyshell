@@ -17,7 +17,6 @@ vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 vi.mock('../../api/host', () => ({
   getHostDetail: vi.fn(), getAgentTags: vi.fn(), getAgentJobs: vi.fn(), getAgentMetrics: vi.fn(),
   collectHostInventory: vi.fn(), getHostInventorySnapshot: vi.fn(), getHostInventoryEntries: vi.fn(),
-  triggerDetection: vi.fn(), parseDetection: vi.fn(),
 }));
 vi.mock('../../api/agentLifecycle', () => ({ listHostActions: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('../../api/inventoryAppearance', async importOriginal => ({
@@ -343,7 +342,6 @@ describe('host inventory on the detail page', () => {
     expect(route.navigate).toHaveBeenCalledExactlyOnceWith('/ai/chat?targetHost=a%26next%3Dother&inventory=investigate');
     expect(host.getHostInventorySnapshot).toHaveBeenCalledExactlyOnceWith(route.id, expect.any(AbortSignal), undefined);
     expect(host.collectHostInventory).not.toHaveBeenCalled();
-    expect(host.triggerDetection).not.toHaveBeenCalled();
   });
 
   it('does not display another generation’s inventory or infer the distribution from the kernel', async () => {
@@ -390,7 +388,6 @@ describe('host inventory on the detail page', () => {
       ['a', undefined], ['a', 'inventory-task'], ['a', 'inventory-task'], ['a', 'inventory-task'],
     ]);
     expect(host.collectHostInventory).toHaveBeenCalledExactlyOnceWith('a', expect.any(AbortSignal));
-    expect(host.triggerDetection).not.toHaveBeenCalled();
   });
 
   it('marks the last successful snapshot historical when the newest collection failed', async () => {
@@ -457,7 +454,7 @@ describe('host inventory on the detail page', () => {
     expect(host.getHostInventoryEntries).toHaveBeenCalledWith('a', 1, undefined, expect.any(AbortSignal), { query: 'busybox' });
     expect(screen.queryByText('old-daemon')).toBeNull();
     expect(screen.queryByText('Recorded service')).toBeNull();
-    expect(host.parseDetection).not.toHaveBeenCalled();
+    expect(host.collectHostInventory).not.toHaveBeenCalled();
   });
 
   it('stops and resumes exact status reads, aborting them when the host changes', async () => {
