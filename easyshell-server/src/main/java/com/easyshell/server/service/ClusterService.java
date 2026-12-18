@@ -19,8 +19,6 @@ public interface ClusterService {
     /** The generic AI cluster tool may only delete manual clusters. */
     void deleteManual(Long id);
 
-    List<ClusterVO> findAll();
-
     boolean existsByName(String name);
 
     ClusterDetailVO getDetail(Long id);

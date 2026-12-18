@@ -12,6 +12,7 @@ import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.ClusterCatalog;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.classification.RuleModels.RuleStatus;
 import com.easyshell.server.service.classification.RuleModels.Summary;
@@ -33,19 +34,18 @@ class ClusterControllerTest {
     private final RuleRepository rules = mock(RuleRepository.class);
     private final AgentConnectionProbe connections = mock(AgentConnectionProbe.class);
     private final HttpServletRequest http = mock(HttpServletRequest.class);
-    private final ClusterController controller = new ClusterController(clusters, audit, acl, members, rules, connections);
+    private final ClusterCatalog catalog = mock(ClusterCatalog.class);
+    private final ClusterController controller = new ClusterController(clusters, audit, acl, members, rules, connections, catalog);
     private final ActiveUser user = new ActiveUser(1L, "user-1");
 
     @Test
-    void listAndDetailExposeOnlyViewableMembersAndCounts() {
+    void detailExposesOnlyViewableMembers() {
         Agent visible = agent("visible");
         Agent hidden = agent("hidden");
         when(members.findByClusterId(9L)).thenReturn(List.of(member("visible"), member("hidden")));
         when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
-        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
-        when(acl.canAccess(1L, "visible")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("visible"));
 
-        assertEquals(1, controller.list(user).getData().get(0).getAgentCount());
         assertEquals(List.of(visible), controller.detail(9L, user).getData().getAgents());
         assertEquals(false, visible.getConnected());
         assertNull(hidden.getConnected());
@@ -54,7 +54,7 @@ class ClusterControllerTest {
     @Test
     void listAndDetailExposeRuleSummaryOnlyForRuleClusters() {
         var summary = new Summary("RULE", RuleStatus.PAUSED, null, null, null);
-        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).build(), ClusterVO.builder().id(10L).build()));
+        when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(9L).build(), ClusterVO.builder().id(10L).build()));
         when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L).agents(List.of()).build());
         when(clusters.getDetail(10L)).thenReturn(ClusterDetailVO.builder().id(10L).agents(List.of()).build());
         when(rules.summaries(List.of(9L, 10L))).thenReturn(Map.of(9L, summary));
@@ -69,7 +69,15 @@ class ClusterControllerTest {
     }
 
     @Test
-    void listDerivesResourceSummaryFromVisibleMembers() {
+    void chatTargetsOnlyFetchTheCurrentActorsCatalog() {
+        var target = new ClusterCatalog.ChatTarget(9L, "prod", null, 2L, List.of("visible"));
+        when(catalog.chatTargets(1L)).thenReturn(List.of(target));
+        assertEquals(List.of(target), controller.chatTargets(user).getData());
+        verifyNoInteractions(clusters, members, rules, connections);
+    }
+
+    @Test
+    void updateDerivesResourceSummaryFromVisibleMembers() {
         Agent visible = agent("visible");
         visible.setStatus(1);
         visible.setCpuUsage(20.0);
@@ -82,11 +90,11 @@ class ClusterControllerTest {
         hidden.setDiskUsage(90.0);
         when(members.findByClusterId(9L)).thenReturn(List.of(member("visible"), member("hidden")));
         when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
-        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
-        when(acl.canAccess(1L, "visible")).thenReturn(true);
+        when(clusters.update(eq(9L), any())).thenReturn(ClusterVO.builder().id(9L).agentCount(2).build());
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("visible"));
         when(connections.isConnected("visible")).thenReturn(true);
 
-        ClusterVO result = controller.list(user).getData().get(0);
+        ClusterVO result = controller.update(9L, new ClusterRequest(), user, http).getData();
         assertEquals(1, result.getAgentCount());
         assertEquals(1, result.getOnlineAgentCount());
         assertEquals(20.0, result.getAvgCpuUsage());
@@ -103,13 +111,9 @@ class ClusterControllerTest {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("live"), member("lost")));
         when(clusters.getDetail(9L)).thenAnswer(inv ->
                 ClusterDetailVO.builder().id(9L).agents(List.of(connected, disconnected)).build());
-        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).build()));
-        when(acl.canAccess(eq(1L), anyString())).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("live", "lost"));
         when(connections.isConnected("live")).thenReturn(true);
 
-        var listing = controller.list(user).getData().get(0);
-        assertEquals(2, listing.getAgentCount());
-        assertEquals(1, listing.getOnlineAgentCount());
         var roster = controller.detail(9L, user).getData().getAgents();
         assertEquals(List.of(true, false), roster.stream().map(Agent::getConnected).toList());
     }
@@ -118,14 +122,12 @@ class ClusterControllerTest {
     void incompleteMembershipFailsClosed() {
         when(members.findByClusterId(9L)).thenReturn(List.of(member("missing")));
         when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L).agents(List.of()).build());
-        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(1).build()));
         assertEquals(503, assertThrows(BusinessException.class, () -> controller.detail(9L, user)).getCode());
-        assertEquals(503, assertThrows(BusinessException.class, () -> controller.list(user)).getCode());
     }
 
     @Test
     void batchChecksEveryTargetBeforeWriting() {
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
         ClusterAgentRequest request = new ClusterAgentRequest(); request.setAgentIds(List.of("a", "b"));
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.addAgents(9L, request, user, http)).getCode());
         verify(clusters, never()).addAgents(anyLong(), anyList());
@@ -134,13 +136,11 @@ class ClusterControllerTest {
 
     @Test
     void authorizedBatchIsDispatchedAfterAllChecks() {
-        when(acl.canAccess(1L, "a")).thenReturn(true);
-        when(acl.canAccess(1L, "b")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a", "b"));
         ClusterAgentRequest request = new ClusterAgentRequest(); request.setAgentIds(List.of("a", "b"));
         controller.addAgents(9L, request, user, http);
         var order = inOrder(acl, clusters);
-        order.verify(acl).canAccess(1L, "a");
-        order.verify(acl).canAccess(1L, "b");
+        order.verify(acl).requireActiveAgentIds(1L);
         order.verify(clusters).addAgents(9L, List.of("a", "b"));
     }
 
@@ -166,13 +166,7 @@ class ClusterControllerTest {
 
     @Test
     void byAgentReturnsOnlyThatHostsClusters() {
-        when(acl.canAccess(1L, "a")).thenReturn(true);
-        ClusterAgent membership = member("a");
-        membership.setClusterId(9L);
-        when(members.findByAgentId("a")).thenReturn(List.of(membership));
-        when(clusters.findAll()).thenReturn(List.of(
-                ClusterVO.builder().id(9L).name("nine").build(),
-                ClusterVO.builder().id(10L).name("ten").build()));
+        when(catalog.byAgent(1L, "a")).thenReturn(List.of(ClusterVO.builder().id(9L).name("nine").build()));
 
         assertEquals(List.of(9L), controller.byAgent("a", user).getData().stream()
                 .map(ClusterVO::getId).toList());
@@ -180,6 +174,7 @@ class ClusterControllerTest {
 
     @Test
     void byAgentRequiresHostAccess() {
+        when(catalog.byAgent(1L, "a")).thenThrow(BusinessException.coded(403, "HOST_ACCESS_DENIED"));
         assertEquals(403, assertThrows(BusinessException.class,
                 () -> controller.byAgent("a", user)).getCode());
         verifyNoInteractions(members);
@@ -199,7 +194,7 @@ class ClusterControllerTest {
 
     @Test
     void batchCustomFieldValuesAreForwardedAndDetailValuesAreAclFiltered() {
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
         ClusterAgentRequest request = new ClusterAgentRequest();
         request.setAgentIds(List.of("a"));
         request.setFieldValues(java.util.Map.of("10", "prod"));
@@ -209,7 +204,6 @@ class ClusterControllerTest {
         Agent visible = agent("a");
         Agent hidden = agent("b");
         when(members.findByClusterId(9L)).thenReturn(List.of(member("a"), member("b")));
-        when(acl.canAccess(1L, "a")).thenReturn(true);
         when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L)
                 .agents(List.of(visible, hidden))
                 .memberFieldValues(java.util.Map.of(
@@ -222,7 +216,7 @@ class ClusterControllerTest {
 
     @Test
     void batchFieldUpdateAndBatchRemoveForwardAuthorizedIntent() {
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
         var update = new ClusterAgentRequest();
         update.setAgentIds(List.of("a"));
         update.setFieldValues(java.util.Map.of("10", "prod"));

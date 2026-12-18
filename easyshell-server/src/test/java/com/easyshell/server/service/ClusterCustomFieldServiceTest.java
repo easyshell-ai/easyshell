@@ -43,6 +43,7 @@ class ClusterCustomFieldServiceTest {
 
         var definitions = service.listFields(1L);
         assertThat(definitions).hasSize(3);
+        assertThat(service.listAllFields().get(1L)).containsExactlyElementsOf(definitions);
         long env = definitions.get(0).getId();
         long tier = definitions.get(1).getId();
         long tags = definitions.get(2).getId();

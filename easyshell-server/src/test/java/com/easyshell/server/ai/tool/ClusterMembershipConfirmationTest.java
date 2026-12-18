@@ -113,7 +113,6 @@ class ClusterMembershipConfirmationTest {
         org.springframework.test.util.ReflectionTestUtils.setField(tool, "users",
                 mock(com.easyshell.server.security.LiteUserAccess.class));
         var bound = tool.forUser(1L, "");
-        when(service.findAll()).thenReturn(List.of());
         when(service.create(any(ClusterRequest.class), eq(1L))).thenReturn(ClusterVO.builder().id(9L).name("edge").build());
 
         var events = new LinkedBlockingQueue<AgentEvent>();

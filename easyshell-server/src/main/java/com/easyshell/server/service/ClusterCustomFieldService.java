@@ -56,6 +56,18 @@ public class ClusterCustomFieldService {
         return loadFields(clusterId).stream().map(this::toVO).toList();
     }
 
+    @Transactional(readOnly = true)
+    public Map<Long, List<ClusterCustomFieldVO>> listAllFields() {
+        var fields = new LinkedHashMap<Long, List<ClusterCustomFieldVO>>();
+        jdbc.query("""
+                SELECT id,label,field_type,options_json,required,sort_order,cluster_id
+                FROM cluster_custom_field ORDER BY cluster_id,sort_order,id
+                """, rs -> {
+            fields.computeIfAbsent(rs.getLong(7), ignored -> new ArrayList<>()).add(toVO(fieldRow(rs)));
+        });
+        return fields;
+    }
+
     /**
      * Reconciles definitions. A null list preserves current fields (old clients); an empty
      * list removes all of them. Removed fields also lose their stored values.
@@ -258,8 +270,12 @@ public class ClusterCustomFieldService {
     private List<FieldRow> loadFields(long clusterId) {
         return jdbc.query("SELECT id,label,field_type,options_json,required,sort_order "
                         + "FROM cluster_custom_field WHERE cluster_id=? ORDER BY sort_order,id",
-                (rs, row) -> new FieldRow(rs.getLong(1), rs.getString(2), rs.getString(3),
-                        parseOptions(rs.getString(4)), rs.getBoolean(5), rs.getInt(6)), clusterId);
+                (rs, row) -> fieldRow(rs), clusterId);
+    }
+
+    private FieldRow fieldRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new FieldRow(rs.getLong(1), rs.getString(2), rs.getString(3),
+                parseOptions(rs.getString(4)), rs.getBoolean(5), rs.getInt(6));
     }
 
     private long insertField(long clusterId, String label, String type, List<String> options,

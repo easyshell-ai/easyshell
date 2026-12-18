@@ -7,6 +7,7 @@ import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.AgentConnectionProbe;
+import com.easyshell.server.service.ClusterCatalog;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.classification.RuleRepository;
@@ -36,6 +37,7 @@ public class ClusterController {
     private final ClusterAgentRepository clusterAgentRepository;
     private final RuleRepository rules;
     private final AgentConnectionProbe connections;
+    private final ClusterCatalog catalog;
 
     @PostMapping
     public R<ClusterVO> create(@Valid @RequestBody ClusterRequest request, @CurrentUser ActiveUser actor,
@@ -53,7 +55,7 @@ public class ClusterController {
         Long userId = actor.id();
         List<Agent> visible = visibleAgents(id, userId);
         ClusterVO cluster = clusterService.update(id, request);
-        applyResourceSummary(cluster, visible);
+        ClusterCatalog.summarize(cluster, visible, connections);
         cluster.setRuleSummary(rules.summaries(List.of(id)).get(id));
         auditLogService.log(userId, actor.username(), "UPDATE_CLUSTER", "cluster",
                 String.valueOf(id), request.getName(), httpRequest.getRemoteAddr(), "success");
@@ -72,28 +74,20 @@ public class ClusterController {
 
     @GetMapping("/list")
     public R<List<ClusterVO>> list(@CurrentUser ActiveUser actor) {
-        Long userId = actor.id();
-        List<ClusterVO> clusters = clusterService.findAll();
-        for (ClusterVO cluster : clusters) {
-            applyResourceSummary(cluster, visibleAgents(cluster.getId(), userId));
-        }
+        List<ClusterVO> clusters = catalog.list(actor.id());
         applyRuleSummaries(clusters);
         return R.ok(clusters);
+    }
+
+    @GetMapping("/chat-targets")
+    public R<List<ClusterCatalog.ChatTarget>> chatTargets(@CurrentUser ActiveUser actor) {
+        return R.ok(catalog.chatTargets(actor.id()));
     }
 
     /** Clusters that currently contain this host, for the host-detail edit entry. */
     @GetMapping("/by-agent/{agentId}")
     public R<List<ClusterVO>> byAgent(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
-        Long userId = actor.id();
-        requireView(userId, agentId);
-        Set<Long> clusterIds = clusterAgentRepository.findByAgentId(agentId).stream()
-                .filter(member -> member != null && member.getClusterId() != null)
-                .map(ClusterAgent::getClusterId)
-                .collect(Collectors.toSet());
-        if (clusterIds.isEmpty()) return R.ok(List.of());
-        List<ClusterVO> clusters = clusterService.findAll().stream()
-                .filter(cluster -> clusterIds.contains(cluster.getId()))
-                .toList();
+        List<ClusterVO> clusters = catalog.byAgent(actor.id(), agentId);
         applyRuleSummaries(clusters);
         return R.ok(clusters);
     }
@@ -102,34 +96,6 @@ public class ClusterController {
         if (clusters.isEmpty()) return;
         var summaries = rules.summaries(clusters.stream().map(ClusterVO::getId).toList());
         clusters.forEach(cluster -> cluster.setRuleSummary(summaries.get(cluster.getId())));
-    }
-
-    /** Derive list-card metrics from the same ACL-filtered member set as the count. */
-    private void applyResourceSummary(ClusterVO cluster, List<Agent> agents) {
-        cluster.setAgentCount(agents.size());
-        int online = 0;
-        int cpuCount = 0;
-        int memCount = 0;
-        int diskCount = 0;
-        double cpu = 0;
-        double mem = 0;
-        double disk = 0;
-        for (Agent agent : agents) {
-            if (!connections.isConnected(agent.getId())) continue;
-            online++;
-            if (agent.getCpuUsage() != null) { cpu += agent.getCpuUsage(); cpuCount++; }
-            if (agent.getMemUsage() != null) { mem += agent.getMemUsage(); memCount++; }
-            if (agent.getDiskUsage() != null) { disk += agent.getDiskUsage(); diskCount++; }
-        }
-        cluster.setOnlineAgentCount(online);
-        cluster.setAvgCpuUsage(average(cpu, cpuCount));
-        cluster.setAvgMemUsage(average(mem, memCount));
-        cluster.setAvgDiskUsage(average(disk, diskCount));
-    }
-
-    private Double average(double sum, int count) {
-        if (count == 0) return null;
-        return Math.round((sum / count) * 10d) / 10d;
     }
 
     @GetMapping("/{id}")
@@ -157,9 +123,7 @@ public class ClusterController {
         if (request.getAgentIds() == null || request.getAgentIds().isEmpty()) {
             throw new BusinessException(400, "Agent IDs required");
         }
-        for (String agentId : request.getAgentIds()) {
-            requireView(userId, agentId);
-        }
+        requireView(userId, request.getAgentIds());
         if (request.getExpectedGenerations() != null) {
             clusterService.addAgents(id, request.getAgentIds(), request.getFieldValues(), request.getExpectedGenerations());
         } else if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
@@ -182,7 +146,7 @@ public class ClusterController {
         if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
             throw new BusinessException(400, "Field values required");
         }
-        for (String agentId : request.getAgentIds()) requireView(userId, agentId);
+        requireView(userId, request.getAgentIds());
         clusterService.updateAgentFieldValues(id, request.getAgentIds(), request.getFieldValues());
         auditLogService.log(userId, actor.username(), "UPDATE_CLUSTER_AGENT_FIELDS", "cluster",
                 String.valueOf(id), String.join(",", request.getAgentIds()), httpRequest.getRemoteAddr(), "success");
@@ -213,9 +177,10 @@ public class ClusterController {
         return R.ok();
     }
 
-    private void requireView(Long userId, String agentId) {
-        if (!hostAclService.canAccess(userId, agentId)) {
-            throw new BusinessException(403, "Host access denied");
+    private void requireView(long userId, List<String> agentIds) {
+        var visible = hostAclService.requireActiveAgentIds(userId);
+        if (agentIds.stream().anyMatch(id -> id == null || id.isBlank() || !visible.contains(id))) {
+            throw BusinessException.coded(403, "HOST_ACCESS_DENIED");
         }
     }
 
@@ -235,6 +200,7 @@ public class ClusterController {
         if (memberIds.size() != members.size() || agentIds.size() != agents.size() || !memberIds.equals(agentIds)) {
             throw new BusinessException(503, "Cluster members unavailable");
         }
-        return agents.stream().filter(a -> hostAclService.canAccess(userId, a.getId())).toList();
+        var visible = hostAclService.requireActiveAgentIds(userId);
+        return agents.stream().filter(a -> visible.contains(a.getId())).toList();
     }
 }

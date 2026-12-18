@@ -4,6 +4,7 @@ import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.ClusterCatalog;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.classification.RuleRepository;
@@ -27,6 +28,7 @@ public class ClusterManageTool {
     private final Long currentUserId;
     @Autowired private com.easyshell.server.security.LiteUserAccess users;
     @Autowired private RuleRepository rules;
+    @Autowired private ClusterCatalog catalog;
 
     @Autowired
     public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService,
@@ -57,12 +59,14 @@ public class ClusterManageTool {
         var bound = new ClusterManageTool(clusterService, hostAclService, auditLogService, confirmations, userId);
         bound.users = users;
         bound.rules = rules;
+        bound.catalog = catalog;
         return bound;
     }
 
     private List<Agent> visibleAgents(List<Agent> agents) {
         if (agents == null) throw new IllegalStateException("Missing cluster members");
-        return agents.stream().filter(a -> hostAclService.canAccess(currentUserId, a.getId())).toList();
+        var visible = hostAclService.requireActiveAgentIds(currentUserId);
+        return agents.stream().filter(a -> visible.contains(a.getId())).toList();
     }
 
     @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量和自定义字段定义")
@@ -70,7 +74,7 @@ public class ClusterManageTool {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
             users.requireActive(currentUserId);
-            List<ClusterVO> clusters = clusterService.findAll();
+            List<ClusterVO> clusters = catalog.list(currentUserId);
             if (clusters.isEmpty()) {
                 return "当前没有任何集群";
             }

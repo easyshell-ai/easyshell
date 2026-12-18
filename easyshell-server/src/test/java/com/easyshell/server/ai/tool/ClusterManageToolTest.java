@@ -5,6 +5,7 @@ import com.easyshell.server.model.vo.ClusterCustomFieldVO;
 import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.ClusterCatalog;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.classification.RuleRepository;
 import org.junit.jupiter.api.Test;
@@ -26,10 +27,11 @@ class ClusterManageToolTest {
         agent.setIp("1.1.1.1");
         agent.setStatus(1);
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
 
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(ClusterService.class, () -> service);
+            context.registerBean(ClusterCatalog.class, () -> mock(ClusterCatalog.class));
             context.registerBean(HostAclService.class, () -> acl);
             context.registerBean(RuleRepository.class, () -> mock(RuleRepository.class));
             context.registerBean(com.easyshell.server.security.LiteUserAccess.class,()->mock(com.easyshell.server.security.LiteUserAccess.class));
@@ -43,7 +45,7 @@ class ClusterManageToolTest {
             assertThat(second.getClusterDetail(1L)).doesNotContain("visible", "1.1.1.1");
             assertThat(first.getClusterDetail(1L)).contains("visible");
             assertThat(bean.getClusterDetail(1L)).contains("拒绝");
-            verify(acl).canAccess(2L, "a");
+            verify(acl).requireActiveAgentIds(2L);
         }
     }
 
@@ -61,13 +63,15 @@ class ClusterManageToolTest {
         visible.setId("a"); visible.setHostname("visible"); visible.setIp("1.1.1.1"); visible.setStatus(1);
         Agent hidden = new Agent();
         hidden.setId("b"); hidden.setHostname("secret"); hidden.setIp("2.2.2.2"); hidden.setStatus(1);
-        when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").agentCount(2).build()));
+        var catalog = mock(ClusterCatalog.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(tool, "catalog", catalog);
+        when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").agentCount(1).build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("cluster").agents(List.of(visible, hidden)).build());
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
         var bound = tool.forUser(1L, "");
-        assertThat(bound.listClusters()).contains("主机数: 2");
+        assertThat(bound.listClusters()).contains("主机数: 1");
         assertThat(bound.getClusterDetail(1L)).contains("visible").doesNotContain("secret", "2.2.2.2");
-        verify(acl, atLeastOnce()).canAccess(1L, "b");
+        verify(acl).requireActiveAgentIds(1L);
     }
 
     @Test
@@ -76,9 +80,8 @@ class ClusterManageToolTest {
         HostAclService acl = mock(HostAclService.class);
         Agent agent = new Agent();
         agent.setId("a");
-        when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.canAccess(42L, "a")).thenThrow(new IllegalStateException("secret"));
+        when(acl.requireActiveAgentIds(42L)).thenThrow(new IllegalStateException("secret"));
         var root=new ClusterManageTool(service,acl);
         org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
         var tool = root.forUser(42L, "");
@@ -95,15 +98,17 @@ class ClusterManageToolTest {
                 .type("text").options(List.of()).required(true).sortOrder(0).build();
         var tier = ClusterCustomFieldVO.builder().id(11L).label("Tier")
                 .type("single_select").options(List.of("prod", "test")).required(false).sortOrder(1).build();
-        when(service.findAll()).thenReturn(List.of(ClusterVO.builder().id(1L).name("prod")
+        var catalog = mock(ClusterCatalog.class);
+        when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(1L).name("prod")
                 .agentCount(1).customFields(List.of(environment)).build()));
         when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("prod")
                 .agents(List.of(agent)).customFields(List.of(environment, tier))
                 .memberFieldValues(java.util.Map.of("a", java.util.Map.of("10", "production", "11", "prod")))
                 .build());
-        when(acl.canAccess(1L, "a")).thenReturn(true);
+        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
 
         var root = new ClusterManageTool(service, acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(root, "catalog", catalog);
         org.springframework.test.util.ReflectionTestUtils.setField(root, "users",
                 mock(com.easyshell.server.security.LiteUserAccess.class));
         var tool = root.forUser(1L, "");
