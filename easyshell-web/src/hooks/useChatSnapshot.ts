@@ -70,11 +70,12 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
   const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
-  const [shellView, setShellView] = useState<{ sessionId: string; epoch: number; items: ShellInvocation[] } | null>(null);
-  const shellCacheRef = useRef(new Map<string, ShellInvocation[]>());
+  const [shellCache, setShellCache] = useState(() => new Map<string, ShellInvocation[]>());
+  const shellCacheRef = useRef(shellCache);
   const [answering, setAnswering] = useState<string | null>(null);
   const answerOwner = useRef<object | null>(null);
   const [runEnded, setRunEnded] = useState(false);
+  const [wasRunning, setWasRunning] = useState(running);
   const [decisionOwners, setDecisionOwners] = useState<ReadonlyMap<string, ApprovalDecisionOwner>>(() => new Map());
   const decisionOwnersRef = useRef(new Map<string, ApprovalDecisionOwner>());
   const decidedApprovalsRef = useRef<Map<string, 'approved' | 'rejected' | 'expired'>>(new Map());
@@ -87,6 +88,20 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   const readApprovalHistory = useChatRead(view);
   const readShell = useChatRead(view);
   const observedRun = useRef<{ view: typeof view; runId: string; signalled: boolean } | null>(null);
+  if (projectionView !== view) {
+    setProjectionView(view);
+    setApprovals([]);
+    setInvestigation(null);
+    setQuestions([]);
+    setHistory([]);
+    setApprovalHistory([]);
+    setAnswering(null);
+    setRunEnded(false);
+  }
+  if (wasRunning !== running) {
+    setWasRunning(running);
+    if (running) setRunEnded(false);
+  }
   useLayoutEffect(() => {
     viewRef.current = view;
     return () => { viewRef.current = null; };
@@ -97,8 +112,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     ? investigation : undefined;
   const currentSnapshot = useRef(loaded);
   useLayoutEffect(() => { currentSnapshot.current = loaded; }, [loaded]);
-  const shellInvocations = projectionCurrent && shellView?.sessionId === sessionId && shellView.epoch === renderEpoch
-    ? shellView.items : EMPTY_SHELL_INVOCATIONS;
+  const shellInvocations = projectionCurrent && sessionId
+    ? shellCache.get(sessionId) ?? EMPTY_SHELL_INVOCATIONS : EMPTY_SHELL_INVOCATIONS;
   const projectedApprovalHistory = useMemo(
     () => projectShellApprovalHistory(approvalHistory, shellInvocations),
     [approvalHistory, shellInvocations],
@@ -222,11 +237,15 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     void readShell(async current => {
       const response = await getShellInvocations(sessionId);
       if (!current() || response.code !== 200 || !Array.isArray(response.data)) return;
-      const cache = shellCacheRef.current;
-      const items = mergeShellInvocations(cache.get(sessionId) || EMPTY_SHELL_INVOCATIONS, response.data);
+      const previous = shellCacheRef.current.get(sessionId);
+      const items = mergeShellInvocations(previous || EMPTY_SHELL_INVOCATIONS, response.data);
+      const changed = !previous || !sameSnapshotValue(previous, items);
+      const cache = new Map(shellCacheRef.current);
       cache.delete(sessionId);
-      cache.set(sessionId, items);
+      cache.set(sessionId, changed ? items : previous);
       if (cache.size > MAX_SHELL_SESSIONS) cache.delete(cache.keys().next().value!);
+      shellCacheRef.current = cache;
+      if (changed) setShellCache(cache);
       const terminal = new Set<string>();
       for (const invocation of items) {
         const status = shellApprovalStatus(invocation.approvalStatus);
@@ -249,8 +268,6 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
           return previous.approvals === next ? previous : { ...previous, approvals: next };
         });
       }
-      setShellView(previous => previous?.sessionId === sessionId && previous.epoch === epoch
-        && sameSnapshotValue(previous.items, items) ? previous : { sessionId, epoch, items });
     }, reason);
     return snapshotRead;
   }, [isCurrentView, readApprovalHistory, readShell, readSnapshot, sessionId, view]);
@@ -265,21 +282,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     answerOwner.current = null;
     observedRun.current = null;
     bridgedApprovalsRef.current.clear();
-    setProjectionView(view);
-    setApprovals([]);
-    setInvestigation(null);
-    setQuestions([]);
-    setHistory([]);
-    setApprovalHistory([]);
-    const items = sessionId ? shellCacheRef.current.get(sessionId) : undefined;
-    setShellView(sessionId && items ? { sessionId, epoch: getSessionEpoch(), items } : null);
-    setAnswering(null);
-    setRunEnded(false);
-  }, [sessionId, view]);
-
-  useEffect(() => {
-    if (running) setRunEnded(false);
-  }, [running]);
+  }, [view]);
 
   useEffect(() => {
     if (!sessionId || !isCurrentView()) return;
@@ -326,7 +329,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     answerOwner.current = null;
     observedRun.current = null;
     decidedApprovalsRef.current.clear();
-    shellCacheRef.current.clear();
+    shellCacheRef.current = new Map();
+    setShellCache(shellCacheRef.current);
     bridgedApprovalsRef.current.clear();
     decisionOwnersRef.current.clear();
     setDecisionOwners(new Map());
@@ -335,7 +339,6 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
-    setShellView(null);
     setAnswering(null);
     setRunEnded(false);
   }), []);

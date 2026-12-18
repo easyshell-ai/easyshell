@@ -342,7 +342,7 @@ it('anchors a decided approval to its live tool call instead of stacking it abov
 it.each([
   ['The AI has called `read` 3 times with the same arguments. It may be stuck in a loop. Continue or stop?', ['Continue', 'Stop']],
   ['AI 已经第 3 次用同样的参数调用 `read`，可能陷入了循环。继续还是停止？', ['继续', '停止']],
-])('localizes the repeated-call prompt while submitting the stored option', (question, options) => {
+])('preserves stored question text and options even when they resemble retired prompts', (question, options) => {
   const input = props();
   const item = {
     id: 'repeat', sessionId: input.currentSessionId, question, options,
@@ -350,8 +350,8 @@ it.each([
   };
   const decide = vi.fn().mockResolvedValue(true);
   render(<ChatMessages {...input} pendingQuestions={[item]} onDecideQuestion={decide} />);
-  expect(screen.getByText('questions.repeatedTool')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'questions.stopTool' }));
+  expect(screen.getByText(question)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: options[1] }));
   fireEvent.click(screen.getByRole('button', { name: 'questions.submit' }));
   expect(decide).toHaveBeenCalledWith('repeat', { action: 'ANSWER', values: [options[1]], text: undefined, expectedVersion: 1 });
 });

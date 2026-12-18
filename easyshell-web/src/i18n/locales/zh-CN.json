@@ -6776,9 +6776,6 @@
     "noData": "没有可展示的过程数据"
   },
   "questions": {
-    "repeatedTool": "AI 已用相同的参数调用 {{tool}} {{calls}} 次。要继续还是停止？",
-    "continueTool": "继续",
-    "stopTool": "停止",
     "title": "需要你的回答",
     "fromChild": "子 Agent 需要你的回答",
     "multiple": "多选",

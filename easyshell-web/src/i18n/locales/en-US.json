@@ -6776,9 +6776,6 @@
     "noData": "No process data to show"
   },
   "questions": {
-    "repeatedTool": "The AI has called {{tool}} {{calls}} times with the same arguments. Continue or stop?",
-    "continueTool": "Continue",
-    "stopTool": "Stop",
     "title": "Your answer is needed",
     "fromChild": "A subagent needs your answer",
     "multiple": "Multiple choice",

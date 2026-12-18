@@ -6693,9 +6693,6 @@
     "noData": "Keine Prozessdaten zu zeigen"
   },
   "questions": {
-    "repeatedTool": "Die KI hat {{tool}} {{calls}}-mal mit denselben Argumenten aufgerufen. Fortfahren oder stoppen?",
-    "continueTool": "Fortfahren",
-    "stopTool": "Stoppen",
     "title": "Ihre Antwort ist notwendig",
     "fromChild": "Ein Subagent braucht Ihre Antwort",
     "multiple": "Mehrfachauswahl",

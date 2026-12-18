@@ -34,14 +34,6 @@ export interface ChatQuestionDecision {
   expectedVersion: number;
 }
 
-export function getChatQuestions(sessionId: string, includeDescendants = true): Promise<ApiResponse<ChatQuestion[]>> {
-  return request.get('/v1/ai/chat/questions', { params: { sessionId, includeDescendants } });
-}
-
-export function getChatQuestionHistory(sessionId: string, includeDescendants = true): Promise<ApiResponse<ChatQuestion[]>> {
-  return request.get('/v1/ai/chat/questions/history', { params: { sessionId, includeDescendants } });
-}
-
 export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestionAnswer>> {
   return request.post(`/v1/ai/chat/questions/${encodeURIComponent(questionId)}/answer`, decision);
 }

@@ -392,6 +392,19 @@ describe('useChatSnapshot Shell invocations', () => {
 });
 
 describe('useChatSnapshot question decisions', () => {
+  it('clears the run-ended warning on a new run without reviving it when that run stops', async () => {
+    mocks.decide.mockResolvedValueOnce({ code: 409, errorCode: 'QUESTION_RUN_ENDED' });
+    const hook = renderHook((running: boolean) => useChatSnapshot('chat', running), { initialProps: false });
+    await act(async () => {});
+    await act(async () => { await hook.result.current.decide('q_1', { action: 'SKIP', expectedVersion: 1 }); });
+    expect(hook.result.current.runEnded).toBe(true);
+    hook.rerender(true);
+    expect(hook.result.current.runEnded).toBe(false);
+    hook.rerender(false);
+    expect(hook.result.current.runEnded).toBe(false);
+    await act(async () => {});
+  });
+
   it('ignores an old answer and its cleanup after A/B/A while the new view is submitting', async () => {
     const first = deferred();
     const second = deferred();

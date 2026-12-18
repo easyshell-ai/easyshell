@@ -6693,9 +6693,6 @@
     "noData": "No hay datos de proceso para mostrar"
   },
   "questions": {
-    "repeatedTool": "La IA ha llamado a {{tool}} {{calls}} veces con los mismos argumentos. ¿Quieres continuar o detenerla?",
-    "continueTool": "Continuar",
-    "stopTool": "Detener",
     "title": "Su respuesta es necesaria",
     "fromChild": "Un subagente necesita su respuesta",
     "multiple": "Múltiple elección",

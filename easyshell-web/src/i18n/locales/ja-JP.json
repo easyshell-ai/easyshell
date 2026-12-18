@@ -6693,9 +6693,6 @@
     "noData": "プロセスデータが表示されない"
   },
   "questions": {
-    "repeatedTool": "AI が同じ引数で {{tool}} を {{calls}} 回呼び出しました。続行しますか、それとも停止しますか？",
-    "continueTool": "続行",
-    "stopTool": "停止",
     "title": "あなたの答えは必要です",
     "fromChild": "サブエージェントは、あなたの答えを必要としています",
     "multiple": "複数の選択",

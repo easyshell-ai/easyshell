@@ -6693,9 +6693,6 @@
     "noData": "Aucune donnée de processus à afficher"
   },
   "questions": {
-    "repeatedTool": "L’IA a appelé {{tool}} {{calls}} fois avec les mêmes arguments. Continuer ou arrêter ?",
-    "continueTool": "Continuer",
-    "stopTool": "Arrêter",
     "title": "Votre réponse est nécessaire",
     "fromChild": "Un sous-agent a besoin de votre réponse",
     "multiple": "Choix multiple",

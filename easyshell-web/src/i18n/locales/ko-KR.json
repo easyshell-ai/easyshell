@@ -6693,9 +6693,6 @@
     "noData": "공정 데이터가 표시되지 않음"
   },
   "questions": {
-    "repeatedTool": "AI가 같은 인수로 {{tool}}을(를) {{calls}}번 호출했습니다. 계속할까요, 중지할까요?",
-    "continueTool": "계속",
-    "stopTool": "중지",
     "title": "답변이 필요합니다.",
     "fromChild": "subagent는 당신의 대답을 필요로 합니다",
     "multiple": "다수 선택",

@@ -6693,9 +6693,6 @@
     "noData": "沒有要顯示的程序資料"
   },
   "questions": {
-    "repeatedTool": "AI 已用相同的參數呼叫 {{tool}} {{calls}} 次。要繼續還是停止？",
-    "continueTool": "繼續",
-    "stopTool": "停止",
     "title": "需要你的回答嗎?",
     "fromChild": "副特工需要你的回答",
     "multiple": "多重選擇",
