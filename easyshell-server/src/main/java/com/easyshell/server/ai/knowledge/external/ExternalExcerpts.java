@@ -40,7 +40,7 @@ final class ExternalExcerpts {
         this.sensitive = sensitive;
     }
 
-    record Page(long actor, String selection, boolean automatic, long created, List<Excerpt> items, boolean partial) {}
+    record Page(long actor, String selection, long created, List<Excerpt> items, boolean partial) {}
 
     record Excerpt(String ref, String revision, String title, String content, boolean complete) {
         Map<String, Object> display(String selection, boolean preview) {
@@ -51,7 +51,7 @@ final class ExternalExcerpts {
         }
     }
 
-    Page project(String key, long actor, String selection, boolean automatic, ConnectorFormat.Page response) {
+    Page project(String key, long actor, String selection, ConnectorFormat.Page response) {
         var items = new ArrayList<Excerpt>();
         for (int i = 0; i < Math.min(LIMIT, response.items().size()); i++) {
             var hit = response.items().get(i);
@@ -63,7 +63,7 @@ final class ExternalExcerpts {
                     hit.complete() && content.length() == hit.content().length()));
         }
         boolean partial = response.truncated() || response.nextCursor() != null || items.size() < response.items().size();
-        return new Page(actor, selection, automatic, clock.getAsLong(), List.copyOf(items), partial);
+        return new Page(actor, selection, clock.getAsLong(), List.copyOf(items), partial);
     }
 
     private boolean safe(String text, int limit) {
@@ -118,7 +118,7 @@ final class ExternalExcerpts {
     synchronized Page get(String key, long actor, String selection) {
         var page = pages.get(key);
         if (page == null || page.actor() != actor) return null;
-        if (selection == null ? !page.automatic() : !page.selection().equals(selection)) return null;
+        if (selection == null || !selection.equals(page.selection())) return null;
         if (clock.getAsLong() - page.created() < TTL) return page;
         pages.remove(key);
         return null;

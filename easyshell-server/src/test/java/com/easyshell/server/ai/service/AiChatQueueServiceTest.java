@@ -80,6 +80,26 @@ class AiChatQueueServiceTest {
     }
 
     @Test
+    void queryConsentCannotBeQueuedOrRecoveredFromStoredDrafts() throws Exception {
+        var input = request();
+        input.setConnectorId("a".repeat(32) + ":3");
+        input.setConnectorQueryIds(List.of("502", "gateway"));
+        assertThatThrownBy(() -> service.enqueue(input, USER, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
+        assertThat(queue.list(USER, CHAT)).isEmpty();
+        String payload = json.writeValueAsString(input);
+        long id = queue.insert(CHAT, USER, "ip", payload, Instant.now().plusSeconds(3600));
+        var taken = service.take(id, USER);
+        assertThat(taken.getConnectorId()).isEqualTo(input.getConnectorId());
+        assertThat(taken.getConnectorQueryIds()).isNull();
+        service.complete(id, USER);
+        long due = queue.insert(CHAT, USER, "ip", payload, Instant.now().minusSeconds(1));
+        accept();
+        service.dispatchDue();
+        assertThat(assertSentOnce(due).getConnectorQueryIds()).isNull();
+    }
+
+    @Test
     void onlyOwnerCanMakeAnUnclaimedRowDueAndWakeItOnce() throws Exception {
         long id = queue.insert(CHAT, USER, "ip", json.writeValueAsString(request()), Instant.now().plusSeconds(3600));
         var original = row(id);

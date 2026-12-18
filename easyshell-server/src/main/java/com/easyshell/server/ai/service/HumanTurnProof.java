@@ -42,7 +42,18 @@ public class HumanTurnProof {
     private final SensitiveDataFilter filter;
 
     public record Proof(long actor, String sessionId, String turnId, String runId,
-                        String submissionDigest, long messageId, String question) { }
+                        String submissionDigest, long messageId, String question,
+                        String connectorId, List<String> connectorQueryIds) {
+        public Proof {
+            if (connectorQueryIds != null) connectorQueryIds = List.copyOf(connectorQueryIds);
+        }
+
+        /** A reconstructed draft has no outbound grant. */
+        public Proof(long actor, String sessionId, String turnId, String runId,
+                     String submissionDigest, long messageId, String question) {
+            this(actor, sessionId, turnId, runId, submissionDigest, messageId, question, null, null);
+        }
+    }
 
     private record Admission(long actor, String session, String turn, String run, long runOrder,
                              String key, String request, String resource, Long workspace) { }
@@ -55,7 +66,8 @@ public class HumanTurnProof {
     }
 
     // A durable row alone must never revive a run or authorize a copy of the primary request.
-    private record Live(Admission admission, CompletableFuture<Void> lifetime, String connector,
+    // Keep the exact ordered selection here only, never on a copyable orchestration or continuation request.
+    private record Live(Admission admission, CompletableFuture<Void> lifetime, String connector, List<String> queryIds,
                         String messageDigest, AtomicReference<Binding> binding) { }
     private final ConcurrentHashMap<String, Live> active = new ConcurrentHashMap<>();
     private record Successor(OrchestratorRequest primary, OrchestrationRun run, AiToolContext context,
@@ -133,8 +145,9 @@ public class HumanTurnProof {
         Admission a = rows.get(0);
         if (a.actor() != actor || !session.equals(a.session()) || !run.equals(a.run()) || a.turn().isBlank()
                 || !a.key().matches("[a-f0-9]{64}") || !matchesRequest(submitted, a.request())) return;
-        var live = new Live(a, lifetime, submitted.getConnectorId(), digest(submitted.getMessage()),
-                new AtomicReference<>());
+        var ids = submitted.getConnectorQueryIds();
+        var live = new Live(a, lifetime, submitted.getConnectorId(), ids == null ? null : List.copyOf(ids),
+                digest(submitted.getMessage()), new AtomicReference<>());
         if (active.putIfAbsent(run, live) != null) throw denied();
         lifetime.whenComplete((ignored, failure) -> active.remove(run, live));
     }
@@ -256,7 +269,7 @@ public class HumanTurnProof {
         }
         var a = live.admission();
         return new Verified(new Proof(a.actor(), a.session(), a.turn(), a.run(), a.key(), bound.messageId(),
-                current.question()), bound.context());
+                current.question(), live.connector(), live.queryIds()), bound.context());
     }
 
     /** The same capture as the saved user row. Callers must still requalify hosts and generations. */

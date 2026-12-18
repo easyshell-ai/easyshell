@@ -202,6 +202,7 @@ class HumanTurnProofIntegrationTest {
         root(bound);
         input.setMessage("Find the runbook token=private-value");
         input.setConnectorId(CONNECTOR);
+        input.setConnectorQueryIds(List.of("502", "gateway"));
         var primary = start();
         primary.setRetrievalOnly(true);
         assertThat(primary.getConnectorId()).isEqualTo(CONNECTOR);
@@ -215,10 +216,20 @@ class HumanTurnProofIntegrationTest {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(key.getBytes(StandardCharsets.UTF_8)));
         assertThat(proof).isEqualTo(new HumanTurnProof.Proof(actor, session, turn, run, digest, message,
-                "Find the runbook token=***"));
+                "Find the runbook token=***", CONNECTOR, List.of("502", "gateway")));
         assertThat(proofs.capturedHostRefs(primary)).isEqualTo(bound
                 ? List.of(new ChatTargetRef("HOST", host, null, 7L, null, null, null)) : List.of());
         assertThat(submissions.submit(input, actor, key, IP).runId()).isEqualTo(run);
+        input.setConnectorQueryIds(List.of("gateway", "502"));
+        assertThatThrownBy(() -> submissions.submit(input, actor, key, IP))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        input.setConnectorQueryIds(null);
+        assertThatThrownBy(() -> submissions.submit(input, actor, key, IP))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+        input.setConnectorQueryIds(List.of("502", "gateway"));
+        input.setConnectorId(CONNECTOR_ID + ":4");
+        assertThatThrownBy(() -> submissions.submit(input, actor, key, IP))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
         assertThat(proofs.require(primary)).isEqualTo(proof);
         assertThat(jdbc.queryForMap("SELECT * FROM ai_chat_human_turn WHERE run_id=?", run).toString())
                 .doesNotContain("private-value", "runbook", CONNECTOR, CONNECTOR_ID, key, host);
@@ -357,6 +368,8 @@ class HumanTurnProofIntegrationTest {
     @Test
     void aCopiedRequestReusedRunIdOrReplacedInstructionCannotBorrowTheLiveProof() throws Exception {
         root(false);
+        input.setConnectorId(CONNECTOR);
+        input.setConnectorQueryIds(List.of("nginx", "502"));
         var primary = start();
         var proof = proofs.require(primary);
         var original = primary.getRun();
@@ -576,6 +589,7 @@ class HumanTurnProofIntegrationTest {
                 UUID.randomUUID().toString(), actor, IP);
         input.setSessionId(fork.sessionId());
         input.setConnectorId(CONNECTOR);
+        input.setConnectorQueryIds(List.of("gateway"));
         var primary = start();
         primary.setRetrievalOnly(true);
         assertThat(primary.getHistory()).hasSize(1);

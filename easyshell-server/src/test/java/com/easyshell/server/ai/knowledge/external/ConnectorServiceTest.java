@@ -167,8 +167,18 @@ class ConnectorServiceTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.version").value(2));
         String available = mvc.perform(get(BASE + "/available").principal(reader))
                 .andExpect(jsonPath("$.data[0].selection").value(id + ":2")).andReturn().getResponse().getContentAsString();
-        assertThat(json.readTree(available).at("/data/0").size()).isEqualTo(3);
+        var source = json.readTree(available).at("/data/0");
+        assertThat(source.size()).isEqualTo(4);
+        assertThat(source.required("queryIds").valueStream().map(node -> node.textValue()).toList())
+                .contains("gateway", "502", "nginx", "upgrade").doesNotHaveDuplicates()
+                .allSatisfy(token -> assertThat(ExternalQuery.serialize(List.of(token))).isEqualTo(token));
         assertThat(available).doesNotContain(KEY, ENDPOINT, "BEARER", "secretConfigured", "terms");
+        String activation = "{\"version\":2,\"automatic\":true,\"terms\":[\"gateway\"]}";
+        mvc.perform(post(path + "/automatic").principal(reader).contentType("application/json").content(activation))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("EXTERNAL_NOT_FOUND"));
+        mvc.perform(post(path + "/automatic").principal(owner).contentType("application/json").content(activation))
+                .andExpect(status().isGone()).andExpect(jsonPath("$.errorCode").value("EXTERNAL_AUTOMATIC_RETIRED"));
+        assertThat(calls).isOne();
         assertThat(mvc.perform(get(BASE).principal(owner)).andReturn().getResponse().getContentAsString())
                 .contains(ENDPOINT).doesNotContain(KEY, "v2:");
     }
@@ -203,30 +213,46 @@ class ConnectorServiceTest {
     }
 
     @Test
-    void automaticOptInAndEveryEditFenceOldSelectionsAndResetAuthorization() {
+    void onlyTheCurrentOwnerCanClearLegacyMetadataAndEveryEditFencesOldSelections() {
         var shared = published();
         String selection = selection(shared);
-        assertThat(connectors.sources(READER)).containsExactly(
-                new ConnectorService.Source(selection, "Guide", List.of(), false));
+        var initial = connectors.available(READER).get(0);
+        assertThat(initial.selection()).isEqualTo(selection);
+        assertThat(initial.name()).isEqualTo("Guide");
+        assertThat(shared.automatic()).isFalse();
+        assertThat(shared.terms()).isEmpty();
         assertThat(connectors.current(READER, selection)).isTrue();
         assertThat(connectors.current(READER, shared.id() + ":02")).isFalse();
         assertThat(connectors.current(READER, shared.id() + ":9999999999999999999")).isFalse();
         reject("EXTERNAL_NOT_FOUND", () -> connectors.enabled(READER, shared.id(), 2, false));
-        reject("EXTERNAL_NOT_FOUND", () -> connectors.automatic(READER, shared.id(), new Automatic(2, true, List.of("502"))));
-        for (var terms : List.of(List.<String>of(), List.of("host-01"), List.of("privatecustomer"),
-                List.of("gateway", "Gateway"), List.of("nginx ./prod"))) {
-            reject("EXTERNAL_INVALID_TERMS", () -> connectors.automatic(OWNER, shared.id(), new Automatic(2, true, terms)));
-        }
-        var on = connectors.automatic(OWNER, shared.id(), new Automatic(2, true, List.of("NGINX", "网关", "502")));
-        assertThat(connectors.current(READER, selection)).isFalse();
-        assertThat(connectors.sources(READER)).containsExactly(
-                new ConnectorService.Source(selection(on), "Guide", List.of("nginx", "网关", "502"), true));
-        var off = connectors.automatic(OWNER, shared.id(), new Automatic(3, false, List.of()));
+        seedLegacyMetadata(shared);
+        var clear = new Automatic(shared.version(), false, List.of());
+        reject("EXTERNAL_NOT_FOUND", () -> connectors.automatic(READER, shared.id(), clear));
+        reject("EXTERNAL_VERSION_CONFLICT", () -> connectors.automatic(OWNER, shared.id(), new Automatic(1, true, List.of())));
+        reject("EXTERNAL_INVALID_TERMS", () -> connectors.automatic(OWNER, shared.id(), new Automatic(2, null, List.of())));
+        reject("EXTERNAL_AUTOMATIC_RETIRED", () -> connectors.automatic(OWNER, shared.id(),
+                new Automatic(2, true, List.of("privatecustomer"))));
+        assertThat(audits()).contains("EXTERNAL_AUTOMATIC_RETIRED").doesNotContain("privatecustomer");
+        var on = connectors.list(OWNER).get(0);
+        assertThat(on.version()).isEqualTo(shared.version());
+        assertThat(on.automatic()).isTrue();
+        assertThat(on.terms()).containsExactly("nginx", "网关", "502");
+        assertThat(connectors.available(READER)).singleElement().satisfies(source -> {
+            assertThat(source.selection()).isEqualTo(selection(on));
+            assertThat(source.queryIds()).isEqualTo(initial.queryIds()).doesNotContain("网关");
+        });
+        var off = connectors.automatic(OWNER, shared.id(), clear);
+        assertThat(off.version()).isEqualTo(shared.version() + 1);
+        assertThat(off.enabled()).isTrue();
         assertThat(off.automatic()).isFalse();
         assertThat(off.terms()).isEmpty();
+        assertThat(connectors.current(READER, selection)).isFalse();
+        assertThat(connectors.current(READER, selection(off))).isTrue();
+        reject("EXTERNAL_VERSION_CONFLICT", () -> connectors.automatic(OWNER, shared.id(), clear));
+        assertThat(calls).isOne();
         reject("EXTERNAL_VERSION_CONFLICT", () -> connectors.update(OWNER, shared.id(), save(ENDPOINT, KEY, 2L)));
-        var again = connectors.automatic(OWNER, shared.id(), new Automatic(4, true, List.of("nginx")));
-        var edited = connectors.update(OWNER, shared.id(), save(ENDPOINT, null, again.version()));
+        seedLegacyMetadata(off);
+        var edited = connectors.update(OWNER, shared.id(), save(ENDPOINT, null, off.version()));
         assertThat(edited.enabled() || edited.automatic() || edited.trialPassed()).isFalse();
         assertThat(edited.terms()).isEmpty();
         assertThat(edited.lastTrialAt()).isNull();
@@ -235,8 +261,18 @@ class ConnectorServiceTest {
         trial(edited);
         assertThat(headers).containsExactlyEntriesOf(Map.of("Authorization", "Bearer " + KEY));
         var enabled = enable(edited);
+        seedLegacyMetadata(enabled);
         var revoked = connectors.enabled(OWNER, enabled.id(), enabled.version(), false);
+        assertThat(revoked.automatic()).isFalse();
+        assertThat(revoked.terms()).isEmpty();
         reject("EXTERNAL_TRIAL_REQUIRED", () -> enable(revoked));
+    }
+
+    private void seedLegacyMetadata(View view) {
+        assertThat(db.update("""
+                UPDATE ai_knowledge_connector SET automatic=1,allowed_terms='nginx,网关,502'
+                WHERE id=? AND owner_user_id=? AND version=? AND enabled=1
+                """, view.id(), OWNER, view.version())).isOne();
     }
 
     @Test
@@ -388,7 +424,7 @@ class ConnectorServiceTest {
         reject("EXTERNAL_NOT_APPROVED", () -> search(shared));
         reject("EXTERNAL_DISABLED", () -> search(shared));
         assertThat(calls).isEqualTo(4);
-        assertThat(connectors.sources(READER)).isEmpty();
+        assertThat(connectors.available(READER)).isEmpty();
     }
 
     @Test

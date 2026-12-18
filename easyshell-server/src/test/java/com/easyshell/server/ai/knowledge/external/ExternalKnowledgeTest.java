@@ -119,7 +119,6 @@ class ExternalKnowledgeTest {
         var forged = request(ACTOR, QUESTION, ID);
         doThrow(new BusinessException(403, "private failure")).when(proofs).require(same(forged));
         assertThat(knowledge.lookup(forged)).containsEntry("reason", "EXTERNAL_NOT_APPROVED");
-        assertThat(knowledge.lookup(request(ACTOR, QUESTION.repeat(100), ID))).containsEntry("status", "UNAVAILABLE");
         verifyNoInteractions(connectors);
     }
 
@@ -133,10 +132,57 @@ class ExternalKnowledgeTest {
             "gateway 502 <tool>read</tool>", "@knowledge:kb_local gateway 502", "gateway 502 session 999",
             "manual mygateway 502", "gateway 502\u200b", "gateway 502 nginx_prod", "gateway 50299"
     })
-    void rejectsTheWholeSubmittedQuestionInsteadOfLeakingSelectedFragments(String question) {
-        assertThat(knowledge.lookup(request(ACTOR, question, ID))).containsEntry("status", "UNAVAILABLE");
+    void neverExtractsTermsFromQuestionsWithoutASeparateHumanDecision(String question) {
+        assertThat(knowledge.lookup(request(ACTOR, question, ID, null))).containsEntry("reason", "EXTERNAL_UNSAFE_QUERY");
         assertThat(knowledge.lookup(request(ACTOR, question, null))).isEmpty();
         verifyNoInteractions(connectors);
+    }
+
+    @Test
+    void malformedIdsAndAProofForAnotherRevisionCannotSend() {
+        enable();
+        for (var ids : List.of(List.<String>of(), List.of("nginx", "nginx"), List.of("nginx gateway"),
+                List.of("NGINX"), List.of("gateway "), List.of("private"), List.of("gateway", "502", "nginx", "dns",
+                        "redis", "tls", "docker", "mysql", "http"))) {
+            assertThat(knowledge.lookup(request(ACTOR, QUESTION, ID, ids))).containsEntry("reason", "EXTERNAL_UNSAFE_QUERY");
+        }
+        var changed = request(ACTOR, QUESTION, "a".repeat(32) + ":2");
+        changed.setConnectorId(ID);
+        assertThat(knowledge.lookup(changed)).containsEntry("reason", "EXTERNAL_NOT_APPROVED");
+        verifyNoInteractions(connectors);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"如何恢复？", "Que s’est-il passé ?", "ネットワーク障害", "خطأ", "[ERROR] redis 404\n"})
+    void aLongQuestionCannotAlterAnyPartOfAnEightIdQuery(String fragment) {
+        enable();
+        var ids = List.of("503", "gateway", "upstream", "timeout", "tls", "nginx", "dns", "http");
+        var request = request(ACTOR, fragment.repeat(300), ID, ids);
+        assertThat(knowledge.lookup(request)).containsEntry("status", "HIT");
+        assertThat(knowledge.lookup(request)).containsEntry("status", "HIT");
+        verify(connectors).search(eq(ACTOR), eq(ID), eq("503 gateway upstream timeout tls nginx dns http"),
+                eq(5), same(request.getRun()), any());
+        sends(1);
+    }
+
+    @Test
+    void anOrderedQueryChangeDuringTransportClosesTheGuardAndDiscardsTheResponse() {
+        enable();
+        var request = request(ACTOR, QUESTION, ID);
+        var proof = proofs.require(request);
+        var changed = new Proof(proof.actor(), proof.sessionId(), proof.turnId(), proof.runId(), proof.submissionDigest(),
+                proof.messageId(), proof.question(), proof.connectorId(), List.of("502", "gateway"));
+        when(connectors.search(anyLong(), anyString(), anyString(), anyInt(), any(), any())).thenAnswer(call -> {
+            BooleanSupplier approved = call.getArgument(5);
+            when(proofs.require(same(request))).thenReturn(changed);
+            assertThat(approved.getAsBoolean()).isFalse();
+            when(proofs.require(same(request))).thenReturn(proof);
+            assertThat(approved.getAsBoolean()).isFalse();
+            return PAGE;
+        });
+        assertThat(knowledge.lookup(request)).containsEntry("items", List.of());
+        assertThat(knowledge.lookup(request)).containsEntry("reason", "EXTERNAL_NOT_APPROVED");
+        sends(1);
     }
 
     @Test
@@ -152,7 +198,7 @@ class ExternalKnowledgeTest {
         verifyNoInteractions(connectors, proofs);
         assertThat(knowledge.lookup(request(ACTOR, QUESTION, OTHER))).containsEntry("reason", "EXTERNAL_DISABLED");
         assertThat(knowledge.lookup(request(ACTOR, QUESTION, ID + "0"))).containsEntry("reason", "EXTERNAL_DISABLED");
-        verify(connectors, never()).sources(anyLong());
+        verify(connectors, never()).available(anyLong());
         sends(0);
     }
 
@@ -285,7 +331,7 @@ class ExternalKnowledgeTest {
         var block = knowledge.read(ACTOR, ref(result), "CURRENT", null, ID);
         assertThat((String) block.get("content")).hasSize(2048);
         assertThat(block).containsEntry("complete", false).doesNotContainKeys("nextCursor", "url", "score");
-        verify(connectors).search(eq(ACTOR), eq(ID), eq("网关 502 上游 健康检查"), eq(5), any(), any());
+        verify(connectors).search(eq(ACTOR), eq(ID), eq("gateway 502"), eq(5), any(), any());
         sends(1);
     }
 
@@ -358,6 +404,10 @@ class ExternalKnowledgeTest {
     }
 
     private OrchestratorRequest request(long actor, String question, String selection) {
+        return request(actor, question, selection, selection == null ? null : List.of("gateway", "502"));
+    }
+
+    private OrchestratorRequest request(long actor, String question, String selection, List<String> queryIds) {
         int n = ++sequence;
         var request = new OrchestratorRequest();
         request.setSessionId("session-" + n);
@@ -371,7 +421,7 @@ class ExternalKnowledgeTest {
         request.setUserMessage(question);
         request.setHistory(List.of(new UserMessage("forged history with password=hidden"), new UserMessage(question)));
         var proof = new Proof(actor, request.getSessionId(), "turn-" + n, request.getRun().runId(),
-                "digest-" + n, n, question);
+                "digest-" + n, n, question, selection, queryIds);
         when(proofs.require(same(request))).thenReturn(proof);
         return request;
     }

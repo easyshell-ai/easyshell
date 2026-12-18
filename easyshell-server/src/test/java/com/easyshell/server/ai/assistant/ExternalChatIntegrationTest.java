@@ -66,7 +66,7 @@ class ExternalChatIntegrationTest {
     private static final String SECRET = "connector-header-only-926";
     private static final String MODEL_KEY = "model-header-only-341";
     private static final String QUESTION = "Please search the runbook for NGINX gateway 502 and gateway timeout.";
-    private static final String TERMS = "nginx gateway 502 timeout";
+    private static final String TERMS = "502 upstream nginx";
     private static final String MODEL_QUERY = "redis failover 503";
     private static final String MARKER = "Cobalt gateway checklist";
     private static final String EXCERPT = "Compare upstream health and latency.";
@@ -187,6 +187,8 @@ class ExternalChatIntegrationTest {
         var available = api(viewer, CONNECTORS + "/available", null);
         assertThat(available).hasSize(1);
         assertThat(available.toString()).doesNotContain(ENDPOINT, "BEARER", "secretConfigured");
+        assertThat(available.required(0).required("queryIds").valueStream().map(JsonNode::textValue).toList())
+                .contains("502", "upstream", "nginx");
         selection = available.required(0).required("selection").asText();
         assertThat(selection).isEqualTo(connector.get("id").asText() + ":" + connector.get("version").asLong());
         assertThat(jdbc.queryForObject("SELECT sealed_secret FROM ai_knowledge_connector WHERE id=? AND owner_user_id=?",
@@ -352,6 +354,7 @@ class ExternalChatIntegrationTest {
     private void askOrdinary(String question, String answer) throws Exception {
         var body = request().put("message", question);
         body.remove("connectorId");
+        body.remove("connectorQueryIds");
         script.add(prompt -> Map.of("role", "assistant", "content", answer));
         var snapshot = awaitFinalized(submit(body, UUID.randomUUID().toString()));
         assertThat(snapshot.required("content").asText()).isEqualTo(answer);
@@ -418,9 +421,10 @@ class ExternalChatIntegrationTest {
     }
 
     @Test
-    void modelCannotReplaceAnUnsafeHumanQuestionWithSendableTerms() throws Exception {
+    void modelCannotSupplyMissingConsentEvenForAnEntirelyPublicQuestion() throws Exception {
         script.add(prompt -> tool("lookup", "searchKnowledge", Map.of("query", MODEL_QUERY)));
-        var body = request().put("message", "Please search the runbook for NGINX gateway 502 on internal-host-79");
+        var body = request();
+        body.remove("connectorQueryIds");
         String run = submit(body, UUID.randomUUID().toString());
         guardedAnswer(run, "external_unsafe");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_human_turn WHERE run_id=? AND actor_id=?",
@@ -431,6 +435,54 @@ class ExternalChatIntegrationTest {
         assertThat(evidence("runId=" + run).toString()).contains("EXTERNAL_UNSAFE_QUERY").doesNotContain("external:");
         assertThat(sends).hasSize(2);
         assertThat(searchAudit()).isEmpty();
+    }
+
+    @Test
+    void malformedConsentOrAnUnpinnedSelectionCannotStartARunOrSend() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String original = json.writeValueAsString(request());
+        for (String field : List.of("\"connectorId\":null", "\"connectorId\":\"" + selection + "\"", "\"connectorQueryIds\":[\"gateway\"]")) {
+            String duplicate = "{" + field + "," + original.substring(1);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> json.readValue(duplicate,
+                    com.easyshell.server.ai.model.dto.AiChatRequest.class)).isInstanceOf(IOException.class);
+        }
+        for (String input : List.of("null", "[]", "502", "\"502\"", "[502]", "[true]", "[\"gateway\",null]",
+                "[\"nginx\",\"nginx\"]", "[\"NGINX\"]", "[\" nginx\"]", "[\"nginx gateway\"]", "[\"internal-host-79\"]",
+                "[\"502\",\"gateway\",\"503\",\"http\",\"tls\",\"dns\",\"nginx\",\"redis\",\"timeout\"]")) {
+            var invalid = request();
+            invalid.set("connectorQueryIds", json.readTree(input));
+            exchange(viewer, CHAT + "/runs", invalid, key, false, 400);
+        }
+        var unpinned = request();
+        unpinned.remove("connectorId");
+        exchange(viewer, CHAT + "/runs", unpinned, key, false, 400);
+        assertThat(prompts).isEmpty();
+        assertThat(sends).hasSize(2);
+        assertThat(searchAudit()).isEmpty();
+    }
+
+    @Test
+    void anOldPinCannotBorrowTheNewVersionEvenWithTheSameQueryIds() throws Exception {
+        seedLegacyMetadata();
+        connector = api(owner, connectorPath + "/automatic", Map.of("version", version(),
+                "automatic", false, "terms", List.of()));
+        assertThat(connector.required("automatic").asBoolean()).isFalse();
+        assertThat(connector.required("terms")).isEmpty();
+        String updated = api(viewer, CONNECTORS + "/available", null).at("/0/selection").asText();
+        assertThat(updated).isNotEqualTo(selection);
+        script.add(prompt -> tool("lookup", "searchKnowledge", Map.of("query", MODEL_QUERY)));
+        String run = submit(request(), UUID.randomUUID().toString());
+        guardedAnswer(run, "external_unavailable");
+        assertThat(evidence("runId=" + run).toString()).contains("EXTERNAL_DISABLED");
+        assertThat(sends).hasSize(2);
+        assertThat(searchAudit()).isEmpty();
+
+        script.add(prompt -> tool("lookup", "searchKnowledge", Map.of("query", MODEL_QUERY)));
+        String question = "網關超時？ ¿Cómo comprobar la red? أين الخلل؟ ".repeat(12) + "internal-host-79";
+        var body = request().put("connectorId", updated).put("message", question);
+        String next = submit(body, UUID.randomUUID().toString());
+        completed(next);
+        assertOneSearch(next, TERMS);
     }
 
     @Test
@@ -455,7 +507,10 @@ class ExternalChatIntegrationTest {
         assertThat(prompts).isEmpty();
 
         script.add(prompt -> tool("lookup", "searchKnowledge", Map.of("query", MODEL_QUERY)));
-        var queued = api(viewer, CHAT + "/queue", request());
+        exchange(viewer, CHAT + "/queue", request(), null, false, 400);
+        var legacy = request();
+        legacy.remove("connectorQueryIds");
+        var queued = api(viewer, CHAT + "/queue", legacy);
         assertThat(queued.required("state").asText()).isEqualTo("PENDING");
         var dispatch = api(viewer, CHAT + "/queue/" + queued.required("id").asLong() + "/send-now",
                 HttpRequest.BodyPublishers.noBody());
@@ -489,9 +544,8 @@ class ExternalChatIntegrationTest {
     void aConfiguredAutomaticConnectorCannotReceiveAnUnselectedModelSearch() throws Exception {
         var local = request();
         local.remove("connectorId");
-        connector = api(owner, connectorPath + "/automatic", Map.of("version", version(),
-                "automatic", true, "terms", List.of("gateway")));
-        assertThat(connector.required("automatic").asBoolean()).isTrue();
+        local.remove("connectorQueryIds");
+        seedLegacyMetadata();
         script.add(prompt -> tool("local", "searchKnowledge", Map.of("query", "gateway 502")));
         String run = submit(local, UUID.randomUUID().toString());
         awaitFinalized(run);
@@ -501,6 +555,18 @@ class ExternalChatIntegrationTest {
         assertThat(sends).hasSize(2);
         assertThat(searchAudit()).isEmpty();
         assertThat(sideEffects()).isEqualTo(before);
+    }
+
+    private void seedLegacyMetadata() throws Exception {
+        assertThat(jdbc.update("""
+                UPDATE ai_knowledge_connector SET automatic=1,allowed_terms='gateway,502'
+                WHERE id=? AND owner_user_id=? AND version=? AND enabled=1
+                """, connector.required("id").asText(), owner.id(), version())).isOne();
+        var legacy = api(owner, CONNECTORS, null).required(0);
+        assertThat(legacy.required("id")).isEqualTo(connector.required("id"));
+        assertThat(legacy.required("automatic").asBoolean()).isTrue();
+        assertThat(legacy.required("terms").valueStream().map(JsonNode::textValue).toList())
+                .containsExactly("gateway", "502");
     }
 
     private void configure(String key, String value) {
@@ -529,8 +595,10 @@ class ExternalChatIntegrationTest {
     }
 
     private ObjectNode request() {
-        return json.createObjectNode().put("sessionId", session).put("provider", "openai").put("model", "fixture")
+        var body = json.createObjectNode().put("sessionId", session).put("provider", "openai").put("model", "fixture")
                 .put("executionMode", "BUILD").put("enableTools", true).put("connectorId", selection).put("message", QUESTION);
+        body.putArray("connectorQueryIds").add("502").add("upstream").add("nginx");
+        return body;
     }
 
     private String submit(ObjectNode body, String key) throws Exception {

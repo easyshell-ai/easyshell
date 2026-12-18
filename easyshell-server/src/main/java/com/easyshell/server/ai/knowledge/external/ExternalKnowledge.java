@@ -103,7 +103,7 @@ public class ExternalKnowledge implements KnowledgeSource {
     // Keep the spent marker until the primary exits, independent of eviction, expiry and source rotation.
     // It retains neither the original question nor provider text. Never evict a live marker for capacity.
     private record Binding(long actor, String session, String run, String digest, long message,
-                           String requested, List<String> terms) {}
+                           String requested, String query) {}
     private record Attempt(Binding binding, String key, CompletableFuture<Receipt> result) {}
     private record Receipt(boolean hits, boolean partial, String failure) {
         static Receipt failed(String reason) { return new Receipt(false, false, reason); }
@@ -126,11 +126,13 @@ public class ExternalKnowledge implements KnowledgeSource {
             return summary(List.of(), false, "EXTERNAL_NOT_APPROVED", started);
         }
         checkCancelled(run);
-        if (!matches(proof, request, run)) return summary(List.of(), false, "EXTERNAL_NOT_APPROVED", started);
-        var terms = ExternalQuery.terms(proof.question(), false);
-        if (terms.isEmpty()) return summary(List.of(), false, "EXTERNAL_UNSAFE_QUERY", started);
+        if (!matches(proof, request, run) || !requested.equals(proof.connectorId())) {
+            return summary(List.of(), false, "EXTERNAL_NOT_APPROVED", started);
+        }
+        String query = ExternalQuery.serialize(proof.connectorQueryIds());
+        if (query == null) return summary(List.of(), false, "EXTERNAL_UNSAFE_QUERY", started);
         var binding = new Binding(proof.actor(), proof.sessionId(), proof.runId(), proof.submissionDigest(),
-                proof.messageId(), requested, terms);
+                proof.messageId(), requested, query);
         Attempt attempt;
         boolean owner;
         synchronized (active) {
@@ -191,7 +193,7 @@ public class ExternalKnowledge implements KnowledgeSource {
         ConnectorFormat.Page response;
         try {
             if (!approved.getAsBoolean()) return withdrawn(started);
-            response = connectors.search(proof.actor(), binding.requested(), String.join(" ", binding.terms()),
+            response = connectors.search(proof.actor(), binding.requested(), binding.query(),
                     ExternalExcerpts.LIMIT, run, approved);
             checkCancelled(run);
             if (!approved.getAsBoolean()) return withdrawn(started);
@@ -199,7 +201,7 @@ public class ExternalKnowledge implements KnowledgeSource {
             open.set(false);
         }
         if (response == null) return Receipt.failed("EXTERNAL_INVALID_RESPONSE");
-        var page = excerpts.project(attempt.key(), proof.actor(), binding.requested(), false, response);
+        var page = excerpts.project(attempt.key(), proof.actor(), binding.requested(), response);
         if (page.items().isEmpty() && !response.items().isEmpty()) return Receipt.failed("EXTERNAL_UNSAFE_RESPONSE");
         if (elapsed(started) >= DEADLINE) return withdrawn(started);
         if (!page.items().isEmpty() && !run.accept(() -> excerpts.save(attempt.key(), page))) {
@@ -251,7 +253,7 @@ public class ExternalKnowledge implements KnowledgeSource {
                 && request.getSelectedKnowledgeBaseId() == null && request.getKnowledgeContext() == null
                 && Objects.equals(requested, request.getConnectorId())
                 && ConnectorService.validSelection(requested)
-                && request.getUserMessage() != null && request.getUserMessage().length() <= 256
+                && request.getUserMessage() != null
                 && run.executionMode() == ChatExecutionMode.BUILD && !run.isDelegated()
                 && !run.isFailed() && !run.isWaitingInput() && !run.quiescence().isDone()
                 && !run.isStoppedByUser() && !run.isCancelled() && !Thread.currentThread().isInterrupted();

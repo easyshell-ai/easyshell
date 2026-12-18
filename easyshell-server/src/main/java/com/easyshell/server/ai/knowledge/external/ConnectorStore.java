@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.knowledge.external;
 
+import com.easyshell.server.ai.knowledge.external.ConnectorDtos.Available;
 import com.easyshell.server.ai.knowledge.external.ConnectorFormat.Mapping;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -23,8 +24,6 @@ class ConnectorStore {
                LocalDateTime lastTrialAt, Long latencyMs, String failure, int failures, long retryAfterMs) {
         @Override public String toString() { return "Connector[" + id + ":" + version + "]"; }
     }
-
-    record Published(String selection, String name, String description, boolean automatic, List<String> terms) { }
 
     private static final String SELECT = """
             SELECT id,owner_user_id,version,name,description,connector_type,endpoint,dataset_id,auth_mode,
@@ -58,11 +57,11 @@ class ConnectorStore {
         return jdbc.query(SELECT + " WHERE owner_user_id=? ORDER BY updated_at DESC,id", this::row, actor);
     }
 
-    List<Published> published(long actor) {
-        return jdbc.query("SELECT c.id,c.version,c.name,c.description,c.automatic,c.allowed_terms "
+    List<Available> published(long actor) {
+        return jdbc.query("SELECT c.id,c.version,c.name,c.description "
                         + VISIBLE + " AND c.enabled=1 ORDER BY c.name,c.id",
-                (rs, n) -> new Published(rs.getString("id") + ":" + rs.getLong("version"),
-                        rs.getString("name"), rs.getString("description"), rs.getBoolean("automatic"), terms(rs)),
+                (rs, n) -> new Available(rs.getString("id") + ":" + rs.getLong("version"),
+                        rs.getString("name"), rs.getString("description")),
                 actor);
     }
 
@@ -102,12 +101,12 @@ class ConnectorStore {
                 previous.id(), previous.owner(), previous.version()));
     }
 
-    void state(Row previous, String sealed, boolean enabled, List<String> terms) {
+    void state(Row previous, String sealed, boolean enabled) {
         changed(jdbc.update("""
-                UPDATE ai_knowledge_connector SET version=version+1,sealed_secret=?,enabled=?,automatic=?,
-                    allowed_terms=?,trial_passed=?,updated_at=CURRENT_TIMESTAMP(6)
+                UPDATE ai_knowledge_connector SET version=version+1,sealed_secret=?,enabled=?,automatic=0,
+                    allowed_terms='',trial_passed=?,updated_at=CURRENT_TIMESTAMP(6)
                 WHERE id=? AND owner_user_id=? AND version=?
-                """, sealed, enabled, !terms.isEmpty(), String.join(",", terms), enabled && previous.trialPassed(),
+                """, sealed, enabled, enabled && previous.trialPassed(),
                 previous.id(), previous.owner(), previous.version()));
     }
 

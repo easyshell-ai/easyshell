@@ -24,7 +24,10 @@ public final class ConnectorDtos {
                        boolean enabled, boolean automatic, List<String> terms, boolean trialPassed,
                        String lastTrialAt, Long latencyMs, String failure) { }
 
-    public record Available(String selection, String name, String description) { }
+    public record Available(String selection, String name, String description) {
+        @JsonProperty("queryIds")
+        public List<String> queryIds() { return ExternalQuery.ids(); }
+    }
     public record Preview(String title, String snippet, boolean complete) {
         @Override public String toString() { return "Preview[complete=" + complete + "]"; }
     }

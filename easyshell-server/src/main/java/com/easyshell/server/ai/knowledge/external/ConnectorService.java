@@ -26,9 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -42,16 +40,14 @@ import java.util.stream.Stream;
 
 @Service
 public class ConnectorService {
-    public record Source(String selection, String name, List<String> terms, boolean automatic) { }
-
     private static final Pattern ID = Pattern.compile("[a-f0-9]{32}");
     private static final Pattern SELECTION = Pattern.compile("([a-f0-9]{32}):([1-9][0-9]{0,18})");
-    private static final Pattern TERM = Pattern.compile("[\\p{L}0-9]{2,32}");
     // Only these fixed categories may cross into management responses, health history or audit records.
     private static final Set<String> ERRORS = Set.of(
             "EXTERNAL_ATTESTATION_REQUIRED", "EXTERNAL_INVALID_DESCRIPTION", "EXTERNAL_INVALID_AUTH",
             "EXTERNAL_INVALID_SECRET", "EXTERNAL_REBIND_REQUIRED", "EXTERNAL_TRIAL_REQUIRED",
             "EXTERNAL_INACTIVE", "EXTERNAL_NOT_FOUND", "EXTERNAL_VERSION_CONFLICT", "EXTERNAL_INVALID_TERMS",
+            "EXTERNAL_AUTOMATIC_RETIRED",
             "EXTERNAL_DISABLED", "EXTERNAL_TRANSACTION_ACTIVE", "EXTERNAL_NOT_APPROVED", "EXTERNAL_CANCELLED",
             "EXTERNAL_INVALID_TYPE", "EXTERNAL_INVALID_DATASET", "EXTERNAL_INVALID_ENDPOINT", "EXTERNAL_INVALID_HEADERS",
             "EXTERNAL_INVALID_MAPPING", "EXTERNAL_INVALID_QUERY", "EXTERNAL_QUERY_TOO_LONG", "EXTERNAL_INVALID_LIMIT",
@@ -90,14 +86,7 @@ public class ConnectorService {
 
     public List<Available> available(long actor) {
         requireActive(actor);
-        return store.published(actor).stream()
-                .map(c -> new Available(c.selection(), c.name(), c.description())).toList();
-    }
-
-    public List<Source> sources(long actor) {
-        requireActive(actor);
-        return store.published(actor).stream()
-                .map(c -> new Source(c.selection(), c.name(), c.terms(), c.automatic())).toList();
+        return store.published(actor);
     }
 
     /** A temporary provider cooldown must not revoke a previously authorized, local excerpt. */
@@ -146,18 +135,17 @@ public class ConnectorService {
                 if (enabled) throw invalid;
                 sealed = null;
             }
-            store.state(previous, sealed, enabled, List.of());
+            store.state(previous, sealed, enabled);
         });
     }
 
     public View automatic(long actor, String id, Automatic body) {
         boolean on = Boolean.TRUE.equals(body.automatic());
         return change(new Event(actor, on ? "AUTOMATIC_ON" : "AUTOMATIC_OFF", id, body.version()), previous -> {
+            if (on) throw BusinessException.coded(410, "EXTERNAL_AUTOMATIC_RETIRED");
+            if (body.automatic() == null) throw BusinessException.coded(400, "EXTERNAL_INVALID_TERMS");
             if (!previous.enabled() || !previous.attested()) throw disabled();
-            List<String> terms = terms(body);
-            String secret = open(previous);
-            if (secret != null && terms.contains(secret.toLowerCase(Locale.ROOT))) throw invalidTerms();
-            store.state(previous, seal(id, actor, body.version() + 1, previous.config(), secret), true, terms);
+            store.state(previous, seal(id, actor, body.version() + 1, previous.config(), open(previous)), true);
         });
     }
 
@@ -220,19 +208,6 @@ public class ConnectorService {
 
     private static URI endpoint(Config c) {
         return ConnectorTransport.endpoint(ConnectorFormat.endpoint(c.type(), c.endpoint(), c.datasetId()));
-    }
-
-    private static List<String> terms(Automatic body) {
-        if (body.automatic() == null) throw invalidTerms();
-        if (!body.automatic()) return List.of();
-        if (body.terms() == null || body.terms().isEmpty() || body.terms().size() > 16) throw invalidTerms();
-        var result = new LinkedHashSet<String>();
-        for (String term : body.terms()) {
-            String normalized = term == null ? "" : term.strip().toLowerCase(Locale.ROOT);
-            if (!TERM.matcher(normalized).matches() || !ExternalQuery.terms(normalized, true).equals(List.of(normalized))
-                    || !result.add(normalized)) throw invalidTerms();
-        }
-        return List.copyOf(result);
     }
 
     // Static filters can identify the dataset just as surely as a Dify path segment.
@@ -310,8 +285,8 @@ public class ConnectorService {
     }
 
     /** Only ExternalKnowledge supplies the bound human turn, exact selection and live authorization. */
-    public Page search(long actor, String selection, String query, int limit, OrchestrationRun run,
-                       BooleanSupplier approved) {
+    Page search(long actor, String selection, String query, int limit, OrchestrationRun run,
+                BooleanSupplier approved) {
         Selection target = selection(selection);
         return execute(new Event(actor, "SEARCH", target.id(), target.version()), query, limit, run, approved).page();
     }
@@ -488,5 +463,4 @@ public class ConnectorService {
     private static BusinessException denied() { return BusinessException.coded(409, "EXTERNAL_NOT_APPROVED"); }
     private static BusinessException conflict() { return BusinessException.coded(409, "EXTERNAL_VERSION_CONFLICT"); }
     private static BusinessException invalidSecret() { return BusinessException.coded(400, "EXTERNAL_INVALID_SECRET"); }
-    private static BusinessException invalidTerms() { return BusinessException.coded(400, "EXTERNAL_INVALID_TERMS"); }
 }

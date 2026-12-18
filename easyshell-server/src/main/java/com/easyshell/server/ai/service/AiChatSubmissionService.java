@@ -176,6 +176,10 @@ public class AiChatSubmissionService {
         if (request == null) throw new BusinessException(400, "Chat request is required");
         var snapshot = freeze(json, request);
         AiChatRequest frozen = snapshot.request();
+        if (frozen.getConnectorQueryIds() != null && (frozen.getConnectorId() == null || frozen.isQueuedChat()
+                || queue != null || investigation != null)) {
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_QUERY");
+        }
         String requestDigest = snapshot.digest();
         QueueFence fence = queue == null ? null : queue.fence(key, userId, snapshot);
         return admit(userId, keyDigest, requestDigest, queue, fence, () -> {

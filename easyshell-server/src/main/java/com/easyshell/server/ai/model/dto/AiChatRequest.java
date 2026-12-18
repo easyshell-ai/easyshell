@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.model.dto;
 
+import com.easyshell.server.ai.knowledge.external.ExternalQuery;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -14,6 +15,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import lombok.Data;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -41,8 +43,17 @@ public class AiChatRequest {
     private String incidentRef;
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String viewerZone;
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("connectorId")
     private String connectorId;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.Getter(lombok.AccessLevel.NONE)
+    @lombok.Setter(lombok.AccessLevel.NONE)
+    private transient boolean connectorIdSeen;
+    /** Ordered, human-selected public IDs. Omission preserves pre-consent submission digests. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("connectorQueryIds")
+    private List<String> connectorQueryIds;
     /** Only a fresh, directly submitted chat may initialize a policy. */
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private com.easyshell.server.ai.service.AiAutoApproveService.PolicyRequest autoApprove;
@@ -103,6 +114,42 @@ public class AiChatRequest {
     public void setDeliveryKey(String deliveryKey) {
         this.deliveryKey = deliveryKey;
         if (deliveryKey == null) expectedRunId = null;
+    }
+
+    // Reject ambiguous repeated JSON fields while allowing internal callers to clear a draft.
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setConnectorId(String value) { connectorId = value; }
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setConnectorQueryIds(List<String> ids) { connectorQueryIds = ids; }
+
+    @JsonSetter("connectorId")
+    private void readConnectorId(String value) {
+        if (connectorIdSeen) throw new IllegalArgumentException("Duplicate connector selection");
+        connectorIdSeen = true;
+        connectorId = value;
+    }
+
+    @JsonSetter(value = "connectorQueryIds", nulls = Nulls.FAIL)
+    @JsonDeserialize(using = ConnectorQueryReader.class)
+    private void readConnectorQueryIds(List<String> ids) {
+        if (connectorQueryIds != null) throw new IllegalArgumentException("Duplicate connector query selection");
+        connectorQueryIds = ids;
+    }
+
+    /** Numeric status codes must be selected as strings, never coerced from JSON numbers. */
+    public static final class ConnectorQueryReader extends JsonDeserializer<List<String>> {
+        @Override
+        public List<String> deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            if (parser.hasToken(JsonToken.START_ARRAY)) {
+                var ids = new ArrayList<String>();
+                while (parser.nextToken() == JsonToken.VALUE_STRING && ids.size() < ExternalQuery.MAX_IDS) {
+                    ids.add(parser.getText());
+                }
+                if (parser.hasToken(JsonToken.END_ARRAY) && ExternalQuery.serialize(ids) != null) return List.copyOf(ids);
+            }
+            return context.reportInputMismatch(AiChatRequest.class, "Invalid connector query selection");
+        }
     }
 
     @JsonDeserialize(using = CancelQuestionReader.class)

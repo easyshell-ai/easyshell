@@ -529,6 +529,7 @@ public class AiChatQueueService implements DisposableBean {
         try {
             var request = json.readValue(row.requestJson(), AiChatRequest.class);
             // A stored draft is never a source of admission credentials, including on legacy take.
+            request.setConnectorQueryIds(null);
             request.setCancelQuestion(null);
             request.setDeliveryKey(null);
             request.setExpectedRunId(null);

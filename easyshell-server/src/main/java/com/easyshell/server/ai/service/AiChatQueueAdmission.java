@@ -48,6 +48,9 @@ final class AiChatQueueAdmission {
     static AiChatQueueItemVO admit(AiChatQueueRepository queue, ObjectMapper json, String route,
                                    String sessionId, long actor, AiChatRequest request,
                                    BiFunction<AiChatRequest, String, AiChatQueueItemVO> insert) {
+        if (request.getConnectorQueryIds() != null) {
+            throw BusinessException.coded(400, "EXTERNAL_DIRECT_TURN_REQUIRED");
+        }
         if (request.getCancelQuestion() != null) {
             throw new BusinessException(400, "Question decisions cannot be queued");
         }
