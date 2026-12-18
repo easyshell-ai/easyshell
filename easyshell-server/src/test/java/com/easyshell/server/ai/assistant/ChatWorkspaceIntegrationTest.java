@@ -138,13 +138,17 @@ class ChatWorkspaceIntegrationTest {
             prompts.add(prompt.getInstructions().toString());
             if (requestedForm != null && prompt.getOptions() instanceof ToolCallingChatOptions options) {
                 var offered = options.getToolCallbacks().stream().map(tool -> tool.getToolDefinition().name()).toList();
+                // A zero-tool explanation is not an interactive discovery step.
+                if (offered.isEmpty()) return Flux.just(answer);
                 toolOffers.add(offered);
                 if (offered.contains(requestedForm)) {
                     String args = "prepareOpsPlan".equals(requestedForm)
                             ? "{\"name\":\"CPU monitor\",\"objective\":\"CPU load over time\"}" : "{}";
                     return toolReply(requestedForm, args);
                 }
-                if (offered.contains("manageTools") && toolOffers.size() == 1) {
+                if (offered.contains("manageTools") && !offered.contains("describeOpsPlan")
+                        && toolOffers.stream().filter(names -> names.contains("manageTools")
+                                && !names.contains("describeOpsPlan")).count() == 1) {
                     return toolReply("manageTools", json.writeValueAsString(Map.of(
                             "operation", "bind", "ids", List.of(requestedForm))));
                 }
@@ -179,7 +183,7 @@ class ChatWorkspaceIntegrationTest {
         assertThat(prompts).hasSize(calls);
         assertThat(toolOffers).isNotEmpty().allSatisfy(names ->
                 assertThat(names).doesNotContain("createOpsPlan", "startSecurityInvestigation"));
-        assertThat(toolOffers).last().satisfies(names -> assertThat(names).contains(requestedForm));
+        assertDiscoveredForm();
         assertThat(first.path("content").asText()).doesNotContain("987654");
         var draft = form(first);
         assertThat(form(replay)).isEqualTo(draft);
@@ -311,7 +315,7 @@ class ChatWorkspaceIntegrationTest {
         var first = run(Map.of("message", "以后这台机器的 CPU 要是一直这么高，你就告诉我。",
                 "targetAgentIds", List.of(host)), UUID.randomUUID().toString());
         assertThat(first.required("content").asText()).doesNotContain("987654");
-        assertThat(toolOffers).last().satisfies(names -> assertThat(names).contains(requestedForm));
+        assertDiscoveredForm();
         var original = form(first);
         assertThat(original.required("fields").required("targetIds")).isEqualTo(json.valueToTree(List.of(host)));
         requestedForm = null;
@@ -427,7 +431,7 @@ class ChatWorkspaceIntegrationTest {
             assertThatThrownBy(() -> attachments.bindToMessage(List.of(id), target.getSessionId(), target.getId(), other))
                     .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
         }
-        assertThat(attachments.metadataForMessage(target.getSessionId(), target.getId(), other)).isEmpty();
+        assertThat(attachments.metadataForMessages(target.getSessionId(), List.of(target.getId()), other)).isEmpty();
         assertThat(library.list(actor, "", 0, 1).items().get(0).inUse()).isFalse();
         var sent = userMessage(actor, file.id());
         assertThat(attachments.read(file.id(), other).messageId()).isEqualTo(sent.getId());
@@ -471,8 +475,10 @@ class ChatWorkspaceIntegrationTest {
         var file = upload("unused-original.txt", "one blob");
         var first = userMessage(actor, "reuse:" + file.id());
         var second = userMessage(actor, "reuse:" + file.id());
-        String firstAlias = attachments.metadataForMessage(first.getSessionId(), first.getId(), actor).get(0).id();
-        String secondAlias = attachments.metadataForMessage(second.getSessionId(), second.getId(), actor).get(0).id();
+        String firstAlias = attachments.metadataForMessages(first.getSessionId(), List.of(first.getId()), actor)
+                .get(first.getId()).get(0).id();
+        String secondAlias = attachments.metadataForMessages(second.getSessionId(), List.of(second.getId()), actor)
+                .get(second.getId()).get(0).id();
         new TransactionTemplate(transactions).executeWithoutResult(status -> {
             writer.deleteSession(first.getSessionId(), () -> {});
             assertThat(aliases(file.id())).containsExactly(secondAlias);
@@ -645,6 +651,14 @@ class ChatWorkspaceIntegrationTest {
 
     private List<String> aliases(String original) {
         return jdbc.queryForList("SELECT id FROM ai_chat_attachment WHERE source_id=?", String.class, original);
+    }
+
+    private void assertDiscoveredForm() {
+        var offers = toolOffers.stream().filter(names -> names.contains("manageTools")
+                && !names.contains("describeOpsPlan")).toList();
+        assertThat(offers).hasSizeGreaterThanOrEqualTo(2);
+        assertThat(offers.get(0)).doesNotContain(requestedForm);
+        assertThat(offers.get(1)).contains(requestedForm);
     }
 
     private JsonNode run(Object body, String key) throws Exception {

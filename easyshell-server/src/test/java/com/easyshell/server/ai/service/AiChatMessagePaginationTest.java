@@ -1,7 +1,16 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.context.AiMessageContextService;
-import com.easyshell.server.ai.context.ChatContextCompactionService;
+import com.easyshell.server.ai.context.AiMessageContextRepository;
+import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.attachment.AttachmentService;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.support.TemplateH2Database;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import com.easyshell.server.ai.model.vo.AiChatMessagePageVO;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.security.AiSessionAccess;
@@ -13,21 +22,21 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** History paging and bounded recovery, independent of the storage used for active context. */
+/** Use real window queries and a repository that only hydrates the requested identifiers. */
 class AiChatMessagePaginationTest {
 
     private final Map<Class<?>, Object> dependencies = new HashMap<>();
     private AiChatService service;
-    private AiMessageContextService messageContexts;
+    private JdbcTemplate jdbc;
+    private final Map<Long, AiChatMessage> bodies = new HashMap<>();
     private AiChatRuns chatRuns;
 
     @BeforeEach
@@ -40,11 +49,21 @@ class AiChatMessagePaginationTest {
         }
         service = (AiChatService) constructor.newInstance(args);
         when(depend(ChatBusinessProjection.class).read("s")).thenReturn(ChatBusinessProjection.View.NONE);
-        messageContexts = depend(AiMessageContextService.class);
         chatRuns = depend(AiChatRuns.class);
         var access = mock(AiSessionAccess.class);
         ReflectionTestUtils.setField(service, "sessionAccess", access);
         when(access.requireReadable(anyString(), any())).thenReturn(null);
+        var db = new DriverManagerDataSource(TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
+        jdbc = new JdbcTemplate(db);
+        var repository = mock(AiChatMessageRepository.class);
+        when(repository.findAllById(any())).thenAnswer(call -> {
+            List<Long> ids = call.getArgument(0);
+            assertThat(ids).hasSizeLessThanOrEqualTo(200);
+            return ids.stream().map(bodies::get).toList();
+        });
+        var contexts = new AiMessageContextService(null, repository, access, new AiMessageContextRepository(jdbc),
+                new SessionMutationLease(), null, mock(AttachmentService.class), new DataSourceTransactionManager(db));
+        ReflectionTestUtils.setField(service, "messageContexts", contexts);
     }
 
     private <T> T depend(Class<T> type) { return type.cast(dependencies.get(type)); }
@@ -59,7 +78,23 @@ class AiChatMessagePaginationTest {
             row.setContent("message-" + i);
             rows.add(row);
         }
-        when(messageContexts.activeMessageViews("s", 1L)).thenReturn(rows);
+        insert(rows);
+    }
+
+    private void insert(List<AiMessageContextService.ContextMessage> rows) {
+        jdbc.batchUpdate("INSERT INTO ai_chat_message(id,session_id,role,content,created_at) VALUES(?,'s',?,?,?)",
+                rows, 100, (ps, row) -> {
+                    var message = new AiChatMessage();
+                    message.setId(row.getId());
+                    message.setRole(row.getRole());
+                    message.setSessionId("s");
+                    message.setContent(row.getContent());
+                    bodies.put(row.getId(), message);
+                    ps.setLong(1, row.getId());
+                    ps.setString(2, row.getRole());
+                    ps.setString(3, row.getContent());
+                    ps.setObject(4, row.getCreatedAt() == null ? null : java.time.OffsetDateTime.parse(row.getCreatedAt()).toLocalDateTime());
+                });
     }
 
     private static AiMessageContextService.ContextMessage view(long id, String role, String createdAt) {
@@ -114,7 +149,7 @@ class AiChatMessagePaginationTest {
     }
 
     @Test void inheritedNonMonotonicIdsPageByCursorIdentityNotNumericOrder() {
-        when(messageContexts.activeMessageViews("s", 1L)).thenReturn(List.of(
+        insert(List.of(
                 view(100L, "user", "2026-01-01T00:00:01Z"),
                 view(2L, "assistant", "2026-01-01T00:00:02Z"),
                 view(50L, "user", "2026-01-01T00:00:03Z")));
@@ -133,19 +168,15 @@ class AiChatMessagePaginationTest {
         assertThat(older.getNextBeforeId()).isNull();
     }
 
-    @Test void unknownCursorReturnsAnEmptyPageInsteadOfGuessingByNumericId() {
+    @Test void unknownCursorOrStaleRevisionRequiresAContextRefresh() {
         views(5);
-
-        AiChatMessagePageVO page = service.getSessionMessagesPage("s", 999L, 2, 1L);
-
-        assertThat(page.getItems()).isEmpty();
-        assertThat(page.isHasMore()).isFalse();
-        assertThat(page.getNextBeforeId()).isNull();
+        assertThatThrownBy(() -> service.getSessionMessagesPage("s", 999L, 2, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        assertThatThrownBy(() -> service.getSessionMessagesPage("s", 4L, 2, 1L, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
     }
 
     @Test void emptyHistoryReturnsAnEmptyPage() {
-        when(messageContexts.activeMessageViews("s", 1L)).thenReturn(List.of());
-
         AiChatMessagePageVO page = service.getSessionMessagesPage("s", null, 50, 1L);
 
         assertThat(page.getItems()).isEmpty();
@@ -176,7 +207,7 @@ class AiChatMessagePaginationTest {
     }
 
     @Test void recoverySortsBeforeTakingTheNewestPage() {
-        when(messageContexts.activeMessageViews("s", 1L)).thenReturn(List.of(
+        insert(List.of(
                 view(50L, "user", "2026-01-01T00:00:03Z"),
                 view(100L, "assistant", "2026-01-01T00:00:01Z"),
                 view(2L, "user", "2026-01-01T00:00:02Z")));
@@ -204,7 +235,6 @@ class AiChatMessagePaginationTest {
         var run = new AiChatRuns.Snapshot("run", "s", "RUNNING", 1, 0,
                 "", false, List.of(), "PERSISTENT", 6L);
         when(chatRuns.latest("s")).thenReturn(run);
-        when(messageContexts.mayRecoverTerminalRun("s", 6L, 1L)).thenReturn(true);
 
         AiChatService.RecoverySnapshot recovery = service.recoverySnapshot("s", 1L, 10);
 

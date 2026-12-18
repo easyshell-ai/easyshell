@@ -64,6 +64,17 @@ class SessionTitleServiceTest {
         });
     }
 
+    @Test void internalLaunchIsNeitherASearchHitNorASnippetForAnOtherwiseMatchingSession() throws Exception {
+        fixture(List.of("human objective", "shared term", "shared term private envelope"));
+        var search = new ChatSessionSearchService(jdbc, new SensitiveDataFilter());
+        assertThat(search.search("private envelope", 81L)).isEmpty();
+        assertThat(search.search("shared term", 81L)).singleElement()
+                .satisfies(hit -> assertThat(hit.snippet()).isEqualTo("shared term"));
+        jdbc.update("UPDATE ai_chat_message SET content='shared term private envelope' WHERE id=2");
+        assertThat(search.search("private envelope", 81L)).singleElement()
+                .satisfies(hit -> assertThat(hit.snippet()).isEqualTo("shared term private envelope"));
+    }
+
     private SessionTitleService fixture(List<String> contents) throws Exception {
         var db = new DriverManagerDataSource(TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(db);

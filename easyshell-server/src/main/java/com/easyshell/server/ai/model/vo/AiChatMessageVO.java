@@ -16,6 +16,12 @@ public class AiChatMessageVO {
     private Long id;
     private String sessionId;
     private String role;
+    public enum TaskOrigin {
+        OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT, SCAN_MANUAL, SCAN_RETRY, SCAN_TIMER, SCAN_IMMEDIATE,
+        FINDING_GENERATION, DELEGATION, UNKNOWN
+    }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private TaskOrigin taskOrigin;
     private String content;
     private String toolName;
     private String processData;

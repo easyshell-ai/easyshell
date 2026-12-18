@@ -1,9 +1,15 @@
 package com.easyshell.server.ai.context;
 
+import com.easyshell.server.ai.model.vo.AiChatMessageVO.TaskOrigin;
+import com.easyshell.server.ai.ops.ConfigurationTask;
+import com.easyshell.server.ai.ops.OpsStartOrigin;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** All writes join the caller's session-row transaction. Revisions and entries are append-only. */
@@ -16,6 +22,77 @@ public class AiMessageContextRepository {
                         Long branchFromMessageId, String branchBoundary) { }
     public record Entry(String sourceSessionId, long sourceMessageId) { }
     public record ForkKey(String requestDigest, String resultSessionId) { }
+
+    record Launch(TaskOrigin origin, long plan, long version, OpsStartOrigin start) {
+        String content(String stored) {
+            return start == null ? "" : ConfigurationTask.displayObjective(stored, plan, version, start);
+        }
+    }
+
+    List<ChatHistoryWindow.Row> window(String session, Long revision, Long excludeRevision, Long beforeId, int limit) {
+        return new ChatHistoryWindow(jdbc).entries(session, revision, excludeRevision, beforeId, limit);
+    }
+
+    boolean containsAssistant(String session, Long revision, long assistantId) {
+        return new ChatHistoryWindow(jdbc).containsAssistant(session, revision, assistantId);
+    }
+
+    /** Prove a contiguous append-only suffix; older readers refresh rather than scanning unbounded revisions. */
+    Long appendBaseRevision(State state) {
+        long end = state.revision();
+        if (end == 0) return 0L;
+        long floor = Math.max(0, end - 256);
+        return jdbc.queryForObject("""
+                SELECT COUNT(*), MAX(CASE WHEN operation<>'APPEND' THEN revision END)
+                  FROM ai_chat_context_revision WHERE session_id=? AND revision>? AND revision<=?
+                """, (rs, row) -> {
+            if (rs.getLong(1) != end - floor) return end;
+            return Math.max(floor, rs.getLong(2));
+        }, state.sessionId(), floor, end);
+    }
+
+    /** Read only on-page input references, never the current plan definition. */
+    Map<Entry, Launch> launches(List<Entry> sources) {
+        var result = new HashMap<Entry, Launch>();
+        var sourceById = new HashMap<Long, Entry>();
+        sources.forEach(entry -> sourceById.put(entry.sourceMessageId(), entry));
+        for (int offset = 0; offset < sources.size(); offset += 500) {
+            var batch = sources.subList(offset, Math.min(offset + 500, sources.size()));
+            var sql = """
+                    SELECT i.session_id,i.message_id,i.input_kind,i.source_ref,i.execution_user_id,
+                           i.requested_by AS requester,i.run_id,o.session_id AS started,o.run_id AS first_run,
+                           o.actor_id,o.plan_id,o.plan_version,o.trigger_kind,o.requested_by,o.wake_version,o.incident_id
+                      FROM ai_chat_input i LEFT JOIN ai_ops_start o ON o.session_id=i.session_id
+                     WHERE i.message_id IN (%s) AND i.delivery='DIRECT' AND i.input_kind NOT IN ('CHAT','REVIEW')
+                    """.formatted(String.join(",", Collections.nCopies(batch.size(), "?")));
+            jdbc.query(sql, rs -> {
+                var key = sourceById.get(rs.getLong("message_id"));
+                result.put(key, rs.getString("session_id").equals(key.sourceSessionId())
+                        ? launch(rs) : new Launch(TaskOrigin.UNKNOWN, 0, 0, null));
+            }, batch.stream().map(Entry::sourceMessageId).toArray());
+        }
+        return result;
+    }
+
+    private static Launch launch(java.sql.ResultSet row) throws java.sql.SQLException {
+        TaskOrigin kind;
+        try {
+            kind = TaskOrigin.valueOf(row.getString("input_kind"));
+        } catch (IllegalArgumentException unknown) {
+            kind = TaskOrigin.UNKNOWN;
+        }
+        if (kind != TaskOrigin.OPS_MANUAL && kind != TaskOrigin.OPS_CONFIGURE) return new Launch(kind, 0, 0, null);
+        var start = OpsStartOrigin.read(row, "wake_version");
+        long actor = row.getLong("execution_user_id");
+        long plan = row.getLong("plan_id");
+        var expected = kind == TaskOrigin.OPS_MANUAL ? OpsStartOrigin.Kind.MANUAL_RUN : OpsStartOrigin.Kind.AUTO_CONFIGURE;
+        if (start.kind() != expected || !start.validFor(actor, null) || row.getObject("incident_id") != null
+                || actor != row.getLong("actor_id") || actor != row.getLong("requester")
+                || !row.getString("session_id").equals(row.getString("started"))
+                || !row.getString("run_id").equals(row.getString("first_run"))
+                || !Long.toString(plan).equals(row.getString("source_ref"))) return new Launch(TaskOrigin.UNKNOWN, 0, 0, null);
+        return new Launch(kind, plan, row.getLong("plan_version"), start);
+    }
 
     public Optional<State> state(String sessionId) {
         return jdbc.query("SELECT * FROM ai_chat_context_state WHERE session_id=?", (rs, n) ->

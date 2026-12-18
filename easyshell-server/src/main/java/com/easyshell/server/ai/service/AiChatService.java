@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.context.AiMessageContextService;
 import com.easyshell.server.ai.assistant.AssistantTools;
 import com.easyshell.server.ai.attachment.AttachmentInputs;
 import com.easyshell.server.ai.attachment.AttachmentService;
@@ -107,7 +108,7 @@ public class AiChatService {
     private IncidentReviews incidentReviews;
     @org.springframework.beans.factory.annotation.Autowired
     private ChatEvidence chatEvidence;
-    private final com.easyshell.server.ai.context.AiMessageContextService messageContexts;
+    private final AiMessageContextService messageContexts;
     private final ModelHistory modelHistory;
     private final com.easyshell.server.ai.assistant.ReviewHistory reviewHistory;
     private final HistoryReceipts historyReceipts;
@@ -612,7 +613,8 @@ public class AiChatService {
     public record RecoverySnapshot(String sessionId, String recoveryScope, String runtimeStatus, AiChatRuns.Snapshot run,
                                    List<AiChatMessageVO> messages, Long assistantMessageId, String responseSource,
                                    boolean hasMoreMessages, AiChatSessionVO.OpsSession opsSession,
-                                   boolean securityInvestigation, boolean findingGeneration) {}
+                                   boolean securityInvestigation, boolean findingGeneration, long revision, Long nextBeforeId,
+                                   Long appendBaseRevision) {}
 
     public RecoverySnapshot recoverySnapshot(String sessionId, Long userId) {
         return recoverySnapshot(sessionId, userId, 100);
@@ -620,34 +622,33 @@ public class AiChatService {
 
     /**
      * Recovery returns only the newest page of messages plus enough run state to resume the
-     * stream. Full history remains available through {@link #getSessionMessages} and the page
-     * endpoint. {@code assistantMessageId} is still resolved against the complete list so a
-     * terminal run is not misclassified merely because its message fell outside the page.
+     * stream. Exact assistant membership is checked in the same context revision even when
+     * the persisted message is outside the visible window.
      */
     public RecoverySnapshot recoverySnapshot(String sessionId, Long userId, int messageLimit) {
         sessionAccess.requireReadable(sessionId, userId);
         int limit = Math.max(1, Math.min(200, messageLimit));
         var links = business.read(sessionId);
         return responseProjections.call(sessionId, () -> {
-            var allMessages = sortedMessages(getSessionMessages(sessionId, userId));
-            var messages = latestPage(allMessages, limit);
-            boolean hasMoreMessages = allMessages.size() > messages.size();
             var run = chatRuns.latest(sessionId);
+            Long messageId = run == null ? null : run.assistantMessageId();
+            var page = messageContexts.page(sessionId, userId, null, limit, null, messageId);
+            List<AiChatMessageVO> messages = List.copyOf(page.items());
+            boolean persisted = page.assistantState() == AiMessageContextService.AssistantState.ACTIVE;
             // A completed run excluded by revert remains audit history, not a live response to replay.
             if (run != null && (privateReply(run.runId()) || run.finalized()
-                    && !messageContexts.mayRecoverTerminalRun(sessionId, run.assistantMessageId(), userId))) {
+                    && page.managed() && !persisted)) {
                 return new RecoverySnapshot(sessionId, run.recoveryScope(), "IDLE", null, messages, null, "NONE",
-                        hasMoreMessages, links.opsSession(), links.securityInvestigation(), links.findingGeneration());
+                        page.hasMore(), links.opsSession(), links.securityInvestigation(), links.findingGeneration(),
+                        page.revision(), page.nextBeforeId(), page.appendBaseRevision());
             }
-            Long messageId = run == null ? null : run.assistantMessageId();
-            boolean persisted = messageId != null && allMessages.stream().anyMatch(message ->
-                    messageId.equals(message.getId()) && "assistant".equals(message.getRole()));
             // MESSAGE means render that exact message ID in place of this run's content/events.
             // Status may remain RUNNING while the finalizer waits for synchronous audit.
             return new RecoverySnapshot(sessionId, run == null ? "UNKNOWN" : run.recoveryScope(),
                     run == null ? "UNKNOWN" : run.status(), run, messages, messageId,
-                    persisted ? "MESSAGE" : run == null ? "NONE" : "RUN", hasMoreMessages,
-                    links.opsSession(), links.securityInvestigation(), links.findingGeneration());
+                    persisted ? "MESSAGE" : run == null ? "NONE" : "RUN", page.hasMore(),
+                    links.opsSession(), links.securityInvestigation(), links.findingGeneration(), page.revision(),
+                    page.nextBeforeId(), page.appendBaseRevision());
         });
     }
 
@@ -1614,52 +1615,15 @@ public class AiChatService {
      */
     public com.easyshell.server.ai.model.vo.AiChatMessagePageVO getSessionMessagesPage(
             String sessionId, Long beforeId, int requestedLimit, Long userId) {
-        int limit = Math.max(1, Math.min(200, requestedLimit));
-        List<AiChatMessageVO> sorted = sortedMessages(getSessionMessages(sessionId, userId));
-        if (sorted.isEmpty()) {
-            return com.easyshell.server.ai.model.vo.AiChatMessagePageVO.builder()
-                    .items(List.of()).hasMore(false).nextBeforeId(null).build();
-        }
-        List<AiChatMessageVO> candidates;
-        if (beforeId == null) {
-            candidates = sorted;
-        } else {
-            // Inherited/forked history can carry source-session IDs that are not monotonic with
-            // this session's createdAt order. The cursor is an identity, not a numeric range.
-            int index = indexOfMessage(sorted, beforeId);
-            candidates = index < 0 ? List.of() : sorted.subList(0, index);
-        }
-        int end = candidates.size();
-        int start = Math.max(0, end - limit);
-        List<AiChatMessageVO> items = List.copyOf(candidates.subList(start, end));
-        boolean hasMore = start > 0;
+        return getSessionMessagesPage(sessionId, beforeId, requestedLimit, userId, null);
+    }
+
+    public com.easyshell.server.ai.model.vo.AiChatMessagePageVO getSessionMessagesPage(
+            String sessionId, Long beforeId, int requestedLimit, Long userId, Long expectedRevision) {
+        var page = messageContexts.page(sessionId, userId, beforeId, requestedLimit, expectedRevision, null);
         return com.easyshell.server.ai.model.vo.AiChatMessagePageVO.builder()
-                .items(items)
-                .hasMore(hasMore)
-                .nextBeforeId(hasMore && !items.isEmpty() ? items.get(0).getId() : null)
-                .build();
-    }
-
-    private static List<AiChatMessageVO> sortedMessages(List<AiChatMessageVO> messages) {
-        return messages.stream().sorted(Comparator
-                        .comparing(AiChatMessageVO::getCreatedAt,
-                                Comparator.nullsFirst(Comparator.naturalOrder()))
-                        .thenComparing(AiChatMessageVO::getId,
-                                Comparator.nullsFirst(Comparator.naturalOrder())))
-                .toList();
-    }
-
-    private static int indexOfMessage(List<AiChatMessageVO> messages, Long messageId) {
-        for (int i = 0; i < messages.size(); i++) {
-            if (messageId.equals(messages.get(i).getId())) return i;
-        }
-        return -1;
-    }
-
-    private static List<AiChatMessageVO> latestPage(List<AiChatMessageVO> messages, int limit) {
-        if (messages.isEmpty()) return List.of();
-        int start = Math.max(0, messages.size() - Math.max(1, limit));
-        return List.copyOf(messages.subList(start, messages.size()));
+                .items(List.copyOf(page.items())).revision(page.revision()).hasMore(page.hasMore())
+                .nextBeforeId(page.nextBeforeId()).appendBaseRevision(page.appendBaseRevision()).build();
     }
 
     /**

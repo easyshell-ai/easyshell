@@ -433,6 +433,8 @@ class GlobalSubAgentStartupTest {
                 List.of(new ResourceScope.HostTarget(hostId, 1)));
         when(resourceAgentService.requireExactReadScopeInCurrentTransaction(scope)).thenReturn(scope);
         when(resourceAgentService.revalidateReadScope(scope)).thenReturn(scope);
+        when(resourceAgentService.requireExactReadScopesInCurrentTransaction(List.of(scope))).thenReturn(List.of(scope));
+        when(resourceAgentService.revalidateReadScopes(List.of(scope))).thenReturn(List.of(scope));
         AiChatSession boundParent = new AiChatSession();
         boundParent.setId("chat_p0_bound_" + UUID.randomUUID().toString().substring(0, 8));
         boundParent.setUserId(activeUser.getId());

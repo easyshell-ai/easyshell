@@ -14,6 +14,8 @@ import java.util.List;
 @AllArgsConstructor
 public class AiChatMessagePageVO {
     private List<AiChatMessageVO> items;
+    private long revision;
+    private Long appendBaseRevision;
     private boolean hasMore;
     /** Oldest returned message ID, or null when no older page exists. */
     private Long nextBeforeId;

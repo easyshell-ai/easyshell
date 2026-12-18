@@ -42,9 +42,9 @@ class AiChatControllerCompactionTest {
     @Test
     void pageEndpointForwardsCursorAndLimit() {
         var page = AiChatMessagePageVO.builder().items(List.of()).hasMore(true).nextBeforeId(9L).build();
-        when(chat.getSessionMessagesPage("s", 10L, 50, 1L)).thenReturn(page);
+        when(chat.getSessionMessagesPage("s", 10L, 50, 1L, 3L)).thenReturn(page);
 
-        R<AiChatMessagePageVO> result = controller.getSessionMessagesPage("s", 10L, 50, auth);
+        R<AiChatMessagePageVO> result = controller.getSessionMessagesPage("s", 10L, 50, 3L, auth);
 
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getData().isHasMore()).isTrue();
@@ -54,7 +54,7 @@ class AiChatControllerCompactionTest {
     @Test
     void recoveryEndpointForwardsBoundedMessageLimit() {
         var recovery = new AiChatService.RecoverySnapshot("s", "UNKNOWN", "UNKNOWN", null,
-                List.of(), null, "NONE", true, null, true, false);
+                List.of(), null, "NONE", true, null, true, false, 3L, 9L, 2L);
         when(chat.recoverySnapshot("s", 1L, 42)).thenReturn(recovery);
 
         var result = controller.recoverySnapshot("s", 42, auth);

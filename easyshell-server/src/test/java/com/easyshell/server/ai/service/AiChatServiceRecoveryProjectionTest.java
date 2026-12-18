@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.context.AiMessageContextService;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -59,8 +60,6 @@ class AiChatServiceRecoveryProjectionTest {
         ReflectionTestUtils.setField(service, "legacyWriter", new AiLegacySessionWriter(sessions, messages));
         ReflectionTestUtils.setField(service, "chatRuns", runs);
         when(dependency(SensitiveDataFilter.class).filter(anyString())).thenAnswer(call -> call.getArgument(0));
-        when(dependency(com.easyshell.server.ai.context.AiMessageContextService.class)
-                .mayRecoverTerminalRun(eq("session"), any(), eq(1L))).thenReturn(true);
         when(messages.save(any())).thenAnswer(call -> {
             AiChatMessage message = call.getArgument(0);
             if ("assistant".equals(message.getRole())) { message.setId(42L); committed.set(message); }
@@ -68,14 +67,15 @@ class AiChatServiceRecoveryProjectionTest {
         });
         when(messages.findBySessionIdOrderByCreatedAtAsc("session")).thenAnswer(call ->
                 committed.get() == null ? List.of() : List.of(committed.get()));
-        when(dependency(com.easyshell.server.ai.context.AiMessageContextService.class)
-                .activeMessageViews("session", 1L)).thenAnswer(call -> {
+        when(dependency(AiMessageContextService.class)
+                .page(anyString(), eq(1L), isNull(), anyInt(), isNull(), any())).thenAnswer(call -> {
                     var saved = committed.get();
-                    if (saved == null) return List.of();
+                    if (saved == null) return new AiMessageContextService.Page(List.of(), 0, false, null, false, null, null);
                     var view = new com.easyshell.server.ai.context.AiMessageContextService.ContextMessage("session");
                     view.setId(saved.getId()); view.setSessionId("session"); view.setRole(saved.getRole());
                     view.setContent(saved.getContent()); view.setServerToolResultsJson(saved.getServerToolResultsJson());
-                    return List.of(view);
+                    return new AiMessageContextService.Page(List.of(view), 0, false, null, false,
+                            saved.getId().equals(call.getArgument(5)) ? AiMessageContextService.AssistantState.ACTIVE : null, null);
                 });
     }
 
@@ -94,10 +94,10 @@ class AiChatServiceRecoveryProjectionTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var contexts = dependency(com.easyshell.server.ai.context.AiMessageContextService.class);
-        when(contexts.activeMessageViews(slow, 1L)).thenAnswer(call -> {
+        when(contexts.page(slow, 1L, null, 100, null, null)).thenAnswer(call -> {
             entered.countDown();
             if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("history release timeout");
-            return List.of();
+            return new AiMessageContextService.Page(List.of(), 0, false, null, false, null, null);
         });
         var readers = Executors.newFixedThreadPool(2);
         try {
@@ -129,8 +129,9 @@ class AiChatServiceRecoveryProjectionTest {
         var mockedRuns = mock(AiChatRuns.class);
         when(mockedRuns.latest("session")).thenReturn(terminal);
         ReflectionTestUtils.setField(service, "chatRuns", mockedRuns);
-        when(dependency(com.easyshell.server.ai.context.AiMessageContextService.class)
-                .mayRecoverTerminalRun("session", 42L, 1L)).thenReturn(false);
+        when(dependency(AiMessageContextService.class).page("session", 1L, null, 100, null, 42L))
+                .thenReturn(new AiMessageContextService.Page(List.of(), 2, false, null, true,
+                        AiMessageContextService.AssistantState.REVERTED, 2L));
         var recovery = service.recoverySnapshot("session", 1L);
         assertThat(recovery.run()).isNull();
         assertThat(recovery.responseSource()).isEqualTo("NONE");

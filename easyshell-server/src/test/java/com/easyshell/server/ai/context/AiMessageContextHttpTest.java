@@ -32,8 +32,8 @@ class AiMessageContextHttpTest {
 
     @Test void endpointsExposeFixedJsonContractAndForwardForkKey() throws Exception {
         var auth = new UsernamePasswordAuthenticationToken(2L, "unused", List.of());
-        when(service.read("source", 2L)).thenReturn(new AiMessageContextService.ContextView(
-                "source", 4, null, null, null, true, List.of(), List.of(), false));
+        when(service.read("source", 2L, null)).thenReturn(new AiMessageContextService.ContextView(
+                "source", 4, null, null, null, true, List.of(), List.of(), false, false, null, null, null, 4L));
         mvc.perform(get("/api/v1/ai/chat/context/source").principal(auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(4))
                 .andExpect(jsonPath("$.data.externalOperationsReverted").value(false))

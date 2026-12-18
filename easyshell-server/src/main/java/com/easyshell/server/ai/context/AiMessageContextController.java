@@ -18,8 +18,9 @@ public class AiMessageContextController {
     }
 
     @GetMapping
-    public R<AiMessageContextService.ContextView> read(@PathVariable("sessionId") String sessionId, Authentication authentication) {
-        return R.ok(context.read(sessionId, actor(authentication)));
+    public R<AiMessageContextService.ContextView> read(@PathVariable("sessionId") String sessionId,
+            @RequestParam(name = "assistantId", required = false) Long assistantId, Authentication authentication) {
+        return R.ok(context.read(sessionId, actor(authentication), assistantId));
     }
 
     @PostMapping("/revert")

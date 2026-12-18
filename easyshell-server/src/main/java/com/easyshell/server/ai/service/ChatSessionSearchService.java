@@ -11,6 +11,11 @@ import java.util.List;
 public class ChatSessionSearchService {
     private static final int MAX_QUERY = 100;
     private static final int MAX_RESULTS = 20;
+    private static final String VISIBLE = """
+            m.role IN ('user','assistant') AND NOT EXISTS (
+                SELECT 1 FROM ai_chat_input i WHERE i.message_id=m.id AND i.delivery='DIRECT'
+                  AND i.input_kind NOT IN ('CHAT','REVIEW'))
+            """;
 
     private final JdbcTemplate jdbc;
     private final SensitiveDataFilter filter;
@@ -33,7 +38,7 @@ public class ChatSessionSearchService {
                        (SELECT SUBSTRING(m.content, GREATEST(LOCATE(LOWER(?), LOWER(m.content)) - 60, 1), 220)
                           FROM ai_chat_message m
                          WHERE m.session_id = s.id
-                           AND m.role IN ('user','assistant')
+                           AND %s
                            AND LOWER(m.content) LIKE LOWER(?)
                          ORDER BY m.id DESC LIMIT 1) AS snippet
                   FROM ai_chat_session s
@@ -42,13 +47,13 @@ public class ChatSessionSearchService {
                    AND NOT EXISTS (SELECT 1 FROM host_security_scan hs
                                     WHERE hs.ai_session_id = s.id)
                    AND ((s.title_pending=FALSE AND LOWER(s.title) LIKE LOWER(?))
-                        OR EXISTS (SELECT 1 FROM ai_chat_message m2
-                                    WHERE m2.session_id = s.id
-                                      AND m2.role IN ('user','assistant')
-                                      AND LOWER(m2.content) LIKE LOWER(?)))
+                        OR EXISTS (SELECT 1 FROM ai_chat_message m
+                                    WHERE m.session_id = s.id
+                                      AND %s
+                                      AND LOWER(m.content) LIKE LOWER(?)))
                  ORDER BY s.updated_at DESC
                  LIMIT %d
-                """.formatted(MAX_RESULTS),
+                """.formatted(VISIBLE, VISIBLE, MAX_RESULTS),
                 (rs, row) -> {
                     String snippet = rs.getString("snippet");
                     return new Result(rs.getString("id"), filter.filter(rs.getString("title")),

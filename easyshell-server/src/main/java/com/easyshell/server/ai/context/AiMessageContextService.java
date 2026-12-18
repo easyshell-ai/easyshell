@@ -53,10 +53,17 @@ public class AiMessageContextService {
     public record ContextView(String sessionId, long revision, String branchSourceSessionId,
             Long branchFromMessageId, String branchBoundary, boolean canRestore,
             List<ContextMessage> activeMessages, List<ContextMessage> revertedMessages,
-            boolean externalOperationsReverted) { }
+            boolean externalOperationsReverted, boolean hasMore, Long nextBeforeId,
+            Long assistantId, AssistantState assistantState, Long appendBaseRevision) { }
+    public enum AssistantState { ACTIVE, REVERTED, ABSENT }
+    public record Page(List<ContextMessage> items, long revision, boolean hasMore, Long nextBeforeId,
+                       boolean managed, AssistantState assistantState, Long appendBaseRevision) { }
     /** Presentation belongs to this context; provenance and attachments belong to the source. */
     public static final class ContextMessage extends AiChatMessageVO {
         private final String sourceSessionId;
+        private Long contextOrdinal;
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        public Long getContextOrdinal() { return contextOrdinal; }
         public ContextMessage(String sourceSessionId) { this.sourceSessionId = sourceSessionId; }
         public String getSourceSessionId() { return sourceSessionId; }
     }
@@ -73,12 +80,13 @@ public class AiMessageContextService {
 
     @Transactional(readOnly = true)
     public ContextView read(String sessionId, Long userId) {
+        return read(sessionId, userId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ContextView read(String sessionId, Long userId, Long assistantId) {
         access.requireReadable(sessionId, userId);
-        return store.state(sessionId).map(state -> view(state, userId)).orElseGet(() -> {
-            List<ContextMessage> active = displayAll(localHistory(sessionId), sessionId, userId);
-            return new ContextView(sessionId, 0, null, null, null, false,
-                    attachSegments(sessionId, active), List.of(), false);
-        });
+        return view(sessionId, store.state(sessionId).orElse(null), userId, assistantId);
     }
 
     /** Use for default chat history/recovery so UI session filters retain inherited messages. */
@@ -87,13 +95,14 @@ public class AiMessageContextService {
         return attachSegments(sessionId, displayAll(activeMessages(sessionId, userId), sessionId, userId));
     }
 
-    /** Terminal run text without a surviving assistant identity cannot override a managed context. */
     @Transactional(readOnly = true)
-    public boolean mayRecoverTerminalRun(String sessionId, Long assistantMessageId, Long userId) {
+    public Page page(String sessionId, Long userId, Long beforeId, int limit, Long expectedRevision, Long assistantId) {
         access.requireReadable(sessionId, userId);
-        if (store.state(sessionId).isEmpty()) return true;
-        return assistantMessageId != null && activeMessages(sessionId, userId).stream()
-                .anyMatch(message -> assistantMessageId.equals(message.getId()) && "assistant".equals(message.getRole()));
+        var state = store.state(sessionId).orElse(null);
+        if (expectedRevision != null && expectedRevision != (state == null ? 0L : state.revision())) {
+            throw BusinessException.coded(409, "CHAT_CONTEXT_CHANGED");
+        }
+        return window(sessionId, state, userId, beforeId, Math.max(1, Math.min(200, limit)), assistantId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -274,11 +283,14 @@ public class AiMessageContextService {
 
     private List<AiChatMessage> resolve(List<Entry> entries, Long userId) {
         Map<Long, AiChatMessage> found = new HashMap<>();
-        messages.findAllById(entries.stream().map(Entry::sourceMessageId).toList()).forEach(message -> found.put(message.getId(), message));
         Set<String> checked = new HashSet<>();
-        List<AiChatMessage> result = new ArrayList<>();
         for (Entry entry : entries) {
             if (checked.add(entry.sourceSessionId())) access.requireReadable(entry.sourceSessionId(), userId);
+        }
+        if (entries.isEmpty()) return List.of();
+        messages.findAllById(entries.stream().map(Entry::sourceMessageId).toList()).forEach(message -> found.put(message.getId(), message));
+        List<AiChatMessage> result = new ArrayList<>();
+        for (Entry entry : entries) {
             AiChatMessage message = found.get(entry.sourceMessageId());
             if (message == null || !entry.sourceSessionId().equals(message.getSessionId())) {
                 throw new BusinessException(409, "Chat context source is unavailable");
@@ -289,16 +301,44 @@ public class AiMessageContextService {
     }
 
     private ContextView view(State state, Long userId) {
-        List<Entry> active = store.entries(state.sessionId(), state.revision());
-        Set<Long> activeIds = new HashSet<>(active.stream().map(Entry::sourceMessageId).toList());
-        List<Entry> excluded = state.restoreRevision() == null ? List.of()
-                : store.entries(state.sessionId(), state.restoreRevision()).stream()
-                .filter(entry -> !activeIds.contains(entry.sourceMessageId())).toList();
-        List<ContextMessage> activeViews = displayAll(resolve(active, userId), state.sessionId(), userId);
-        List<ContextMessage> revertedViews = displayAll(resolve(excluded, userId), state.sessionId(), userId);
-        return new ContextView(state.sessionId(), state.revision(), state.branchSourceSessionId(), state.branchFromMessageId(),
-                state.branchBoundary(), state.restoreRevision() != null,
-                attachSegments(state.sessionId(), activeViews), attachSegments(state.sessionId(), revertedViews), false);
+        return view(state.sessionId(), state, userId, null);
+    }
+
+    private ContextView view(String sessionId, State state, Long userId, Long assistantId) {
+        Page active = window(sessionId, state, userId, null, 50, assistantId);
+        boolean restore = state != null && state.restoreRevision() != null;
+        var reverted = restore ? hydrate(sessionId, userId,
+                store.window(sessionId, state.restoreRevision(), state.revision(), null, 50)) : List.<ContextMessage>of();
+        return new ContextView(sessionId, active.revision(), state == null ? null : state.branchSourceSessionId(),
+                state == null ? null : state.branchFromMessageId(), state == null ? null : state.branchBoundary(),
+                restore, active.items(), reverted, false, active.hasMore(), active.nextBeforeId(), assistantId,
+                active.assistantState(), active.appendBaseRevision());
+    }
+
+    private Page window(String session, State state, Long userId, Long beforeId, int limit, Long assistantId) {
+        Long revision = state == null ? null : state.revision();
+        var rows = store.window(session, revision, null, beforeId, limit + 1);
+        boolean more = rows.size() > limit;
+        var items = hydrate(session, userId, more ? rows.subList(0, limit) : rows);
+        AssistantState membership = null;
+        if (assistantId != null) {
+            boolean present = items.stream().anyMatch(item -> assistantId.equals(item.getId()) && "assistant".equals(item.getRole()));
+            if (present || store.containsAssistant(session, revision, assistantId)) membership = AssistantState.ACTIVE;
+            else if (state != null && state.restoreRevision() != null
+                    && store.containsAssistant(session, state.restoreRevision(), assistantId)) membership = AssistantState.REVERTED;
+            else membership = AssistantState.ABSENT;
+        }
+        return new Page(items, state == null ? 0 : state.revision(), more, more ? items.get(0).getId() : null,
+                state != null, membership, state == null ? null : store.appendBaseRevision(state));
+    }
+
+    private List<ContextMessage> hydrate(String session, Long userId, List<ChatHistoryWindow.Row> rows) {
+        if (rows.isEmpty()) return List.of();
+        List<Entry> entries = new ArrayList<>(rows.size());
+        for (int i = rows.size() - 1; i >= 0; i--) entries.add(rows.get(i).entry());
+        var items = displayAll(resolve(entries, userId), session, userId);
+        for (int i = 0; i < items.size(); i++) items.get(i).contextOrdinal = rows.get(rows.size() - 1 - i).ordinal();
+        return attachSegments(session, items);
     }
 
     /** Ordered tool/text presentation is display-only and comes from durable server-owned run events. */
@@ -351,25 +391,30 @@ public class AiMessageContextService {
                 .forEach((sourceSession, group) -> byMessage.putAll(attachments.metadataForMessages(
                         sourceSession, group.stream().map(AiChatMessage::getId)
                                 .filter(java.util.Objects::nonNull).toList(), userId)));
-        return messages.stream().map(message -> display(message, contextSessionId, userId,
+        var launches = store.launches(entries(messages.stream().filter(message -> "user".equals(message.getRole())
+                && message.getId() != null).toList()));
+        return messages.stream().map(message -> display(message, contextSessionId,
+                "user".equals(message.getRole()) && message.getId() != null
+                        ? launches.get(new Entry(message.getSessionId(), message.getId())) : null,
                 byMessage.getOrDefault(message.getId(), List.of()))).toList();
     }
 
-    private ContextMessage display(AiChatMessage message, String contextSessionId, Long userId) {
-        return display(message, contextSessionId, userId,
-                attachments.metadataForMessage(message.getSessionId(), message.getId(), userId));
-    }
-
-    private ContextMessage display(AiChatMessage message, String contextSessionId, Long userId,
+    private ContextMessage display(AiChatMessage message, String contextSessionId, AiMessageContextRepository.Launch launch,
                                    List<com.easyshell.server.ai.attachment.AttachmentService.Metadata> metadata) {
         var result = new ContextMessage(message.getSessionId());
         result.setId(message.getId()); result.setSessionId(contextSessionId);
+        result.setCreatedAt(com.easyshell.server.ai.service.ChatTimestamps.toOffsetIso(message.getCreatedAt()));
+        if (launch != null) {
+            result.setRole(AiChatMessage.BACKGROUND);
+            result.setTaskOrigin(launch.origin());
+            result.setContent(launch.content(message.getContent()));
+            return result;
+        }
         result.setRole(message.getRole()); result.setContent(message.getContent());
         result.setToolName(message.getToolName()); result.setProcessData(message.getProcessData());
         result.setServerToolResultsJson(message.getServerToolResultsJson());
         result.setServerTargetRefsJson(message.getServerTargetRefsJson());
         result.setAttachments(metadata);
-        result.setCreatedAt(com.easyshell.server.ai.service.ChatTimestamps.toOffsetIso(message.getCreatedAt()));
         return result;
     }
 

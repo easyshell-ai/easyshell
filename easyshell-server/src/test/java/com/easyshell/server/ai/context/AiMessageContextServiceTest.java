@@ -3,13 +3,17 @@ package com.easyshell.server.ai.context;
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.model.vo.AiChatMessageVO.TaskOrigin;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import java.util.*;
@@ -40,13 +44,59 @@ class AiMessageContextServiceTest {
         when(access.requireReadable("source", 2L)).thenReturn(source);
         when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(store.state("source")).thenReturn(Optional.of(state));
-        when(attachments.metadataForMessage(anyString(), anyLong(), anyLong())).thenReturn(List.of());
+    }
+
+    @Test void launchDisplayUsesStoredOriginAndCapturedObjectiveOnlyEvenForSharedHistory() throws Exception {
+        var db = new JdbcTemplate(new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", ""));
+        db.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(81,'owner','unused','USER',1)");
+        db.update("INSERT INTO ai_chat_session(id,user_id,title,provider,message_count) VALUES('source',81,'plan','test',2)");
+        db.update("INSERT INTO ai_ops_plan(id,actor_id,name,definition_json,version,enabled) VALUES(12,81,'plan','{}',3,TRUE)");
+        db.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,run_id,status,trigger_kind,requested_by)
+                VALUES('source',12,2,81,'run','RUNNING','MANUAL_RUN',81)
+                """);
+        db.update("""
+                INSERT INTO ai_chat_input(session_id,run_id,execution_user_id,requested_by,input_kind,delivery,source_ref,message_id)
+                VALUES('source','run',81,81,'OPS_MANUAL','DIRECT','12',7),
+                      ('source','follow-up',81,81,'CHAT','DIRECT',NULL,8)
+                """);
+        var views = new AiMessageContextService(sessions, messages, access, new AiMessageContextRepository(db),
+                leases, audit, attachments, transactions);
+        String envelope = """
+                {"start":{"action":"CONFIGURE_EXISTING_PLAN","trigger":"MANUAL_RUN","planId":12,"planVersion":2},
+                 "scope":{"hosts":[{"id":"internal","generation":3}]},
+                 "input":{"kind":"TASK_START","objective":"@record:ops:42"}}
+                """;
+        var launch = message(7, "user");
+        launch.setContent(envelope);
+        var human = message(8, "user");
+        human.setContent(envelope);
+        when(messages.findBySessionIdOrderByCreatedAtAsc("source")).thenReturn(List.of(launch, human));
+        db.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(7,'source','user',?),(8,'source','user',?)", envelope, envelope);
+        when(messages.findAllById(List.of(7L, 8L))).thenReturn(List.of(launch, human));
+        var history = views.activeMessageViews("source", 2L);
+        assertEquals(TaskOrigin.OPS_MANUAL, history.get(0).getTaskOrigin());
+        assertEquals("background", history.get(0).getRole());
+        assertEquals("@record:ops:42", history.get(0).getContent());
+        assertNull(history.get(1).getTaskOrigin());
+        assertEquals("user", history.get(1).getRole());
+        assertEquals(envelope, history.get(1).getContent());
+        assertEquals(envelope, views.activeMessages("source", 2L).get(0).getContent());
+        launch.setContent(envelope + "{}");
+        assertEquals("", views.read("source", 2L).activeMessages().get(0).getContent());
+        launch.setContent(envelope);
+        db.update("UPDATE ai_chat_input SET execution_user_id=82 WHERE message_id=7");
+        var mismatched = views.read("source", 2L).activeMessages().get(0);
+        assertEquals(TaskOrigin.UNKNOWN, mismatched.getTaskOrigin());
+        assertEquals("", mismatched.getContent());
     }
 
     @Test void activeMessagesKeepAttachmentSourceInsteadOfPretendingTheyBelongToFork() {
         var original = message(7, "user");
         when(store.state("fork")).thenReturn(Optional.of(new State("fork", 0, null, "source", 7L, "THROUGH")));
         when(store.entries("fork", 0)).thenReturn(List.of(new Entry("source", 7)));
+        when(store.window("fork", 0L, null, null, 51)).thenReturn(List.of(new ChatHistoryWindow.Row(new Entry("source", 7), 0L)));
         when(messages.findAllById(List.of(7L))).thenReturn(List.of(original));
         assertSame(original, service.activeMessages("fork", 2L).get(0));
         assertEquals("source", service.activeMessages("fork", 2L).get(0).getSessionId());
@@ -61,8 +111,10 @@ class AiMessageContextServiceTest {
     @Test void managedContextNeverRecoversExcludedOrUnidentifiedTerminalRun() {
         when(store.entries("source", 0)).thenReturn(List.of(new Entry("source", 1)));
         when(messages.findAllById(List.of(1L))).thenReturn(List.of(message(1, "user")));
-        assertFalse(service.mayRecoverTerminalRun("source", 9L, 2L));
-        assertFalse(service.mayRecoverTerminalRun("source", null, 2L));
+        var excluded = service.page("source", 2L, null, 50, null, 9L);
+        assertTrue(excluded.managed());
+        assertEquals(AiMessageContextService.AssistantState.ABSENT, excluded.assistantState());
+        assertNull(service.page("source", 2L, null, 50, null, null).assistantState());
     }
 
     @Test void deleteClearsOnlyOwnContextAndRejectsExternalReferences() {
@@ -81,6 +133,9 @@ class AiMessageContextServiceTest {
         var changed = new State("source", 1, 0L, null, null, null);
         when(store.advance(state, all.subList(0, 2), 0L, 2, "REVERT")).thenReturn(changed);
         when(store.entries("source", 1)).thenReturn(all.subList(0, 2));
+        when(store.window("source", 1L, null, null, 51)).thenReturn(List.of(
+                new ChatHistoryWindow.Row(all.get(1), 1L), new ChatHistoryWindow.Row(all.get(0), 0L)));
+        when(store.window("source", 0L, 1L, null, 50)).thenReturn(List.of(new ChatHistoryWindow.Row(all.get(2), 2L)));
         when(messages.findAllById(List.of(1L, 2L))).thenReturn(List.of(u, a));
         when(messages.findAllById(List.of(3L))).thenReturn(List.of(next));
         var result = service.revert("source", new RevertRequest(3, 0), 2L, "ip");
@@ -109,7 +164,7 @@ class AiMessageContextServiceTest {
         var active = List.of(new Entry("source", 1));
         when(store.state("source")).thenReturn(Optional.of(reverted));
         when(store.entries("source", 4)).thenReturn(active);
-        when(store.entries("source", 5)).thenReturn(active);
+        when(store.window("source", 5L, null, null, 51)).thenReturn(List.of(new ChatHistoryWindow.Row(active.get(0), 0L)));
         when(messages.findAllById(List.of(1L))).thenReturn(List.of(u));
         when(store.advance(reverted, active, null, 2, "COMMIT"))
                 .thenReturn(new State("source", 5, null, null, null, null));

@@ -251,9 +251,10 @@ public class AiChatController {
             @PathVariable String sessionId,
             @RequestParam(required = false) Long beforeId,
             @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(required = false) Long expectedRevision,
             Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
-        return R.ok(aiChatService.getSessionMessagesPage(sessionId, beforeId, limit, userId));
+        return R.ok(aiChatService.getSessionMessagesPage(sessionId, beforeId, limit, userId, expectedRevision));
     }
 
     /** Latest context checkpoint for a session; null when no compaction has run. */

@@ -218,13 +218,6 @@ public class AttachmentService {
     }
 
     @Transactional(readOnly = true)
-    public List<Metadata> metadataForMessage(String sessionId, Long messageId, Long userId) {
-        return messageAttachments(sessionId, messageId, userId).stream().map(a -> new Metadata(a.getId(),
-                filter.filter(a.getOriginalName()), a.getMediaType(), a.getSizeBytes(), parseStatus(a),
-                a.getSessionId(), a.getMessageId(), a.getCreatedAt())).toList();
-    }
-
-    @Transactional(readOnly = true)
     public java.util.Map<Long, List<Metadata>> metadataForMessages(String sessionId,
                                                                   java.util.Collection<Long> messageIds,
                                                                   Long userId) {
