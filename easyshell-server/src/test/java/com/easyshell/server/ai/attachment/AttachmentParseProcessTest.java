@@ -33,6 +33,9 @@ class AttachmentParseProcessTest {
         var text = parser.extractText(new ByteArrayInputStream(pdf), 1024 * 1024, 50, 200_000, 20_000);
         assertThat(text.status()).isEqualTo(AttachmentParseProcess.Status.OK);
         assertThat(text.text()).contains("disk full alert");
+        assertThat(text.textPages()).isOne();
+        assertThat(text.totalPages()).isOne();
+        assertThat(text.charLimited()).isFalse();
 
         var render = parser.render(new ByteArrayInputStream(pdf), 1024 * 1024, 8,
                 4_000_000, 16_000_000, 110, 36, 20_000);
@@ -40,6 +43,26 @@ class AttachmentParseProcessTest {
         assertThat(render.pages()).hasSize(1);
         assertThat(render.pages().get(0).number()).isEqualTo(1);
         assertThat(render.pages().get(0).png()).startsWith((byte) 0x89, (byte) 'P', (byte) 'N', (byte) 'G');
+        assertThat(parser.activeProcessCount()).isZero();
+    }
+
+    @Test void workerClipsTextWithoutAddingContentAndReportsTheLastPageActuallyProcessed() throws Exception {
+        var parser = process(AttachmentParseWorker.class.getName(), 1024);
+        var result = parser.extractText(new ByteArrayInputStream(pdf()), 1024 * 1024, 50, 4, 20_000);
+        assertThat(result.status()).isEqualTo(AttachmentParseProcess.Status.OK);
+        assertThat(result.text()).isEqualTo("disk");
+        assertThat(result.textPages()).isOne();
+        assertThat(result.totalPages()).isOne();
+        assertThat(result.charLimited()).isTrue();
+    }
+
+    @Test void impossibleWorkerCoverageCannotCertifyText() throws Exception {
+        var parser = process(AttachmentParseWorkerFixture.InvalidCoverage.class.getName(), 1024);
+        var result = parser.extractText(new ByteArrayInputStream(pdf()), 1024 * 1024, 50, 200_000, 10_000);
+        assertThat(result.status()).isEqualTo(AttachmentParseProcess.Status.FAILED);
+        assertThat(result.text()).isNull();
+        assertThat(result.textPages()).isNull();
+        assertThat(result.totalPages()).isNull();
         assertThat(parser.activeProcessCount()).isZero();
     }
 

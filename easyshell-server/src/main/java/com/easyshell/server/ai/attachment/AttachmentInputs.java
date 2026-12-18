@@ -29,10 +29,12 @@ public final class AttachmentInputs<T> extends AbstractList<T> {
     }
 
     record Version(String id, String source, String session, Long message, Long uploader,
-                   String name, String type, AttachmentStorage.Stamp stamp) {
+                   String name, String type, String parseStatus, Integer textPages, Integer totalPages,
+                   AttachmentStorage.Stamp stamp) {
         static Version capture(AiChatAttachment file, AttachmentStorage storage) throws IOException {
             return new Version(file.getId(), file.getSourceId(), file.getSessionId(), file.getMessageId(),
                     file.getUploaderUserId(), file.getOriginalName(), file.getMediaType(),
+                    file.getParseStatus(), file.getTextPages(), file.getTotalPages(),
                     storage.stamp(file.storageId(), file.getSizeBytes()));
         }
 
@@ -40,6 +42,9 @@ public final class AttachmentInputs<T> extends AbstractList<T> {
             return session.equals(binding.getSessionId()) && message.equals(binding.getMessageId())
                     && uploader.equals(binding.getUploaderUserId()) && name.equals(binding.getOriginalName())
                     && type.equals(binding.getMediaType()) && stamp.size() == binding.getSizeBytes()
+                    && Objects.equals(parseStatus, binding.getParseStatus())
+                    && Objects.equals(textPages, binding.getTextPages())
+                    && Objects.equals(totalPages, binding.getTotalPages())
                     && Objects.equals(source, binding.getSourceId());
         }
 

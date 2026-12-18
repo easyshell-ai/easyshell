@@ -160,6 +160,8 @@ class WorkflowDurableDispatchApprovalIntegrationTest extends WorkflowAgentTestSu
             var finished = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), "review", 1).orElseThrow();
             assertThat(finished.getId()).isEqualTo(waiting.getId());
             assertThat(finished.getStatus()).isEqualTo(approved ? "succeeded" : "failed");
+            assertThat(finished.getApprovalId()).isEqualTo(approvalId);
+            assertThat(finished.getErrorCode()).isEqualTo(approved ? null : "approval_rejected");
             assertThat(finished.getTaskId()).isNull();
             assertOneTask(fixture, job);
         } finally {

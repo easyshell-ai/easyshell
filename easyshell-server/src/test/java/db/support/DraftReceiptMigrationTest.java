@@ -55,7 +55,7 @@ class DraftReceiptMigrationTest {
                     "MISSING_COLUMN:ai_chat_business_draft.chat_provider", "MISSING_COLUMN:ai_chat_business_draft.chat_model");
 
             var upgrade = Flyway.configure().dataSource(source).locations(path).load();
-            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5);
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(6);
             upgrade.validate();
             assertThat(inventory(track, connection)).isEmpty();
             verifyExplicitTitleOptIn(db);

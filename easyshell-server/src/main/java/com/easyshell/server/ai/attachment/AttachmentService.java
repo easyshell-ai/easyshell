@@ -46,19 +46,17 @@ public class AttachmentService {
             "pem", "key");
     private static final Pattern SSH_KEY_FILENAME = Pattern.compile("(?i)id_(rsa|ed25519|ecdsa|dsa)");
     private static final long MAX_PRIVATE_KEY_BYTES = 32L * 1024;
-    private static final Set<String> TEXT_MEDIA_TYPES = Set.of("text/plain", "text/markdown", "application/json",
+    static final Set<String> TEXT_MEDIA_TYPES = Set.of("text/plain", "text/markdown", "application/json",
             "text/json", "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml", "application/octet-stream");
     private static final Map<String, String> IMAGE_TYPES = Map.of(
             "png", "image/png", "jpg", "image/jpeg", "jpeg", "image/jpeg",
             "gif", "image/gif", "webp", "image/webp");
-    private static final Set<String> IMAGE_MEDIA_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+    static final Set<String> IMAGE_MEDIA_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
     private static final int PDF_TEXT_CHARS = 200_000;
     private static final int PDF_RENDER_MAX_DPI = 110;
     private static final int PDF_RENDER_MIN_DPI = 36;
     /** The worker enforces the deadline itself; this only bounds a wedged parent-side task. */
     private static final long WORKER_EXIT_GRACE_MS = 10_000L;
-    private static final String NOT_PARSED_HINT = "附件未解析：超出自动解析大小";
-    private static final String PARSE_TIMEOUT_HINT = "附件未解析：PDF 解析超时";
     private final AiChatAttachmentRepository attachments;
     private final AiChatMessageRepository messages;
     private final LiteUserAccess users;
@@ -104,17 +102,24 @@ public class AttachmentService {
     }
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
-                       Long messageId, String parseStatus, String text, boolean truncated, LocalDateTime createdAt) {}
+                       Long messageId, String parseStatus, String text, boolean truncated, LocalDateTime createdAt,
+                       String extractionCoverage, Integer textPages, Integer totalPages) {}
     public record Download(String name, long sizeBytes, InputStream stream) {}
-    public record Context(String attachmentId, String name, String text, boolean truncated) {}
+    public record Context(String attachmentId, String name, String text, boolean truncated,
+                          String parseStatus, String extractionCoverage, Integer textPages, Integer totalPages) {
+        public Context(String attachmentId, String name, String text, boolean truncated) {
+            this(attachmentId, name, text, truncated, "UNAVAILABLE", "UNKNOWN", null, null);
+        }
+    }
     public record MessageInputs(List<Context> materials, List<Media> media) {}
     public record SshKey(String name, String content) {}
     public record Metadata(String id, String name, String mediaType, long sizeBytes, String parseStatus,
-                           String sessionId, Long messageId, LocalDateTime createdAt) {}
+                           String sessionId, Long messageId, LocalDateTime createdAt,
+                           String extractionCoverage, Integer textPages, Integer totalPages) {}
 
     record SessionFile(String versionId, Long messageId, String name, String mediaType, long sizeBytes,
                        String parseStatus, String text, List<Integer> renderedPages, int pdfTextPageLimit,
-                       Version version) {}
+                       AttachmentExtraction extraction, Version version) {}
 
     /** A single metadata-only read per batch, even for repeated pages and overlapping reads. */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
@@ -184,39 +189,48 @@ public class AttachmentService {
         boolean image = IMAGE_MEDIA_TYPES.contains(file.getMediaType());
         if (!pdf && !image && !TEXT_MEDIA_TYPES.contains(file.getMediaType())) return null;
         long limit = pdf ? parseMaxBytes : Math.min(textMaxBytes, MAX_BYTES);
+        AttachmentExtraction extraction = AttachmentExtraction.UNKNOWN;
         if (image) {
             status = "IMAGE_ONLY";
+            extraction = AttachmentExtraction.IMAGE;
         } else if (file.getSizeBytes() > Math.max(1, limit)) {
             status = "SIZE_LIMIT";
+            extraction = AttachmentExtraction.SIZE_LIMIT;
         } else if (pdf) {
-            // Legacy PDF extracts can contain a diagnostic instead of text. Only trust a typed worker result.
+            // Listing does not run a worker. A read always reports a fresh result for this blob.
             status = "PDF_UNVERIFIED";
-            if (read) {
+            if (!read) {
+                extraction = AttachmentExtraction.stored(file);
+            } else {
                 var parsed = parsePdf(file.storageId(), file.getSizeBytes());
                 status = parsed.status().name();
+                if (parsed.status() == AttachmentParseProcess.Status.TIMEOUT) extraction = AttachmentExtraction.TIMEOUT;
                 if (parsed.status() == AttachmentParseProcess.Status.OK) {
                     if (containsPrivateKey(parsed.text())) return null;
-                    text = filter.filter(Objects.requireNonNullElse(parsed.text(), ""));
-                    status = text.isBlank() ? "NO_TEXT" : "TEXT_EXTRACTED";
+                    extraction = AttachmentExtraction.pdf(parsed);
+                    if (extraction.hasText()) text = filter.filter(parsed.text());
+                    status = extraction.status().name();
                     if (file.getSizeBytes() <= Math.max(1, mediaMaxBytes)) {
                         pages = pdfPages(file).stream().map(AttachmentParseProcess.Page::number).toList();
                     }
                 }
             }
         } else {
-            // Upload limits can change. Never mistake a stored size diagnostic for file content.
+            // Upload limits can change. Read the actual blob under today's budget.
             try {
                 String decoded = decodeText(storage.read(file.storageId(), file.getSizeBytes()));
                 if (containsPrivateKey(decoded)) return null;
-                text = filter.filter(decoded);
-                status = text.isEmpty() ? "NO_TEXT" : "TEXT_EXTRACTED";
+                extraction = AttachmentExtraction.plain(decoded);
+                if (extraction.hasText()) text = filter.filter(decoded);
+                status = extraction.status().name();
             } catch (BusinessException invalid) {
                 if (invalid.getCode() != 415) throw invalid;
                 status = "INVALID_TEXT";
             }
         }
         return new SessionFile(file.getId(), file.getMessageId(), filter.filter(file.getOriginalName()),
-                file.getMediaType(), file.getSizeBytes(), status, text, pages, pdf ? Math.max(1, pdfMaxPages) : 0, version);
+                file.getMediaType(), file.getSizeBytes(), status, text, pages, pdf ? Math.max(1, pdfMaxPages) : 0,
+                extraction, version);
     }
 
     @Transactional(readOnly = true)
@@ -231,10 +245,12 @@ public class AttachmentService {
         }
         java.util.Map<Long, List<Metadata>> result = new java.util.HashMap<>();
         for (AiChatAttachment attachment : stored) {
+            var extraction = AttachmentExtraction.stored(attachment);
             result.computeIfAbsent(attachment.getMessageId(), ignored -> new ArrayList<>())
                     .add(new Metadata(attachment.getId(), filter.filter(attachment.getOriginalName()),
-                            attachment.getMediaType(), attachment.getSizeBytes(), parseStatus(attachment),
-                            attachment.getSessionId(), attachment.getMessageId(), attachment.getCreatedAt()));
+                            attachment.getMediaType(), attachment.getSizeBytes(), extraction.status().name(),
+                            attachment.getSessionId(), attachment.getMessageId(), attachment.getCreatedAt(),
+                            extraction.coverage().name(), extraction.textPages(), extraction.totalPages()));
         }
         return result;
     }
@@ -440,17 +456,6 @@ public class AttachmentService {
             if (image) assertImageMagic(extension, prefix);
             if (pdf && !looksLikePdf(prefix)) throw new BusinessException(415, "Attachment is not a valid PDF");
 
-            String text = "";
-            if (textFile) {
-                if (size > Math.max(1, textMaxBytes)) {
-                    text = NOT_PARSED_HINT;
-                } else {
-                    text = decodeText(storage.read(id, size));
-                }
-            } else if (pdf) {
-                text = size > Math.max(1, parseMaxBytes) ? NOT_PARSED_HINT : extractPdf(id, size);
-            }
-
             attachment.setOriginalName(filter.filter(name));
             attachment.setMediaType(image ? IMAGE_TYPES.get(extension) : pdf ? "application/pdf" : switch (extension) {
                 case "json" -> "application/json";
@@ -459,7 +464,18 @@ public class AttachmentService {
                 default -> "text/plain";
             });
             attachment.setSizeBytes(size); attachment.setUploaderUserId(userId);
-            attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
+            attachment.setSessionId(sessionId);
+            long materialLimit = image ? mediaMaxBytes : pdf ? parseMaxBytes : textMaxBytes;
+            if (size > Math.max(1, materialLimit)) {
+                AttachmentExtraction.SIZE_LIMIT.store(attachment, "");
+            } else if (image) {
+                AttachmentExtraction.IMAGE.store(attachment, "");
+            } else if (pdf) {
+                extractPdf(attachment);
+            } else {
+                String text = decodeText(storage.read(id, size));
+                AttachmentExtraction.plain(text).store(attachment, filter.filter(text));
+            }
             attachment.setCreatedAt(LocalDateTime.now());
             // File IO and text extraction happen before this short persistence transaction.
             transactions.executeWithoutResult(status -> {
@@ -529,7 +545,7 @@ public class AttachmentService {
         } catch (IOException ignored) {
             // Clearing the size makes the opaque blob unreachable through the attachment API.
         }
-        attachment.setExtractedText("");
+        AttachmentExtraction.UNKNOWN.store(attachment, "");
         attachment.setSizeBytes(0);
         attachments.save(attachment);
     }
@@ -674,7 +690,7 @@ public class AttachmentService {
         copy.setOriginalName(source.getOriginalName());
         copy.setMediaType(source.getMediaType());
         copy.setSizeBytes(source.getSizeBytes());
-        copy.setExtractedText(source.getExtractedText());
+        AttachmentExtraction.stored(source).store(copy, source.getExtractedText());
         copy.setCreatedAt(LocalDateTime.now());
         return copy;
     }
@@ -722,17 +738,18 @@ public class AttachmentService {
     }
 
     private View view(AiChatAttachment attachment) {
-        String text = filter.filter(attachment.getExtractedText());
+        var extraction = AttachmentExtraction.stored(attachment);
+        String text = extraction.hasText() ? filter.filter(attachment.getExtractedText()) : "";
+        int length = prefixLength(text, 16_000);
         return new View(attachment.getId(), filter.filter(attachment.getOriginalName()), attachment.getMediaType(),
-                attachment.getSizeBytes(), attachment.getSessionId(), attachment.getMessageId(), parseStatus(attachment),
-                text.substring(0, Math.min(text.length(), 16_000)), text.length() > 16_000, attachment.getCreatedAt());
+                attachment.getSizeBytes(), attachment.getSessionId(), attachment.getMessageId(), extraction.status().name(),
+                text.substring(0, length), length < text.length(), attachment.getCreatedAt(),
+                extraction.coverage().name(), extraction.textPages(), extraction.totalPages());
     }
 
-    private static String parseStatus(AiChatAttachment attachment) {
-        String type = attachment.getMediaType() == null ? "" : attachment.getMediaType();
-        if (IMAGE_MEDIA_TYPES.contains(type)) return "IMAGE_READY";
-        if ("application/pdf".equals(type)) return "TEXT_EXTRACTED";
-        return "TEXT_EXTRACTED";
+    private static int prefixLength(String text, int limit) {
+        int length = Math.min(text.length(), limit);
+        return length > 0 && Character.isHighSurrogate(text.charAt(length - 1)) ? length - 1 : length;
     }
 
     private static boolean looksLikePdf(byte[] bytes) {
@@ -751,19 +768,19 @@ public class AttachmentService {
         if (!valid) throw new BusinessException(415, "Image content is invalid");
     }
 
-    private String extractPdf(String id, long size) {
-        var parsed = parsePdf(id, size);
-        return switch (parsed.status()) {
-            case OK -> parsed.text() == null ? "" : parsed.text();
-            case TIMEOUT -> PARSE_TIMEOUT_HINT;
+    private void extractPdf(AiChatAttachment attachment) {
+        var parsed = parsePdf(attachment.getId(), attachment.getSizeBytes());
+        switch (parsed.status()) {
+            case OK -> AttachmentExtraction.pdf(parsed).store(attachment, filter.filter(parsed.text()));
+            case TIMEOUT -> AttachmentExtraction.TIMEOUT.store(attachment, "");
             case ENCRYPTED -> throw new BusinessException(415, "Encrypted PDF is unsupported");
             default -> throw new BusinessException(415, "PDF text extraction failed");
-        };
+        }
     }
 
     private AttachmentParseProcess.Text parsePdf(String id, long size) {
         Semaphore permits = parsePermits();
-        if (!tryAcquire(permits)) throw new BusinessException(503, "附件解析繁忙，请稍后再试");
+        if (!tryAcquire(permits)) throw BusinessException.coded(503, "ATTACHMENT_PARSE_BUSY");
         Future<AttachmentParseProcess.Text> future;
         try {
             future = parseExecutor().submit(() -> {
@@ -777,7 +794,7 @@ public class AttachmentService {
             });
         } catch (RejectedExecutionException busy) {
             permits.release();
-            throw new BusinessException(503, "附件解析繁忙，请稍后再试");
+            throw BusinessException.coded(503, "ATTACHMENT_PARSE_BUSY");
         }
         try {
             return future.get(parseTimeoutMillis() + WORKER_EXIT_GRACE_MS, TimeUnit.MILLISECONDS);
@@ -864,13 +881,17 @@ public class AttachmentService {
         List<Context> result = new ArrayList<>();
         int remaining = CONTEXT_CHARS;
         for (var attachment : source) {
+            if (remaining <= 0) break;
+            var extraction = AttachmentExtraction.stored(attachment);
+            if (!extraction.hasText()) continue;
             // Another active account may read shared history, but never the owner's private key.
             if (isSshKeyAttachment(attachment) && !Objects.equals(attachment.getUploaderUserId(), userId)) continue;
             String text = filter.filter(attachment.getExtractedText());
-            if (text.isBlank() || remaining <= 0) continue;
-            int length = Math.min(text.length(), remaining);
+            int length = prefixLength(text, remaining);
+            if (length == 0 || text.isBlank()) continue;
             result.add(new Context(attachment.getId(), filter.filter(attachment.getOriginalName()),
-                    text.substring(0, length), length < text.length()));
+                    text.substring(0, length), length < text.length(), extraction.status().name(),
+                    extraction.coverage().name(), extraction.textPages(), extraction.totalPages()));
             remaining -= length;
         }
         return List.copyOf(result);

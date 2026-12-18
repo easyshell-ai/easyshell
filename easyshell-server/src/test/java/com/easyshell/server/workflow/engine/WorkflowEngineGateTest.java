@@ -265,6 +265,8 @@ class WorkflowEngineGateTest {
         definition.setNodes(List.of(source, target));
         definition.setEdges(List.of(edge("source", "target", null)));
         WorkflowNodeRun failed = row("source", "failed");
+        failed.setNodeType(source.getType());
+        failed.setErrorCode("NODE_INTERNAL");
         latest = Map.of("source", failed);
         Method method = WorkflowEngine.class.getDeclaredMethod("dagSchedulerFindReady",
                 WorkflowDefinition.class, Map.class, String.class);

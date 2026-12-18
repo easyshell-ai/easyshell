@@ -23,6 +23,7 @@ import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanTargetVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityScanVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityVulnerabilityVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityStateEventVO;
+import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationService;
 import com.easyshell.server.hostsecurity.repository.HostSecurityFindingRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -35,6 +36,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -274,7 +276,7 @@ public class HostSecurityQueryService {
                 .scheduledTaskId(scan.getScheduledTaskId())
                 .occurrenceId(scan.getOccurrenceId())
                 .reportState(scan.getReportState())
-                .notificationState(scan.getNotificationState())
+                .notificationState(notificationState(scan))
                 .latestStep(progress == null ? null : progress.latestStep())
                 .waiting(progress == null ? null : progress.waiting())
                 .inFlightTasks(progress == null ? 0 : progress.inFlightTasks())
@@ -284,6 +286,16 @@ public class HostSecurityQueryService {
                 .updatedAt(scan.getUpdatedAt())
                 .version(scan.getVersion())
                 .build();
+    }
+
+    private String notificationState(HostSecurityScan scan) {
+        try {
+            String verified = HostSecurityNotificationService.verifiedScanState(jdbc, scan.getId());
+            // A cached state without any supporting rows is different from a scan that never notified.
+            return verified == null && scan.getNotificationState() != null ? "UNKNOWN" : verified;
+        } catch (DataAccessException unavailable) {
+            return "UNKNOWN";
+        }
     }
 
     public HostSecurityScanPageVO scans(String status, Boolean active, int page, int size, Long viewerId) {

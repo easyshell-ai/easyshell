@@ -1,7 +1,7 @@
 package com.easyshell.server.workflow.engine;
 
 /**
- * Node execution failure with a stable code for {@code workflow_node_run.error_message} and audit.
+ * Node execution failure with a stable code for {@code workflow_node_run.error_code} and audit.
  *
  * <p>Code families: {@code PARAM_*} for out-of-bounds values, invalid slots, or
  * missing parameters (§2.4.5); {@code SUBSTITUTION_REJECTED} and

@@ -71,6 +71,10 @@ public class WorkflowNodeRun extends BaseEntity {
     @Column(name = "artifact_ids", length = 512)
     private String artifactIds;
 
+    /** Terminal outcome code. Historical rows without structured evidence remain null. */
+    @Column(name = "error_code", length = 128)
+    private String errorCode;
+
     @Column(name = "error_message", length = 1024)
     private String errorMessage;
 

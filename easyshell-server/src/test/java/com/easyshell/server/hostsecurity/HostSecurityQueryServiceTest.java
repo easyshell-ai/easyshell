@@ -20,6 +20,7 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityQueryService;
+import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -54,6 +57,75 @@ class HostSecurityQueryServiceTest {
     private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
     private final HostSecurityQueryService service = new HostSecurityQueryService(
             scans, targets, findings, observations, stateEvents, new ObjectMapper());
+
+    @Test
+    void restartedScanDetailVerifiesReceiptsWithoutReplayingOrRepairingCachedDelivery() {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        var seed = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+        for (long id = 11; id <= 14; id++) {
+            seed.update("""
+                    INSERT INTO host_security_scan(id,scan_type,actor_user_id,ai_session_id,submission_key_digest,
+                            request_digest,status,request_snapshot_json,notification_state)
+                    VALUES(?,'MANUAL',7,?,?,'digest','COMPLETED','{}','DELIVERED')
+                    """, id, "session-" + id, "scan-key-" + id);
+        }
+        String insert = """
+                INSERT INTO host_security_notification(scan_id,event_id,dedupe_key,channel,severity,event_type,
+                        status,attempt,delivery_receipt_json)
+                VALUES(?,?,?,'telegram','HIGH','FINDING_NEW','DELIVERED',1,?)
+                """;
+        seed.update(insert, 11L, "legacy", "legacy", null);
+        String full = """
+                {"channel":"telegram","outcome":"DELIVERED","targets":1,"counts":{"DELIVERED":1}}
+                """;
+        seed.update(insert, 12L, "full", "full", full);
+        for (int i = 0; i < 20; i++) seed.update(insert, 13L, "event-" + i, "event-" + i, full);
+        seed.update(insert, 13L, "mixed", "mixed", """
+                {"channel":"telegram","outcome":"DELIVERED","targets":2,"counts":{"DELIVERED":1,"UNKNOWN":1}}
+                """);
+        seed.execute("SHUTDOWN");
+
+        var db = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+        try {
+            var detail = new HostSecurityQueryService(scans, targets, findings, observations, stateEvents, new ObjectMapper());
+            detail.setJdbc(db);
+            var stored = db.query("""
+                    SELECT id,ai_session_id,notification_state FROM host_security_scan
+                    WHERE id BETWEEN 11 AND 14 ORDER BY id
+                    """, (rs, i) -> {
+                var scan = scan();
+                scan.setId(rs.getLong(1));
+                scan.setAiSessionId(rs.getString(2));
+                scan.setNotificationState(rs.getString(3));
+                return scan;
+            });
+            assertThat(stored).extracting(HostSecurityScan::getNotificationState).containsOnly("DELIVERED");
+            db.execute("SET QUERY_STATISTICS TRUE");
+            assertThat(stored).extracting(scan -> detail.scanDetail(scan, 7L).notificationState())
+                    .containsExactly("UNKNOWN", "DELIVERED", "PARTIAL", "UNKNOWN");
+            assertThat(db.queryForObject("""
+                    SELECT SUM(execution_count) FROM information_schema.query_statistics
+                    WHERE LOWER(sql_statement) LIKE '%from host_security_notification%'
+                      AND LOWER(sql_statement) NOT LIKE '%query_statistics%'
+                    """, Long.class)).isEqualTo(4L);
+            assertThat(db.queryForList("""
+                    SELECT sql_statement FROM information_schema.query_statistics
+                    WHERE REGEXP_LIKE(UPPER(TRIM(sql_statement)), '^(INSERT|UPDATE|DELETE|MERGE|REPLACE)')
+                    """, String.class)).isEmpty();
+            assertThat(db.queryForObject("SELECT notification_state FROM host_security_scan WHERE id=11", String.class))
+                    .isEqualTo("DELIVERED");
+            verifyNoInteractions(scans, findings, stateEvents);
+        } finally {
+            db.execute("SHUTDOWN");
+        }
+    }
+
+    @Test
+    void unavailableNotificationEvidenceCannotConfirmCachedSuccess() {
+        var scan = scan();
+        scan.setNotificationState("DELIVERED");
+        assertThat(service.scanDetail(scan, 7L).notificationState()).isEqualTo("UNKNOWN");
+    }
 
     @Test
     void aSessionRunAloneNeverSuppliesTheInvestigationRunOrItsControls() {

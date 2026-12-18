@@ -142,7 +142,8 @@ public final class FinalSchemaContract {
                     "submission_digest", "request_digest", "message_id", "message_digest", "context_revision", "ops_plan_id",
                     "resource_agent_id", "workspace_cluster_id"),
             "ai_chat_attachment", Set.of("id", "source_id", "original_name", "media_type", "size_bytes",
-                    "uploader_user_id", "session_id", "message_id", "extracted_text", "created_at"),
+                    "uploader_user_id", "session_id", "message_id", "extracted_text", "created_at",
+                    "parse_status", "text_pages", "total_pages"),
             "ai_chat_scan_action", Set.of("action_id", "actor_id", "submission_digest", "step_key",
                     "session_id", "turn_id", "message_id", "input_digest", "targets_json", "investigation_session_id",
                     "scan_id", "start_claimed", "created_at"),
@@ -566,6 +567,7 @@ public final class FinalSchemaContract {
         }
         checkDraftReceipt(c, failures);
         BusinessDraftOrdinalMigration.verify(c, failures);
+        StructuredOutcomesMigration.verify(c, failures);
         checkRequestEvidence(c, failures);
         checkBusinessColumns(c, failures);
         checkSendGuards(c, failures);

@@ -150,7 +150,7 @@ public final class SessionFileTools {
                 delivered(List.of(file.version()));
                 var result = metadata(file);
                 if (file.pdfTextPageLimit() > 0) result.put("renderedPages", file.renderedPages());
-                if (!"TEXT_EXTRACTED".equals(file.parseStatus())) {
+                if (!file.extraction().hasText()) {
                     result.put("status", "TEXT_UNAVAILABLE");
                     return result;
                 }
@@ -179,6 +179,13 @@ public final class SessionFileTools {
         view.put("mediaType", file.mediaType());
         view.put("sizeBytes", file.sizeBytes());
         view.put("parseStatus", file.parseStatus());
+        var extraction = file.extraction();
+        if ("PDF_UNVERIFIED".equals(file.parseStatus())) view.put("uploadParseStatus", extraction.status().name());
+        view.put("extractionCoverage", extraction.coverage().name());
+        if (extraction.textPages() != null) {
+            view.put("textPages", extraction.textPages());
+            view.put("totalPages", extraction.totalPages());
+        }
         view.put("mediaDelivered", false);
         if (file.pdfTextPageLimit() > 0) {
             view.put("pdfTextPageLimit", file.pdfTextPageLimit());

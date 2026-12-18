@@ -44,9 +44,10 @@ class BusinessDraftOrdinalMigrationTest {
             }
             var upgrade = Flyway.configure().dataSource(source).locations(path).target(target).load();
             assertThat(upgrade.migrate().migrationsExecuted).isOne();
+            assertThat(upgrade.info().current().getVersion().getVersion()).isEqualTo(target);
             assertThat(upgrade.info().current().getChecksum()).isNotNull();
             upgrade.validate();
-            assertThat(inventory(track, connection)).isEmpty();
+            assertThat(upgrade.migrate().migrationsExecuted).isZero();
             assertThat(db.queryForList("""
                     SELECT CONCAT(draft_id,':',step_key,':',step_ordinal) FROM ai_chat_business_draft
                     WHERE actor_id IN (42,43) ORDER BY id
@@ -59,6 +60,10 @@ class BusinessDraftOrdinalMigrationTest {
                     SELECT r.business_id FROM ai_chat_draft_receipt r JOIN ai_chat_business_draft d ON d.draft_id=r.draft_id
                     WHERE d.step_ordinal=2 AND d.step_key=r.step_key AND d.business_id=r.business_id
                     """, Long.class)).isEqualTo(12L);
+
+            var latest = Flyway.configure().dataSource(source).locations(path).load();
+            latest.migrate();
+            assertThat(inventory(track, connection)).isEmpty();
 
             // A crash after the new key but before dropping the old one must still finish the cutover.
             db.execute(ALTER + "ADD CONSTRAINT uk_business_draft_step UNIQUE(actor_id,submission_digest,step_key)");
@@ -77,7 +82,7 @@ class BusinessDraftOrdinalMigrationTest {
                         .isInstanceOf(DataIntegrityViolationException.class);
             }
             BusinessDraftOrdinalMigration.install(connection);
-            assertThat(upgrade.migrate().migrationsExecuted).isZero();
+            assertThat(latest.migrate().migrationsExecuted).isZero();
             assertThat(db.queryForList("""
                     SELECT step_ordinal FROM ai_chat_business_draft WHERE actor_id=42 AND submission_digest=REPEAT('a',64)
                         AND step_key='OPS_PLAN' ORDER BY step_ordinal

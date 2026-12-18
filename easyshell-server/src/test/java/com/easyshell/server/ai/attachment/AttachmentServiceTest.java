@@ -90,6 +90,9 @@ class AttachmentServiceTest {
         var view = upload("events.log", "text/plain", raw);
         assertThat(view.text()).contains("中文日志", "***").doesNotContain("do-not-share", "\uFEFF");
         assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+        assertThat(view.extractionCoverage()).isEqualTo("COMPLETE");
+        assertThat(view.textPages()).isNull();
+        assertThat(view.totalPages()).isNull();
         assertThat(service.read(view.id(), 2L).id()).isEqualTo(view.id());
         try (var stream = service.download(view.id(), 2L).stream()) {
             assertThat(stream.readAllBytes()).isEqualTo(raw);
@@ -122,6 +125,7 @@ class AttachmentServiceTest {
         byte[] png = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0};
         var view = upload("photo.png", "image/png", png);
         assertThat(view.parseStatus()).isEqualTo("IMAGE_READY");
+        assertThat(view.extractionCoverage()).isEqualTo("NONE");
         assertThat(view.text()).isEmpty();
         var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
         when(sessions.findById("s")).thenReturn(Optional.of(session));
@@ -132,6 +136,12 @@ class AttachmentServiceTest {
         assertThat(media).hasSize(1);
         assertThat(media.get(0).getMimeType().toString()).isEqualTo("image/png");
         assertThat(media.get(0).getDataAsByteArray()).isEqualTo(png);
+    }
+
+    @Test void imageOverTheMediaBudgetIsStoredWithoutClaimingReadiness() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "mediaMaxBytes", 7L);
+        var image = upload("large.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});
+        assertSkipped(image, "SIZE_LIMIT");
     }
 
     @Test void pdfTextIsExtracted() throws Exception {
@@ -149,6 +159,9 @@ class AttachmentServiceTest {
             document.save(bytes);
             var view = upload("report.pdf", "application/pdf", bytes.toByteArray());
             assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+            assertThat(view.extractionCoverage()).isEqualTo("COMPLETE");
+            assertThat(view.textPages()).isOne();
+            assertThat(view.totalPages()).isOne();
             assertThat(view.text()).contains("disk full alert");
         }
     }
@@ -231,6 +244,8 @@ class AttachmentServiceTest {
         when(messages.findById(10L)).thenReturn(Optional.of(message));
         var view = upload("notes.txt", "text/plain", "a".repeat(80_000).getBytes());
         assertThat(view.truncated()).isTrue();
+        assertThat(view.text()).hasSize(16_000);
+        assertThat(view.extractionCoverage()).isEqualTo("COMPLETE");
         assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).isInstanceOf(BusinessException.class);
         message.setRole("user"); message.setSessionId("wrong");
         assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).isInstanceOf(BusinessException.class);
@@ -238,6 +253,7 @@ class AttachmentServiceTest {
         var context = service.resolveForChat(List.of(view.id(), second.id()), null, 1L);
         assertThat(context.stream().mapToInt(c -> c.text().length()).sum()).isEqualTo(64_000);
         assertThat(context).allMatch(AttachmentService.Context::truncated);
+        assertThat(context).extracting(AttachmentService.Context::extractionCoverage).containsExactly("COMPLETE");
         assertThatThrownBy(() -> service.resolveForChat(List.of(view.id(), view.id()), null, 1L))
                 .isInstanceOf(BusinessException.class);
     }
@@ -282,7 +298,7 @@ class AttachmentServiceTest {
         }
         var view = service.upload(fileBacked("large.pdf", "application/pdf", pdf), null, 1L);
         assertThat(view.sizeBytes()).isEqualTo(30L * 1024 * 1024);
-        assertThat(view.text()).contains("未解析");
+        assertSkipped(view, "SIZE_LIMIT");
     }
 
     @Test void oversizedTextIsStoredWithoutReadingItAsText() throws Exception {
@@ -290,7 +306,83 @@ class AttachmentServiceTest {
         Files.write(text, new byte[3 * 1024 * 1024]);
         var view = service.upload(fileBacked("large.log", "text/plain", text), null, 1L);
         assertThat(view.sizeBytes()).isEqualTo(3L * 1024 * 1024);
-        assertThat(view.text()).contains("未解析");
+        assertSkipped(view, "SIZE_LIMIT");
+    }
+
+    private void assertSkipped(AttachmentService.View view, String reason) {
+        assertThat(view.parseStatus()).isEqualTo(reason);
+        assertThat(view.extractionCoverage()).isEqualTo("NONE");
+        assertThat(view.textPages()).isNull();
+        assertThat(view.totalPages()).isNull();
+        assertThat(view.text()).isEmpty();
+        assertThat(view.truncated()).isFalse();
+        assertThat(stored.get(view.id()).getExtractedText()).isEmpty();
+        assertThat(service.read(view.id(), 1L)).isEqualTo(view);
+        assertThat(service.resolveForChat(List.of(view.id()), null, 1L)).isEmpty();
+        assertThat(directory.resolve(view.id() + ".blob")).exists();
+    }
+
+    @Test void blankTextAndLiteralDiagnosticContentHaveIndependentReceipts() {
+        var empty = upload("spaces.txt", "text/plain", "\uFEFF \r\n\t".getBytes(StandardCharsets.UTF_8));
+        assertThat(empty.parseStatus()).isEqualTo("NO_TEXT");
+        assertThat(empty.extractionCoverage()).isEqualTo("COMPLETE");
+        assertThat(empty.text()).isEmpty();
+        String literal = "…[PDF text truncated]";
+        var actual = upload("literal.txt", "text/plain", literal.getBytes(StandardCharsets.UTF_8));
+        assertThat(actual.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+        assertThat(actual.extractionCoverage()).isEqualTo("COMPLETE");
+        assertThat(service.resolveForChat(List.of(empty.id(), actual.id()), null, 1L))
+                .extracting(AttachmentService.Context::text).containsExactly(literal);
+    }
+
+    @Test void reuseCarriesTheActualPdfReceiptAndDoesNotCertifyUnprovenText() {
+        var process = mock(AttachmentParseProcess.class);
+        when(process.extractText(any(), anyLong(), anyInt(), anyInt(), anyLong())).thenReturn(
+                new AttachmentParseProcess.Text("body password=hidden", AttachmentParseProcess.Status.OK, 2, 2, true));
+        var target = serviceWith(process);
+        var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
+        when(sessions.findById("s")).thenReturn(Optional.of(session));
+        var message = new AiChatMessage(); message.setId(10L); message.setSessionId("s"); message.setRole("user");
+        when(messages.findById(10L)).thenReturn(Optional.of(message));
+        when(attachments.save(any())).thenAnswer(call -> {
+            AiChatAttachment alias = call.getArgument(0); stored.put(alias.getId(), alias); return alias;
+        });
+        try {
+            var pdf = upload(target, "partial.pdf", "application/pdf", "%PDF-fixture".getBytes());
+            assertThat(pdf.extractionCoverage()).isEqualTo("CHAR_LIMIT");
+            assertThat(pdf.truncated()).isFalse();
+            assertThat(pdf.text()).isEqualTo("body password=***");
+            var legacy = upload("old.txt", "text/plain", "original".getBytes());
+            stored.get(legacy.id()).setParseStatus(null);
+            stored.get(legacy.id()).setExtractedText("unproven");
+            var ids = List.of("reuse:" + legacy.id(), "reuse:" + pdf.id());
+            assertThat(target.resolveForChat(ids, "s", 1L)).extracting(AttachmentService.Context::text)
+                    .containsExactly(pdf.text());
+            var context = target.bindToMessage(ids, "s", 10L, 1L);
+            assertThat(context).singleElement().satisfies(material -> {
+                assertThat(material.attachmentId()).isNotEqualTo(pdf.id());
+                assertThat(material.text()).isEqualTo(pdf.text());
+                assertThat(material.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+                assertThat(material.extractionCoverage()).isEqualTo("CHAR_LIMIT");
+                assertThat(material.textPages()).isEqualTo(2);
+                assertThat(material.totalPages()).isEqualTo(2);
+                assertThat(material.truncated()).isFalse();
+            });
+            assertThat(target.contextForMessage("s", 10L, 1L)).containsExactlyElementsOf(context);
+            var aliases = stored.values().stream().filter(file -> file.getSourceId() != null).toList();
+            assertThat(aliases).hasSize(2);
+            assertThat(aliases).filteredOn(file -> legacy.id().equals(file.getSourceId())).singleElement()
+                    .satisfies(file -> assertThat(file.getExtractedText()).isEmpty());
+            when(attachments.findByMessageIdInOrderByCreatedAtAsc(List.of(10L))).thenReturn(aliases);
+            var metadata = target.metadataForMessages("s", List.of(10L), 1L).get(10L);
+            assertThat(metadata).extracting(AttachmentService.Metadata::parseStatus,
+                            AttachmentService.Metadata::extractionCoverage, AttachmentService.Metadata::textPages,
+                            AttachmentService.Metadata::totalPages)
+                    .containsExactlyInAnyOrder(tuple("TEXT_EXTRACTED", "CHAR_LIMIT", 2, 2),
+                            tuple("UNAVAILABLE", "UNKNOWN", null, null));
+        } finally {
+            target.shutdownParsing();
+        }
     }
 
     @Test void pdfTextIsLimitedToTheConfiguredPageCount() throws Exception {
@@ -298,11 +390,23 @@ class AttachmentServiceTest {
         var view = upload("hundred.pdf", "application/pdf", pdf);
         assertThat(view.text()).contains("page 1", "page 50");
         assertThat(view.text()).doesNotContain("page 51");
+        assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+        assertThat(view.extractionCoverage()).isEqualTo("PAGE_LIMIT");
+        assertThat(view.textPages()).isEqualTo(50);
+        assertThat(view.totalPages()).isEqualTo(100);
+        assertThat(view.truncated()).isFalse();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "pdfMaxPages", 100);
+        assertThat(service.read(view.id(), 1L)).isEqualTo(view);
     }
 
     @Test void hugePdfPageIsSkippedByThePixelBudget() throws Exception {
         byte[] pdf = pdf(false);
         var view = upload("huge-page.pdf", "application/pdf", pdf);
+        assertThat(view.parseStatus()).isEqualTo("NO_TEXT");
+        assertThat(view.extractionCoverage()).isEqualTo("COMPLETE");
+        assertThat(view.textPages()).isOne();
+        assertThat(view.totalPages()).isOne();
+        assertThat(view.text()).isEmpty();
         var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
         when(sessions.findById("s")).thenReturn(Optional.of(session));
         var message = new AiChatMessage(); message.setId(10L); message.setSessionId("s"); message.setRole("user");
@@ -319,7 +423,10 @@ class AttachmentServiceTest {
                 new java.util.concurrent.Semaphore(0));
 
         assertThatThrownBy(() -> upload("busy.pdf", "application/pdf", pdf))
-                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(503));
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(503);
+                    assertThat(e.getErrorCode()).isEqualTo("ATTACHMENT_PARSE_BUSY");
+                });
     }
 
     @Test
@@ -336,7 +443,7 @@ class AttachmentServiceTest {
         var view = upload(timedService, "slow.pdf", "application/pdf", onePagePdf());
         long elapsedMs = (System.nanoTime() - started) / 1_000_000;
 
-        assertThat(view.text()).contains("解析超时");
+        assertSkipped(view, "TIMEOUT");
         assertThat(permits.availablePermits()).isEqualTo(1);
         assertThat(fixture.activeProcessCount()).isZero();
         assertThat(elapsedMs).isLessThan(15_000L);

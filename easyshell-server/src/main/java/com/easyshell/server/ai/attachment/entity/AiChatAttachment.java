@@ -38,6 +38,12 @@ public class AiChatAttachment {
     @Lob
     @Column(name = "extracted_text", nullable = false, columnDefinition = "MEDIUMTEXT")
     private String extractedText;
+    @Column(name = "parse_status", length = 32)
+    private String parseStatus;
+    @Column(name = "text_pages")
+    private Integer textPages;
+    @Column(name = "total_pages")
+    private Integer totalPages;
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 }

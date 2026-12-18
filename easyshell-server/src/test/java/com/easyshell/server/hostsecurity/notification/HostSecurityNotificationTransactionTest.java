@@ -2,6 +2,7 @@ package com.easyshell.server.hostsecurity.notification;
 
 import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
+import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.hostsecurity.entity.HostSecurityNotification;
@@ -12,6 +13,7 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -29,10 +31,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -88,7 +92,7 @@ class HostSecurityNotificationTransactionTest {
 
     @Test
     @DisplayName("AFTER_COMMIT in-app success lands one durable notification row")
-    void afterCommitInAppSuccessPersists() {
+    void afterCommitInAppSuccessPersists() throws Exception {
         when(chat.securityEvent(eq(7L), isNull(), anyString(), anyString(), anyString())).thenReturn(true);
 
         publishInCommittedTransaction();
@@ -102,6 +106,34 @@ class HostSecurityNotificationTransactionTest {
         assertThat(row.getStatus()).isEqualTo(HostSecurityNotificationStatus.DELIVERED);
         assertThat(row.getAttempt()).isEqualTo(1);
         assertThat(row.getSentAt()).isNotNull();
+        var json = new ObjectMapper();
+        assertThat(json.readTree(row.getDeliveryReceiptJson())).isEqualTo(json.readTree("""
+                {"channel":"inapp","outcome":"DELIVERED","targets":1,"counts":{"DELIVERED":1}}
+                """));
+    }
+
+    @Test
+    void partialExternalDeliveryPersistsCountsWithConstrainedStatusAndReplayKeepsTheOriginalReceipt() throws Exception {
+        when(policies.resolve(any())).thenReturn(new HostSecurityNotificationPolicy(
+                HostSecuritySeverity.HIGH, Set.of("telegram"), Set.of(HostSecurityNotificationEvent.SCAN_PARTIAL)));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED,
+                        Map.of("destination-a", PushOutcome.DELIVERED, "destination-b", PushOutcome.UNKNOWN)));
+
+        publishInCommittedTransaction();
+        publishInCommittedTransaction();
+
+        verify(channels).pushMessageDetailed(eq("telegram"), anyString());
+        List<HostSecurityNotification> rows = notifications.findAll();
+        assertThat(rows).hasSize(1);
+        HostSecurityNotification row = rows.get(0);
+        assertThat(row.getStatus()).isEqualTo(HostSecurityNotificationStatus.DELIVERED);
+        assertThat(row.getAttempt()).isEqualTo(1);
+        assertThat(row.getLastError()).isNull();
+        var json = new ObjectMapper();
+        assertThat(json.readTree(row.getDeliveryReceiptJson())).isEqualTo(json.readTree("""
+                {"channel":"telegram","outcome":"DELIVERED","targets":2,"counts":{"DELIVERED":1,"UNKNOWN":1}}
+                """));
     }
 
     @Test

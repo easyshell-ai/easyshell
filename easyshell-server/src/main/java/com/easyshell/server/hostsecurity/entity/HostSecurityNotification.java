@@ -71,6 +71,9 @@ public class HostSecurityNotification {
     @Column(name = "last_error", length = 500)
     private String lastError;
 
+    @Column(name = "delivery_receipt_json", columnDefinition = "TEXT")
+    private String deliveryReceiptJson;
+
     @PrePersist
     void prePersist() {
         if (createdAt == null) createdAt = LocalDateTime.now();

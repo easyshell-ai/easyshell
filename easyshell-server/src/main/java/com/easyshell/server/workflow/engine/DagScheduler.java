@@ -1,5 +1,6 @@
 package com.easyshell.server.workflow.engine;
 
+import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.workflow.model.WorkflowDefinition;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.model.NodeType;
@@ -30,11 +31,10 @@ public final class DagScheduler {
     }
 
     /** Latest attempt row for each nodeKey. */
-    public static Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latestByKey(
-            List<com.easyshell.server.model.entity.WorkflowNodeRun> rows) {
-        Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest = new LinkedHashMap<>();
-        for (com.easyshell.server.model.entity.WorkflowNodeRun row : rows) {
-            com.easyshell.server.model.entity.WorkflowNodeRun current = latest.get(row.getNodeKey());
+    public static Map<String, WorkflowNodeRun> latestByKey(List<WorkflowNodeRun> rows) {
+        Map<String, WorkflowNodeRun> latest = new LinkedHashMap<>();
+        for (WorkflowNodeRun row : rows) {
+            WorkflowNodeRun current = latest.get(row.getNodeKey());
             if (current == null || row.getAttempt() >= current.getAttempt()) {
                 latest.put(row.getNodeKey(), row);
             }
@@ -49,11 +49,11 @@ public final class DagScheduler {
      *     {@code n -> true} allows immediate retries
      */
     public static List<WorkflowNode> findReady(WorkflowDefinition def,
-                                        Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest,
+                                        Map<String, WorkflowNodeRun> latest,
                                         Predicate<WorkflowNode> retryDue) {
         List<WorkflowNode> ready = new ArrayList<>();
         for (WorkflowNode node : def.getNodes()) {
-            com.easyshell.server.model.entity.WorkflowNodeRun row = latest.get(node.getKey());
+            WorkflowNodeRun row = latest.get(node.getKey());
             if (row == null) {
                 // A node that has never started is ready once all incoming sources have outcomes.
                 if (allPredecessorsSettled(def, node, latest)) {
@@ -78,9 +78,9 @@ public final class DagScheduler {
     }
 
     private static boolean allPredecessorsSettled(WorkflowDefinition def, WorkflowNode node,
-                                           Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest) {
+                                           Map<String, WorkflowNodeRun> latest) {
         for (var edge : def.inEdges(node.getKey())) {
-            com.easyshell.server.model.entity.WorkflowNodeRun upstream = latest.get(edge.getFrom());
+            WorkflowNodeRun upstream = latest.get(edge.getFrom());
             if (upstream == null) {
                 return false;   // The upstream node has not started yet.
             }
@@ -93,9 +93,9 @@ public final class DagScheduler {
 
     /** Detect failed nodes with retries left so drive() knows whether to wait for backoff or stop. */
     public static boolean hasPendingRetry(WorkflowDefinition def,
-                                          Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest) {
+                                          Map<String, WorkflowNodeRun> latest) {
         for (WorkflowNode node : def.getNodes()) {
-            com.easyshell.server.model.entity.WorkflowNodeRun row = latest.get(node.getKey());
+            WorkflowNodeRun row = latest.get(node.getKey());
             if (row == null) {
                 continue;
             }
@@ -111,20 +111,30 @@ public final class DagScheduler {
 
     /** A timed-out external call may already be accepted; no blind automatic replay. */
     public static boolean automaticRetryAllowed(WorkflowNode node) {
-        return node.nodeType() != NodeType.SCRIPT_EXEC && node.nodeType() != NodeType.NOTIFY
-                && node.nodeType() != NodeType.CODE;
+        return automaticRetryAllowed(node.nodeType());
     }
 
-    /** The persisted error message starts with the error code followed by a colon. */
-    public static boolean hasRetryRemaining(WorkflowNode node,
-            com.easyshell.server.model.entity.WorkflowNodeRun row) {
-        if (!("failed".equals(row.getStatus()) || "timeout".equals(row.getStatus()))) {
-            return false;
-        }
-        String error = row.getErrorMessage();
-        int attempt = row.getAttempt() == null ? 1 : row.getAttempt();
-        return automaticRetryAllowed(node)
-                && (error == null || !error.startsWith("WAITING_UNSUPPORTED:"))
-                && attempt < node.retryMaxOrDefault(0) + 1;
+    private static boolean automaticRetryAllowed(NodeType type) {
+        return type != null && type != NodeType.SCRIPT_EXEC && type != NodeType.NOTIFY && type != NodeType.CODE;
+    }
+
+    /** Unknown or historical failures cannot prove that this was not an unsupported wait. */
+    static boolean retryableCode(String code) {
+        return "NODE_TIMEOUT".equals(code) || "NODE_INTERNAL".equals(code) || "NODE_FAILED".equals(code)
+                || "AGENT_OFFLINE".equals(code) || "AGENT_DISPATCH_FAILED".equals(code);
+    }
+
+    /** Recheck the persisted outcome under the run lock before allocating a replacement attempt. */
+    static boolean retryableAttempt(String nodeType, WorkflowNodeRun row) {
+        return automaticRetryAllowed(NodeType.fromCode(nodeType)) && nodeType.equals(row.getNodeType())
+                && row.getAttempt() != null && row.getAttempt() > 0
+                && row.getTaskId() == null && row.getApprovalId() == null
+                && ("failed".equals(row.getStatus()) && retryableCode(row.getErrorCode())
+                    || "timeout".equals(row.getStatus()) && "NODE_TIMEOUT".equals(row.getErrorCode()));
+    }
+
+    public static boolean hasRetryRemaining(WorkflowNode node, WorkflowNodeRun row) {
+        return node.getKey() != null && node.getKey().equals(row.getNodeKey())
+                && retryableAttempt(node.getType(), row) && row.getAttempt() <= node.retryMaxOrDefault(0);
     }
 }

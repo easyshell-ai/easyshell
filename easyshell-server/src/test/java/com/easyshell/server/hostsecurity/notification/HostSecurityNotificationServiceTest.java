@@ -84,7 +84,8 @@ class HostSecurityNotificationServiceTest {
         jdbc.update("INSERT INTO host_security_scan(id,notification_state) VALUES(11,NULL)");
         jdbc.execute("""
                 CREATE TABLE host_security_notification(
-                    id BIGINT PRIMARY KEY, scan_id BIGINT, status VARCHAR(16), last_error VARCHAR(500)
+                    id BIGINT PRIMARY KEY, scan_id BIGINT, channel VARCHAR(32), status VARCHAR(16),
+                    attempt INT DEFAULT 0, last_error VARCHAR(500), delivery_receipt_json TEXT
                 )
                 """);
 
@@ -94,14 +95,15 @@ class HostSecurityNotificationServiceTest {
                 throw new DataIntegrityViolationException("duplicate");
             }
             row.setId(ids.incrementAndGet());
-            jdbc.update("INSERT INTO host_security_notification(id,scan_id,status) VALUES(?,?,?)",
-                    row.getId(), row.getScanId(), row.getStatus().name());
+            jdbc.update("INSERT INTO host_security_notification(id,scan_id,channel,status) VALUES(?,?,?,?)",
+                    row.getId(), row.getScanId(), row.getChannel(), row.getStatus().name());
             return row;
         });
         when(notifications.save(any(HostSecurityNotification.class))).thenAnswer(invocation -> {
             HostSecurityNotification row = invocation.getArgument(0);
-            jdbc.update("UPDATE host_security_notification SET status=?,last_error=? WHERE id=?",
-                    row.getStatus().name(), row.getLastError(), row.getId());
+            jdbc.update("""
+                    UPDATE host_security_notification SET status=?,attempt=?,last_error=?,delivery_receipt_json=? WHERE id=?
+                    """, row.getStatus().name(), row.getAttempt(), row.getLastError(), row.getDeliveryReceiptJson(), row.getId());
             return row;
         });
         when(chat.securityEvent(eq(7L), any(), anyString(), anyString(), anyString())).thenReturn(true);
@@ -173,6 +175,136 @@ class HostSecurityNotificationServiceTest {
     }
 
     @Test
+    void partialReceiptCountsEveryOutcomeWithoutDestinationsAndSurvivesDiagnosticChanges() throws Exception {
+        policy("HIGH", List.of("telegram"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of(
+                        "private-a", PushOutcome.DELIVERED, "private-b", PushOutcome.DELIVERED,
+                        "private-c", PushOutcome.UNKNOWN, "private-d", PushOutcome.PUSH_FAILED,
+                        "private-e", PushOutcome.INVALID_TARGET)));
+        var event = scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED);
+        service.deliver(event);
+
+        var json = new ObjectMapper();
+        String receipt = jdbc.queryForObject("SELECT delivery_receipt_json FROM host_security_notification", String.class);
+        assertThat(json.readTree(receipt)).isEqualTo(json.readTree("""
+                {"channel":"telegram","outcome":"DELIVERED","targets":5,
+                 "counts":{"DELIVERED":2,"UNKNOWN":1,"PUSH_FAILED":1,"INVALID_TARGET":1}}
+                """));
+        assertThat(jdbc.queryForObject("SELECT status FROM host_security_notification", String.class)).isEqualTo("DELIVERED");
+        verify(audit).log(eq(7L), anyString(), eq("SECURITY_NOTIFICATION_RESULT"), anyString(), anyString(),
+                argThat(detail -> !detail.contains("private-")), isNull(), eq("partial"));
+        jdbc.update("UPDATE host_security_notification SET last_error='unrelated diagnostic'");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("PARTIAL");
+        verify(channels).pushMessageDetailed(eq("telegram"), anyString());
+    }
+
+    @Test
+    void completeExternalDeliveryNeedsMatchingProofRegardlessOfLastError() {
+        policy("HIGH", List.of("telegram"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of("a", PushOutcome.DELIVERED)));
+        var event = scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED);
+        service.deliver(event);
+        jdbc.update("UPDATE host_security_notification SET last_error='partial;targets=2;unknown=1'");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("DELIVERED");
+
+        jdbc.update("UPDATE host_security_notification SET attempt=0");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("UNKNOWN");
+        jdbc.update("UPDATE host_security_notification SET attempt=1,delivery_receipt_json=NULL");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("UNKNOWN");
+        jdbc.update("UPDATE host_security_notification SET last_error=NULL");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("UNKNOWN");
+        verify(channels).pushMessageDetailed(eq("telegram"), anyString());
+    }
+
+    @Test
+    void corruptedOrContradictoryStoredReceiptsAreUnknownAndNeverResent() {
+        policy("HIGH", List.of("telegram"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of("a", PushOutcome.DELIVERED)));
+        var event = scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED);
+        service.deliver(event);
+        String prefix = "{\"channel\":\"telegram\",\"outcome\":\"DELIVERED\",\"targets\":1,\"counts\":";
+        String valid = prefix + "{\"DELIVERED\":1}}";
+        for (String invalid : List.of("{", "null", "{}", valid + "{}", valid.replace("telegram", "inapp"),
+                prefix + "{\"DELIVERED\":2}}", prefix + "{\"DELIVERED\":1.0}}", prefix + "{\"DELIVERED\":\"1\"}}",
+                prefix + "{\"DELIVERED\":0,\"UNKNOWN\":1}}", prefix + "{\"DELIVERED\":2,\"UNKNOWN\":-1}}",
+                prefix + "{\"DELIVERED\":1,\"DELIVERED\":1}}", prefix + "{\"PUSH_FAILED\":1}}",
+                prefix + "{\"DELIVERED\":1,\"UNKNOWN\":2147483647,\"PUSH_FAILED\":2147483647,\"NO_TARGETS\":2}}",
+                valid.replace("DELIVERED", "PUSH_FAILED"))) {
+            jdbc.update("UPDATE host_security_notification SET delivery_receipt_json=?", invalid);
+            jdbc.update("UPDATE host_security_scan SET notification_state=NULL");
+            service.deliver(event);
+            assertThat(notificationState()).as(invalid).isEqualTo("UNKNOWN");
+        }
+        verify(channels).pushMessageDetailed(eq("telegram"), anyString());
+    }
+
+    @Test
+    void legacyInAppWriteIsDefinitiveButCannotProveExternalDelivery() {
+        policy("HIGH", List.of("inapp"), List.of("SCAN_FAILED"));
+        var event = scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED);
+        service.deliver(event);
+        jdbc.update("UPDATE host_security_notification SET delivery_receipt_json=NULL,last_error='partial;'");
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("DELIVERED");
+        jdbc.update("""
+                INSERT INTO host_security_notification(id,scan_id,channel,status,attempt)
+                VALUES(1,11,'telegram','DELIVERED',1)
+                """);
+        service.deliver(event);
+        assertThat(notificationState()).isEqualTo("PARTIAL");
+        verify(chat).securityEvent(eq(7L), any(), anyString(), anyString(), anyString());
+        verifyNoInteractions(channels);
+    }
+
+    @Test
+    void skippedExternalChannelWithAnInAppWriteIsPartial() {
+        policy("HIGH", List.of("inapp", "telegram"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.CHANNEL_NOT_RUNNING, Map.of()));
+        service.deliver(scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED));
+        assertThat(notificationState()).isEqualTo("PARTIAL");
+        assertThat(jdbc.queryForObject("""
+                SELECT attempt FROM host_security_notification WHERE channel='telegram' AND status='SKIPPED'
+                """, Integer.class)).isZero();
+    }
+
+    @Test
+    void invalidOrMissingTransportFactsCannotAssertSuccessOrDefiniteFailure() throws Exception {
+        policy("HIGH", List.of("telegram"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("telegram"), anyString()))
+                .thenReturn(new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of()),
+                        new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of("a", PushOutcome.UNKNOWN)),
+                        new ChannelMessageRouter.PushReceipt(PushOutcome.PUSH_FAILED, Map.of("a", PushOutcome.DELIVERED)),
+                        new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, null), null)
+                .thenThrow(new IllegalStateException("private-destination"));
+        for (int i = 0; i < 6; i++) {
+            var event = scanEvent("scan:11:failed:" + i, HostSecurityNotificationEvent.SCAN_FAILED);
+            service.deliver(event);
+            service.deliver(event);
+            assertThat(notificationState()).isEqualTo("UNKNOWN");
+        }
+        var json = new ObjectMapper();
+        var receipts = jdbc.queryForList("""
+                SELECT delivery_receipt_json FROM host_security_notification WHERE status='UNKNOWN' AND attempt=1
+                """, String.class);
+        assertThat(receipts).hasSize(6);
+        for (String receipt : receipts) {
+            assertThat(json.readTree(receipt)).isEqualTo(json.readTree("""
+                    {"channel":"telegram","outcome":"UNKNOWN","targets":0,"counts":{}}
+                    """));
+        }
+        verify(channels, times(6)).pushMessageDetailed(eq("telegram"), anyString());
+    }
+
+    @Test
     @DisplayName("UNKNOWN stays UNKNOWN and is never retried as failed")
     void unknownIsNeverRetried() {
         policy("HIGH", List.of("telegram"), List.of("SCAN_FAILED"));
@@ -187,6 +319,7 @@ class HostSecurityNotificationServiceTest {
         verify(notifications, times(2)).saveAndFlush(row.capture());
         assertThat(row.getAllValues().get(0).getStatus()).isEqualTo(HostSecurityNotificationStatus.UNKNOWN);
         assertThat(row.getAllValues().get(1).getStatus()).isEqualTo(HostSecurityNotificationStatus.PENDING);
+        assertThat(notificationState()).isEqualTo("UNKNOWN");
         verify(channels, times(1)).pushMessageDetailed(eq("telegram"), anyString());
     }
 

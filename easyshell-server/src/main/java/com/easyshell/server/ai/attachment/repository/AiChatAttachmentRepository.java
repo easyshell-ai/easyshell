@@ -30,12 +30,15 @@ public interface AiChatAttachmentRepository extends JpaRepository<AiChatAttachme
         String getOriginalName();
         String getMediaType();
         long getSizeBytes();
+        String getParseStatus();
+        Integer getTextPages();
+        Integer getTotalPages();
     }
 
     /** Resolve only requested versions against the current branch, without materializing any LOBs. */
     @Query(value = """
             SELECT a.id, a.source_id, a.session_id, a.message_id, a.uploader_user_id,
-                   a.original_name, a.media_type, a.size_bytes
+                   a.original_name, a.media_type, a.size_bytes, a.parse_status, a.text_pages, a.total_pages
               FROM ai_chat_attachment a
               JOIN ai_chat_message m ON m.id=a.message_id AND m.session_id=a.session_id AND m.role='user'
               LEFT JOIN ai_chat_context_state c ON c.session_id=:session

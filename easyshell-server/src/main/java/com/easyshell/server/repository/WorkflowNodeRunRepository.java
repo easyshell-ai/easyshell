@@ -52,6 +52,8 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
 
     long countByRunIdAndStatus(String runId, String status);
 
+    long countByRunIdAndApprovalId(String runId, Long approvalId);
+
     /**
      * Return the largest attempt number for (runId, nodeKey), or empty if the caller
      * should start at one. uk_node_run guards races between this read and INSERT (§3.6).
@@ -66,7 +68,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
      * @return 1 if the existing row was marked failed; 0 if it is missing and the caller should only audit
      */
     @Modifying(flushAutomatically = true)
-    @Query("update WorkflowNodeRun n set n.status = 'failed', n.errorMessage = :reason, " +
+    @Query("update WorkflowNodeRun n set n.status = 'failed', n.errorCode = 'attempt_conflict', n.errorMessage = :reason, " +
             "n.finishedAt = :finishedAt where n.runId = :runId and n.nodeKey = :nodeKey and n.attempt = :attempt and n.status = 'running'")
     int markFailedIfPresent(@Param("runId") String runId,
                             @Param("nodeKey") String nodeKey,
@@ -96,7 +98,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
      * @return number of updated rows
      */
     @Modifying(flushAutomatically = true)
-    @Query("update WorkflowNodeRun n set n.status = 'cancelled', n.errorMessage = :reason " +
+    @Query("update WorkflowNodeRun n set n.status = 'cancelled', n.errorCode = 'NODE_CANCELLED', n.errorMessage = :reason " +
             "where n.runId = :runId and n.status in ('pending', 'waiting')")
     int cancelUnfinishedNodes(@Param("runId") String runId, @Param("reason") String reason);
 
@@ -109,16 +111,16 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = :status, " +
             "n.inputJson = coalesce(n.inputJson, :inputJson), n.taskId = coalesce(n.taskId, :taskId), " +
-            "n.errorMessage = :errorMessage, n.finishedAt = :finishedAt, n.durationMs = :durationMs " +
+            "n.errorCode = :errorCode, n.errorMessage = :errorMessage, n.finishedAt = :finishedAt, n.durationMs = :durationMs " +
             "where n.id = :id and n.status = 'running'")
     int closeStaleAttempt(@Param("id") String id, @Param("status") String status,
                           @Param("inputJson") String inputJson, @Param("taskId") String taskId,
-                          @Param("errorMessage") String errorMessage,
+                          @Param("errorCode") String errorCode, @Param("errorMessage") String errorMessage,
                            @Param("finishedAt") LocalDateTime finishedAt, @Param("durationMs") Long durationMs);
 
     /** Resume dispatch rejection: close only the exact claimed running attempt. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("update WorkflowNodeRun n set n.status = 'cancelled', n.errorMessage = :errorMessage, " +
+    @Query("update WorkflowNodeRun n set n.status = 'cancelled', n.errorCode = 'resume_aborted', n.errorMessage = :errorMessage, " +
             "n.finishedAt = :finishedAt, n.durationMs = :durationMs " +
             "where n.id = :id and n.runId = :runId and n.nodeKey = :nodeKey " +
             "and n.attempt = :attempt and n.status = 'running'")
@@ -147,9 +149,9 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
     @Query("update WorkflowNodeRun n set n.status = :status, n.inputJson = :inputJson, " +
             "n.outputJson = :outputJson, " +
             "n.outputSha256 = :outputSha256, n.previewSha256 = :previewSha256, n.rawParams = :rawParams, " +
-            "n.artifactIds = :artifactIds, n.errorMessage = :errorMessage, " +
+            "n.artifactIds = :artifactIds, n.errorCode = :errorCode, n.errorMessage = :errorMessage, " +
             "n.warningMessage = :warningMessage, n.agentVersions = :agentVersions, n.taskId = coalesce(n.taskId, :taskId), " +
-            "n.approvalId = case when :preserveApprovalBinding = true then n.approvalId else :approvalId end, " +
+            "n.approvalId = case when :preserveApprovalBinding = true or n.nodeType = 'approval' then n.approvalId else :approvalId end, " +
             "n.cancelDelivered = :cancelDelivered, " +
             "n.finishedAt = :finishedAt, n.durationMs = :durationMs " +
             "where n.id = :id and n.status = 'running'")
@@ -161,6 +163,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                                 @Param("previewSha256") String previewSha256,
                                 @Param("rawParams") String rawParams,
                                 @Param("artifactIds") String artifactIds,
+                                @Param("errorCode") String errorCode,
                                 @Param("errorMessage") String errorMessage,
                                 @Param("warningMessage") String warningMessage,
                                 @Param("agentVersions") String agentVersions,

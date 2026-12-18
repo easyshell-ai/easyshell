@@ -100,11 +100,13 @@ class AttachmentInferenceTest {
     private String file(String name, String type, byte[] bytes, String text, String source) throws Exception {
         String id = UUID.randomUUID().toString();
         if (source == null) storage.write(id, bytes);
+        Integer pages = type.equals("application/pdf") ? 3 : null;
+        String status = type.startsWith("image/") ? "IMAGE_READY" : text.isEmpty() ? "NO_TEXT" : "TEXT_EXTRACTED";
         jdbc.update("""
                 INSERT INTO ai_chat_attachment(id,original_name,media_type,size_bytes,uploader_user_id,
-                    session_id,message_id,extracted_text,created_at,source_id)
-                VALUES(?,?,?,?,7,?,?,?,CURRENT_TIMESTAMP,?)
-                """, id, name, type, bytes.length, session, user.getId(), text, source);
+                    session_id,message_id,extracted_text,created_at,source_id,parse_status,text_pages,total_pages)
+                VALUES(?,?,?,?,7,?,?,?,CURRENT_TIMESTAMP,?,?,?,?)
+                """, id, name, type, bytes.length, session, user.getId(), text, source, status, pages, pages);
         return id;
     }
 
@@ -134,6 +136,61 @@ class AttachmentInferenceTest {
         var result = attachments.resolveForChat(originals.stream().map(id -> "reuse:" + id).toList(), session, 7L);
         assertThat(stats.getPrepareStatementCount()).isOne();
         assertThat(result).extracting(AttachmentService.Context::attachmentId).containsExactlyElementsOf(originals);
+    }
+
+    @Test void unprovenExtractsStayOutOfHistoryAndPreviewsButTheOwnerCanReadTheBlob() throws Exception {
+        String id = file("legacy.txt", "text/plain", "actual token=hidden".getBytes(), "unsafe cached body", null);
+        var library = new AttachmentLibrary(jdbc, repository, storage, mock(LiteUserAccess.class), new SensitiveDataFilter());
+        for (String code : Arrays.asList(null, "UNKNOWN_CODE", "TIMEOUT", "TEXT_CHAR_LIMIT")) {
+            jdbc.update("UPDATE ai_chat_attachment SET parse_status=? WHERE id=?", code, id);
+            assertThat(attachments.resolveForChat(List.of("reuse:" + id), session, 7L)).isEmpty();
+            assertThat(history()).extracting(Message::getText).containsExactly("request");
+            var view = attachments.read(id, 7L);
+            assertThat(view.parseStatus()).isEqualTo("UNAVAILABLE");
+            assertThat(view.extractionCoverage()).isEqualTo("UNKNOWN");
+            assertThat(view.text()).isEmpty();
+            assertThat(library.list(7L, "legacy.txt", 0, 50).items()).filteredOn(item -> id.equals(item.id()))
+                    .singleElement().satisfies(item -> {
+                        assertThat(item.parseStatus()).isEqualTo("UNAVAILABLE");
+                        assertThat(item.extractionCoverage()).isEqualTo("UNKNOWN");
+                    });
+        }
+        jdbc.update("UPDATE ai_chat_attachment SET parse_status=NULL WHERE id=?", id);
+        var read = Arrays.stream(tools.callbacks(actor)).filter(tool -> tool.getToolDefinition().name().equals("readFile"))
+                .findFirst().orElseThrow();
+        assertThat(read.call("{\"versionId\":\"" + id + "\"}"))
+                .contains("actual token=***", "TEXT_EXTRACTED", "COMPLETE").doesNotContain("unsafe cached body", "hidden");
+        assertThat(history()).extracting(Message::getText).containsExactly("request");
+    }
+
+    @Test void missingOrImpossiblePageEvidenceDoesNotCertifyPdfMaterial() throws Exception {
+        String id = file("legacy.pdf", "application/pdf", new byte[]{1}, "unsafe cached PDF", null);
+        when(parser.render(any(), anyLong(), anyInt(), anyLong(), anyLong(), anyInt(), anyInt(), anyLong()))
+                .thenReturn(new AttachmentParseProcess.Render(List.of(), AttachmentParseProcess.Status.OK));
+        for (Integer count : Arrays.asList(null, -1, 0, 4)) {
+            jdbc.update("UPDATE ai_chat_attachment SET text_pages=? WHERE id=?", count, id);
+            assertThat(history()).extracting(Message::getText).containsExactly("request");
+            var metadata = attachments.metadataForMessages(session, List.of(user.getId()), 7L).get(user.getId()).get(0);
+            assertThat(metadata.parseStatus()).isEqualTo("UNAVAILABLE");
+            assertThat(metadata.textPages()).isNull();
+            assertThat(metadata.totalPages()).isNull();
+        }
+        jdbc.update("UPDATE ai_chat_attachment SET text_pages=2 WHERE id=?", id);
+        var prepared = history();
+        assertThat(prepared.get(0).getText()).contains("unsafe cached PDF", "PAGE_LIMIT", "\"textPages\":2", "\"totalPages\":3");
+        tools.revalidate(run, actor, prepared);
+        var library = new AttachmentLibrary(jdbc, repository, storage, mock(LiteUserAccess.class), new SensitiveDataFilter());
+        assertThat(library.list(7L, "legacy.pdf", 0, 50).items()).filteredOn(item -> id.equals(item.id())).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.parseStatus()).isEqualTo("TEXT_EXTRACTED");
+                    assertThat(item.extractionCoverage()).isEqualTo("PAGE_LIMIT");
+                    assertThat(item.textPages()).isEqualTo(2);
+                    assertThat(item.totalPages()).isEqualTo(3);
+                });
+        jdbc.update("UPDATE ai_chat_attachment SET text_pages=3 WHERE id=?", id);
+        assertThatThrownBy(() -> tools.revalidate(run, actor, prepared)).isInstanceOf(BusinessException.class);
+        jdbc.update("UPDATE ai_chat_attachment SET text_pages=2,parse_status=NULL WHERE id=?", id);
+        assertThatThrownBy(() -> tools.revalidate(run, actor, prepared)).isInstanceOf(BusinessException.class);
     }
 
     @Test void readsEachHistorySourceInBatchesAndRetainsIndependentTextAndMediaProofs() throws Exception {

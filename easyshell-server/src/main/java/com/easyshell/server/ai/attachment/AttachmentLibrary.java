@@ -39,7 +39,8 @@ public class AttachmentLibrary {
     private final SensitiveDataFilter filter;
 
     public record Item(String id, String name, String mediaType, long sizeBytes, LocalDateTime createdAt,
-                       boolean inUse) {}
+                       boolean inUse, String parseStatus, String extractionCoverage, Integer textPages,
+                       Integer totalPages) {}
     public record Page(List<Item> items, long total, long totalBytes, long matches) {}
 
     @Transactional(readOnly = true)
@@ -55,10 +56,19 @@ public class AttachmentLibrary {
                 (rs, n) -> new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}, term, actor);
         var items = jdbc.query("SELECT a.id, a.original_name, a.media_type, a.size_bytes, a.created_at, "
                         + "(EXISTS (SELECT 1 " + LIVE_BINDINGS + "b.id=a.id) OR EXISTS (SELECT 1 "
-                        + LIVE_BINDINGS + "b.source_id=a.id)) " + ORIGINALS + " AND " + matching
+                        + LIVE_BINDINGS + "b.source_id=a.id)), a.parse_status, a.text_pages, a.total_pages, "
+                        + "CHAR_LENGTH(a.extracted_text)>0 " + ORIGINALS + " AND " + matching
                         + " ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?",
-                (rs, n) -> new Item(rs.getString(1), filter.filter(rs.getString(2)), rs.getString(3),
-                        rs.getLong(4), rs.getObject(5, LocalDateTime.class), rs.getBoolean(6)), actor, term, limit, page * limit);
+                (rs, n) -> {
+                    String type = rs.getString(3);
+                    var extraction = AttachmentExtraction.stored(type, rs.getString(7),
+                            rs.getObject(8, Integer.class), rs.getObject(9, Integer.class));
+                    if (extraction.hasText() && !rs.getBoolean(10)) extraction = AttachmentExtraction.UNKNOWN;
+                    return new Item(rs.getString(1), filter.filter(rs.getString(2)), type,
+                            rs.getLong(4), rs.getObject(5, LocalDateTime.class), rs.getBoolean(6),
+                            extraction.status().name(), extraction.coverage().name(),
+                            extraction.textPages(), extraction.totalPages());
+                }, actor, term, limit, page * limit);
         return new Page(items, counts[0], counts[1], counts[2]);
     }
 

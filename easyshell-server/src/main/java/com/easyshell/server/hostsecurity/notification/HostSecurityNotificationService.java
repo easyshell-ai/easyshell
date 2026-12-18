@@ -12,6 +12,9 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityNotificationRepo
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -20,8 +23,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.List;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -40,6 +46,8 @@ public class HostSecurityNotificationService {
     private static final int MAX_SUMMARY = 240;
     private static final int MAX_MESSAGE = 800;
     private static final int MAX_ERROR = 500;
+    private static final ObjectMapper RECEIPTS = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final HostSecurityNotificationRepository notifications;
     private final HostSecurityScanRepository scans;
@@ -151,8 +159,8 @@ public class HostSecurityNotificationService {
     private void deliverInApp(HostSecurityNotificationEvent event, HostSecurityScan scan,
                               Long actorId, HostSecurityNotification row) {
         if (actorId == null || actorId <= 0) {
-            finish(row, HostSecurityNotificationStatus.SKIPPED, null, "actor_unavailable", false);
-            audit(actorId, "SECURITY_NOTIFICATION_RESULT", row, "channel=inapp;status=SKIPPED", "skipped");
+            finish(row, actorId, new DeliveryReceipt(IN_APP_CHANNEL, PushOutcome.INVALID_TARGET, 0, Map.of()),
+                    "actor_unavailable");
             return;
         }
         String title = "主机安全提醒";
@@ -165,11 +173,9 @@ public class HostSecurityNotificationService {
         } catch (RuntimeException failure) {
             written = false;
         }
-        HostSecurityNotificationStatus status = written
-                ? HostSecurityNotificationStatus.DELIVERED : HostSecurityNotificationStatus.FAILED;
-        finish(row, status, LocalDateTime.now(), written ? null : "inapp_write_failed", true);
-        audit(actorId, "SECURITY_NOTIFICATION_RESULT", row,
-                "channel=inapp;status=" + status, written ? "delivered" : "failed");
+        PushOutcome outcome = written ? PushOutcome.DELIVERED : PushOutcome.PUSH_FAILED;
+        finish(row, actorId, new DeliveryReceipt(IN_APP_CHANNEL, outcome, 1, Map.of(outcome, 1)),
+                written ? null : "inapp_write_failed");
     }
 
     private void deliverExternal(HostSecurityNotificationEvent event, HostSecurityNotification row,
@@ -180,54 +186,32 @@ public class HostSecurityNotificationService {
             receipt = channels.pushMessageDetailed(channel, message);
         } catch (RuntimeException transport) {
             // The transport may already have sent before the exception surfaced.
-            finish(row, HostSecurityNotificationStatus.UNKNOWN, LocalDateTime.now(),
-                    "transport_exception", true);
-            audit(actorId, "SECURITY_NOTIFICATION_RESULT", row,
-                    "channel=" + channel + ";status=UNKNOWN;outcome=exception", "unknown");
+            finish(row, actorId, DeliveryReceipt.unknown(channel), "transport_exception");
             return;
         }
-        PushOutcome outcome = receipt == null || receipt.outcome() == null
-                ? PushOutcome.UNKNOWN : receipt.outcome();
-        HostSecurityNotificationStatus status = switch (outcome) {
-            case DELIVERED -> HostSecurityNotificationStatus.DELIVERED;
-            case PUSH_FAILED -> HostSecurityNotificationStatus.FAILED;
-            case CHANNEL_UNKNOWN, CHANNEL_NOT_RUNNING, NO_TARGETS, INVALID_TARGET, NOT_CONFIGURED,
-                    INVALID_MESSAGE, AUTH_UNAVAILABLE ->
-                    HostSecurityNotificationStatus.SKIPPED;
-            case UNKNOWN -> HostSecurityNotificationStatus.UNKNOWN;
-        };
-        boolean attempted = outcome.attempted();
-        String targets = targetSummary(receipt);
-        boolean partial = receipt != null && receipt.partial();
-        String error = switch (status) {
-            case DELIVERED -> partial ? "partial;" + targets : null;
-            case FAILED, UNKNOWN -> "outcome=" + outcome.code() + ";" + targets;
-            default -> "outcome=" + outcome.code();
-        };
-        finish(row, status, attempted ? LocalDateTime.now() : null, error, attempted);
-        String result = switch (status) {
-            case DELIVERED -> "delivered";
-            case FAILED -> "failed";
-            case UNKNOWN -> "unknown";
-            case SKIPPED -> "skipped";
-            case PENDING -> "pending";
-        };
-        audit(actorId, "SECURITY_NOTIFICATION_RESULT", row,
-                "channel=" + channel + ";status=" + status + ";outcome=" + outcome + ";" + targets, result);
+        DeliveryReceipt result = DeliveryReceipt.external(channel, receipt);
+        finish(row, actorId, result,
+                result.outcome() == PushOutcome.DELIVERED ? null : "outcome=" + result.outcome().code());
     }
 
-    private void finish(HostSecurityNotification row, HostSecurityNotificationStatus status,
-                        LocalDateTime sentAt, String error, boolean attempted) {
-        row.setStatus(status);
+    private void finish(HostSecurityNotification row, Long actorId, DeliveryReceipt receipt, String error) {
+        boolean attempted = receipt.outcome().attempted();
+        row.setDeliveryReceiptJson(receipt.encode());
+        row.setStatus(receipt.status());
         row.setAttempt(attempted ? 1 : 0);
-        row.setSentAt(sentAt);
+        row.setSentAt(attempted ? LocalDateTime.now() : null);
         row.setLastError(error == null ? null : bound(sensitive.filter(error), MAX_ERROR));
         try {
             notifications.save(row);
         } catch (RuntimeException failure) {
             log.warn("Security notification result write failed id={} class={}",
                     row.getId(), failure.getClass().getSimpleName());
+            return;
         }
+        audit(actorId, "SECURITY_NOTIFICATION_RESULT", row,
+                "channel=" + receipt.channel() + ";status=" + receipt.status() + ";outcome=" + receipt.outcome()
+                        + ";targets=" + receipt.targets() + ";counts=" + receipt.counts(),
+                receipt.state().toLowerCase(Locale.ROOT));
     }
 
     private void audit(Long actorId, String action, HostSecurityNotification row,
@@ -271,48 +255,111 @@ public class HostSecurityNotificationService {
         };
     }
 
-    private static String targetSummary(ChannelMessageRouter.PushReceipt receipt) {
-        if (receipt == null || receipt.targets() == null || receipt.targets().isEmpty()) {
-            return "targets=0";
+    /** Only the outcome histogram crosses the persistence boundary, never the router's target keys. */
+    private record DeliveryReceipt(String channel, PushOutcome outcome, int targets, Map<PushOutcome, Integer> counts) {
+        static DeliveryReceipt unknown(String channel) {
+            return new DeliveryReceipt(channel, PushOutcome.UNKNOWN, 0, Map.of());
         }
-        int delivered = 0;
-        int unknown = 0;
-        int rejected = 0;
-        for (PushOutcome outcome : receipt.targets().values()) {
-            if (outcome == PushOutcome.DELIVERED) delivered++;
-            else if (outcome == PushOutcome.UNKNOWN) unknown++;
-            else if (outcome == PushOutcome.PUSH_FAILED) rejected++;
+
+        static DeliveryReceipt external(String channel, ChannelMessageRouter.PushReceipt receipt) {
+            if (receipt == null || !receipt.consistent()) return unknown(channel);
+            var counts = new EnumMap<PushOutcome, Integer>(PushOutcome.class);
+            receipt.targets().values().forEach(value -> counts.merge(value, 1, Integer::sum));
+            return new DeliveryReceipt(channel, receipt.outcome(), receipt.targets().size(), counts);
         }
-        // Only counts and stable outcome names, never webhook URLs or destination credentials.
-        return "targets=" + receipt.targets().size() + ";delivered=" + delivered
-                + ";failed=" + rejected + ";unknown=" + unknown;
+
+        HostSecurityNotificationStatus status() {
+            return switch (outcome) {
+                case DELIVERED -> HostSecurityNotificationStatus.DELIVERED;
+                case PUSH_FAILED -> HostSecurityNotificationStatus.FAILED;
+                case CHANNEL_UNKNOWN, CHANNEL_NOT_RUNNING, NO_TARGETS, INVALID_TARGET, NOT_CONFIGURED,
+                        INVALID_MESSAGE, AUTH_UNAVAILABLE -> HostSecurityNotificationStatus.SKIPPED;
+                case UNKNOWN -> HostSecurityNotificationStatus.UNKNOWN;
+            };
+        }
+
+        String state() {
+            return outcome == PushOutcome.DELIVERED && counts.getOrDefault(PushOutcome.DELIVERED, 0) < targets
+                    ? "PARTIAL" : status().name();
+        }
+
+        String encode() {
+            try {
+                return RECEIPTS.writeValueAsString(this);
+            } catch (JsonProcessingException invalid) {
+                throw new IllegalStateException("Invalid notification receipt", invalid);
+            }
+        }
+
+        boolean matches(String storedChannel, String storedStatus, int attempt) {
+            if (channel == null || !channel.equals(storedChannel) || outcome == null || counts == null
+                    || !status().name().equals(storedStatus) || attempt != (outcome.attempted() ? 1 : 0)) return false;
+            if (IN_APP_CHANNEL.equals(channel)) {
+                return switch (outcome) {
+                    case INVALID_TARGET -> targets == 0 && counts.isEmpty();
+                    case DELIVERED, PUSH_FAILED -> targets == 1 && counts.equals(Map.of(outcome, 1));
+                    default -> false;
+                };
+            }
+            // Router precedence depends only on the distinct outcomes. Never expand untrusted totals.
+            var distinct = new HashMap<String, PushOutcome>();
+            long total = 0;
+            for (var entry : counts.entrySet()) {
+                if (entry.getValue() == null || entry.getValue() <= 0) return false;
+                total += entry.getValue();
+                distinct.put(entry.getKey().name(), entry.getKey());
+            }
+            return total == targets && new ChannelMessageRouter.PushReceipt(outcome, distinct).consistent();
+        }
     }
 
-    /**
-     * Best-effort read model for the scan detail. It aggregates durable facts only; it never
-     * converts UNKNOWN into FAILED and never triggers a retry. A missing scan row is ignored.
-     */
+    private static String recordedState(String channel, String status, int attempt, String payload) {
+        if ("PENDING".equals(status)) return status;
+        if (payload == null) {
+            // Legacy in-app writes have one definitive result. An external acknowledgment only proves some delivery.
+            if ("DELIVERED".equals(status) && (!IN_APP_CHANNEL.equals(channel) || attempt != 1)) return "UNKNOWN";
+            return status;
+        }
+        if (payload.length() > 1024) return "UNKNOWN";
+        try {
+            var tree = RECEIPTS.readTree(payload);
+            var receipt = RECEIPTS.treeToValue(tree, DeliveryReceipt.class);
+            // Require the exact persisted types; Jackson also accepts coerced numbers and enum ordinals by default.
+            if (receipt != null && receipt.matches(channel, status, attempt) && tree.equals(RECEIPTS.valueToTree(receipt))) {
+                return receipt.state();
+            }
+        } catch (JsonProcessingException | IllegalArgumentException invalid) {
+            // Invalid evidence affects this channel only; it is never a reason to send again.
+        }
+        return "UNKNOWN";
+    }
+
+    /** Read all channel facts for one scan in one query. Null means no notification rows exist. */
+    public static String verifiedScanState(JdbcTemplate jdbc, Long scanId) {
+        if (jdbc == null || scanId == null) return "UNKNOWN";
+        Set<String> states = new HashSet<>();
+        jdbc.query("""
+                SELECT channel,status,attempt,delivery_receipt_json
+                FROM host_security_notification WHERE scan_id=?
+                """, rs -> {
+            states.add(recordedState(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getString(4)));
+        }, scanId);
+        if (states.isEmpty()) return null;
+        if (states.contains("PENDING")) return "PENDING";
+        if (states.contains("PARTIAL") || states.contains("DELIVERED") && states.size() > 1) return "PARTIAL";
+        if (states.contains("DELIVERED")) return "DELIVERED";
+        if (states.contains("UNKNOWN")) return "UNKNOWN";
+        if (states.contains("FAILED")) return "FAILED";
+        return "SKIPPED";
+    }
+
     private void refreshScanState(Long scanId) {
         if (scanId == null) return;
         try {
             // The JDBC read needs the per-channel outcomes just written through JPA.
             notifications.flush();
-            List<String> statuses = jdbc.queryForList(
-                    """
-                    SELECT CASE WHEN status='DELIVERED' AND last_error LIKE 'partial;%'
-                           THEN 'PARTIAL' ELSE status END
-                    FROM host_security_notification WHERE scan_id=?
-                    """, String.class, scanId);
-            if (statuses.isEmpty()) return;
-            String state;
-            if (statuses.contains("PENDING")) state = "PENDING";
-            else if (statuses.contains("PARTIAL")
-                    || statuses.contains("DELIVERED") && (statuses.contains("FAILED") || statuses.contains("UNKNOWN")))
-                state = "PARTIAL";
-            else if (statuses.contains("DELIVERED")) state = "DELIVERED";
-            else if (statuses.contains("UNKNOWN")) state = "UNKNOWN";
-            else if (statuses.contains("FAILED")) state = "FAILED";
-            else state = "SKIPPED";
+            String state = verifiedScanState(jdbc, scanId);
+            if (state == null) return;
             jdbc.update("UPDATE host_security_scan SET notification_state=? WHERE id=?", state, scanId);
         } catch (RuntimeException failure) {
             log.warn("Security scan notification state refresh failed scan={} class={}",

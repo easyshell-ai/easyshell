@@ -44,8 +44,8 @@ public class AttachmentParseProcess {
 
     public enum Status { OK, TIMEOUT, ENCRYPTED, FAILED, OUTPUT_TOO_LARGE }
 
-    public record Text(String text, Status status) {
-        static Text failed(Status status) { return new Text(null, status); }
+    public record Text(String text, Status status, Integer textPages, Integer totalPages, boolean charLimited) {
+        static Text failed(Status status) { return new Text(null, status, null, null, false); }
     }
 
     public record Page(int number, byte[] png) {}
@@ -102,7 +102,22 @@ public class AttachmentParseProcess {
             if (!isRegularFile(output)) return Text.failed(Status.FAILED);
             long size = Files.size(output);
             if (size > settings.maxTextOutputBytes()) return Text.failed(Status.OUTPUT_TOO_LARGE);
-            return new Text(Files.readString(output, StandardCharsets.UTF_8), Status.OK);
+            Path coverage = job.resolve(AttachmentParseWorker.TEXT_COVERAGE);
+            if (!isRegularFile(coverage) || Files.size(coverage) > 32) return Text.failed(Status.FAILED);
+            var fields = Files.readAllLines(coverage, StandardCharsets.US_ASCII);
+            if (fields.size() != 3) return Text.failed(Status.FAILED);
+            int pages = Integer.parseInt(fields.get(0));
+            int total = Integer.parseInt(fields.get(1));
+            boolean limited = "1".equals(fields.get(2));
+            int expected = Math.min(Math.max(1, maxPages), total);
+            if ((!limited && !"0".equals(fields.get(2))) || pages < 0 || pages > expected
+                    || (pages == 0 && (limited || total != 0 || size != 0))
+                    || (!limited && pages != expected)) return Text.failed(Status.FAILED);
+            String text = Files.readString(output, StandardCharsets.UTF_8);
+            int limit = Math.max(1, maxChars);
+            if (text.length() > limit) return Text.failed(Status.OUTPUT_TOO_LARGE);
+            if (limited && text.length() < limit - 1) return Text.failed(Status.FAILED);
+            return new Text(text, Status.OK, pages, total, limited);
         } catch (IOException | RuntimeException unavailable) {
             return Text.failed(Status.FAILED);
         } finally {

@@ -257,7 +257,10 @@ public class WorkflowEngine {
             if (waiting.isEmpty()) {
                 return List.of();
             }
-            Map<String, WorkflowNodeRun> latest = latestByKey(runId);
+            List<WorkflowNodeRun> attempts = nodeRunRepository.findByRunId(runId);
+            Map<String, WorkflowNodeRun> latest = DagScheduler.latestByKey(attempts);
+            var bindings = attempts.stream().map(WorkflowNodeRun::getApprovalId).filter(Objects::nonNull)
+                    .collect(java.util.stream.Collectors.groupingBy(id -> id, java.util.stream.Collectors.counting()));
             for (WorkflowNodeRun row : waiting) {
                 WorkflowNodeRun newest = latest.get(row.getNodeKey());
                 if (claimed.putIfAbsent(row.getNodeKey(), row.getId()) != null
@@ -265,7 +268,10 @@ public class WorkflowEngine {
                     log.warn("拒绝不明确的审批 attempt: run={} node={}", runId, row.getNodeKey());
                     return List.of();
                 }
-                if (row.getApprovalId() == null) {
+                if (!runId.equals(row.getRunId()) || row.getAttempt() == null || row.getAttempt() < 1
+                        || row.getApprovalId() == null || row.getApprovalId() < 1
+                        || bindings.getOrDefault(row.getApprovalId(), 0L) != 1L
+                        || ("approval".equals(row.getNodeType()) && row.getTaskId() != null)) {
                     return List.of();
                 }
                 Optional<com.easyshell.server.model.entity.WorkflowApproval> approval =
@@ -273,6 +279,7 @@ public class WorkflowEngine {
                 if (approval.isEmpty() || !Objects.equals(runId, approval.get().getRunId())
                         || !Objects.equals(row.getNodeKey(), approval.get().getNodeKey())
                         || !Objects.equals(row.getNodeType(), approval.get().getNodeType())
+                        || !row.getApprovalId().equals(approval.get().getId())
                         || approval.get().getStatus() == null
                         || !Set.of("approved", "rejected", "timeout", "cancelled").contains(approval.get().getStatus())) {
                     return List.of();
@@ -686,7 +693,6 @@ public class WorkflowEngine {
         }
 
         publish(WorkflowEvent.of("NODE_STARTED", runId, node.getKey(), "attempt=" + row.getAttempt()));
-        long startedAtMillis = System.currentTimeMillis();
 
         NodeExecutor executor = registry.executorFor(node.nodeType());
         if (executor == null) {
@@ -731,24 +737,24 @@ public class WorkflowEngine {
                                         ? "SCRIPT_RETRY_UNSAFE" : "EXTERNAL_RETRY_UNSAFE",
                                 "节点返回失败；外部副作用未知，禁止自动重派", null, ref);
                     } else {
-                        finishNode(store, run, row, "failed", "NODE_FAILED", "节点返回失败", null, ref);
+                        handleFailure(run, node, row, store, "NODE_FAILED", "节点返回失败", ref);
                     }
                 }
             }
         } catch (NodeCancelledException e) {
             finishNode(store, run, row, "cancelled", "user_cancelled", e.getMessage(), null, ref);
         } catch (NodeFailedException e) {
-            handleFailure(run, def, node, row, executor, store, e.getCode(), e.getMessage(), startedAtMillis, ref);
+            handleFailure(run, node, row, store, e.getCode(), e.getMessage(), ref);
         } catch (ExpressionException e) {
-            handleFailure(run, def, node, row, executor, store, e.getCode(), e.getMessage(), startedAtMillis, ref);
+            handleFailure(run, node, row, store, e.getCode(), e.getMessage(), ref);
         } catch (BusinessException e) {
             // Dispatch errors such as 449 may include risk levels or matched patterns, but not the original script (C-9).
-            handleFailure(run, def, node, row, executor, store,
-                    e.getCode() == 503 ? "EXECUTION_UNAVAILABLE" : "RISK_BLOCKED", e.getMessage(), startedAtMillis, ref);
+            handleFailure(run, node, row, store,
+                    e.getCode() == 503 ? "EXECUTION_UNAVAILABLE" : "RISK_BLOCKED", e.getMessage(), ref);
         } catch (Exception e) {
             log.error("节点执行未预期异常: run={} node={}", runId, node.getKey(), e);
-            handleFailure(run, def, node, row, executor, store, "NODE_INTERNAL",
-                    "节点内部错误: " + e.getClass().getSimpleName(), startedAtMillis, ref);
+            handleFailure(run, node, row, store, "NODE_INTERNAL",
+                    "节点内部错误: " + e.getClass().getSimpleName(), ref);
         } finally {
             // Diagnostics only: do not pass failed/cancelled output buffers into finishAttempt.
             try {
@@ -812,9 +818,8 @@ public class WorkflowEngine {
         }
     }
 
-    private void handleFailure(WorkflowRun run, WorkflowDefinition def, WorkflowNode node, WorkflowNodeRun row,
-                               NodeExecutor executor, VariableStore store, String code, String message,
-                               long startedAtMillis, RecoveryAttemptRef ref) {
+    private void handleFailure(WorkflowRun run, WorkflowNode node, WorkflowNodeRun row,
+                               VariableStore store, String code, String message, RecoveryAttemptRef ref) {
         if (ref != null) {
             // A recovery delivery is never retried from an uncertain executor result.
             finishNode(store, run, row, "failed", code, message, null, ref);
@@ -827,19 +832,14 @@ public class WorkflowEngine {
         }
         int attempt = row.getAttempt() == null ? 1 : row.getAttempt();
         int allowed = isStrictAi(node) ? 1 : node.retryMaxOrDefault(0) + 1;
-        boolean retryable = executor.retryable(new NodeFailedException(code, message)) || defaultRetryable(code);
-        if (retryable && attempt < allowed) {
-            finishNode(store, run, row, "failed", code, message + "（attempt " + attempt + " 失败，将退避重试）", null, ref);
-            scheduleRetry(run, node, attempt);
+        if (DagScheduler.retryableCode(code) && attempt < allowed && row.getApprovalId() == null && row.getTaskId() == null) {
+            if (finishNode(store, null, run, row, "failed", code,
+                    message + "（attempt " + attempt + " 失败，将退避重试）", null, false, ref)) {
+                scheduleRetry(run, node, attempt);
+            }
             return;
         }
         finishNode(store, run, row, "failed", code, message, null, ref);
-    }
-
-    /** Retry timeouts, network and I/O failures, and agent disconnects. Do not retry type, validation, BANNED, or permission failures (§3.12). */
-    private boolean defaultRetryable(String code) {
-        return "NODE_TIMEOUT".equals(code) || "NODE_INTERNAL".equals(code)
-                || "AGENT_OFFLINE".equals(code) || "AGENT_DISPATCH_FAILED".equals(code);
     }
 
     private void scheduleRetry(WorkflowRun run, WorkflowNode node, int attempt) {
@@ -1203,17 +1203,7 @@ public class WorkflowEngine {
             return false;
         }
 
-        // 2. The approval was rejected and definition.onRejection is abort (§3.8).
-        if ("abort".equals(def.onRejectionOrAbort())) {
-            boolean rejected = rows.stream().anyMatch(r -> "failed".equals(r.getStatus())
-                    && r.getErrorMessage() != null && r.getErrorMessage().startsWith("approval_rejected"));
-            if (rejected) {
-                cancelRun(current, "failed", "approval_rejected");
-                return false;
-            }
-        }
-
-        // 3. Set the run to waiting only when every node in this wave is terminal or waiting (MF-9).
+        // Set the run to waiting only when every node in this wave is terminal or waiting (MF-9).
         if (properties.getEngine().isDurableResumeEnabled()
                 && rows.stream().anyMatch(row -> "running".equals(row.getStatus()))) {
             // Known aborts above retain priority; unknown work never opens another wave.
@@ -1237,14 +1227,57 @@ public class WorkflowEngine {
                                           Map<String, WorkflowNodeRun> latest) {
         for (WorkflowNode node : def.getNodes()) {
             WorkflowNodeRun row = latest.get(node.getKey());
-            if (row != null && NODE_FAILED.contains(row.getStatus())
-                    && (isStrictAi(node) || (!DagScheduler.hasRetryRemaining(node, row)
-                    && FailurePolicyResolver.ownFailure(node, def) == FailurePolicy.ABORT))) {
+            if (row == null || !NODE_FAILED.contains(row.getStatus())) continue;
+            if (node.nodeType() == NodeType.APPROVAL || "approval".equals(row.getNodeType())) {
+                ApprovalFailure failure = approvalFailure(run.getId(), node, row);
+                if (failure == ApprovalFailure.UNKNOWN) {
+                    cancelRun(run, "failed", "approval_outcome_unknown");
+                    return true;
+                }
+                if (failure == ApprovalFailure.REJECTED && !"continue".equals(def.onRejectionOrAbort())) {
+                    cancelRun(run, "failed", "approval_rejected");
+                    return true;
+                }
+            }
+            if (isStrictAi(node) || (!DagScheduler.hasRetryRemaining(node, row)
+                    && FailurePolicyResolver.ownFailure(node, def) == FailurePolicy.ABORT)) {
                 cancelRun(run, "failed", "upstream_failed", "node_failed:" + node.getKey());
                 return true;
             }
         }
         return false;
+    }
+
+    private enum ApprovalFailure { REJECTED, OTHER, UNKNOWN }
+
+    /** A legacy attempt may lack a code, but only its own persisted decision can prove rejection. */
+    private ApprovalFailure approvalFailure(String runId, WorkflowNode node, WorkflowNodeRun row) {
+        if (node.nodeType() != NodeType.APPROVAL || !"approval".equals(row.getNodeType())
+                || !runId.equals(row.getRunId()) || !node.getKey().equals(row.getNodeKey())
+                || row.getAttempt() == null || row.getAttempt() < 1 || row.getTaskId() != null) {
+            return ApprovalFailure.UNKNOWN;
+        }
+        String code = row.getErrorCode();
+        if (row.getApprovalId() == null) {
+            return DagScheduler.retryableAttempt(node.getType(), row) ? ApprovalFailure.OTHER : ApprovalFailure.UNKNOWN;
+        }
+        if (row.getApprovalId() < 1) return ApprovalFailure.UNKNOWN;
+        var approval = approvalRepository.findById(row.getApprovalId()).orElse(null);
+        if (approval == null || !row.getApprovalId().equals(approval.getId())
+                || !runId.equals(approval.getRunId()) || !node.getKey().equals(approval.getNodeKey())
+                || !"approval".equals(approval.getNodeType())
+                || nodeRunRepository.countByRunIdAndApprovalId(runId, row.getApprovalId()) != 1) {
+            return ApprovalFailure.UNKNOWN;
+        }
+        if ("failed".equals(row.getStatus()) && "rejected".equals(approval.getStatus())
+                && (code == null || "approval_rejected".equals(code))) return ApprovalFailure.REJECTED;
+        if ("failed".equals(row.getStatus()) && "timeout".equals(approval.getStatus())
+                && (code == null || "approval_timeout".equals(code))) return ApprovalFailure.OTHER;
+        if (("failed".equals(row.getStatus()) || "cancelled".equals(row.getStatus()))
+                && "cancelled".equals(approval.getStatus()) && (code == null || "approval_cancelled".equals(code))) {
+            return ApprovalFailure.OTHER;
+        }
+        return ApprovalFailure.UNKNOWN;
     }
 
     private boolean isStrictAi(WorkflowNode node) {
@@ -1566,10 +1599,10 @@ public class WorkflowEngine {
         finishNode(store, attemptStore, run, row, status, errorCode, errorMessage, warningMessage, false, ref);
     }
 
-    private void finishNode(VariableStore store, VariableStore attemptStore, WorkflowRun run, WorkflowNodeRun row,
+    private boolean finishNode(VariableStore store, VariableStore attemptStore, WorkflowRun run, WorkflowNodeRun row,
                             String status, String errorCode, String errorMessage, String warningMessage,
                             boolean preserveApprovalBinding, RecoveryAttemptRef ref) {
-        if (ref != null && "RECOVERY_SUBMISSION_REJECTED".equals(errorCode)) return;
+        if (ref != null && "RECOVERY_SUBMISSION_REJECTED".equals(errorCode)) return false;
         State recoveryState = null;
         if (ref != null) {
             recoveryState = errorCode == null && ("succeeded".equals(status) || "skipped".equals(status))
@@ -1621,7 +1654,7 @@ public class WorkflowEngine {
         if (updated == 0) {
             log.info("迟到结果被丢弃（attempt 已终态或被并发收尾）: run={} node={} attempt={}",
                     run.getId(), row.getNodeKey(), row.getAttempt());
-            return;
+            return false;
         }
         if ("succeeded".equals(effectiveStatus) && attemptStore != null) {
             store.mergeAttempt(attemptStore, row.getNodeKey());
@@ -1633,6 +1666,7 @@ public class WorkflowEngine {
             case "cancelled" -> "NODE_CANCELLED";
             default -> "NODE_FAILED";
         }, run.getId(), row.getNodeKey(), effectiveStatus.equals("succeeded") ? null : filteredError));
+        return true;
     }
 
     void publishStaleNode(String runId, String nodeKey, String outcome) {
@@ -1681,6 +1715,7 @@ public class WorkflowEngine {
         row.setNodeType(node.getType());
         row.setAttempt(1);
         row.setStatus(status);
+        if ("cancelled".equals(status)) row.setErrorCode("NODE_CANCELLED");
         row.setErrorMessage(truncate(reason, 1000));
         row.setStartedAt(now);
         row.setFinishedAt(now);

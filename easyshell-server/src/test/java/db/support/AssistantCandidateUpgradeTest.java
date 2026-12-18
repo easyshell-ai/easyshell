@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AssistantCandidateUpgradeTest {
     @ParameterizedTest
-    @CsvSource({"finalmigration, 1.2.83, 1.2.102", "migration, 1.2.112, 1.2.131"})
+    @CsvSource({"finalmigration, 1.2.83, 1.2.103", "migration, 1.2.112, 1.2.132"})
     void preservesExistingKnowledgePrivatePinsAndWaitingDecisions(String location, String candidate, String latest)
             throws Exception {
         String url = "jdbc:h2:mem:assistant_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
@@ -44,7 +44,7 @@ class AssistantCandidateUpgradeTest {
                         'executeScript','WAITING',1,'{"payloadVersion":1}','legacy','2030-12-31 23:59:59')
                     """);
             var after = Flyway.configure().dataSource(url, "sa", "").locations(migrations).load();
-            assertThat(after.migrate().migrationsExecuted).isEqualTo(19);
+            assertThat(after.migrate().migrationsExecuted).isEqualTo(20);
             assertThat(after.info().current().getVersion().getVersion()).isEqualTo(latest);
             after.validate();
             assertThat(after.migrate().migrationsExecuted).isZero();

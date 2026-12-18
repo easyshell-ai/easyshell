@@ -45,17 +45,20 @@ class AttemptAllocatorH2Test extends MigratedH2TestSupport {
             nodes.saveAndFlush(persisted);
         });
         assertThat(allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("failed")
-                .warningMessage("APPROVAL_TIMEOUT_CAPPED；new diagnostic").build())).isEqualTo(1);
+                .warningMessage("APPROVAL_TIMEOUT_CAPPED；new diagnostic").build(),
+                ignored -> {}, false, null, null, "NODE_INTERNAL")).isEqualTo(1);
         String merged = nodes.findById(first.getId()).orElseThrow().getWarningMessage();
         assertThat(merged).isEqualTo("APPROVAL_TIMEOUT_CAPPED；token=***；new diagnostic");
         assertThat(allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("succeeded")
                 .warningMessage("late overwrite").outputJson("late output").build())).isZero();
         assertThat(nodes.findById(first.getId()).orElseThrow().getWarningMessage()).isEqualTo(merged);
         assertThat(nodes.findById(first.getId()).orElseThrow().getOutputJson()).isNull();
+        assertThat(nodes.findById(first.getId()).orElseThrow().getErrorCode()).isEqualTo("NODE_INTERNAL");
         var retry = allocator.startAttempt(id, "review", "approval", 1);
         var sibling = allocator.startAttempt(id, "sibling", "wait", 0);
         assertThat(allocator.finishAttempt(retry, AttemptAllocator.AttemptResult.builder().status("succeeded").build())).isEqualTo(1);
         assertThat(nodes.findById(retry.getId()).orElseThrow().getWarningMessage()).isNull();
+        assertThat(nodes.findById(retry.getId()).orElseThrow().getErrorCode()).isNull();
         assertThat(nodes.findById(sibling.getId()).orElseThrow().getWarningMessage()).isNull();
         var resumed = allocator.startAttempt(id, "resumed", "approval", 0);
         new TransactionTemplate(transactions).executeWithoutResult(tx -> {
@@ -93,12 +96,54 @@ class AttemptAllocatorH2Test extends MigratedH2TestSupport {
     }
 
     @Test
+    void winningFailureOwnsTheCodeAndThePersistedBindingDespiteLateResults() {
+        String id = "allocator-outcome";
+        run(id);
+        var allocator = new AttemptAllocator(nodes, runs, transactions);
+        var first = allocator.startAttempt(id, "review", "approval");
+        var actual = nodes.findById(first.getId()).orElseThrow();
+        actual.setApprovalId(123L);
+        nodes.saveAndFlush(actual);
+        var result = AttemptAllocator.AttemptResult.builder().status("failed")
+                .approvalId(456L).errorMessage("redacted").build();
+        assertThat(allocator.finishAttempt(first, result, ignored -> {}, false, null, null, "approval_rejected"))
+                .isEqualTo(1);
+        assertThat(allocator.finishAttempt(first, result, ignored -> {}, false, null, null, "NODE_TIMEOUT"))
+                .isZero();
+        var winner = nodes.findById(first.getId()).orElseThrow();
+        assertThat(winner.getErrorCode()).isEqualTo("APPROVAL_MISMATCH");
+        assertThat(winner.getErrorMessage()).isEqualTo("redacted");
+        assertThat(winner.getApprovalId()).isEqualTo(123L);
+        assertThat(allocator.startAttempt(id, "review", "approval", 1)).isNull();
+    }
+
+    @Test
+    void allocationRechecksMissingAndUnsupportedWaitEvidenceUnderTheRunLock() {
+        String id = "allocator-wait-evidence";
+        run(id);
+        var allocator = new AttemptAllocator(nodes, runs, transactions);
+        for (String key : java.util.List.of("legacy", "wait", "malformed")) {
+            var first = allocator.startAttempt(id, key, "wait");
+            String code = switch (key) {
+                case "legacy" -> null;
+                case "wait" -> "WAITING_UNSUPPORTED";
+                default -> "NODE_TIMEOUT" + "x".repeat(128);
+            };
+            var result = AttemptAllocator.AttemptResult.builder().status("failed").errorMessage("NODE_TIMEOUT: retry").build();
+            assertThat(allocator.finishAttempt(first, result, ignored -> {}, false, null, null, code)).isEqualTo(1);
+            assertThat(allocator.startAttempt(id, key, "wait", 1)).isNull();
+        }
+        assertThat(nodes.findByRunId(id)).hasSize(3);
+    }
+
+    @Test
     void timeoutCanRetryButTerminalTracesAndTerminalRunsCannotStart() {
         String id = "allocator-timeout";
         WorkflowRun run = run(id);
         AttemptAllocator allocator = new AttemptAllocator(nodes, runs, transactions);
         WorkflowNodeRun first = allocator.startAttempt(id, "node", "wait", 0);
-        allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("timeout").build());
+        allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("timeout").build(),
+                ignored -> {}, false, null, null, "NODE_TIMEOUT");
         WorkflowNodeRun retry = allocator.startAttempt(id, "node", "wait", 1);
         assertThat(retry).isNotNull();
         assertThat(retry.getAttempt()).isEqualTo(2);
@@ -127,7 +172,8 @@ class AttemptAllocatorH2Test extends MigratedH2TestSupport {
         run(id);
         AttemptAllocator allocator = new AttemptAllocator(nodes, runs, transactions);
         WorkflowNodeRun first = allocator.startAttempt(id, "node", "wait", 0);
-        allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("failed").build());
+        allocator.finishAttempt(first, AttemptAllocator.AttemptResult.builder().status("failed").build(),
+                ignored -> {}, false, null, null, "NODE_INTERNAL");
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch attempting = new CountDownLatch(1);
@@ -195,6 +241,7 @@ class AttemptAllocatorH2Test extends MigratedH2TestSupport {
             assertThat(finish.get(5, TimeUnit.SECONDS)).isZero();
             WorkflowNodeRun closed = nodes.findById(attempt.getId()).orElseThrow();
             assertThat(closed.getStatus()).isEqualTo("cancelled");
+            assertThat(closed.getErrorCode()).isEqualTo("RUN_TERMINATED");
             assertThat(closed.getOutputJson()).isNull();
             assertThat(closed.getApprovalId()).isEqualTo(123L);
             assertThat(closed.getCancelDelivered()).isFalse();
@@ -231,9 +278,11 @@ class AttemptAllocatorH2Test extends MigratedH2TestSupport {
         new AttemptAllocator(nodes, runs, rollbackAtCommit).finishAttempt(attempt, result, events::add);
         assertThat(events).isEmpty();
         assertThat(nodes.findById(attempt.getId()).orElseThrow().getStatus()).isEqualTo("running");
+        assertThat(nodes.findById(attempt.getId()).orElseThrow().getErrorCode()).isNull();
 
         assertThat(allocator.finishAttempt(attempt, result, events::add)).isZero();
         assertThat(events).containsExactly("timeout");
+        assertThat(nodes.findById(attempt.getId()).orElseThrow().getErrorCode()).isEqualTo("RUN_TERMINATED");
         assertThat(nodes.findById(attempt.getId()).orElseThrow().getOutputJson()).isNull();
         allocator.finishAttempt(attempt, result, events::add);
         assertThat(events).containsExactly("timeout");

@@ -130,7 +130,7 @@ class WorkflowMigrationH2Test {
                 entry("node_type", false), entry("attempt", false), entry("status", false),
                 entry("input_json", true), entry("output_json", true), entry("output_sha256", true),
                 entry("preview_sha256", true), entry("raw_params", true), entry("artifact_ids", true),
-                entry("error_message", true), entry("warning_message", true),
+                entry("error_message", true), entry("error_code", true), entry("warning_message", true),
                 entry("agent_versions", true), entry("cancel_delivered", false),
                 entry("task_id", true), entry("approval_id", true), entry("started_at", true),
                 entry("finished_at", true), entry("duration_ms", true),
@@ -220,7 +220,8 @@ class WorkflowMigrationH2Test {
                               "1.2.98", "1.2.99", "1.2.100", "1.2.101", "1.2.102", "1.2.103", "1.2.104",
                               "1.2.105", "1.2.106", "1.2.107", "1.2.108", "1.2.109", "1.2.110", "1.2.111", "1.2.112",
                               "1.2.113", "1.2.114", "1.2.115", "1.2.116", "1.2.117", "1.2.118", "1.2.119", "1.2.120",
-                              "1.2.121", "1.2.122", "1.2.123", "1.2.124", "1.2.127", "1.2.128", "1.2.129", "1.2.130", "1.2.131");
+                              "1.2.121", "1.2.122", "1.2.123", "1.2.124", "1.2.127", "1.2.128", "1.2.129", "1.2.130", "1.2.131",
+                              "1.2.132");
         MigrationVersion latest = java.util.Arrays.stream(applied)
                 .map(MigrationInfo::getVersion)
                 .filter(Objects::nonNull)

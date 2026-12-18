@@ -75,8 +75,9 @@ public class AttemptAllocator {
                     return null;
                 }
                 var previous = nodeRunRepository.findFirstByRunIdAndNodeKeyOrderByAttemptDesc(runId, nodeKey);
-                if (previous.isPresent() ? previous.get().getAttempt() != expectedPrevious
-                        || !("failed".equals(previous.get().getStatus()) || "timeout".equals(previous.get().getStatus()))
+                if (previous.isPresent() ? !DagScheduler.retryableAttempt(nodeType, previous.get())
+                        || previous.get().getAttempt() != expectedPrevious
+                        || !runId.equals(previous.get().getRunId()) || !nodeKey.equals(previous.get().getNodeKey())
                         : expectedPrevious != 0) {
                     return null;
                 }
@@ -139,7 +140,7 @@ public class AttemptAllocator {
                 // Finalize only the local record. External effects may still be running; do not claim cancellation was delivered.
                 String outcome = "timeout".equals(run.getStatus()) ? "timeout" : "cancelled";
                 int updated = nodeRunRepository.closeStaleAttempt(row.getId(), outcome,
-                        result.inputJson(), result.taskId(),
+                        result.inputJson(), result.taskId(), "RUN_TERMINATED",
                         "run 已结束或取消，迟到结果已丢弃；外部执行可能仍在运行",
                         LocalDateTime.now(), result.durationMs());
                 if (ref != null && updated != 1) {
@@ -156,15 +157,22 @@ public class AttemptAllocator {
                 // Return zero to prevent the caller from applying the result, even if this call finalized the running record.
                 return 0;
             }
-            // Merge diagnostics only under the existing run -> exact running attempt lock.
-            // Never save a detached executor row or change execution/recovery authority here.
-            String warning = mergeWarnings(null, result.warningMessage());
-            var warningRow = nodeRunRepository.lockRunningAttempt(row.getId(), row.getRunId(), row.getNodeKey(), row.getAttempt())
+            // Only the locked attempt can supply the approval binding; the executor row is detached.
+            var actual = nodeRunRepository.lockRunningAttempt(row.getId(), row.getRunId(), row.getNodeKey(), row.getAttempt())
                     .orElse(null);
-            if (warningRow != null) {
-                if (entityManager != null) entityManager.refresh(warningRow, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
-                if (java.util.Objects.equals(row.getNodeType(), warningRow.getNodeType()))
-                    warning = mergeWarnings(warningRow.getWarningMessage(), warning);
+            if (actual != null && entityManager != null) entityManager.refresh(actual, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            if (actual == null || !row.getId().equals(actual.getId()) || !row.getRunId().equals(actual.getRunId())
+                    || !row.getNodeKey().equals(actual.getNodeKey()) || !row.getNodeType().equals(actual.getNodeType())
+                    || !row.getAttempt().equals(actual.getAttempt()) || !"running".equals(actual.getStatus())) {
+                if (ref != null) throw new IllegalStateException("recovery node completion conflict: " + row.getId());
+                return 0;
+            }
+            String warning = mergeWarnings(actual.getWarningMessage(), result.warningMessage());
+            boolean mismatchedApproval = "approval".equals(actual.getNodeType())
+                    && (!java.util.Objects.equals(actual.getApprovalId(), row.getApprovalId())
+                        || !java.util.Objects.equals(actual.getApprovalId(), result.approvalId()));
+            if (mismatchedApproval && (ref != null || !"failed".equals(result.status()))) {
+                throw new NodeFailedException("APPROVAL_MISMATCH", "APPROVAL_MISMATCH");
             }
             int updated = nodeRunRepository.finishAttemptAtomically(
                 row.getId(),
@@ -175,8 +183,9 @@ public class AttemptAllocator {
                 result.previewSha256(),
                 result.rawParams(),
                 result.artifactIds(),
+                mismatchedApproval ? "APPROVAL_MISMATCH" : storedCode(errorCode),
                 result.errorMessage(),
-                 warning,
+                warning,
                 result.agentVersions(),
                 result.taskId(),
                 result.approvalId(),
@@ -189,6 +198,11 @@ public class AttemptAllocator {
             }
             return updated;
         });
+    }
+
+    private static String storedCode(String code) {
+        if (code == null) return null;
+        return code.length() <= 128 && code.matches("[A-Za-z][A-Za-z0-9_]*") ? code : "NODE_ERROR_UNKNOWN";
     }
 
     private String mergeWarnings(String existing, String incoming) {
@@ -258,7 +272,8 @@ public class AttemptAllocator {
         entityManager.refresh(approval, lock);
         if (!java.util.Objects.equals(actual.getRunId(), approval.getRunId())
                 || !java.util.Objects.equals(actual.getNodeKey(), approval.getNodeKey())
-                || !"approval".equals(approval.getNodeType()) || !decision.equals(approval.getStatus())) {
+                || !"approval".equals(approval.getNodeType()) || !decision.equals(approval.getStatus())
+                || nodeRunRepository.countByRunIdAndApprovalId(actual.getRunId(), actual.getApprovalId()) != 1) {
             return State.UNCERTAIN;
         }
         return "cancelled".equals(decision) ? State.CANCELLED : State.FAILED;

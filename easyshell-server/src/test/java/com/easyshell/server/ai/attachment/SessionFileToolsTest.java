@@ -170,20 +170,27 @@ class SessionFileToolsTest {
     @Test void pdfReportsTypedFailuresAndOnlyActualRenderedPageNumbers() throws Exception {
         var timeout = AttachmentParseProcess.Text.failed(AttachmentParseProcess.Status.TIMEOUT);
         when(parser.extractText(any(), anyLong(), anyInt(), anyInt(), anyLong())).thenReturn(timeout, timeout,
-                new AttachmentParseProcess.Text("body token=hidden", AttachmentParseProcess.Status.OK));
+                new AttachmentParseProcess.Text("body token=hidden", AttachmentParseProcess.Status.OK, 2, 4, false));
         var pdf = bind(new MockMultipartFile("file", "report.pdf", "application/pdf",
                 "%PDF-fixture".getBytes(StandardCharsets.US_ASCII)), 2L);
         var listing = call("findFiles", Map.of());
         assertThat(listing.at("/items/0/parseStatus").asText()).isEqualTo("PDF_UNVERIFIED");
+        assertThat(listing.at("/items/0/uploadParseStatus").asText()).isEqualTo("TIMEOUT");
         var failure = read(pdf.getId());
         assertThat(failure.path("parseStatus").asText()).isEqualTo("TIMEOUT");
         assertThat(failure.has("text")).isFalse();
+        assertThat(failure.has("textPages")).isFalse();
+        assertThat(failure.path("extractionCoverage").asText()).isEqualTo("NONE");
         when(parser.render(any(), anyLong(), anyInt(), anyLong(), anyLong(), anyInt(), anyInt(), anyLong()))
                 .thenReturn(new AttachmentParseProcess.Render(List.of(new AttachmentParseProcess.Page(2, new byte[]{1, 2, 3})),
                         AttachmentParseProcess.Status.OK));
         var result = read(pdf.getId());
         assertThat(result.path("text").asText()).isEqualTo("body token=***");
         assertThat(result.path("renderedPages").toString()).isEqualTo("[2]");
+        assertThat(result.path("textPages").asInt()).isEqualTo(2);
+        assertThat(result.path("totalPages").asInt()).isEqualTo(4);
+        assertThat(result.path("extractionCoverage").asText()).isEqualTo("PAGE_LIMIT");
+        assertThat(attachments.read(pdf.getId(), 7L).parseStatus()).isEqualTo("TIMEOUT");
         assertThat(result.path("mediaDelivered").asBoolean(true)).isFalse();
         assertThat(result.path("textMayBePartial").asBoolean()).isTrue();
         assertThat(result.toString()).doesNotContain("AQID", "hidden", "png", "fixture");

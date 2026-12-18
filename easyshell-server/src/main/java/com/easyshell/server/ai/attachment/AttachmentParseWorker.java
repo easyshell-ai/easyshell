@@ -35,6 +35,7 @@ public final class AttachmentParseWorker {
     static final int EXIT_FAILED = 4;
 
     private static final long MIXED_MEMORY_BYTES = 32L * 1024 * 1024;
+    static final String TEXT_COVERAGE = "coverage.txt";
 
     private AttachmentParseWorker() {
     }
@@ -70,19 +71,34 @@ public final class AttachmentParseWorker {
             if (document.isEncrypted()) return EXIT_ENCRYPTED;
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
-            int pages = Math.min(document.getNumberOfPages(), maxPages);
+            int totalPages = document.getNumberOfPages();
+            int pages = Math.min(totalPages, maxPages);
+            int textPages = 0;
+            boolean charLimited = false;
             StringBuilder text = new StringBuilder();
-            for (int page = 1; page <= pages && text.length() < maxChars; page++) {
+            while (textPages < pages) {
+                int page = textPages + 1;
                 stripper.setStartPage(page);
                 stripper.setEndPage(page);
-                text.append(stripper.getText(document));
-                if (text.length() >= maxChars) break;
+                String body = stripper.getText(document).replace("\u0000", "");
+                textPages++;
+                int remaining = maxChars - text.length();
+                if (body.length() > remaining) {
+                    if (Character.isHighSurrogate(body.charAt(remaining - 1))) remaining--;
+                    text.append(body, 0, remaining);
+                    charLimited = true;
+                    break;
+                }
+                text.append(body);
+                if (text.length() == maxChars) {
+                    charLimited = textPages < pages;
+                    break;
+                }
             }
-            String extracted = text.toString().replace("\u0000", "");
-            if (extracted.length() > maxChars) {
-                extracted = extracted.substring(0, maxChars) + "\n…[PDF text truncated]";
-            }
-            Files.writeString(output, extracted, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW,
+            Files.writeString(output, text, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+            Files.writeString(resolve(TEXT_COVERAGE), textPages + "\n" + totalPages + "\n" + (charLimited ? 1 : 0),
+                    StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         }
         return EXIT_OK;

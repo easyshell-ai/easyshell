@@ -628,13 +628,6 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         ctx.nodeRun().setAgentVersions(agentVersionsJson(agentIds));
     }
 
-    @Override
-    public boolean retryable(Throwable t) {
-        // A bound task is the durable operation. Never create a replacement task automatically,
-        // even if transport/timeout exceptions are wrapped by another consumer.
-        return false;
-    }
-
     // ------------------------------------------------------------------
     // Internal helpers
     // ------------------------------------------------------------------

@@ -1370,6 +1370,7 @@ class WorkflowEngineH2Test {
             assertThat(wroteLate.await(5, TimeUnit.SECONDS)).isTrue();
             WorkflowNodeRun check = nodeRun(run.getId(), "check");
             assertThat(check.getStatus()).isEqualTo("failed");
+            assertThat(check.getErrorCode()).isEqualTo("NODE_TIMEOUT");
             assertThat(check.getOutputJson()).isNull();
             WorkflowRun reloaded = runRepository.findById(run.getId()).orElseThrow();
             assertThat(reloaded.getVariablesJson()).doesNotContain("nodes.check.output", "maxPcent");
@@ -1570,9 +1571,44 @@ class WorkflowEngineH2Test {
 
         assertThat(terminal.getStatus()).isEqualTo("failed");
         assertThat(statusOf(run.getId(), "approve")).isEqualTo("failed");
+        assertThat(nodeRun(run.getId(), "approve").getErrorCode()).isEqualTo("approval_rejected");
         assertThat(nodeRun(run.getId(), "approve").getErrorMessage()).contains("approval_rejected");
         assertThat(statusOf(run.getId(), "notify")).as(dumpRun()).isEqualTo("cancelled");
         assertThat(terminal.getErrorMessage()).contains("approval_rejected");
+    }
+
+    @Test
+    void concurrentRejectionsSettleTheOriginalAttemptOnlyOnce() throws Exception {
+        WorkflowRun run = startRun(approvalDefinition(), Map.of());
+        awaitStatus(run.getId(), "waiting");
+        WorkflowNodeRun gate = nodeRun(run.getId(), "approve");
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Integer> reject = () -> {
+                start.await(5, TimeUnit.SECONDS);
+                try {
+                    resumeService.decide(gate.getApprovalId(), "rejected", 9L, "redacted");
+                    return 200;
+                } catch (BusinessException ex) {
+                    return ex.getCode();
+                }
+            };
+            var first = pool.submit(reject);
+            var second = pool.submit(reject);
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+            assertThat(awaitTerminal(run.getId()).getErrorMessage()).isEqualTo("approval_rejected");
+            assertThat(nodeRunRepository.findByRunId(run.getId())).filteredOn(row -> "approve".equals(row.getNodeKey()))
+                    .singleElement().satisfies(row -> {
+                        assertThat(row.getId()).isEqualTo(gate.getId());
+                        assertThat(row.getApprovalId()).isEqualTo(gate.getApprovalId());
+                        assertThat(row.getErrorCode()).isEqualTo("approval_rejected");
+                    });
+            assertThat(statusOf(run.getId(), "notify")).isEqualTo("cancelled");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -2312,6 +2348,7 @@ class WorkflowEngineH2Test {
         var rows = nodeRunRepository.findByRunId(run.getId());
         assertThat(rows).hasSize(1);
         assertThat(rows.get(0).getStatus()).isEqualTo("failed");
+        assertThat(rows.get(0).getErrorCode()).isEqualTo("WAITING_UNSUPPORTED");
         assertThat(rows.get(0).getErrorMessage()).startsWith("WAITING_UNSUPPORTED:");
         assertThat(stub(NodeType.WAIT).calls).hasValue(1);
     }
@@ -2651,6 +2688,86 @@ class WorkflowEngineH2Test {
         return approvalRepository.saveAndFlush(approval);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"rejected", "legacyRejected", "timeout", "wrongRun", "wrongNode", "wrongType",
+            "duplicateBinding", "missingBinding", "missingDecision", "approved", "conflict", "legacyUnknown"})
+    void recoveredApprovalRequiresItsOwnPersistedDecisionBeforePartialDownstream(String scenario) {
+        WorkflowNode gate = node("gate", "approval", Map.of("title", "gate"));
+        gate.setRetryMax(2);
+        WorkflowNode downstream = node("downstream", "wait", Map.of());
+        downstream.setOnFailure("partial");
+        Long version = publishNodes(List.of(gate, downstream), List.of(edge("gate", "downstream")));
+        WorkflowRun run = newRunningRun(version, "{}");
+        var approval = approvalFixture("wrongRun".equals(scenario) ? newRunningRun(version, "{}").getId() : run.getId(),
+                "wrongNode".equals(scenario) ? "other" : "gate", "wrongType".equals(scenario) ? "script-exec" : "approval");
+        approval.setStatus(switch (scenario) {
+            case "timeout" -> "timeout";
+            case "approved" -> "approved";
+            default -> "rejected";
+        });
+        approvalRepository.saveAndFlush(approval);
+        var failed = attemptAllocator.startAttempt(run.getId(), "gate", "approval");
+        failed.setStatus("failed");
+        failed.setErrorCode(switch (scenario) {
+            case "legacyRejected", "legacyUnknown" -> null;
+            case "timeout", "conflict" -> "approval_timeout";
+            default -> "approval_rejected";
+        });
+        failed.setApprovalId(switch (scenario) {
+            case "missingBinding", "legacyUnknown" -> null;
+            case "missingDecision" -> Long.MAX_VALUE;
+            default -> approval.getId();
+        });
+        failed.setErrorMessage("timeout".equals(scenario) ? "approval_rejected: misleading" : "redacted");
+        nodeRunRepository.saveAndFlush(failed);
+        if ("duplicateBinding".equals(scenario)) {
+            var second = new WorkflowNodeRun();
+            second.setId("duplicate-" + run.getId());
+            second.setRunId(run.getId());
+            second.setNodeKey("gate");
+            second.setNodeType("approval");
+            second.setAttempt(2);
+            second.setStatus("failed");
+            second.setErrorCode("approval_rejected");
+            second.setApprovalId(approval.getId());
+            nodeRunRepository.saveAndFlush(second);
+        }
+
+        engine.drive(run);
+
+        WorkflowRun result = runRepository.findById(run.getId()).orElseThrow();
+        assertThat(result.getStatus()).isEqualTo("failed");
+        if ("timeout".equals(scenario)) {
+            assertThat(stub(NodeType.WAIT).calls).hasValue(1);
+            assertThat(statusOf(run.getId(), "downstream")).isEqualTo("succeeded");
+        } else {
+            assertThat(stub(NodeType.WAIT).calls).hasValue(0);
+            assertThat(statusOf(run.getId(), "downstream")).isEqualTo("cancelled");
+            assertThat(result.getErrorMessage()).isEqualTo(switch (scenario) {
+                case "rejected", "legacyRejected" -> "approval_rejected";
+                default -> "approval_outcome_unknown";
+            });
+        }
+    }
+
+    @Test
+    void nonApprovalErrorCannotImpersonateARejectedDecision() {
+        WorkflowNode wait = node("pause", "wait", Map.of());
+        WorkflowNode downstream = node("downstream", "wait", Map.of());
+        downstream.setOnFailure("partial");
+        var run = newRunningRun(publishNodes(List.of(wait, downstream), List.of(edge("pause", "downstream"))), "{}");
+        stub(NodeType.WAIT).behavior = ctx -> {
+            if ("pause".equals(ctx.node().getKey())) throw new NodeFailedException("approval_rejected", "redacted");
+            return NodeOutcome.SUCCEEDED;
+        };
+
+        engine.drive(run);
+
+        assertThat(nodeRun(run.getId(), "pause").getErrorCode()).isEqualTo("approval_rejected");
+        assertThat(statusOf(run.getId(), "downstream")).isEqualTo("succeeded");
+        assertThat(stub(NodeType.WAIT).calls).hasValue(2);
+    }
+
     @Test
     void recoveryAbortsPersistedNonRetryableFailureBeforePartialDownstream() {
         WorkflowNode failed = node("failed", "script-exec", Map.of());
@@ -2836,6 +2953,7 @@ class WorkflowEngineH2Test {
                 .orElseThrow();
         assertThat(timedOut.getAttempt()).isEqualTo(2);
         assertThat(timedOut.getStatus()).as(dumpRun()).isEqualTo("timeout");
+        assertThat(timedOut.getErrorCode()).isEqualTo("NODE_TIMEOUT");
         assertThat(timedOut.getApprovalId()).isEqualTo(456L);
         // The watchdog records the timeout reason in error_message for the terminal state.
         assertThat(timedOut.getErrorMessage()).contains("看门狗兜底");

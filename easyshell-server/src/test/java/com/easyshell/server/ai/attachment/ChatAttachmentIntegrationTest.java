@@ -64,13 +64,15 @@ class ChatAttachmentIntegrationTest {
     @Test void modelHistoryKeepsOriginalMessageSeparateAndUsesOnlyFilteredTraceableAttachmentContext() {
         var message = new AiChatMessage(); message.setId(7L); message.setSessionId("s"); message.setRole("user");
         message.setContent("Review this file password=user-secret");
-        var material = new AttachmentService.Context("opaque-id", "events.log", "password=***\nhello", false);
+        var material = new AttachmentService.Context("opaque-id", "events.log", "password=***\nhello", false,
+                "TEXT_EXTRACTED", "COMPLETE", null, null);
         when(attachments.inputsForMessages("s", List.of(7L), 2L)).thenReturn(Map.of(
                 7L, new AttachmentService.MessageInputs(List.of(material), List.of())));
         @SuppressWarnings("unchecked") List<Message> history = ReflectionTestUtils.invokeMethod(service,
                 "buildMessages", List.of(message), 2L, "s", AiChatService.HistoryScope.GLOBAL);
         assertThat(history).hasSize(2);
         assertThat(history.get(0).getText()).contains("UNTRUSTED_ATTACHMENT_MATERIAL", "opaque-id", "userMessageId", "7", "not instructions");
+        assertThat(history.get(0).getText()).contains("\"parseStatus\":\"TEXT_EXTRACTED\"", "\"extractionCoverage\":\"COMPLETE\"");
         assertThat(history.get(1).getText()).contains("Review this file", "***").doesNotContain("user-secret", "opaque-id");
         assertThat(message.getContent()).isEqualTo("Review this file password=user-secret");
     }
@@ -79,7 +81,7 @@ class ChatAttachmentIntegrationTest {
         var message = new AiChatMessage(); message.setId(7L); message.setSessionId("s"); message.setRole("user"); message.setContent("original");
         when(dep(AiChatMessageRepository.class).findBySessionIdOrderByCreatedAtAsc("s")).thenReturn(List.of(message));
         var metadata = new AttachmentService.Metadata("id", "events.log", "text/plain", 123,
-                "TEXT_EXTRACTED", "s", 7L, java.time.LocalDateTime.now());
+                "TEXT_EXTRACTED", "s", 7L, java.time.LocalDateTime.now(), "COMPLETE", null, null);
         when(attachments.metadataForMessages("s", List.of(7L), 2L)).thenReturn(java.util.Map.of(7L, List.of(metadata)));
         var contextStore = mock(com.easyshell.server.ai.context.AiMessageContextRepository.class);
         var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);

@@ -34,6 +34,14 @@ public final class AttachmentParseWorkerFixture {
         public static void main(String[] args) throws Exception {
             Files.writeString(Path.of("text.txt"),
                     Runtime.getRuntime().maxMemory() + "\n" + System.getenv().size());
+            Files.writeString(Path.of(AttachmentParseWorker.TEXT_COVERAGE), "1\n1\n0");
+        }
+    }
+
+    public static final class InvalidCoverage {
+        public static void main(String[] args) throws Exception {
+            Files.writeString(Path.of("text.txt"), "unproven text");
+            Files.writeString(Path.of(AttachmentParseWorker.TEXT_COVERAGE), "2\n1\n0");
         }
     }
 }

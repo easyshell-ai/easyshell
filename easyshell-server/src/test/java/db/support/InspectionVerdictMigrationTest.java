@@ -39,7 +39,7 @@ class InspectionVerdictMigrationTest {
                     "MISSING_INDEX:ai_inspect_report.idx_air_analysis_deadline");
 
             var upgrade = Flyway.configure().dataSource(source).locations(path).load();
-            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5);
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(6);
             upgrade.validate();
             assertThat(inventory(track, connection)).isEmpty();
             assertThat(db.queryForList(history)).isEqualTo(before);

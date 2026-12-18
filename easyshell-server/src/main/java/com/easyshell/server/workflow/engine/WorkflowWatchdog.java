@@ -183,7 +183,7 @@ public class WorkflowWatchdog {
                             && Boolean.FALSE.equals(locked.getCancelRequested());
                     String outcome = active || "timeout".equals(locked.getStatus()) ? "timeout" : "cancelled";
                     int updated = nodeRunRepository.closeStaleAttempt(rowId, outcome,
-                                null, null,
+                                null, null, active ? "NODE_TIMEOUT" : "RUN_TERMINATED",
                                 active ? "attempt 超过 " + timeoutSec + "s 未终态（看门狗兜底）"
                                         : "run 已结束或取消；外部执行可能仍在运行",
                                  now, durationMs);

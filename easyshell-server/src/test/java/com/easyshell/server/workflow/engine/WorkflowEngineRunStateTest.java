@@ -99,6 +99,8 @@ class WorkflowEngineRunStateTest {
 
         WorkflowNodeRun failed = new WorkflowNodeRun();
         failed.setNodeKey("check");
+        failed.setNodeType(node.getType());
+        failed.setErrorCode("NODE_TIMEOUT");
         failed.setAttempt(1);
         failed.setStatus("failed");
         failed.setErrorMessage("NODE_TIMEOUT: timed out");

@@ -45,9 +45,12 @@ class AiAttachmentControllerTest {
     void resourceEndpointsPassOpaqueIdAndCurrentAccount(String endpoint) throws Exception {
         if (endpoint.equals("metadata")) {
             when(attachments.read(ID, 2L)).thenReturn(new AttachmentService.View(ID, "hello.txt", "text/plain",
-                    5, null, null, "TEXT_EXTRACTED", "hello", false, LocalDateTime.now()));
+                    5, null, null, "TEXT_EXTRACTED", "hello", false, LocalDateTime.now(), "COMPLETE", null, null));
             mvc.perform(get("/api/v1/ai/chat/attachments/{id}", ID).principal(user()))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(ID));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(ID))
+                    .andExpect(jsonPath("$.data.parseStatus").value("TEXT_EXTRACTED"))
+                    .andExpect(jsonPath("$.data.extractionCoverage").value("COMPLETE"))
+                    .andExpect(jsonPath("$.data.truncated").value(false));
             verify(attachments).read(ID, 2L);
         } else {
             when(attachments.download(ID, 2L)).thenReturn(new AttachmentService.Download("hello.txt", 5,
