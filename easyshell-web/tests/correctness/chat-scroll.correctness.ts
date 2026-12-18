@@ -151,7 +151,10 @@ test('follows stream and composer growth until a user scrolls away, then keeps t
     const viewport = page.locator('.ai-chat-messages');
     const input = page.getByRole('textbox', { name: '消息输入' });
     const jump = page.getByRole('button', { name: '回到最新消息' });
+    await expect(viewport.locator('article')).toHaveCount(50);
+    await viewport.evaluate(node => { node.scrollTop = 0; });
     await expect(viewport.locator('article')).toHaveCount(100);
+    await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
     await expect.poll(() => bottomGap(viewport)).toBeLessThanOrEqual(2);
     await input.fill(prompt);
     await page.getByRole('button', { name: '发送消息' }).click();

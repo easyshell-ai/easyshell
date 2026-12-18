@@ -87,6 +87,13 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
   const abort = new AbortController();
   const historyNow = () => !submissions ? fixture.history : [...fixture.history, fixture.userMessage,
     ...(finalized ? [fixture.assistantMessage] : [])];
+  const historyPage = (beforeId?: string | null) => {
+    const history = historyNow();
+    const end = beforeId ? history.findIndex(row => row.id === Number(beforeId)) : history.length;
+    if (end < 0) throw new Error('Invalid history cursor');
+    const items = history.slice(Math.max(0, end - 50), end);
+    return { items, revision: 0, hasMore: end > 50, nextBeforeId: end > 50 ? items[0].id : null };
+  };
   const statusNow = () => cancelled ? 'CANCELLED' : interrupted ? 'INTERRUPTED' : finalized ? 'COMPLETED' : submissions ? 'RUNNING' : 'IDLE';
   const isTerminal = () => finalized || interrupted || cancelled;
   const run = (): RecoverableChatRun => {
@@ -302,7 +309,7 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
         });
         if (path === `${sessionPath}/recovery`) {
           const snapshot = submissions ? run() : null;
-          const messages = historyNow();
+          const { items: messages, revision, hasMore, nextBeforeId } = historyPage();
           // Initial seeded history (and the new user turn) are allowed; track only alternate sources of the live reply.
           recoveryReads.push({
             beforeEof: eofAtMs === null, latestSequence: snapshot?.latestSequence ?? null,
@@ -311,19 +318,19 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
               .filter(event => event.type === 'CONTENT' && event.content).length,
             persistedAnswer: messages.some(message => message.id === fixture.assistantMessage.id),
           });
-          return ok({ sessionId, recoveryScope: 'PERSISTENT', messages, run: snapshot });
-        }
-        if (path === `${sessionPath}/messages`) {
-          const messages = historyNow();
-          if (finalized) persistedMessageReads.push(messages.map(message => message.id));
-          return ok(messages);
+          return ok({ sessionId, recoveryScope: 'PERSISTENT', messages, run: snapshot, revision, hasMoreMessages: hasMore,
+            nextBeforeId, responseSource: finalized ? 'MESSAGE' : snapshot ? 'RUN' : 'NONE',
+            assistantMessageId: snapshot?.assistantMessageId });
         }
         if (path === `${sessionPath}/messages/page`) {
-          return ok({ items: historyNow(), hasMore: false, nextBeforeId: null });
+          const page = historyPage(url.searchParams.get('beforeId'));
+          if (finalized) persistedMessageReads.push(page.items.map(message => message.id));
+          return ok(page);
         }
         if (path === `${chat}/context/${sessionId}`) {
-          return ok({ sessionId, revision: 0, branchSourceSessionId: null, branchFromMessageId: null,
-            branchBoundary: null, canRestore: false, activeMessages: historyNow(), revertedMessages: [], externalOperationsReverted: false });
+          const { items, revision, hasMore, nextBeforeId } = historyPage();
+          return ok({ sessionId, revision, hasMore, nextBeforeId, branchSourceSessionId: null, branchFromMessageId: null,
+            branchBoundary: null, canRestore: false, activeMessages: items, revertedMessages: [], externalOperationsReverted: false });
         }
         if (path === runPath && submissions) {
           const snapshot = run();

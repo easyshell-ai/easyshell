@@ -58,6 +58,13 @@ for (const scenario of scenarios) {
       };
 
       await page.goto(mock.origin + chatUrl);
+      if (scenario.historyRows > 50) {
+        await expect(articles).toHaveCount(50);
+        const viewport = page.locator('.ai-chat-messages');
+        await viewport.evaluate(node => { node.scrollTop = 0; });
+        await expect(articles).toHaveCount(scenario.historyRows);
+        await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      }
       await expect(articles).toHaveCount(scenario.historyRows);
       // Verify the full ordered history, not just readiness of the composer or last row.
       await expect(articles.locator('.workspace-message-body')).toHaveText(fixture.history.map(message => message.content));
@@ -113,7 +120,7 @@ for (const scenario of scenarios) {
       });
       await expect.poll(() => mock.persistedMessageReads).toContainEqual([
         ...fixture.history.map(message => message.id), fixture.userMessage.id, fixture.assistantMessage.id,
-      ]);
+      ].slice(-50));
       await checkFinalDom();
       await expect(send).toBeVisible();
       await expect.poll(() => page.evaluate(() => sessionStorage.getItem('easyshell-chat-submission'))).toBeNull();
