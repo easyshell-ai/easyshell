@@ -78,6 +78,13 @@ class AgentWebSocketGenerationTest {
         return result;
     }
 
+    @Test void statusObservationRequiresTheSameOpenGeneration() {
+        assertThat(handler.isAgentConnected("host", 3)).isTrue();
+        assertThat(handler.isAgentConnected("host", 4)).isFalse();
+        when(session.isOpen()).thenReturn(false);
+        assertThat(handler.isAgentConnected("host", 3)).isFalse();
+    }
+
     @Test void legacyGlobalStillSendsAfterDurableClaim() throws Exception {
         assertThat(handler.dispatchJob("host", job, "echo ok", 30, 3, false))
                 .isEqualTo(AgentWebSocketHandler.DispatchOutcome.SENT);

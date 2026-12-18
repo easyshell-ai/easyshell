@@ -12,10 +12,14 @@ import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -23,7 +27,6 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -41,8 +44,9 @@ public class AgentServiceImpl implements AgentService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AgentBootstrapService bootstrap;
 
-    /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
-    private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
+    private record SnapshotKey(String agentId, long generation) {}
+    private final Cache<SnapshotKey, Instant> lastSnapshot = Caffeine.newBuilder()
+            .expireAfterWrite(Duration.ofMinutes(2)).maximumSize(100_000).build();
 
     @Override
     @Transactional
@@ -134,9 +138,9 @@ public class AgentServiceImpl implements AgentService {
 
         agentRepository.save(agent);
 
-        LocalDateTime now = observedAt;
-        LocalDateTime previous = lastSnapshot.get(request.getAgentId());
-        if (previous == null || Duration.between(previous, now).getSeconds() >= 60) {
+        var key = new SnapshotKey(agent.getId(), identity == null ? 0 : identity.generation());
+        Instant previous = lastSnapshot.getIfPresent(key);
+        if (previous == null || !received.isBefore(previous.plusSeconds(60))) {
             MetricSnapshot snapshot = new MetricSnapshot();
             snapshot.setAgentId(request.getAgentId());
             snapshot.setCpuUsage(captured ? agent.getCpuUsage() : null);
@@ -144,11 +148,23 @@ public class AgentServiceImpl implements AgentService {
             snapshot.setDiskUsage(captured ? agent.getDiskUsage() : null);
             snapshot.setRecordedAt(captured ? agent.getMetricSampledAt() : observedAt);
             metricSnapshotRepository.save(snapshot);
-            lastSnapshot.put(request.getAgentId(), now);
-            if (lastSnapshot.size() > 10_000) lastSnapshot.entrySet().removeIf(e -> e.getValue().isBefore(now.minusDays(1)));
+            rememberSnapshot(key, received);
         }
         return runtime == null || identity == null ? null : new HeartbeatObservation(identity.generation(),
                 observedAt, runtime.getHostUptimeSeconds(), runtime.getUptimeSeconds());
+    }
+
+    private void rememberSnapshot(SnapshotKey key, Instant received) {
+        // A rolled-back insert must not suppress the next sample. Commit callbacks can arrive out of order.
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            lastSnapshot.put(key, received);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                lastSnapshot.asMap().merge(key, received, (a, b) -> a.isAfter(b) ? a : b);
+            }
+        });
     }
 
     @Override

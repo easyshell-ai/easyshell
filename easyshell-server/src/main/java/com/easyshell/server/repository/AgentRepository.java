@@ -2,12 +2,14 @@ package com.easyshell.server.repository;
 
 import com.easyshell.server.model.entity.Agent;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface AgentRepository extends JpaRepository<Agent, String> {
@@ -22,24 +24,51 @@ public interface AgentRepository extends JpaRepository<Agent, String> {
             """, nativeQuery = true)
     List<String> findActiveAgentIds(@Param("ids") List<String> ids);
 
-    @Query("select a.id from Agent a where "
-            + "a.status = 2 or (a.status = 1 and (a.lastHeartbeatEpochMs < :epochThreshold "
-            + "or (a.lastHeartbeatEpochMs is null and (a.lastHeartbeat is null or a.lastHeartbeat < :legacyThreshold))))")
-    List<String> findStatusCandidates(@Param("epochThreshold") long epochThreshold,
-                                      @Param("legacyThreshold") LocalDateTime legacyThreshold);
+    interface HeartbeatStatus {
+        String getId();
+        long getGeneration();
+        int getStatus();
+        Long getHeartbeatEpochMs();
+        LocalDateTime getHeartbeatTime();
+        String getGlobalInterval();
+        LocalDateTime getGlobalChangedAt();
+        String getOverrideJson();
+        LocalDateTime getOverrideChangedAt();
+        String getPreviousRuntime();
+    }
 
-    @Query(value = "SELECT COUNT(*), "
-            + "COALESCE(SUM(CASE WHEN a.status = 1 THEN 1 ELSE 0 END), 0), "
-            + "COALESCE(SUM(CASE WHEN a.status = 2 THEN 1 ELSE 0 END), 0), "
-            + "AVG(CASE WHEN a.status = 1 THEN a.cpu_usage END), "
-            + "AVG(CASE WHEN a.status = 1 THEN a.mem_usage END), "
-            + "AVG(CASE WHEN a.status = 1 THEN a.disk_usage END), "
-            + "COALESCE(SUM(CASE WHEN a.status = 1 AND a.cpu_usage > 80 THEN 1 ELSE 0 END), 0), "
-            + "COALESCE(SUM(CASE WHEN a.status = 1 AND a.mem_usage > 80 THEN 1 ELSE 0 END), 0), "
-            + "COALESCE(SUM(CASE WHEN a.status = 1 AND a.disk_usage > 90 THEN 1 ELSE 0 END), 0) "
-            + "FROM agent a JOIN host_identity i ON i.agent_id = a.id "
-            + "WHERE i.active = 1 AND i.generation > 0", nativeQuery = true)
-    Object[] dashboardAggregate();
+    // A longer cadence needs the applied report from this generation's latest heartbeat.
+    String HEARTBEAT_STATUS = """
+            SELECT a.id AS id, i.generation AS generation, a.status AS status,
+                   a.last_heartbeat_epoch_ms AS heartbeatEpochMs, a.last_heartbeat AS heartbeatTime,
+                   CONCAT('',s.config_value) AS globalInterval, s.updated_at AS globalChangedAt,
+                   CONCAT('',c.config_json) AS overrideJson, c.updated_at AS overrideChangedAt,
+                   CASE WHEN a.runtime_generation=i.generation AND a.runtime_updated_at>=a.last_heartbeat
+                        THEN CONCAT('',a.runtime_json) END AS previousRuntime
+            FROM agent a JOIN host_identity i ON i.agent_id=a.id
+            LEFT JOIN system_config s ON s.config_key='agent.heartbeat.interval'
+            LEFT JOIN agent_config_override c ON c.agent_id=a.id
+              AND OCTET_LENGTH(c.agent_id)=OCTET_LENGTH(a.id)
+              AND CAST(c.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+            WHERE i.active=1 AND i.generation>0 AND a.status IN (1,2)
+              AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
+              AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+            """;
+
+    @Query(value = HEARTBEAT_STATUS + """
+              AND (a.last_heartbeat_epoch_ms<=:epochThreshold OR (a.last_heartbeat_epoch_ms IS NULL
+                   AND (a.last_heartbeat IS NULL OR a.last_heartbeat<=:legacyThreshold)))
+            """, nativeQuery = true)
+    List<HeartbeatStatus> findStatusCandidates(@Param("epochThreshold") long epochThreshold,
+                                              @Param("legacyThreshold") LocalDateTime legacyThreshold);
+
+    @Query(value = HEARTBEAT_STATUS + " AND a.id=:id", nativeQuery = true)
+    Optional<HeartbeatStatus> findHeartbeatStatus(@Param("id") String id);
+
+    @Modifying
+    @Query("update Agent a set a.status=:next, a.updatedAt=:now where a.id=:id and a.status=:currentStatus")
+    int changeHeartbeatStatus(@Param("id") String id, @Param("currentStatus") int currentStatus,
+                              @Param("next") int next, @Param("now") LocalDateTime now);
 
     List<Agent> findByStatusAndLastHeartbeatBefore(Integer status, LocalDateTime threshold);
 

@@ -532,6 +532,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         return session != null && session.isOpen();
     }
 
+    /** Transport observation only; dispatch must still validate the connection under its fence. */
+    public boolean isAgentConnected(String agentId, long generation) {
+        return terminalConnectionId(agentId, generation) != null;
+    }
+
     /** True only for a live, authenticated BOUND connection, not merely an open socket. */
     public boolean isBoundConnected(String agentId) {
         WebSocketSession session = agentSessions.get(agentId);

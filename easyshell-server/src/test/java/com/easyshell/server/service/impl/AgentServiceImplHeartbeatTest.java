@@ -12,10 +12,9 @@ import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,7 +35,7 @@ class AgentServiceImplHeartbeatTest {
                 Instant.now().plusSeconds(120));
         var request = new AgentHeartbeatRequest();
         request.setAgentId("host");
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("HOST", 3, true),
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("HOST", 3, true),
                 new HostIdentityService.Identity("host", 3, true));
         var denied = assertThrows(BusinessException.class, () -> service.heartbeat(request, "127.0.0.1", credential));
         assertEquals(401, denied.getCode());
@@ -73,12 +72,15 @@ class AgentServiceImplHeartbeatTest {
         verify(metrics, times(1)).save(any());
     }
 
-    @Test void snapshotIsWrittenAgainAfterSixtySeconds() {
+    @Test void rollbackAndReactivationCannotSuppressTheNextSnapshot() {
         var agents = mock(AgentRepository.class);
         var metrics = mock(MetricSnapshotRepository.class);
+        var gate = mock(AgentCredentialGate.class);
+        when(gate.lockCurrent(any())).thenReturn(new HostIdentityService.Identity("host", 3, true),
+                new HostIdentityService.Identity("host", 3, true), new HostIdentityService.Identity("host", 4, true));
         var service = new AgentServiceImpl(agents, metrics, mock(com.easyshell.server.service.HostIdentityService.class),
                 mock(com.easyshell.server.security.AgentCredentialGenerationValidator.class),
-                mock(com.easyshell.server.service.AgentCredentialGate.class),
+                gate,
                 mock(com.easyshell.server.service.AuditLogService.class),
                 mock(com.easyshell.server.service.AgentRuntimeService.class));
         Agent agent = new Agent();
@@ -88,12 +90,14 @@ class AgentServiceImplHeartbeatTest {
         when(credential.agentId()).thenReturn("host");
         var request = new AgentHeartbeatRequest();
         request.setAgentId("host");
-        @SuppressWarnings("unchecked")
-        var snapshots = (java.util.Map<String, LocalDateTime>) ReflectionTestUtils.getField(service, "lastSnapshot");
-        snapshots.put("host", LocalDateTime.now().minusSeconds(61));
-
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.heartbeat(request, "127.0.0.1", credential);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
         service.heartbeat(request, "127.0.0.1", credential);
-
-        verify(metrics, times(1)).save(any());
+        service.heartbeat(request, "127.0.0.1", credential);
+        verify(metrics, times(3)).save(any());
     }
 }

@@ -1,128 +1,134 @@
 package com.easyshell.server.service;
 
-import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.common.time.StorageTime;
+import com.easyshell.server.common.time.ViewerTime;
 import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.easyshell.server.common.time.ViewerTime;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
-/** Uses the same current principal and visibility policy as the resource lists. */
 @Service
 @RequiredArgsConstructor
 public class DashboardStatisticsService {
+    // Lite HostAclService visibility, including exact identity under case-insensitive collations.
+    private static final String VISIBLE_HOSTS = """
+            SELECT a.id, a.hostname, a.ip, a.reported_ip, a.connection_ip, a.ip_source,
+                   a.status, a.last_heartbeat, i.generation, a.metric_generation, a.metric_sample_id,
+                   a.metric_sampled_at, a.metric_received_at, a.cpu_usage, a.mem_usage, a.disk_usage
+              FROM agent a JOIN host_identity i ON i.agent_id=a.id AND i.active=1 AND i.generation>0
+               AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
+               AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+              JOIN sys_user u ON u.id=? AND u.status=1
+             ORDER BY a.last_heartbeat DESC, a.id
+            """;
+
     private final TaskAccessQueryRepository tasks;
     private final ScriptRepository scripts;
-    private final AgentRepository agents;
-    private final HostAclService hostAclService;
+    private final JdbcTemplate jdbc;
 
-    /**
-     * Dashboard read model. The actor comes from {@code @CurrentUser}, so this method does not
-     * repeat the account lookup; the whole aggregate is read in one snapshot.
-     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DashboardStatsVO dashboard(Long actor) {
-        Object[] aggregate = aggregateRow(agents.dashboardAggregate());
-        long total = number(aggregate[0]);
-        long online = number(aggregate[1]);
-        long unstable = number(aggregate[2]);
-        Double avgCpu = decimal(aggregate[3]);
-        Double avgMem = decimal(aggregate[4]);
-        Double avgDisk = decimal(aggregate[5]);
-        long highCpu = number(aggregate[6]);
-        long highMem = number(aggregate[7]);
-        long highDisk = number(aggregate[8]);
+        return dashboardAt(actor, StorageTime.now());
+    }
 
-        List<Agent> onlineAgents = visibleAgents(actor).stream()
-                .filter(agent -> Integer.valueOf(1).equals(agent.getStatus()))
-                .sorted(java.util.Comparator.comparing(Agent::getLastHeartbeat,
-                        java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
-                .toList();
-
-        List<AgentBriefVO> onlineAgentDetails = onlineAgents.stream()
-                .map(agent -> AgentBriefVO.builder()
-                        .id(agent.getId())
-                        .hostname(agent.getHostname())
-                        .ip(agent.getReportedIp() != null && !agent.getReportedIp().isBlank()
-                                ? agent.getReportedIp() : agent.getIp())
-                        .reportedIp(agent.getReportedIp())
-                        .connectionIp(agent.getConnectionIp())
-                        .ipSource(agent.getIpSource())
-                        .cpuUsage(agent.getCpuUsage())
-                        .memUsage(agent.getMemUsage())
-                        .diskUsage(agent.getDiskUsage())
-                        .lastHeartbeat(agent.getLastHeartbeat())
-                        .build())
-                .collect(Collectors.toList());
-
-        DashboardStatsVO stats = DashboardStatsVO.builder()
-                .totalAgents(total)
-                .onlineAgents(online)
-                .offlineAgents(total - online - unstable)
-                .unstableAgents(unstable)
-                .scriptsAvailable(false)
-                .totalScripts(null)
-                .tasksAvailable(false)
-                .totalTasks(null)
-                .todayTasks(null)
-                .todaySuccessTasks(null)
-                .todayFailedTasks(null)
-                .taskSuccessRate(null)
-                .avgCpuUsage(avgCpu)
-                .avgMemUsage(avgMem)
-                .avgDiskUsage(avgDisk)
-                .highCpuAgents(highCpu)
-                .highMemAgents(highMem)
-                .highDiskAgents(highDisk)
-                .recentTasks(null)
-                .onlineAgentDetails(onlineAgentDetails)
-                .build();
-
-        long scriptCount = scripts.countByIsTemplateFalse();
+    DashboardStatsVO dashboardAt(Long actor, LocalDateTime now) {
+        if (actor == null || actor <= 0) return DashboardStatsVO.builder().onlineAgentDetails(List.of()).build();
+        var fleet = new Fleet();
+        jdbc.query(VISIBLE_HOSTS, row -> { fleet.accept(row, now); }, actor);
         var summary = tasks.dashboard(actor, ViewerTime.today());
-        stats.setScriptsAvailable(true);
-        stats.setTotalScripts(scriptCount);
-        stats.setTasksAvailable(true);
-        stats.setTotalTasks(summary.total());
-        stats.setTodayTasks(summary.today());
-        stats.setTodaySuccessTasks(summary.todaySucceeded());
-        stats.setTodayFailedTasks(summary.todayFailed());
-        stats.setTaskSuccessRate(summary.successRate());
-        stats.setRecentTasks(summary.recent());
-        return stats;
+        return DashboardStatsVO.builder()
+                .totalAgents(fleet.total)
+                .onlineAgents(fleet.online.size())
+                .offlineAgents(fleet.total - fleet.online.size() - fleet.unstable)
+                .unstableAgents(fleet.unstable)
+                .onlineAgentDetails(fleet.online)
+                .avgCpuUsage(fleet.cpu.average())
+                .avgMemUsage(fleet.mem.average())
+                .avgDiskUsage(fleet.disk.average())
+                .highCpuAgents(fleet.cpu.high)
+                .highMemAgents(fleet.mem.high)
+                .highDiskAgents(fleet.disk.high)
+                .scriptsAvailable(true)
+                .totalScripts(scripts.countByIsTemplateFalse())
+                .tasksAvailable(true)
+                .totalTasks(summary.total())
+                .todayTasks(summary.today())
+                .todaySuccessTasks(summary.todaySucceeded())
+                .todayFailedTasks(summary.todayFailed())
+                .taskSuccessRate(summary.successRate())
+                .recentTasks(summary.recent())
+                .build();
     }
 
-    private List<Agent> visibleAgents(Long userId) {
-        var ids = hostAclService.activeAgentIds(userId);
-        if (ids.isEmpty()) return List.of();
-        return agents.findAllById(ids).stream()
-                .filter(agent -> ids.contains(agent.getId()))
-                .toList();
+    private static final class Fleet {
+        final List<AgentBriefVO> online = new ArrayList<>();
+        final Metric cpu = new Metric(80);
+        final Metric mem = new Metric(80);
+        final Metric disk = new Metric(90);
+        long total;
+        long unstable;
+
+        void accept(ResultSet row, LocalDateTime now) throws SQLException {
+            total++;
+            int status = row.getInt("status");
+            if (status == 2) unstable++;
+            if (status != 1) return;
+
+            String reported = row.getString("reported_ip");
+            var detail = AgentBriefVO.builder()
+                    .id(row.getString("id"))
+                    .hostname(row.getString("hostname"))
+                    .ip(reported == null || reported.isBlank() ? row.getString("ip") : reported)
+                    .reportedIp(reported)
+                    .connectionIp(row.getString("connection_ip"))
+                    .ipSource(row.getString("ip_source"))
+                    .lastHeartbeat(row.getObject("last_heartbeat", LocalDateTime.class));
+            if (freshSample(row, now)) {
+                detail.cpuUsage(cpu.add(row.getObject("cpu_usage", Double.class)))
+                        .memUsage(mem.add(row.getObject("mem_usage", Double.class)))
+                        .diskUsage(disk.add(row.getObject("disk_usage", Double.class)));
+            }
+            online.add(detail.build());
+        }
     }
 
-    /**
-     * Spring Data may hand back the aggregate row either flat or wrapped in a one-element
-     * row array, depending on the native-query projection. Normalize both shapes here so
-     * a healthy dashboard never turns into a 500.
-     */
-    private static Object[] aggregateRow(Object[] raw) {
-        if (raw != null && raw.length == 1 && raw[0] instanceof Object[] row) return row;
-        return raw == null ? new Object[0] : raw;
+    // Like HostRecords, a longer heartbeat interval never extends the measurement window.
+    private static boolean freshSample(ResultSet row, LocalDateTime now) throws SQLException {
+        String id = row.getString("metric_sample_id");
+        if (id == null || id.isBlank() || row.getLong("metric_generation") != row.getLong("generation")) return false;
+        var sampled = row.getObject("metric_sampled_at", LocalDateTime.class);
+        var received = row.getObject("metric_received_at", LocalDateTime.class);
+        var cutoff = now.minusSeconds(90);
+        return sampled != null && received != null && sampled.isAfter(cutoff) && received.isAfter(cutoff)
+                && !received.isAfter(now) && !sampled.isAfter(received.plusSeconds(5));
     }
 
-    private static long number(Object value) {
-        return value == null ? 0 : ((Number) value).longValue();
-    }
+    @RequiredArgsConstructor
+    private static final class Metric {
+        private final int threshold;
+        private double sum;
+        private long count;
+        private long high;
 
-    private static Double decimal(Object value) {
-        return value == null ? null : ((Number) value).doubleValue();
+        Double add(Double value) {
+            if (value == null || !Double.isFinite(value) || value < 0 || value > 100) return null;
+            sum += value;
+            count++;
+            if (value > threshold) high++;
+            return value;
+        }
+
+        Double average() { return count == 0 ? null : sum / count; }
     }
 }
