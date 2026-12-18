@@ -41,17 +41,26 @@ func (s *Service) run(ctx context.Context, send func(remoteconfig.Snapshot) erro
 	current := s.settings.Snapshot()
 	slog.Info("heartbeat service starting", "interval", current.Interval)
 	confirmed := remoteconfig.StartupInterval
+	var lastConfirmed time.Time
 	retrying := false
 	report := func(applied remoteconfig.Snapshot) time.Duration {
 		// Retry with a fresh sample of the latest version. The retry deadline
 		// is separate from the applied interval advertised in the report.
 		current = applied
+		started := time.Now()
 		if err := send(current); err != nil {
 			slog.Error("heartbeat failed", "error", err)
+			delay := min(current.Interval, confirmed, remoteconfig.StartupInterval)
+			// A failed change must not consume the remaining old heartbeat window.
+			// Only shorten the first retry, even if the outage continues past it.
+			if !retrying && !lastConfirmed.IsZero() {
+				delay = min(delay, max(time.Second, time.Until(lastConfirmed.Add(confirmed))))
+			}
 			retrying = true
-			return min(current.Interval, confirmed, remoteconfig.StartupInterval)
+			return delay
 		}
 		retrying = false
+		lastConfirmed = started
 		confirmed = current.Interval
 		return current.Interval
 	}

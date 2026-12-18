@@ -73,8 +73,8 @@ func TestFailedAdvertisementsRetryUntilAcknowledged(t *testing.T) {
 		want    []sample
 	}{
 		{"startup", 3600, false, []sample{{0, 3600}, {30, 3600}, {60, 3600}, {3660, 3600}}},
-		{"increase", 30, true, []sample{{0, 30}, {5, 3600}, {35, 3600}, {65, 3600}, {3665, 3600}}},
-		{"short previous period", 10, true, []sample{{0, 10}, {5, 3600}, {15, 3600}, {25, 3600}, {3625, 3600}}},
+		{"increase", 30, true, []sample{{0, 30}, {5, 3600}, {30, 3600}, {60, 3600}, {3660, 3600}}},
+		{"short previous period", 10, true, []sample{{0, 10}, {5, 3600}, {10, 3600}, {20, 3600}, {3620, 3600}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -107,6 +107,33 @@ func TestFailedAdvertisementsRetryUntilAcknowledged(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestSlowAdvertisementNearDeadlineRetriesBeforeOldOnlineWindowCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		settings := &testSettings{30 * time.Second, make(chan struct{}, 1)}
+		start := time.Now()
+		var reports []time.Duration
+		go NewService(nil, "fixture", settings, nil).run(ctx, func(remoteconfig.Snapshot) error {
+			reports = append(reports, time.Since(start))
+			if len(reports) == 2 {
+				time.Sleep(10 * time.Second)
+				return context.DeadlineExceeded
+			}
+			return nil
+		})
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		settings.interval = 120 * time.Second
+		settings.changed <- struct{}{}
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		if !slices.Equal(reports, []time.Duration{0, 29 * time.Second, 40 * time.Second}) {
+			t.Fatalf("reports = %v", reports)
+		}
+	})
 }
 
 func TestRetryUsesLatestSettingsWithoutResettingDeadline(t *testing.T) {
