@@ -759,6 +759,7 @@
     "loading": "Chargement de l'utilisation"
   },
   "workspaceModels": {
+    "capabilities": "Modèle choisi : chat {{chat}} · limite d’outils {{tools}} · contexte {{window}} · sortie max. {{output}} · images {{image}} · PDF natif {{pdf}}",
     "label": "Modèle",
     "inheritance": "Par défaut",
     "inherit": "Agent héréditaire / système par défaut",

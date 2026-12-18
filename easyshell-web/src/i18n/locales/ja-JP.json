@@ -759,6 +759,7 @@
     "loading": "ローディングの使用法"
   },
   "workspaceModels": {
+    "capabilities": "選択中：チャット {{chat}} · ツール上限 {{tools}} · コンテキスト {{window}} · 出力上限 {{output}} · 画像 {{image}} · ネイティブ PDF {{pdf}}",
     "label": "モデル:",
     "inheritance": "デフォルト",
     "inherit": "Inherit エージェント/システムデフォルト",

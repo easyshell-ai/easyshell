@@ -46,6 +46,11 @@ describe('workspace model configuration', () => {
       models: [
         { id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', enabled: true, missing: false },
         { id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: null, enabled: false, missing: false },
+        { id: 3, connectionId: 'conn_a', modelId: 'bge-m3', enabled: true, missing: false, capabilities: { chat: false } },
+        { id: 4, connectionId: 'conn_a', modelId: 'text-embedding-3-small', enabled: true, missing: false, capabilities: { chat: false } },
+        { id: 6, connectionId: 'conn_a', modelId: 'embed-chat', enabled: true, missing: false, capabilities: { maxTools: 0 } },
+        { id: 7, connectionId: 'conn_a', modelId: 'other', enabled: true, missing: false, capabilities: { chat: false } },
+        { id: 5, connectionId: 'conn_a', modelId: 'model-c', enabled: true, missing: true },
       ],
     }] });
     const { result } = renderHook(useWorkspaceModels);
@@ -53,9 +58,22 @@ describe('workspace model configuration', () => {
     expect(result.current.groups).toEqual([{
       provider: 'conn_a', label: 'Company gateway', models: [
         { provider: 'conn_a', model: 'model-a', label: 'Model A' },
+        { provider: 'conn_a', model: 'embed-chat', label: 'embed-chat', capabilities: { maxTools: 0 } },
       ],
     }]);
-    // Legacy raw provider discovery must not re-introduce disabled models when catalog is active.
+    expect(mocks.catalog).toHaveBeenCalledTimes(1);
+    expect(mocks.available).not.toHaveBeenCalled();
+    expect(mocks.config).not.toHaveBeenCalled();
+    expect(mocks.models).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 503, 200])('does not expose legacy options after an unavailable or malformed catalog (%s)', async code => {
+    mocks.catalog.mockResolvedValue({ code, data: null });
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current).toMatchObject({ status: 'error', groups: [], configurationUnavailable: true });
+    expect(mocks.available).not.toHaveBeenCalled();
+    expect(mocks.config).not.toHaveBeenCalled();
     expect(mocks.models).not.toHaveBeenCalled();
   });
 

@@ -90,6 +90,15 @@ export interface AiProviderConnection {
   updatedAt: string | null;
 }
 
+export interface ModelCapabilities {
+  chat?: boolean | null;
+  maxTools?: number | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  imageInput?: boolean | null;
+  pdfInput?: boolean | null;
+}
+
 export interface AiProviderModel {
   id: number;
   connectionId: string;
@@ -99,6 +108,7 @@ export interface AiProviderModel {
   enabled: boolean;
   missing: boolean;
   capabilitiesJson: string | null;
+  capabilities?: ModelCapabilities;
   contextWindow: number | null;
   maxOutputTokens: number | null;
   paramsJson: string | null;
@@ -1052,6 +1062,6 @@ export function getCopilotModels(): Promise<ApiResponse<{ id: string; name: stri
   return request.get('/v1/ai/copilot/models');
 }
 
-export function getProviderModels(provider: string): Promise<ApiResponse<{ id: string; name: string }[]>> {
+export function getProviderModels(provider: string): Promise<ApiResponse<{ id: string; name: string; capabilities?: ModelCapabilities }[]>> {
   return request.get('/v1/ai/config/models', { params: { provider } });
 }

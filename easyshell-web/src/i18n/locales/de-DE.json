@@ -759,6 +759,7 @@
     "loading": "Verladeverbrauch"
   },
   "workspaceModels": {
+    "capabilities": "Gewähltes Modell: Chat {{chat}} · Tool-Limit {{tools}} · Kontext {{window}} · max. Ausgabe {{output}} · Bilder {{image}} · natives PDF {{pdf}}",
     "label": "Modell",
     "inheritance": "Ausfälle",
     "inherit": "Vererbter Agent / Systemstandard",

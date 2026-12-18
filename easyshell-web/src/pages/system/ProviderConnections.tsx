@@ -26,8 +26,6 @@ const PROTOCOLS = [
   { value: 'GITHUB_COPILOT', label: 'GitHub Copilot', auth: 'COPILOT_OAUTH', base: '' },
 ];
 
-const isEmbeddingModel = (modelId: string): boolean => /embed|bge-|e5-/i.test(modelId);
-
 const protocolLabel = (value: string, t: (key: string) => string) => {
   const protocol = PROTOCOLS.find(item => item.value === value);
   if (!protocol) return value;
@@ -234,11 +232,9 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     (models[connection.id] || []).filter(model => model.enabled && !model.missing).map(model => ({
       value: `${connection.id}|${model.modelId}`,
       label: `${model.modelId} · ${connection.displayName}`,
-      embedding: isEmbeddingModel(model.modelId),
+      chat: model.capabilities?.chat,
     }))), [activeConnections, models]);
-  // Chat defaults must not silently select an embedding model. Embedding remains a manual
-  // choice because provider catalogs do not expose a reliable capability flag.
-  const chatOptions = useMemo(() => modelOptions.filter(option => !option.embedding), [modelOptions]);
+  const chatOptions = useMemo(() => modelOptions.filter(option => option.chat !== false), [modelOptions]);
   const chatDefaultValue = chatOptions.some(option => option.value === defaults.chat) ? defaults.chat : undefined;
   const embeddingDefaultValue = modelOptions.some(option => option.value === defaults.embedding) ? defaults.embedding : undefined;
   const invalidChatDefault = !!defaults.chat && !chatDefaultValue;
@@ -410,7 +406,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
                       {isChat && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.chatDefault')}</Tag>}
                       {isEmbedding && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.embeddingDefault')}</Tag>}
                       <Space size={2} className="provider-model-actions">
-                        {!isChat && <Button size="small" type="text" disabled={!connection.enabled || row.missing}
+                        {!isChat && <Button size="small" type="text" disabled={!connection.enabled || row.missing || row.capabilities?.chat === false}
                           onClick={() => setDefault(connection, row, 'chat')}>{t('aiConfig.connections.chatDefault')}</Button>}
                         {!isEmbedding && <Button size="small" type="text" disabled={!connection.enabled || row.missing}
                           onClick={() => setDefault(connection, row, 'embedding')}>{t('aiConfig.connections.embeddingDefault')}</Button>}

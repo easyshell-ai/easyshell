@@ -842,6 +842,7 @@
     "loading": "Loading usage"
   },
   "workspaceModels": {
+    "capabilities": "Selected model: chat {{chat}} · tool limit {{tools}} · context {{window}} · max output {{output}} · images {{image}} · native PDF {{pdf}}",
     "label": "Model",
     "inheritance": "Defaults",
     "inherit": "Inherit agent / system default",

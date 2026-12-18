@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getAvailableProviders } from '../api/agent';
-import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels } from '../api/ai';
+import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels, type ModelCapabilities } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
 
@@ -8,6 +8,7 @@ export interface WorkspaceModelOption {
   provider: string;
   model: string;
   label: string;
+  capabilities?: ModelCapabilities;
 }
 
 export interface WorkspaceModelGroup {
@@ -55,42 +56,32 @@ export function useWorkspaceModels(enabled = true) {
       }
     });
     async function load() {
-      const [availableResult, configResult, catalogResult] = await Promise.allSettled([
-        getAvailableProviders(), getAiConfig(), getProviderCatalog(),
-      ]);
+      const response = await getProviderCatalog().catch(() => null);
+      if (!current()) return;
+      if (response?.code !== 200 || !Array.isArray(response.data)) {
+        setState({ ...initialState, status: 'error', configurationUnavailable: true });
+        return;
+      }
+      // Only an explicitly empty registry can use legacy provider discovery.
+      if (response.data.length) {
+        const groups = response.data.flatMap(({ connection, models }) => {
+          if (!connection?.enabled || connection.archived || !Array.isArray(models)) return [];
+          const provider = connection.id;
+          const options = models.filter(model => model.enabled && !model.missing && model.capabilities?.chat !== false)
+            .map(model => ({ provider, model: model.modelId, label: model.displayName || model.modelId,
+              capabilities: model.capabilities }));
+          return options.length ? [{ provider, label: connection.displayName, models: options }] : [];
+        });
+        setState({ ...initialState, groups, status: groups.length ? 'ready' : 'empty' });
+        return;
+      }
+      const [availableResult, configResult] = await Promise.allSettled([getAvailableProviders(), getAiConfig()]);
       if (!current()) return;
       const available = availableResult.status === 'fulfilled' && availableResult.value.code === 200
         && Array.isArray(availableResult.value.data) ? availableResult.value.data : undefined;
       const config = configResult.status === 'fulfilled' && configResult.value.code === 200
         && configResult.value.data?.providers && typeof configResult.value.data.providers === 'object'
         ? configResult.value.data : undefined;
-      const catalog = catalogResult.status === 'fulfilled' && catalogResult.value.code === 200
-        && Array.isArray(catalogResult.value.data) ? catalogResult.value.data : undefined;
-      const connectionGroups: WorkspaceModelGroup[] = (catalog || [])
-        .filter(entry => entry.connection?.enabled !== false && !entry.connection?.archived)
-        .map(entry => {
-          const connection = entry.connection;
-          return {
-            provider: connection.id,
-            label: connection.displayName,
-            models: (entry.models || []).filter(model => model.enabled && !model.missing)
-              .map(model => ({ provider: connection.id, model: model.modelId,
-                label: model.displayName || model.modelId })),
-          };
-        }).filter(group => group.models.length > 0);
-      // When the provider registry catalog has active connections, it is the authoritative source
-      // of enabled connections and enabled models — do not re-expose raw legacy discovery lists
-      // that include models the user explicitly disabled.
-      if (catalog && catalog.length > 0) {
-        const hasModels = connectionGroups.length > 0;
-        setState({
-          groups: connectionGroups,
-          failedProviders: [],
-          configurationUnavailable: false,
-          status: hasModels ? 'ready' : 'empty',
-        });
-        return;
-      }
       const configurationUnavailable = !available || !config;
       if (!available && !config) {
         setState({ ...initialState, status: 'error', configurationUnavailable: true });
@@ -129,16 +120,24 @@ export function useWorkspaceModels(enabled = true) {
           // Copilot auth is a separate OAuth state; it is not a configured provider failure.
         }
       }
+      if (!current()) return;
       const groups = await Promise.all([...configured].map(async ([provider, defaultModel]) => {
         const models = new Map<string, WorkspaceModelOption>();
-        if (defaultModel) models.set(defaultModel, { provider, model: defaultModel, label: defaultModel });
+        if (defaultModel) {
+          models.set(defaultModel, { provider, model: defaultModel, label: defaultModel });
+        }
         try {
           const response = await getProviderModels(provider);
           if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('models unavailable');
           for (const item of response.data) {
             if (typeof item?.id !== 'string' || !item.id.trim()) continue;
             const model = item.id.trim();
-            models.set(model, { provider, model, label: typeof item.name === 'string' && item.name.trim() ? item.name : model });
+            if (item.capabilities?.chat === false) {
+              models.delete(model);
+              continue;
+            }
+            models.set(model, { provider, model, capabilities: item.capabilities,
+              label: typeof item.name === 'string' && item.name.trim() ? item.name : model });
           }
         } catch {
           // A non-default provider with a broken/unusable credential must not appear in the

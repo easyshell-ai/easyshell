@@ -759,6 +759,7 @@
     "loading": "Loading usage"
   },
   "workspaceModels": {
+    "capabilities": "선택한 모델: 채팅 {{chat}} · 도구 한도 {{tools}} · 컨텍스트 {{window}} · 최대 출력 {{output}} · 이미지 {{image}} · PDF 직접 입력 {{pdf}}",
     "label": "모형:",
     "inheritance": "기본 사항",
     "inherit": "Inherit 대리인/시스템 기본",

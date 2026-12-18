@@ -842,6 +842,7 @@
     "loading": "正在加载用量"
   },
   "workspaceModels": {
+    "capabilities": "当前模型：对话 {{chat}} · 工具上限 {{tools}} · 上下文 {{window}} · 输出上限 {{output}} · 图片 {{image}} · 原生 PDF {{pdf}}",
     "label": "模型",
     "inheritance": "默认配置",
     "inherit": "继承 Agent / 系统默认模型",

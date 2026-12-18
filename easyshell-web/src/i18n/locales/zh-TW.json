@@ -759,6 +759,7 @@
     "loading": "裝入用法"
   },
   "workspaceModels": {
+    "capabilities": "目前模型：對話 {{chat}} · 工具上限 {{tools}} · 上下文 {{window}} · 輸出上限 {{output}} · 圖片 {{image}} · 原生 PDF {{pdf}}",
     "label": "型號",
     "inheritance": "預設",
     "inherit": "繼承代理/系統預設",

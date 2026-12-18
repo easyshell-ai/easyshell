@@ -53,7 +53,19 @@ export default function WorkspaceModelSelect({
         label: item.label, search: `${item.provider} ${item.model} ${item.label}`, disabled: false })),
     })),
   ];
-  const known = (!provider && !model) || groups.some(group => group.models.some(item => item.provider === provider && item.model === model));
+  const selected = groups.find(group => group.provider === provider)?.models.find(item => item.model === model);
+  const known = (!provider && !model) || !!selected;
+  const limits = selected?.capabilities;
+  const unknown = t('common.unknown');
+  const support = (flag?: boolean | null) => flag == null ? unknown : t(flag ? 'common.yes' : 'common.no');
+  const capabilities = selected && (
+    <p className="workspace-model-capabilities">
+      {t('workspaceModels.capabilities', {
+        chat: support(limits?.chat), tools: limits?.maxTools ?? unknown, window: limits?.contextWindow ?? unknown,
+        output: limits?.maxOutputTokens ?? unknown, image: support(limits?.imageInput), pdf: support(limits?.pdfInput),
+      })}
+    </p>
+  );
   // An old session's selection is visible but is never advertised as a discovered model.
   if (!known) options.push({ key: 'unavailable', label: t('workspaceModels.unavailable'), options: [
     { value, label: t('workspaceModels.previousSelection', { provider, model }), search: `${provider} ${model}`, disabled: true },
@@ -152,6 +164,7 @@ export default function WorkspaceModelSelect({
           onChange={event => setSearch(event.target.value)}
           allowClear
         />
+        {capabilities}
         {effortPicker}
         {hint && <Alert type="warning" showIcon title={hint} />}
         {canRetry && <Button icon={<ReloadOutlined />} onClick={reload}>{t('workspaceModels.retry')}</Button>}
@@ -197,6 +210,7 @@ export default function WorkspaceModelSelect({
         <div className="workspace-model-popover">
           {hint && <Alert banner type="warning" showIcon title={hint} className="workspace-model-popover-alert" />}
           {menu}
+          {capabilities}
           {effortPicker}
         </div>
       )}

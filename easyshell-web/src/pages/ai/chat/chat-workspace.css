@@ -1309,6 +1309,15 @@
 .workspace-model-popover {
   min-width: 264px;
 }
+.workspace-model-capabilities {
+  margin: 0;
+  max-width: 22rem;
+  padding: 6px 10px;
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: normal;
+}
 .workspace-model-effort-footer {
   padding: 8px 10px 6px;
   border-top: 1px solid var(--es-color-border-secondary);

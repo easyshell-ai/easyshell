@@ -759,6 +759,7 @@
     "loading": "A carregar a utilização"
   },
   "workspaceModels": {
+    "capabilities": "Modelo selecionado: chat {{chat}} · limite de ferramentas {{tools}} · contexto {{window}} · saída máx. {{output}} · imagens {{image}} · PDF nativo {{pdf}}",
     "label": "Modelo",
     "inheritance": "Predefinições",
     "inherit": "Herdar o agente / sistema por omissão",
