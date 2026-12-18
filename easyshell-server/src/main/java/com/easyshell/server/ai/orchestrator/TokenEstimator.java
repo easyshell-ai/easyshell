@@ -15,8 +15,12 @@ public class TokenEstimator {
 
     public int estimate(String text) {
         if (text == null || text.isEmpty()) return 0;
-        double charsPerToken = configService.getDouble("ai.context.chars-per-token", 3.0);
-        return (int) Math.ceil(text.length() / charsPerToken);
+        return (int) Math.ceil(text.length() / charsPerToken(configService));
+    }
+
+    static double charsPerToken(AgenticConfigService config) {
+        double chars = config.getDouble("ai.context.chars-per-token", 3.0);
+        return Double.isFinite(chars) && chars >= 0.1 ? chars : 3.0;
     }
 
     public int estimateMessage(Message message) {
