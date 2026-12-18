@@ -158,28 +158,25 @@ func (c *Client) Wait(ctx context.Context) bool {
 
 func (c *Client) Start(ctx context.Context) {
 	delay := minReconnectDelay
-	for {
+	var outage time.Time
+	for ctx.Err() == nil {
+		connectedFor, err := c.connectAndListen(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Error("websocket connection error", "error", err)
+		}
+		if outage.IsZero() || connectedFor >= stableConnection {
+			outage = time.Now()
+		}
+		delay = nextReconnectDelay(delay, connectedFor)
+		wait := reconnectWait(delay, time.Since(outage))
 		select {
 		case <-ctx.Done():
-			c.close()
-			slog.Info("websocket client stopped")
 			return
-		default:
-			connectedFor, err := c.connectAndListen(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				slog.Error("websocket connection error", "error", err)
-			}
-			delay = nextReconnectDelay(delay, connectedFor)
-			wait := jitterDelay(delay)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-				slog.Info("reconnecting websocket...", "delay", wait.String())
-			}
+		case <-time.After(wait):
+			slog.Info("reconnecting websocket...", "delay", wait.String())
 		}
 	}
 }
@@ -197,10 +194,13 @@ func nextReconnectDelay(current, connectedFor time.Duration) time.Duration {
 	return next
 }
 
-// jitterDelay spreads reconnects by ±20% to avoid a thundering herd after a restart.
-func jitterDelay(delay time.Duration) time.Duration {
-	if delay <= 0 {
-		return 0
+// Keep short outages within one normal heartbeat of the next retry. Sustained
+// outages retain the original one-minute average to bound server load.
+func reconnectWait(delay, outage time.Duration) time.Duration {
+	if outage < 3*time.Minute {
+		upper := min(delay, pingInterval)
+		lower := upper / 2
+		return lower + time.Duration(rand.Int64N(int64(upper-lower)+1))
 	}
 	spread := int64(delay) / 5
 	return delay + time.Duration(rand.Int64N(2*spread+1)) - time.Duration(spread)

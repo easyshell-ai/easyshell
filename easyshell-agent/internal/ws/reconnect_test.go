@@ -20,12 +20,17 @@ func TestNextReconnectDelayKeepsExponentialGrowthWhileUnstable(t *testing.T) {
 	}
 }
 
-func TestJitterDelayStaysWithinTwentyPercent(t *testing.T) {
-	base := 30 * time.Second
+func TestReconnectWaitBoundsRecoveryAndRetainsLongOutageBackoff(t *testing.T) {
 	for i := 0; i < 100; i++ {
-		got := jitterDelay(base)
-		if got < base*4/5 || got > base*6/5 {
-			t.Fatalf("jitter %s outside ±20%% of %s", got, base)
+		for _, delay := range []time.Duration{minReconnectDelay, 16 * time.Second, maxReconnectDelay} {
+			got := reconnectWait(delay, 2*time.Minute)
+			if cap := min(delay, pingInterval); got < cap/2 || got > cap {
+				t.Fatalf("short outage retry %s outside bounds for %s", got, delay)
+			}
+		}
+		got := reconnectWait(maxReconnectDelay, 3*time.Minute)
+		if got < 48*time.Second || got > 72*time.Second {
+			t.Fatalf("sustained outage retry %s outside original jitter range", got)
 		}
 	}
 }
