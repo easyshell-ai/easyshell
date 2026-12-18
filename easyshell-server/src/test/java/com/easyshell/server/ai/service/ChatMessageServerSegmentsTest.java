@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.assistant.GuardedAnswer;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
@@ -37,7 +38,7 @@ class ChatMessageServerSegmentsTest {
     @ParameterizedTest
     @ValueSource(strings = {"pinExperience", "reuseOpsRepair", "listOpsRepairExperience", "getOpsRepairStatus",
             "findCapabilities", "toolCatalog", "manageTools", "loadDocumentSkill", "listProjectKnowledge", "getTaskResult",
-            "notebook", "sessionTodos", "utilities", "findFiles", "readFile"})
+            "notebook", "sessionTodos", "utilities", "findFiles", "readFile", "delegateTask"})
     void liveEventsSealedSegmentsAndFallbackReplayKeepIdentityWithoutPayload(String tool) throws Exception {
         var run = new OrchestrationRun();
         run.recordToolCall("call-1", tool, "PRIVATE-args");
@@ -67,6 +68,71 @@ class ChatMessageServerSegmentsTest {
             assertThat(segment.getPartStatus()).isEqualTo("COMPLETED");
             assertThat(segment.getToolResult()).isNotBlank().doesNotContain("PRIVATE-");
         });
+    }
+
+    @Test
+    void delegationHistoryKeepsTheReceiptButNotTheTaskOrLegacyChildBody() throws Exception {
+        String args = "{\"agentType\":\"expert\",\"prompt\":\"PRIVATE-task\",\"description\":\"PRIVATE-title\"}";
+        String receipt = "{\"childSessionId\":\"child-1\",\"runId\":\"run-2\",\"status\":\"RUNNING\"}";
+        var result = json.createObjectNode().put("childSessionId", "child-1").put("runId", "run-2")
+                .put("status", "RUNNING").put("content", "PRIVATE-child").put("message", "PRIVATE-copy")
+                .put("reason", "PRIVATE-free text");
+        result.putObject("executed").put("prompt", "PRIVATE-nested");
+        var segment = json.createObjectNode().put("kind", "tool").put("toolName", "delegateTask")
+                .put("toolCallId", "call-3").put("toolArgs", args).put("toolResult", result.toString())
+                .put("text", "PRIVATE-preview").put("partStatus", "COMPLETED");
+        var raw = json.createObjectNode();
+        raw.putArray("serverSegments").add(segment);
+        var legacy = raw.putArray("toolCalls").addObject().put("toolName", "delegateTask").put("callId", "call-3");
+        legacy.set("toolArgs", json.readTree(args));
+        legacy.set("toolResult", result);
+        var view = AiChatMessageVO.builder().role("assistant").content("public answer").processData(raw.toString())
+                .segments(ChatMessageServerSegments.readServerSegments(raw.toString())).build();
+        var trace = new AiIterationMessage();
+        trace.setToolName("delegateTask");
+        trace.setToolArgs(args);
+        trace.setContent("PRIVATE-preview");
+        trace.setToolResult(result.toString());
+        var row = new AiChatMessage();
+        row.setRole("tool");
+        row.setToolName("delegateTask");
+        row.setContent(result.toString());
+        row.setProcessData(args);
+        assertThat(json.writeValueAsString(List.of(view, trace, row))).contains("public answer", "call-3")
+                .doesNotContain("PRIVATE-");
+        assertThat(view.getSegments()).singleElement().satisfies(tool -> {
+            assertThat(tool.getToolArgs()).isEqualTo("{}");
+            assertThat(tool.getToolResult()).isEqualTo(receipt);
+            assertThat(tool.getPartStatus()).isEqualTo("COMPLETED");
+        });
+        assertThat(trace.getToolResult()).isEqualTo(receipt);
+        assertThat(row.getContent()).isEqualTo(receipt);
+        String merged = ChatMessageServerSegments.mergeClientProcessData(raw.toString(), raw.toString());
+        assertThat(merged).contains("serverSegments", "toolCalls").doesNotContain("PRIVATE-");
+        assertThat(json.readTree(merged).at("/toolCalls/0/toolResult").asText()).isEqualTo(receipt);
+    }
+
+    @Test
+    void delegationRecoveryScrubsTheIndependentProjectionAndKeepsRejectionFacts() throws Exception {
+        String rejection = "{\"status\":\"REJECTED\",\"executed\":false,\"reason\":\"INVALID_AGENT_SLOT\",\"slots\":[\"expert\"]}";
+        var result = AgentEvent.toolResult("delegateTask", rejection, "assistant");
+        ChatMessageServerSegments.protectEvidence(result);
+        assertThat(result.getToolResult()).isEqualTo(rejection);
+        var event = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
+        var projection = event.putArray("presentationEvents");
+        projection.addObject().put("type", "TOOL_CALL").put("toolName", "delegateTask").put("callId", "call-1")
+                .put("toolArgs", "PRIVATE-truncated{").put("replyTextOffset", 17).put("content", "PRIVATE-copy");
+        projection.addObject().put("type", "TOOL_RESULT").put("toolName", "delegateTask").put("callId", "call-1")
+                .put("toolResult", rejection);
+        projection.addObject().put("type", "STEER_ADMITTED").putArray("segments").addObject()
+                .put("toolName", "delegateTask").put("toolArgs", "PRIVATE-sealed").put("text", "PRIVATE-copy");
+        var restored = json.readValue(json.writeValueAsString(java.util.Map.of("sequence", 0, "event", event)),
+                AiChatRuns.Event.class);
+        var snapshot = new AiChatRuns.Snapshot("run", "s", "COMPLETED", 7, 9, "", false,
+                List.of(restored), "PERSISTENT", 10L);
+        assertThat(json.writeValueAsString(snapshot)).contains("delegateTask", "call-1").doesNotContain("PRIVATE-");
+        assertThat(snapshot.presentationEvents().get(0).path("replyTextOffset").asInt()).isEqualTo(17);
+        assertThat(snapshot.presentationEvents().get(1).path("toolResult").asText()).isEqualTo(rejection);
     }
 
     @Test

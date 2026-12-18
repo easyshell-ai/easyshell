@@ -1,14 +1,19 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.action.BusinessFormTools;
+import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Server-owned ordered segment metadata stored on {@code ai_chat_message.process_data}.
@@ -18,7 +23,11 @@ import java.util.List;
 public final class ChatMessageServerSegments {
     static final String FIELD = "serverSegments";
     private static final String DISPLAY_ONLY = "serverDisplayOnly";
+    private static final String DELEGATE = "delegateTask";
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader RECEIPT = JSON.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+            DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Pattern RECEIPT_CODE = Pattern.compile("[A-Z][A-Z0-9_]*");
     private static final TypeReference<List<AiChatSegmentVO>> SEGMENT_LIST = new TypeReference<>() {};
     private static final List<String> TRACE_FIELDS = List.of("type", "kind", "agent", "toolName", "toolCallId",
             "callId", "toolArgs", "toolResult", "approvalTaskId", "questionId", "partStatus", "replyTextOffset",
@@ -32,10 +41,11 @@ public final class ChatMessageServerSegments {
                 || "searchKnowledge".equals(name) || "readKnowledgeBlock".equals(name);
     }
 
-    /** Old repair reads included grants, and even a failed reuse call can contain the grant ID. */
+    /** Even failed calls can contain private material such as delegation prompts and repair grants. */
     public static boolean protectedTool(String name) {
         return evidenceTool(name) || "findCapabilities".equals(name) || "toolCatalog".equals(name)
-                || "manageTools".equals(name) || "getTaskResult".equals(name) || "startSecurityInvestigation".equals(name)
+                || "manageTools".equals(name) || DELEGATE.equals(name) || "getTaskResult".equals(name)
+                || "startSecurityInvestigation".equals(name)
                 || BusinessFormTools.isForm(name)
                 || "pinExperience".equals(name) || "reuseOpsRepair".equals(name)
                 || "listProjectKnowledge".equals(name) || "loadDocumentSkill".equals(name)
@@ -57,7 +67,34 @@ public final class ChatMessageServerSegments {
     }
 
     public static String displayResult(String name, String result) {
-        return result != null && privatePayload(name, result) ? placeholder(name) : result;
+        String visible = traceResult(name, result);
+        return result != null && visible == null ? placeholder(name) : visible;
+    }
+
+    /** Iteration history omits private results; ordered segments also need a completion marker. */
+    public static String traceResult(String name, String result) {
+        if (result == null || !privatePayload(name, result)) return result;
+        if (!DELEGATE.equals(name)) return null;
+        // Legacy receipts can include the entire child response. Only publish structured facts.
+        try {
+            if (!(RECEIPT.readTree(result) instanceof ObjectNode source)) return null;
+            var receipt = JSON.createObjectNode();
+            for (var entry : source.properties()) {
+                var value = entry.getValue();
+                boolean visible = switch (entry.getKey()) {
+                    case "childSessionId", "runId" -> value.isTextual();
+                    case "status", "reason", "requiredMode" -> value.isTextual() && RECEIPT_CODE.matcher(value.textValue()).matches();
+                    case "executed", "retryable" -> value.isBoolean();
+                    case "slots" -> value.isArray() && value.valueStream().allMatch(slot ->
+                            slot.isTextual() && AgentDefinitionCatalog.KEYS.contains(slot.textValue()));
+                    default -> false;
+                };
+                if (visible) receipt.set(entry.getKey(), value);
+            }
+            return receipt.isEmpty() ? null : receipt.toString();
+        } catch (JsonProcessingException malformed) {
+            return null;
+        }
     }
 
     private static String placeholder(String name) {
@@ -67,8 +104,9 @@ public final class ChatMessageServerSegments {
     static void protectEvidence(AgentEvent event) {
         String name = event.getToolName();
         if (!protectedTool(name)) return;
-        if (event.getToolArgs() != null) event.setToolArgs("{}");
-        if (event.getToolResult() != null) event.setToolResult(placeholder(name));
+        // Freeze the same public projection for downstream sinks that retain the raw event.
+        event.setToolArgs(event.getToolArgs());
+        event.setToolResult(event.getToolResult());
         event.setContent(null);
     }
 
@@ -81,7 +119,12 @@ public final class ChatMessageServerSegments {
             if (privatePayload(name, "queryAuditLogs".equals(name) ? object.toString() : null)) {
                 object.retain(TRACE_FIELDS);
                 if (object.hasNonNull("toolArgs")) object.put("toolArgs", "{}");
-                if (object.hasNonNull("toolResult")) object.put("toolResult", placeholder(name));
+                if (object.hasNonNull("toolResult")) {
+                    JsonNode result = object.get("toolResult");
+                    object.put("toolResult", DELEGATE.equals(name)
+                            ? displayResult(name, result.isTextual() ? result.textValue() : result.toString())
+                            : placeholder(name));
+                }
             }
         }
         node.forEach(ChatMessageServerSegments::protectTrace);

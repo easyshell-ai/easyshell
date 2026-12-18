@@ -68,7 +68,7 @@ public class AiIterationMessage extends BaseEntity {
     }
 
     public String getToolResult() {
-        return ChatMessageServerSegments.privatePayload(toolName, toolResult) ? null : toolResult;
+        return ChatMessageServerSegments.traceResult(toolName, toolResult);
     }
 
     public String getContent() {

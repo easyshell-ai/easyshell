@@ -478,6 +478,34 @@ class ProgressivePrimaryLoopTest {
         assertThat(request.getRun().isFailed()).isTrue();
     }
 
+    @Test void delegationArgumentsReachTheChildAndNextInferenceButNotTheParentTrace() throws Exception {
+        var delegated = mock(AiDelegatedSessionService.class);
+        var resolver = mock(AgentExecutionResolver.class);
+        var agent = new AgentDefinition();
+        when(resolver.delegation("expert")).thenReturn(agent);
+        ReflectionTestUtils.setField(engine, "delegateTaskTool", new DelegateTaskTool(resolver, delegated));
+        var request = turn("Delegate the check");
+        var parent = new AiToolContext(3L, "ip", request.getSessionId(), new AiToolContext.Global(), request.getExecutionMode());
+        request.setToolContext(parent);
+        var tools = List.of("readSiteRecord");
+        when(delegated.delegate(parent, agent, "PRIVATE-title", "PRIVATE-context", null, tools, List.of()))
+                .thenReturn(new AiDelegatedSessionService.Result("child-1", "run-2", "RUNNING", ""));
+        var call = new AssistantMessage.ToolCall("delegate", "function", "delegateTask",
+                "{\"agentType\":\"expert\",\"description\":\"PRIVATE-title\",\"prompt\":\"PRIVATE-context\",\"toolIds\":[\"readSiteRecord\"]}");
+        var events = run(request, Flux.just(output("", call)), Flux.just(output("submitted")));
+        verify(delegated).delegate(parent, agent, "PRIVATE-title", "PRIVATE-context", null, tools, List.of());
+        assertThat(prompts.get(1).getInstructions().stream().filter(AssistantMessage.class::isInstance)
+                .map(AssistantMessage.class::cast).flatMap(message -> message.getToolCalls().stream()).toList())
+                .containsExactly(call);
+        assertThat(results(1).get("delegate")).contains("child-1", "run-2", "RUNNING");
+        var persisted = ArgumentCaptor.forClass(AiIterationMessage.class);
+        verify(dependency(AiIterationMessageRepository.class), atLeastOnce()).save(persisted.capture());
+        for (var trace : List.of(events, request.getRun().snapshotSegment().segments(), persisted.getAllValues())) {
+            assertThat(new ObjectMapper().writeValueAsString(trace)).contains("delegateTask", "child-1", "run-2", "RUNNING")
+                    .doesNotContain("PRIVATE-");
+        }
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(ChatExecutionMode.class)
     void directChildLookupNeedsAnExplicitBindingAndNeverPolls(ChatExecutionMode mode) throws Exception {
