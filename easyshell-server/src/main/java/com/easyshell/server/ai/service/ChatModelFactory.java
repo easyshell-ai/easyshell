@@ -245,7 +245,7 @@ public class ChatModelFactory {
                                     .baseUrl(baseUrl)
                                     .model(Model.of(connection.modelId()))
                                     .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
-                                    .timeout(MODEL_TIMEOUT)
+                                    .maxRetries(0).timeout(MODEL_TIMEOUT)
                                     .build())
                             .build());
         }
@@ -279,7 +279,7 @@ public class ChatModelFactory {
                                 .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                                 .model(connection.modelId())
                                 .temperature(resolvedTemperature).topP(topP).maxTokens(maxTokens)
-                                .timeout(MODEL_TIMEOUT)
+                                .maxRetries(0).timeout(MODEL_TIMEOUT)
                                 .build())
                         .build());
     }
@@ -302,7 +302,7 @@ public class ChatModelFactory {
                         .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
-                        .timeout(MODEL_TIMEOUT)
+                        .maxRetries(0).timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -320,7 +320,7 @@ public class ChatModelFactory {
                         .baseUrl(baseUrl)
                         .model(Model.of(model))
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
-                        .timeout(MODEL_TIMEOUT)
+                        .maxRetries(0).timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -360,7 +360,7 @@ public class ChatModelFactory {
                         .baseUrl(openAiCompatibleBaseUrl(baseUrl))
                         .model(model)
                         .temperature(options.temperature()).topP(options.topP()).maxTokens(options.maxTokens())
-                        .timeout(MODEL_TIMEOUT)
+                        .maxRetries(0).timeout(MODEL_TIMEOUT)
                         .build())
                 .build();
     }
@@ -394,7 +394,7 @@ public class ChatModelFactory {
                 .apiKey(bearerToken)
                 .baseUrl(baseUrl)
                 .customHeaders(copilotHeaders())
-                .timeout(MODEL_TIMEOUT)
+                .maxRetries(0).timeout(MODEL_TIMEOUT)
                 .build();
 
         return OpenAiChatModel.builder()

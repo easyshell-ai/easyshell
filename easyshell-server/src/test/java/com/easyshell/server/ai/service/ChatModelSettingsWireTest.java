@@ -30,6 +30,29 @@ import static org.mockito.Mockito.*;
 
 /** Adapter contract tests against synthetic loopback HTTP, not evidence of real inference. */
 class ChatModelSettingsWireTest {
+    @Test void transientProviderErrorDoesNotReplayAdmittedStream() throws Exception {
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            requests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var values = new ConcurrentHashMap<String, String>();
+            values.put("ai.enabled", "true");
+            values.put("ai.openai.api-key", "synthetic-ciphertext");
+            values.put("ai.openai.base-url", "http://127.0.0.1:" + server.getAddress().getPort());
+            var model = factory(values).getChatModel("openai");
+            assertThrows(RuntimeException.class, () -> model.stream(new Prompt("synthetic")).blockLast(java.time.Duration.ofSeconds(15)));
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test void retainedAdmissionCoversAnthropicGeminiAndBothCopilotBranchesWithoutNetwork() {
         for (String provider : java.util.List.of("anthropic", "gemini", "github-copilot")) {
             for (String copilotModel : java.util.List.of("gpt-4o", "gpt-5.4")) {
