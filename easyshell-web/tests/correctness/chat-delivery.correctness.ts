@@ -354,12 +354,17 @@ test('a pending ASK requires confirmation bound to its id and version, even with
     await editor.press('Enter');
     const confirm = page.getByRole('dialog');
     await expect(confirm).toBeVisible();
+    // The dialog scales in; its moving hit area can cross the pointer during a real click.
+    await expect(confirm).not.toHaveClass(/ant-zoom-(appear|enter|leave)/);
     await confirm.getByRole('button', { name: '保留提问', exact: true }).click();
     await expect(confirm).toBeHidden();
     expect(sends).toEqual([]);
     await expect(editor).toHaveValue(prompt);
     await editor.press('Enter');
+    await expect(confirm).toBeVisible();
+    await expect(confirm).not.toHaveClass(/ant-zoom-(appear|enter|leave)/);
     await confirm.getByRole('button', { name: '取消提问并发送', exact: true }).click();
+    await expect(confirm).toBeHidden();
     await expect.poll(() => sends).toEqual([expect.objectContaining({
       sessionId, message: prompt, cancelQuestion: { id: question.id, version: question.version },
     })]);
