@@ -93,6 +93,12 @@ public class SensitiveDataFilter {
                 return new Evidence(MASK, false);
             }
         }
+        return textEvidence(text);
+    }
+
+    /** Redact known plain text without interpreting opening brackets as a JSON document. */
+    public Evidence textEvidence(String text) {
+        if (text == null || text.isEmpty()) return new Evidence(text, false);
         String filtered = maskPrivateKeyBlocks(maskQuotedJsonFields(text));
         filtered = maskExports(maskConnectionStrings(filtered));
         int replacements = 0;
