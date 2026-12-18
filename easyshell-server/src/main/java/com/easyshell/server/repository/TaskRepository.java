@@ -16,6 +16,9 @@ import java.util.Optional;
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
 
+    @Query("select t.id from Task t where t.id in :ids")
+    List<String> existingIds(@Param("ids") java.util.Set<String> ids);
+
     @Modifying(flushAutomatically = true)
     @Query("update Task t set t.source = 'workflow' where t.id = :id")
     int markWorkflowSource(@Param("id") String id);

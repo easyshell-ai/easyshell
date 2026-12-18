@@ -7,6 +7,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -16,6 +17,22 @@ class HostAclServiceTest {
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final UserRepository users = mock(UserRepository.class);
     private final HostAclService service = new HostAclService(identities, users);
+
+    @Test void generationBatchRequiresTheActiveAccountAndEveryRequestedGeneration() {
+        var target = Map.of("host", 4L, "peer", 3L);
+        var user = new User();
+        user.setStatus(0);
+        when(users.findById(1L)).thenReturn(Optional.of(user));
+        assertThrows(com.easyshell.server.common.exception.BusinessException.class,
+                () -> service.matchesGenerations(1, target));
+        verifyNoInteractions(identities);
+        user.setStatus(1);
+        when(identities.activeGenerations(target.keySet())).thenReturn(Map.of("host", 4L))
+                .thenReturn(Map.of("host", 4L, "peer", 5L)).thenReturn(target);
+        assertFalse(service.matchesGenerations(1, target));
+        assertFalse(service.matchesGenerations(1, target));
+        assertTrue(service.matchesGenerations(1, target));
+    }
 
     @Test void everyActiveAccountSharesHostCapabilitiesButGenerationStillFences() {
         when(identities.activeGeneration("host")).thenReturn(OptionalLong.of(4));

@@ -7,6 +7,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import java.util.OptionalLong;
+import java.util.Map;
 
 /**
  * Lite host access boundary: every active account can reach every active host. There are no
@@ -33,10 +34,20 @@ public class HostAclService {
 
     /** Mutation planning must distinguish an unavailable ACL lookup from an empty fleet. */
     public java.util.Set<String> requireActiveAgentIds(long userId) {
+        requireActiveUser(userId);
+        return identities.activeAgentIds();
+    }
+
+    /** Read-side proof for one complete set of generation-bound targets. */
+    public boolean matchesGenerations(long userId, Map<String, Long> expected) {
+        requireActiveUser(userId);
+        return !expected.isEmpty() && expected.equals(identities.activeGenerations(expected.keySet()));
+    }
+
+    private void requireActiveUser(long userId) {
         if (userId <= 0 || users.findById(userId).filter(user -> Integer.valueOf(1).equals(user.getStatus())).isEmpty()) {
             throw new BusinessException(403, "Active user account required");
         }
-        return identities.activeAgentIds();
     }
 
     /** Active account and an active host generation, with no capability distinction. */

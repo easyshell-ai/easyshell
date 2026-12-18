@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -149,11 +150,7 @@ public class WorkflowDispatchApprovalAccessService {
             List<DispatchIntentHmac.Target> targets = targets(binding.getDispatchTargets());
             if (!validSignature(runId, binding, targets)) return false;
             if (!validDetail(stored.getDetailJson(), runId, binding, targets)) return false;
-            for (var target : targets) {
-                if (!acl.isActiveGeneration(actor, target.agentId(), target.generation()))
-                    return false;
-            }
-            return hasConsistentAssociatedTaskEvidence(actor, run, version, allNodes);
+            return hasConsistentAssociatedTaskEvidence(actor, run, version, allNodes, targets);
         } catch (Exception invalid) {
             return false;
         }
@@ -162,7 +159,8 @@ public class WorkflowDispatchApprovalAccessService {
     /** Execution evidence across all attempts; historical content visibility is not a prerequisite. */
     private boolean hasConsistentAssociatedTaskEvidence(Long actor,
             com.easyshell.server.model.entity.WorkflowRun run,
-            com.easyshell.server.model.entity.WorkflowVersion version, List<WorkflowNodeRun> allNodes) {
+            com.easyshell.server.model.entity.WorkflowVersion version, List<WorkflowNodeRun> allNodes,
+            List<DispatchIntentHmac.Target> targets) {
         var record = provenanceRecords.findComplete(run.getId()).orElse(null);
         if (record == null || !"HOST".equals(record.kind())
                 || !Objects.equals(run.getVersionId(), record.versionId())
@@ -178,19 +176,24 @@ public class WorkflowDispatchApprovalAccessService {
             if (id != null && (id.isBlank() || !bound.add(id))) return false;
         }
         if (!bound.equals(associated)) return false;
-        for (String id : associated) {
-            if (!tasks.existsById(id)) return false;
-            var snapshot = snapshots.findComplete(id).orElse(null);
-            if (snapshot == null || !id.equals(snapshot.taskId()) || snapshot.targets().isEmpty()) return false;
-            Set<String> hostIds = new HashSet<>();
-            for (var target : snapshot.targets()) {
-                if (target.agentId() == null || target.agentId().isBlank() || target.generation() <= 0
-                        || !hostIds.add(target.agentId())
-                        || !acl.isActiveGeneration(actor, target.agentId(), target.generation()))
-                    return false;
+        var generations = new HashMap<String, Long>();
+        for (var target : targets) generations.put(target.agentId(), target.generation());
+        var taskIds = List.copyOf(associated);
+        for (int start = 0; start < taskIds.size(); start += 500) {
+            var batch = Set.copyOf(taskIds.subList(start, Math.min(start + 500, taskIds.size())));
+            if (!batch.equals(Set.copyOf(tasks.existingIds(batch)))) return false;
+            var complete = snapshots.findAllComplete(batch);
+            if (!batch.equals(complete.keySet())) return false;
+            for (var id : batch) {
+                var snapshot = complete.get(id);
+                if (!id.equals(snapshot.taskId())) return false;
+                for (var target : snapshot.targets()) {
+                    Long prior = generations.putIfAbsent(target.agentId(), target.generation());
+                    if (prior != null && prior != target.generation()) return false;
+                }
             }
         }
-        return true;
+        return acl.matchesGenerations(actor, generations);
     }
 
     private JsonNode tree(String json) throws java.io.IOException {

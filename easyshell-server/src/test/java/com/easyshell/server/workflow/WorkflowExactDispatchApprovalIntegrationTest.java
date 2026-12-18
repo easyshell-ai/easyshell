@@ -33,7 +33,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -450,7 +449,7 @@ class WorkflowExactDispatchApprovalIntegrationTest extends WorkflowAgentTestSupp
                             .isInstanceOf(DataAccessException.class).hasMessageContaining("SEND_IMMUTABLE");
                     // Model an incomplete historical read without disabling the immutable send guard.
                     TaskTargetSnapshotRepository snapshotSpy = AopTestUtils.getUltimateTargetObject(snapshots);
-                    doReturn(Optional.empty()).when(snapshotSpy).findComplete(low.getTaskId());
+                    doReturn(java.util.Map.of()).when(snapshotSpy).findAllComplete(java.util.Set.of(low.getTaskId()));
                 }
                 default -> throw new AssertionError(damage);
             }

@@ -1,6 +1,7 @@
 package com.easyshell.server.workflow.service;
 
 import com.easyshell.server.model.entity.*;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
@@ -19,6 +20,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Optional;
+import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -107,7 +110,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         when(jdbc.queryForObject(contains("workflow_node_run WHERE approval_id"), eq(Long.class), eq(7L))).thenReturn(1L);
         when(jdbc.queryForObject(contains("SELECT task_count"), eq(Long.class), eq("run"))).thenReturn(0L);
         when(jdbc.queryForObject(contains("COUNT(*) FROM workflow_run_provenance_task"), eq(Long.class), eq("run"))).thenReturn(0L);
-        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(true);
+        when(acl.matchesGenerations(4L, Map.of("host", 3L))).thenReturn(true);
         when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of())));
     }
 
@@ -234,11 +237,40 @@ class WorkflowDispatchApprovalAccessServiceTest {
         run.setInputJson("{\"message\":\"valid input\"}");
         when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(2L, "a".repeat(64), "HOST", List.of("task"))));
         assertThat(service.canView(4L, approval)).isFalse();
-        when(tasks.existsById("task")).thenReturn(true);
-        when(snapshots.findComplete("task")).thenReturn(Optional.of(new com.easyshell.server.model.dto.TaskTargetSnapshot("task", List.of(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("host", 3)))));
+        when(tasks.existingIds(Set.of("task"))).thenReturn(List.of("task"));
+        assertThat(service.canView(4L, approval)).isFalse();
+        when(snapshots.findAllComplete(Set.of("task"))).thenReturn(Map.of("task",
+                new TaskTargetSnapshot("task", List.of(new TaskTargetSnapshot.Target("host", 3)))));
         assertThat(service.canView(4L, approval)).isTrue();
         verify(provenance, never()).canView(anyLong(), anyString());
-        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(false);
+        when(acl.matchesGenerations(4L, Map.of("host", 3L))).thenReturn(false);
+        assertThat(service.canConfirm(4L, approval)).isFalse();
+    }
+
+    @Test
+    void historicalTasksShareOnlyAnExactGenerationProofAndAreRecheckedOnTheNextRead() {
+        var taskIds = java.util.stream.IntStream.range(0, 501).mapToObj(i -> "task-" + i).toList();
+        var history = new java.util.ArrayList<WorkflowNodeRun>();
+        history.add(node);
+        for (String id : taskIds) {
+            var prior = new WorkflowNodeRun();
+            prior.setRunId("run"); prior.setNodeKey(id); prior.setAttempt(1); prior.setTaskId(id);
+            history.add(prior);
+        }
+        when(nodes.findByRunId("run")).thenReturn(history);
+        when(records.findComplete("run")).thenReturn(Optional.of(new com.easyshell.server.repository.WorkflowRunProvenanceRepository.Provenance(
+                2L, "a".repeat(64), "HOST", taskIds)));
+        when(tasks.existingIds(anySet())).thenAnswer(call -> List.copyOf(call.<Set<String>>getArgument(0)));
+        when(snapshots.findAllComplete(anySet())).thenAnswer(call -> {
+            var batch = call.<Set<String>>getArgument(0);
+            return batch.stream().collect(java.util.stream.Collectors.toMap(id -> id, id ->
+                    new TaskTargetSnapshot(id, List.of(new TaskTargetSnapshot.Target("host", 3)))));
+        });
+        assertThat(service.canConfirm(4L, approval)).isTrue();
+        verify(tasks, times(2)).existingIds(anySet());
+        verify(snapshots, times(2)).findAllComplete(anySet());
+        verify(acl).matchesGenerations(4L, Map.of("host", 3L));
+        when(acl.matchesGenerations(4L, Map.of("host", 3L))).thenReturn(false);
         assertThat(service.canConfirm(4L, approval)).isFalse();
     }
 
@@ -286,7 +318,7 @@ class WorkflowDispatchApprovalAccessServiceTest {
         binding.setDispatchTimeoutSec(61);
         assertThat(service.canView(4L, approval)).isFalse();
         binding.setDispatchTimeoutSec(60);
-        when(acl.isActiveGeneration(4L, "host", 3L)).thenReturn(false);
+        when(acl.matchesGenerations(4L, Map.of("host", 3L))).thenReturn(false);
         assertThat(service.canView(4L, approval)).isFalse();
     }
 
