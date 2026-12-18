@@ -58,6 +58,24 @@ it('lets upward intent win over a queued growth frame without resetting on draft
   expect(viewport.dataset.follow).toBe('false');
 });
 
+it('follows a growing tail after a small layout shift but respects cumulative upward movement', () => {
+  const { container } = render(<Transcript view={1} />);
+  const viewport = container.firstElementChild as HTMLElement;
+  setRange(viewport, 500);
+  drainFrame();
+  setRange(viewport, 700);
+  viewport.scrollTop = 498;
+  fireEvent.scroll(viewport);
+  act(resize);
+  drainFrame();
+  expect(viewport.scrollTop).toBe(700);
+  for (const top of [699, 698, 697, 696, 695]) {
+    viewport.scrollTop = top;
+    fireEvent.scroll(viewport);
+  }
+  expect(viewport.dataset.follow).toBe('false');
+});
+
 it('cancels the old follow frame on view change and observes the new range', () => {
   const { container, rerender } = render(<Transcript view={1} />);
   const viewport = container.firstElementChild as HTMLElement;

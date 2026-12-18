@@ -68,6 +68,9 @@ export function useChatScroll(view: number | string) {
     const end = endOf(viewport);
     const top = viewport.scrollTop;
     const previous = Math.min(end, lastTop.current); // Ignore clamping when content shrinks.
+    // WebKit can nudge the old tail upward during a layout change. Keep the
+    // baseline so successive small upward moves still detach the reader.
+    if (!detachedRef.current && top < previous && previous - top <= EDGE && end - top > EDGE) return;
     lastTop.current = top;
     if (end <= EDGE || (end - top <= EDGE && top > previous)) changeMode(false);
     else if (top < previous && end - top > EDGE) changeMode(true);

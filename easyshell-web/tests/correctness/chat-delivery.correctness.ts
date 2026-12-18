@@ -101,7 +101,8 @@ async function checkRepeatSend(page: Page, touch: boolean, theme: 'light' | 'dar
     await openChat(page, fixture.origin);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator('html')).toHaveCSS('color-scheme', theme);
-    expect(await page.evaluate(() => navigator.maxTouchPoints > 0)).toBe(touch);
+    // Emulated WebKit touch can report zero maxTouchPoints. Verify the actual inputs below.
+    expect(await page.evaluate(() => navigator.maxTouchPoints > 0 || 'ontouchstart' in window)).toBe(touch);
     const editor = input(page);
     const send = page.locator('.workspace-send-button');
     await editor.fill(prompt);
@@ -119,6 +120,13 @@ async function checkRepeatSend(page: Page, touch: boolean, theme: 'light' | 'dar
     await editor.press('Shift+Enter');
     await expect(editor).toHaveValue(raw);
     await expect(send).toBeEnabled();
+    const pointers = await page.evaluateHandle(() => {
+      const types: string[] = [];
+      document.addEventListener('pointerdown', event => {
+        if (event.isTrusted) types.push(event.pointerType);
+      }, true);
+      return types;
+    });
     if (touch) {
       await send.tap({ trial: true });
       const box = (await send.boundingBox())!;
@@ -129,6 +137,7 @@ async function checkRepeatSend(page: Page, touch: boolean, theme: 'light' | 'dar
     } else {
       await send.dblclick();
     }
+    expect(await pointers.jsonValue()).toEqual(touch ? ['touch', 'touch'] : ['mouse', 'mouse']);
     await expect(send).toHaveAttribute('aria-busy', 'true');
     await expect(send).toBeDisabled();
     await expect(editor).toHaveValue(raw);
