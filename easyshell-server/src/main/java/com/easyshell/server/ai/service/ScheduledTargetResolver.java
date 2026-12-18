@@ -1,12 +1,13 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
+import com.easyshell.server.service.TargetExpansion;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -15,7 +16,6 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ScheduledTargetResolver {
-    private final AgentRepository agentRepository;
     private final ClusterAgentRepository clusterAgentRepository;
     private final AgentTagRepository agentTagRepository;
 
@@ -28,39 +28,24 @@ public class ScheduledTargetResolver {
                     .filter(id -> !id.isEmpty())
                     .collect(Collectors.toList());
 
-            case "cluster" -> Arrays.stream(ids)
-                    .map(String::trim)
-                    .filter(id -> !id.isEmpty())
-                    .flatMap(id -> {
-                        try {
-                            return clusterAgentRepository.findByClusterId(Long.parseLong(id)).stream()
-                                    .map(ca -> ca.getAgentId())
-                                    .filter(agentId -> agentRepository.findById(agentId)
-                                            .map(a -> a.getStatus() == 1).orElse(false));
-                        } catch (NumberFormatException e) {
-                            return java.util.stream.Stream.empty();
-                        }
-                    })
-                    .distinct()
-                    .collect(Collectors.toList());
-
-            case "tag" -> Arrays.stream(ids)
-                    .map(String::trim)
-                    .filter(id -> !id.isEmpty())
-                    .flatMap(id -> {
-                        try {
-                            return agentTagRepository.findByTagId(Long.parseLong(id)).stream()
-                                    .map(at -> at.getAgentId());
-                        } catch (NumberFormatException e) {
-                            return java.util.stream.Stream.empty();
-                        }
-                    })
-                    .distinct()
-                    .filter(agentId -> agentRepository.findById(agentId)
-                            .map(a -> a.getStatus() == 1).orElse(false))
-                    .collect(Collectors.toList());
+            case "cluster" -> TargetExpansion.expand(parentIds(ids), clusterAgentRepository::findOnlineTargetMembers);
+            case "tag" -> TargetExpansion.expand(parentIds(ids), agentTagRepository::findOnlineTargetMembers);
 
             default -> List.of();
         };
+    }
+
+    private static List<Long> parentIds(String[] values) {
+        var ids = new ArrayList<Long>();
+        for (String value : values) {
+            String id = value.trim();
+            if (id.isEmpty()) continue;
+            try {
+                ids.add(Long.parseLong(id));
+            } catch (NumberFormatException ignored) {
+                // Legacy schedules skip malformed entries without discarding valid neighbors.
+            }
+        }
+        return ids;
     }
 }

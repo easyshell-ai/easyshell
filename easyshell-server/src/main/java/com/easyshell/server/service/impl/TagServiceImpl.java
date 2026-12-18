@@ -9,6 +9,7 @@ import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.service.TagService;
+import com.easyshell.server.service.TargetExpansion;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -140,12 +141,7 @@ public class TagServiceImpl implements TagService {
 
     @Override
     public List<String> getAgentIdsByTagIds(List<Long> tagIds) {
-        List<String> agentIds = new ArrayList<>();
-        for (Long tagId : tagIds) {
-            agentTagRepository.findByTagId(tagId)
-                    .forEach(at -> agentIds.add(at.getAgentId()));
-        }
-        return agentIds.stream().distinct().collect(Collectors.toList());
+        return TargetExpansion.expand(tagIds, agentTagRepository::findTargetMembers);
     }
 
     private TagVO toVO(Tag tag, int agentCount) {

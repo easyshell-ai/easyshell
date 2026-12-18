@@ -14,6 +14,7 @@ import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.ClusterMembershipService;
 import com.easyshell.server.service.ClusterCustomFieldService;
+import com.easyshell.server.service.TargetExpansion;
 import com.easyshell.server.service.classification.RuleModels.BatchStatus;
 import com.easyshell.server.service.classification.RuleRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -22,7 +23,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -218,12 +218,7 @@ public class ClusterServiceImpl implements ClusterService {
 
     @Override
     public List<String> getAgentIdsByClusterIds(List<Long> clusterIds) {
-        List<String> agentIds = new ArrayList<>();
-        for (Long clusterId : clusterIds) {
-            clusterAgentRepository.findByClusterId(clusterId)
-                    .forEach(ca -> agentIds.add(ca.getAgentId()));
-        }
-        return agentIds.stream().distinct().collect(Collectors.toList());
+        return TargetExpansion.expand(clusterIds, clusterAgentRepository::findTargetMembers);
     }
 
     private void lockCluster(Long clusterId) {
