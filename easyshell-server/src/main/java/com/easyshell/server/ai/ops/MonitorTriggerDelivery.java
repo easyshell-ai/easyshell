@@ -4,6 +4,7 @@ import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.channel.ChannelMessageRouter.PushReceipt;
 import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.service.NoticeEvent;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -208,7 +209,9 @@ class MonitorTriggerDelivery {
         }
         if ("inapp".equals(channel)) {
             // This channel is transactional and deduplicates on (owner, key); a failed write is safe to retry.
-            if (!notifications.monitorAlert(scope.owner(), evidence.probeId(), title, body, key)) {
+            var event = NoticeEvent.monitor(edge.recovery(), scope.name(), evidence.metric(), evidence.comparator(),
+                    evidence.threshold(), evidence.value());
+            if (!notifications.monitorAlert(scope.owner(), evidence.probeId(), title, body, key, event)) {
                 throw new IllegalStateException("Monitor notification was not recorded");
             }
             finish(edge.id(), "SENDING", "SENT", null);

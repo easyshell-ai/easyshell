@@ -7,6 +7,7 @@ import com.easyshell.server.ai.ops.AiOpsNativeMonitorAccess;
 import com.easyshell.server.ai.ops.MonitorSourceFence;
 import com.easyshell.server.ai.ops.OpsAdmissionBusy;
 import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.service.NoticeEvent;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.repository.MonitorProbeRepository;
 import com.easyshell.server.monitor.service.MonitorProbeExecutor.Metric;
@@ -684,7 +685,7 @@ public class MonitorProbeService {
         for (int attempt = 1; ; attempt++) {
             try {
                 Alert alert = transaction.execute(status -> complete(run, outcome, observedAt, duration));
-                if (alert != null) notifyAlert(alert.probe(), alert.title(), alert.body(), run.id());
+                if (alert != null) notifyAlert(alert, run.id());
                 return;
             } catch (ConcurrencyFailureException conflict) {
                 if (attempt == 3) throw conflict;
@@ -1019,7 +1020,7 @@ public class MonitorProbeService {
         throw new BusinessException(400, "MONITOR_COLLECTOR_CONTRACT_INVALID");
     }
 
-    private record Alert(MonitorProbe probe, String title, String body) { }
+    private record Alert(MonitorProbe probe, String title, String body, NoticeEvent event) { }
 
     private Alert applyAlert(MonitorProbe probe, Outcome outcome) {
         if (probe.getAlertJson() == null || probe.getAlertJson().isBlank()) return null;
@@ -1048,18 +1049,20 @@ public class MonitorProbeService {
         boolean wasFiring = "FIRING".equals(probe.getAlertState());
         if (breach == wasFiring) return null;
         jdbc.update("UPDATE monitor_probe SET alert_state=? WHERE id=?", breach ? "FIRING" : "RESOLVED", probe.getId());
+        var event = NoticeEvent.monitor(!breach, probe.getName(), metricKey, comparator, threshold, metric.value());
         return breach
                 ? new Alert(probe, "Monitor alert: " + probe.getName(),
-                        metricKey + " " + comparator + " " + threshold + "; current value: " + metric.value())
+                        metricKey + " " + comparator + " " + threshold + "; current value: " + metric.value(), event)
                 : new Alert(probe, "Monitor recovered: " + probe.getName(),
-                        metricKey + " is back within the threshold; current value: " + metric.value());
+                        metricKey + " is back within the threshold; current value: " + metric.value(), event);
     }
 
-    private void notifyAlert(MonitorProbe probe, String title, String body, long runId) {
+    private void notifyAlert(Alert alert, long runId) {
+        MonitorProbe probe = alert.probe();
         if (notifications != null) {
             try {
-                notifications.monitorAlert(probe.getCreatedBy(), probe.getId(), title, body,
-                        "monitor:" + probe.getId() + ":" + runId);
+                notifications.monitorAlert(probe.getCreatedBy(), probe.getId(), alert.title(), alert.body(),
+                        "monitor:" + probe.getId() + ":" + runId, alert.event());
             } catch (RuntimeException failure) {
                 log.warn("MONITOR_ALERT_NOTIFY_FAILED probe={} exception={}", probe.getId(),
                         failure.getClass().getSimpleName());
@@ -1074,7 +1077,7 @@ public class MonitorProbeService {
                 String channelKey = ChannelMessageRouter.normalizeChannelKey(channel.asText());
                 if (channelKey.isEmpty() || !attempted.add(channelKey)) continue;
                 try {
-                    channels.pushMessage(channelKey, title + "\n" + body);
+                    channels.pushMessage(channelKey, alert.title() + "\n" + alert.body());
                 } catch (RuntimeException failure) {
                     log.warn("MONITOR_ALERT_CHANNEL_FAILED probe={} exception={}",
                             probe.getId(), failure.getClass().getSimpleName());

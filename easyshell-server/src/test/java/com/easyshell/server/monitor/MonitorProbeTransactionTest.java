@@ -5,6 +5,7 @@ import com.easyshell.server.ai.ops.AiOpsManagedProbeAccess;
 import com.easyshell.server.ai.ops.MonitorSourceFence;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.service.NoticeEvent;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Task;
@@ -33,6 +34,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -157,6 +160,21 @@ class MonitorProbeTransactionTest {
         when(managedAccess.permits(anyLong(), anyLong(), eq(7L), eq("agent-1"), eq(8L))).thenReturn(true);
         when(managedAccess.permitsAtSend(anyLong(), anyLong(), eq(7L), eq("agent-1"), eq(8L))).thenReturn(true);
         jdbc.update("UPDATE monitor_retention_settings SET cleanup_time='03:00:00',last_cleaned_on=NULL WHERE id=1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {503, 200})
+    void legacyNotificationsCarryTheCommittedEdgeAndMeasuredFactsToTheProbeCreator(int value) throws Exception {
+        var probe = probes.create(7L, network("HTTP", "http://legacy.test", null, ALERT));
+        if (value == 200) jdbc.update("UPDATE monitor_probe SET alert_state='FIRING' WHERE id=?", probe.getId());
+        doAnswer(invocation -> status(value)).when(executor).execute(any());
+        probes.runNow(probe.getId());
+        var event = NoticeEvent.monitor(value == 200, "network", "status_code", "GTE", 500, value);
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            Long run = jdbc.queryForObject("SELECT MAX(id) FROM monitor_probe_run WHERE probe_id=?", Long.class, probe.getId());
+            verify(notifications).monitorAlert(eq(7L), eq(probe.getId()), anyString(), anyString(),
+                    eq("monitor:" + probe.getId() + ":" + run), eq(event));
+        });
     }
 
     @Test

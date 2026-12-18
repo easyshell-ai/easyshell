@@ -4,6 +4,7 @@ import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.service.NoticeEvent;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import lombok.RequiredArgsConstructor;
@@ -41,15 +42,26 @@ public class AiOpsNotifications {
         public boolean actionRequired() {
             return this == APPROVAL || this == QUESTION;
         }
+
+        static Kind of(NoticeEvent event) {
+            return switch (event.eventCode()) {
+                case OPS_APPROVAL_PENDING -> APPROVAL;
+                case OPS_QUESTION_PENDING -> QUESTION;
+                case OPS_START_FAILED, OPS_INVESTIGATION_INTERRUPTED, OPS_REPAIR_FAILED, OPS_REPAIR_NOT_VERIFIED -> FAILED;
+                case OPS_REPAIR_UNKNOWN -> UNKNOWN;
+                case OPS_REPAIR_VERIFIED -> COMPLETED;
+                case MONITOR_FIRING, MONITOR_RECOVERED -> throw new IllegalArgumentException("Operations event required");
+            };
+        }
     }
 
-    public record Notice(long incidentId, long actorId, String sessionId, Kind kind,
+    public record Notice(long incidentId, long actorId, String sessionId, NoticeEvent event,
                          String eventKey, String title, String body, List<String> channels) {
         public Notice {
             if (incidentId <= 0 || actorId <= 0 || eventKey == null || eventKey.isBlank() || eventKey.length() > 128) {
                 throw new IllegalArgumentException("Stable operations event identity required");
             }
-            Objects.requireNonNull(kind, "Notification type required");
+            Objects.requireNonNull(event, "Notification event required");
             channels = channels == null ? List.of() : List.copyOf(channels);
         }
     }
@@ -64,14 +76,16 @@ public class AiOpsNotifications {
                 .forEach(destinations::add);
         String title = bound(secrets.filter(Objects.toString(notice.title(), "")), 200);
         String body = bound(secrets.filter(Objects.toString(notice.body(), "")), 500);
+        Kind kind = Kind.of(notice.event());
+        String metadata = notice.event().encode("AI_OPS", secrets);
         for (String channel : destinations) {
             try {
                 jdbc.update("""
                         INSERT INTO ai_ops_notice (incident_id,user_id,session_id,notice_type,event_key,
-                            channel,title,body,state,created_at)
-                        VALUES (?,?,?,?,?,?,?,?,'PENDING',?)
-                        """, notice.incidentId(), notice.actorId(), notice.sessionId(), notice.kind().name(),
-                        notice.eventKey(), channel, title, body, utcNow());
+                            channel,title,body,event_json,state,created_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,'PENDING',?)
+                        """, notice.incidentId(), notice.actorId(), notice.sessionId(), kind.name(),
+                        notice.eventKey(), channel, title, body, metadata, utcNow());
             } catch (DuplicateKeyException existing) {
                 // This event already has a durable delivery decision for this channel.
             }
@@ -84,11 +98,11 @@ public class AiOpsNotifications {
         jdbc.update("UPDATE ai_ops_notice SET state='UNKNOWN' WHERE state='SENDING' AND channel<>'inapp' AND claimed_at<?", stale);
         jdbc.update("UPDATE ai_ops_notice SET state='PENDING' WHERE state='SENDING' AND channel='inapp' AND claimed_at<?", stale);
         List<Delivery> batch = jdbc.query("""
-                SELECT id,incident_id,user_id,session_id,notice_type,channel,title,body
+                SELECT id,incident_id,user_id,session_id,notice_type,channel,title,body,event_json
                 FROM ai_ops_notice WHERE state='PENDING' ORDER BY id LIMIT 20
                 """, (rs, row) -> new Delivery(rs.getLong("id"), rs.getLong("incident_id"), rs.getLong("user_id"),
                 rs.getString("session_id"), Kind.valueOf(rs.getString("notice_type")), rs.getString("channel"),
-                rs.getString("title"), rs.getString("body")));
+                rs.getString("title"), rs.getString("body"), rs.getString("event_json")));
         batch.forEach(this::deliver);
     }
 
@@ -99,8 +113,10 @@ public class AiOpsNotifications {
         String state;
         try {
             if (IN_APP.equals(delivery.channel())) {
+                var event = NoticeEvent.decode(delivery.metadata(), "AI_OPS", secrets);
+                if (event != null && Kind.of(event) != delivery.kind()) event = null;
                 boolean written = chat.operationsNotice(delivery.userId(), delivery.sessionId(), delivery.incidentId(),
-                        delivery.kind().actionRequired(), delivery.title(), delivery.body(), "ai-ops:" + delivery.id());
+                        delivery.kind().actionRequired(), delivery.title(), delivery.body(), "ai-ops:" + delivery.id(), event);
                 state = written ? "DELIVERED" : "FAILED";
             } else {
                 var receipt = router.pushMessageDetailed(delivery.channel(), delivery.title() + "\n"
@@ -139,5 +155,5 @@ public class AiOpsNotifications {
     }
 
     private record Delivery(long id, long incidentId, long userId, String sessionId, Kind kind,
-                            String channel, String title, String body) {}
+                            String channel, String title, String body, String metadata) {}
 }

@@ -50,7 +50,8 @@ public class ChatNotificationService {
     public record NotificationView(String id, String sessionId, String groupSessionId, String runId,
                                     String requestId, String kind, String title, String body, String state,
                                     String createdAt, String readAt, String requestState,
-                                    Long createdAtEpochMs, String pendingTaskId) {}
+                                    Long createdAtEpochMs, String pendingTaskId,
+                                    NoticeEvent.Code eventCode, NoticeEvent.Params eventParams) {}
 
     public record NotificationPage(List<NotificationView> items, String nextCursor) {}
 
@@ -129,25 +130,25 @@ public class ChatNotificationService {
         }
     }
 
-    /**
-     * In-app security alert for the scan actor. Dedupe uses the stable security event id, so a
-     * replayed notification or repeated observation leaves the existing unread fact untouched.
-     * Returns true when the fact exists after the call (created here or already deduped).
-     */
     /** In-app monitor alert linked to /monitor?probeId=...; uses the same durable notification table. */
-    public boolean monitorAlert(Long userId, Long probeId, String title, String body, String dedupeKey) {
+    public boolean monitorAlert(Long userId, Long probeId, String title, String body, String dedupeKey, NoticeEvent event) {
         if (userId == null || userId <= 0 || probeId == null || probeId <= 0
                 || dedupeKey == null || dedupeKey.isBlank()) return false;
         return create(userId, null, null, null, "monitor-probe:" + probeId, "MONITOR_ALERT",
                 title == null || title.isBlank() ? "Monitor alert" : title,
-                body == null ? "" : body, dedupeKey);
+                body == null ? "" : body, dedupeKey, event);
     }
 
     public boolean operationsNotice(Long userId, String sessionId, long incidentId, boolean actionRequired,
                                     String title, String body, String dedupeKey) {
+        return operationsNotice(userId, sessionId, incidentId, actionRequired, title, body, dedupeKey, null);
+    }
+
+    public boolean operationsNotice(Long userId, String sessionId, long incidentId, boolean actionRequired,
+                                    String title, String body, String dedupeKey, NoticeEvent event) {
         if (userId == null || userId <= 0 || incidentId <= 0) return false;
         String requestId = actionRequired ? "ai-ops-wait:" + incidentId : "ai-ops:" + incidentId;
-        return create(userId, sessionId, sessionId, null, requestId, "AI_OPS", title, body, dedupeKey);
+        return create(userId, sessionId, sessionId, null, requestId, "AI_OPS", title, body, dedupeKey, event);
     }
 
     /** Host lifecycle fact in the same durable bell/task center. Title/body are stable codes. */
@@ -260,7 +261,7 @@ public class ChatNotificationService {
         args.add(userId);
         String sql = """
                 SELECT n.id, n.session_id, n.group_session_id, n.run_id, n.request_id, n.kind,
-                       n.title, n.body, n.state, n.created_at, n.read_at,
+                       n.title, n.body, n.state, n.created_at, n.read_at, n.event_json,
                        COALESCE(q.state, c.status) AS request_state, c.pending_task_id
                   FROM ai_chat_notification n
                   LEFT JOIN ai_chat_question q ON n.kind='QUESTION_PENDING' AND q.id=n.request_id
@@ -291,11 +292,14 @@ public class ChatNotificationService {
         var rows = jdbc.query(sql + " ORDER BY n.created_at DESC, n.id DESC LIMIT ?", (rs, n) -> {
                     String taskId = rs.getString("pending_task_id");
                     var createdAt = rs.getTimestamp("created_at");
+                    String kind = rs.getString("kind");
+                    var event = NoticeEvent.decode(rs.getString("event_json"), kind, filter);
                     return new NotificationView(rs.getString("id"), rs.getString("session_id"),
                             rs.getString("group_session_id"), rs.getString("run_id"), rs.getString("request_id"),
-                            rs.getString("kind"), rs.getString("title"), rs.getString("body"), rs.getString("state"),
+                            kind, rs.getString("title"), rs.getString("body"), rs.getString("state"),
                             text(createdAt), text(rs.getTimestamp("read_at")), rs.getString("request_state"),
-                            epoch(createdAt), taskId != null && PENDING_TASK_ID.matcher(taskId).matches() ? taskId : null);
+                            epoch(createdAt), taskId != null && PENDING_TASK_ID.matcher(taskId).matches() ? taskId : null,
+                            event == null ? null : event.eventCode(), event == null ? null : event.eventParams());
                 }, args.toArray());
         if (rows.size() <= bounded) return new NotificationPage(rows, null);
         var last = rows.get(bounded - 1);
@@ -346,13 +350,18 @@ public class ChatNotificationService {
 
     private boolean create(Long userId, String sessionId, String groupId, String runId, String requestId,
                            String kind, String title, String body, String dedupe) {
+        return create(userId, sessionId, groupId, runId, requestId, kind, title, body, dedupe, null);
+    }
+
+    private boolean create(Long userId, String sessionId, String groupId, String runId, String requestId,
+                           String kind, String title, String body, String dedupe, NoticeEvent event) {
         try {
             jdbc.update("INSERT INTO ai_chat_notification(id,user_id,session_id,group_session_id,run_id,"
-                            + "request_id,kind,title,body,state,dedupe_key,created_at) "
-                            + "VALUES(?,?,?,?,?,?,?,?,?,'UNREAD',?,?)",
+                            + "request_id,kind,title,body,state,dedupe_key,created_at,event_json) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,'UNREAD',?,?,?)",
                     UUID.randomUUID().toString(), userId, sessionId, groupId, runId, requestId, kind,
                     excerpt(title, 200), excerpt(body, 500), dedupe,
-                    LocalDateTime.now());
+                    LocalDateTime.now(), event == null ? null : event.encode(kind, filter));
             return true;
         } catch (DuplicateKeyException duplicate) {
             // Same event or same storm bucket; the existing unread fact is authoritative.

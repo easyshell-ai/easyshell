@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.assistant;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.attachment.AttachmentLibrary;
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.context.SessionMutationLease;
@@ -163,7 +164,7 @@ class ChatWorkspaceIntegrationTest {
         var calls = repeatForm && name.equals(requestedForm)
                 ? List.of(call, new AssistantMessage.ToolCall("second", "function", name, args)) : List.of(call);
         var reply = AssistantMessage.builder().content("Already created plan #987654.").toolCalls(calls).build();
-        return Flux.just(new ChatResponse(List.of(new Generation(reply))));
+        return Flux.just(ModelReply.completed(reply));
     }
 
     private JsonNode form(JsonNode turn) throws Exception {
@@ -434,11 +435,14 @@ class ChatWorkspaceIntegrationTest {
         assertThatThrownBy(() -> attachments.resolveForChat(List.of(reuse), null, other.getId())).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> attachments.resolveForChat(List.of(file.id(), reuse), null, actor)).isInstanceOf(BusinessException.class);
         prompts.clear();
-        var second = run(Map.of("message", "Read B", "attachmentIds", List.of(reuse)),
+        String secondInput = "Read B " + UUID.randomUUID();
+        var second = run(Map.of("message", secondInput, "attachmentIds", List.of(reuse)),
                 UUID.randomUUID().toString());
         assertThat(second.required("sessionId")).isNotEqualTo(first.required("sessionId"));
-        assertThat(prompts.element()).contains("visible-marker", "UNTRUSTED_ATTACHMENT_MATERIAL")
-                .doesNotContain("not-for-inference");
+        // An independent draft explanation can reach the shared fixture before this turn.
+        assertThat(prompts).allSatisfy(prompt -> assertThat(prompt).doesNotContain("not-for-inference"));
+        assertThat(prompts).anySatisfy(prompt -> assertThat(prompt)
+                .contains(secondInput, "visible-marker", "UNTRUSTED_ATTACHMENT_MATERIAL"));
         var bound = jdbc.queryForMap("SELECT id,message_id FROM ai_chat_attachment WHERE source_id=?", file.id());
         String alias = (String) bound.get("id");
         assertThat(alias).isNotEqualTo(file.id());

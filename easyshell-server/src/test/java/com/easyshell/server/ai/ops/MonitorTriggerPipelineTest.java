@@ -6,6 +6,7 @@ import com.easyshell.server.ai.ops.repair.AiOpsRepairScope;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.ChatNotificationService;
+import com.easyshell.server.ai.service.NoticeEvent;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.monitor.service.MonitorProbeExecutor.Metric;
@@ -324,7 +325,8 @@ class MonitorTriggerPipelineTest {
         assertThat(active.afterRunId()).isEqualTo(clear);
         assertThat(projection.children(OWNER, probe, 1, 50).items()).extracting(MonitorViews.RuleView::source)
                 .containsExactly("TRIGGER");
-        when(notifications.monitorAlert(eq(OWNER), eq(probe), anyString(), anyString(), anyString())).thenReturn(true);
+        when(notifications.monitorAlert(eq(OWNER), eq(probe), anyString(), anyString(), anyString(), any(NoticeEvent.class)))
+                .thenReturn(true);
         sample(90, 10);
         drain();
         assertThatThrownBy(() -> change(ROLLBACK, active.triggerId())).hasMessage("MONITOR_ALERT_ACTIVE");
@@ -343,7 +345,12 @@ class MonitorTriggerPipelineTest {
                 .containsExactly("ALERT");
         sample(95, 10);
         drain();
-        verify(notifications, times(2)).monitorAlert(eq(OWNER), eq(probe), anyString(), anyString(), anyString());
+        var events = org.mockito.ArgumentCaptor.forClass(NoticeEvent.class);
+        verify(notifications, times(2)).monitorAlert(eq(OWNER), eq(probe), anyString(), anyString(), anyString(), events.capture());
+        assertThat(events.getAllValues()).extracting(NoticeEvent::eventCode)
+                .containsExactly(NoticeEvent.Code.MONITOR_FIRING, NoticeEvent.Code.MONITOR_RECOVERED);
+        assertThat(events.getAllValues()).extracting(e -> ((NoticeEvent.Measurement) e.eventParams()).current())
+                .containsExactly(90.0, 70.0);
         assertThat(jdbc.queryForList("SELECT edge FROM monitor_delivery WHERE status='SENT' ORDER BY id", String.class))
                 .containsExactly("FIRING", "RECOVERED");
         verifyNoInteractions(chat);

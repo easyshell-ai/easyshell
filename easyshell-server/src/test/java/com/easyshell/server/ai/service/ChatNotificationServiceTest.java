@@ -29,6 +29,7 @@ class ChatNotificationServiceTest {
         jdbc.execute("CREATE TABLE ai_ops_start(session_id varchar PRIMARY KEY,actor_id bigint,incident_id bigint)");
         jdbc.execute("CREATE TABLE ai_ops_incident(session_id varchar UNIQUE,actor_id bigint,id bigint PRIMARY KEY)");
         db.support.ChatNotificationSchema.DDL.forEach(jdbc::execute);
+        jdbc.execute("ALTER TABLE ai_chat_notification ADD COLUMN event_json TEXT NULL");
         notifications = new ChatNotificationService(jdbc, new SensitiveDataFilter());
         jdbc.update("INSERT INTO ai_chat_session VALUES('root',1,'Root',NULL),('child',1,'Child','root')");
         notifications.setMetrics(metrics);
@@ -36,6 +37,56 @@ class ChatNotificationServiceTest {
 
     private final io.micrometer.core.instrument.simple.SimpleMeterRegistry metrics =
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+
+    @Test void typedMonitorNoticeSurvivesReloadWithoutLeakingOrReopeningTheFirstReceipt() {
+        var event = NoticeEvent.monitor(true, "db password=hidden", "latency", "NE", -0.02, 0);
+        assertThat(notifications.monitorAlert(1L, 23L, "Monitor alert: misleading", "wrong", "edge", event)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT event_json FROM ai_chat_notification", String.class))
+                .doesNotContain("hidden");
+        notifications.markAllRead(1L);
+        var reloaded = new ChatNotificationService(jdbc, new SensitiveDataFilter());
+        assertThat(reloaded.monitorAlert(1L, 23L, "duplicate", "new", "edge",
+                NoticeEvent.monitor(false, "other", "cpu", "GT", 5, 6))).isTrue();
+        assertThat(reloaded.list(2L, null, 10)).isEmpty();
+        assertThat(reloaded.list(1L, null, 10)).singleElement().satisfies(row -> {
+            assertThat(row.requestId()).isEqualTo("monitor-probe:23");
+            assertThat(row.state()).isEqualTo("READ");
+            assertThat(row.eventCode()).isEqualTo(NoticeEvent.Code.MONITOR_RECOVERED);
+            assertThat(row.eventParams()).isEqualTo(new NoticeEvent.Measurement("db password=***", "latency", "NE", -0.02, 0));
+        });
+    }
+
+    @Test void malformedAndCrossKindMetadataStaysOpaqueWithoutDroppingThePage() {
+        String recovery = "{\"eventCode\":\"MONITOR_RECOVERED\",\"eventParams\":null}";
+        String repair = "{\"eventCode\":\"OPS_REPAIR_FAILED\",\"eventParams\":{\"taskId\":\"a\"}}";
+        int i = 0;
+        for (String metadata : java.util.List.of("{", recovery, repair + "{}", "x".repeat(4097),
+                repair.replace("FAILED", "FUTURE"), repair.replace("\"a\"", "1"),
+                repair.replace("\"a\"", "\"password=secret\""), repair.replace("\"a\"", "\"a\",\"raw\":true"),
+                repair.replace("OPS_REPAIR_FAILED", "OPS_APPROVAL_PENDING"))) {
+            String id = "ops-" + i++;
+            jdbc.update("INSERT INTO ai_chat_notification(id,user_id,kind,title,dedupe_key,event_json) "
+                    + "VALUES(?,1,'AI_OPS','AI Ops repair failed',?,?)", id, id, metadata);
+        }
+        assertThat(notifications.list(1L, null, 20)).hasSize(i).allSatisfy(row -> {
+            assertThat(row.eventCode()).isNull();
+            assertThat(row.eventParams()).isNull();
+        });
+    }
+
+    @Test void unsafeDisplayFactsCannotSuppressTheUnderlyingTransition() {
+        int i = 0;
+        for (var event : java.util.List.of(NoticeEvent.monitor(false, "a".repeat(201), "cpu", "GT", 1, 2),
+                NoticeEvent.monitor(false, "probe", "cpu", "INVALID", 1, 2),
+                NoticeEvent.monitor(false, "probe", "cpu", "GT", Double.NaN, 2),
+                NoticeEvent.monitor(false, "probe", "cpu", "GT", 1, Double.POSITIVE_INFINITY))) {
+            assertThat(notifications.monitorAlert(1L, 23L, "title", "detail", "edge-" + i++, event)).isTrue();
+        }
+        assertThat(notifications.list(1L, null, 10)).hasSize(i).allSatisfy(row -> {
+            assertThat(row.eventCode()).isEqualTo(NoticeEvent.Code.MONITOR_FIRING);
+            assertThat(row.eventParams()).isNull();
+        });
+    }
 
     @Test void operationsOwnNoticesOnlyForLinkedTranscripts() {
         jdbc.update("INSERT INTO ai_chat_session VALUES('ops_incident_1',1,'chat',NULL),('incident',1,'alert',NULL)");
