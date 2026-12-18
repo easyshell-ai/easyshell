@@ -104,7 +104,7 @@ class AiMessageContextServiceTest {
         assertEquals("fork", presentation.getSessionId());
         assertEquals("source", presentation.getSourceSessionId());
         verify(attachments).metadataForMessages("source", List.of(7L), 2L);
-        verify(access, atLeastOnce()).requireReadable("source", 2L);
+        verify(access, atLeastOnce()).requireReadableSources(List.of("source"), 2L);
         verifyNoInteractions(audit);
     }
 

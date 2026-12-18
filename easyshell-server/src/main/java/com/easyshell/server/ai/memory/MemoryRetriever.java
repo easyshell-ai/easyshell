@@ -57,10 +57,11 @@ public class MemoryRetriever {
                 var page = summaryRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(
                         userId, after, PageRequest.of(0, 32));
                 if (page.isEmpty()) break;
+                var candidates = lessons.textCandidates(userId, page, terms);
                 for (var summary : page) {
+                    if (!candidates.contains(summary.getId())) continue;
                     for (var block : lessons.ownerBlocks(summary)) {
-                        String lower = block.toLowerCase(Locale.ROOT);
-                        if (terms.stream().anyMatch(lower::contains)) {
+                        if (SessionLessonStore.matchesText(block, terms)) {
                             matches.putIfAbsent(summary.getSessionId(), block);
                             break;
                         }

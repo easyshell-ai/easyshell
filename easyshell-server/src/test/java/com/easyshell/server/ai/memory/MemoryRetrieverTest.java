@@ -16,6 +16,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -88,6 +89,29 @@ class MemoryRetrieverTest {
         enableMemory();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
         assertThat(retriever.retrieveRelevantMemory(1L, "restart nginx")).isNull();
+    }
+
+    @Test
+    void withdrawnAndNoLongerMatchingCandidatesDoNotConsumeTheResultLimit() {
+        enableMemory();
+        when(configService.getInt("ai.memory.retrieval-top-k", 5)).thenReturn(1);
+        var withdrawn = summary(null, "first", "needle");
+        var revised = summary(null, "second", "needle");
+        var valid = summary(null, "third", "summary");
+        var page = List.of(withdrawn, revised, valid);
+        for (int i = 0; i < page.size(); i++) {
+            page.get(i).setId(i + 1L);
+            page.get(i).setUserId(1L);
+        }
+        when(summaryRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(eq(1L), eq(0L), any())).thenReturn(page);
+        when(lessons.textCandidates(1L, page, List.of("needle"))).thenReturn(Set.of(1L, 2L, 3L));
+        when(lessons.ownerBlocks(withdrawn)).thenReturn(List.of());
+        when(lessons.ownerBlocks(revised)).thenReturn(List.of("revised content"));
+        when(lessons.ownerBlocks(valid)).thenReturn(List.of("unrelated", "current NEEDLE"));
+
+        assertThat(retriever.retrieveRelevantMemory(1L, "Needle")).contains("third", "current NEEDLE")
+                .doesNotContain("first", "second", "revised content", "unrelated");
+        verifyNoInteractions(vectorStore);
     }
 
     @Test

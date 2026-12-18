@@ -275,13 +275,14 @@ public class AiMessageContextService {
     }
 
     private List<AiChatMessage> resolve(List<Entry> entries, Long userId) {
-        Map<Long, AiChatMessage> found = new HashMap<>();
-        Set<String> checked = new HashSet<>();
-        for (Entry entry : entries) {
-            if (checked.add(entry.sourceSessionId())) access.requireReadable(entry.sourceSessionId(), userId);
-        }
         if (entries.isEmpty()) return List.of();
-        messages.findAllById(entries.stream().map(Entry::sourceMessageId).toList()).forEach(message -> found.put(message.getId(), message));
+        access.requireReadableSources(entries.stream().map(Entry::sourceSessionId).distinct().toList(), userId);
+        Map<Long, AiChatMessage> found = new HashMap<>();
+        var ids = entries.stream().map(Entry::sourceMessageId).toList();
+        for (int i = 0; i < ids.size(); i += 500) {
+            messages.findAllById(ids.subList(i, Math.min(i + 500, ids.size())))
+                    .forEach(message -> found.put(message.getId(), message));
+        }
         List<AiChatMessage> result = new ArrayList<>();
         for (Entry entry : entries) {
             AiChatMessage message = found.get(entry.sourceMessageId());

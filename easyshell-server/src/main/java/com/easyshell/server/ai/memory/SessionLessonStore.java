@@ -14,9 +14,13 @@ import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.easyshell.server.common.time.StorageTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -42,11 +46,16 @@ class SessionLessonStore {
     private final SensitiveDataFilter filter;
     private final ModelHistory modelHistory;
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader STORED_LESSON = JSON.readerFor(ExperienceLesson.class)
+            .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .withFeatures(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES);
+    private static final int SOURCE_BATCH = 256;
 
     record Claim(String sessionId, Long userId, String token, String digest, String previous, String input,
                  String repairStatus) {}
     private record State(String source, String summary, String requested, String token, LocalDateTime claimedAt,
-                         String status) {}
+                         String status, String sessionId, Long summaryId) {}
     private record Snapshot(long revision, long compaction, long last, int count, String digest, String input,
                             String repairStatus) {}
     private record Evidence(String reference, String repair) {}
@@ -148,10 +157,11 @@ class SessionLessonStore {
 
     private State state(String id) {
         return jdbc.query("""
-                SELECT source_digest,summary_digest,requested_digest,claim_id,claimed_at,state
+                SELECT source_digest,summary_digest,requested_digest,claim_id,claimed_at,state,session_id,summary_id
                   FROM ai_experience_source WHERE session_id=?
                 """, (rs, n) -> new State(rs.getString(1), rs.getString(2), rs.getString(3),
-                rs.getString(4), rs.getObject(5, LocalDateTime.class), rs.getString(6)),
+                rs.getString(4), rs.getObject(5, LocalDateTime.class), rs.getString(6), rs.getString(7),
+                rs.getObject(8, Long.class)),
                 id).stream().findFirst().orElse(null);
     }
 
@@ -177,17 +187,21 @@ class SessionLessonStore {
                 SELECT COALESCE(MAX(id),0) FROM ai_chat_compaction WHERE session_id=? AND status='COMPLETED'
                 """, Long.class, id);
         var messages = contexts.activeMessages(id, owner);
+        var sources = new LinkedHashSet<String>();
+        sources.add(id);
+        for (var message : messages) {
+            if (conversationRole(message.getRole())) sources.add(message.getSessionId());
+        }
+        if (sources.contains(null) || !eligibleSources(sources, owner)) return null;
         var excluded = modelHistory.excluded(messages);
-        var sources = new HashSet<String>();
         var versions = new ArrayList<String>();
         var input = new StringBuilder();
         long last = 0;
         int count = 0;
         for (var message : messages) {
             String role = message.getRole();
-            if (!"user".equals(role) && !"assistant".equals(role)) continue;
+            if (!conversationRole(role)) continue;
             String source = message.getSessionId();
-            if (sources.add(source) && !eligibleSource(source, owner)) return null;
             var receipts = new ArrayList<String>();
             for (var segment : ChatMessageServerSegments.readServerSegments(message.getProcessData())) {
                 if (!"tool".equals(segment.getKind())) continue;
@@ -219,13 +233,25 @@ class SessionLessonStore {
         return new Snapshot(revision, checkpoint, last, count, version, prompt, evidence.repair);
     }
 
-    private boolean eligibleSource(String source, Long owner) {
-        return !jdbc.queryForList("""
-                SELECT id FROM ai_chat_session s WHERE s.id=? AND s.user_id=? AND s.archived_at IS NULL
-                 AND s.parent_session_id IS NULL AND s.resource_agent_id IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM ai_session_summary p WHERE p.origin_session_id=s.id)
-                 AND NOT EXISTS (SELECT 1 FROM ai_chat_attachment f WHERE f.session_id=s.id AND f.message_id IS NOT NULL)
-                """, String.class, source, owner).isEmpty();
+    private static boolean conversationRole(String role) {
+        return "user".equals(role) || "assistant".equals(role);
+    }
+
+    private boolean eligibleSources(Set<String> sources, Long owner) {
+        var sql = new NamedParameterJdbcTemplate(jdbc);
+        var ids = List.copyOf(sources);
+        for (int start = 0; start < ids.size(); start += SOURCE_BATCH) {
+            var batch = ids.subList(start, Math.min(start + SOURCE_BATCH, ids.size()));
+            var eligible = sql.queryForList("""
+                    SELECT s.id FROM ai_chat_session s WHERE s.id IN (:ids) AND s.user_id=:owner AND s.archived_at IS NULL
+                     AND s.parent_session_id IS NULL AND s.resource_agent_id IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM ai_session_summary p WHERE p.origin_session_id=s.id)
+                     AND NOT EXISTS (SELECT 1 FROM ai_chat_attachment f WHERE f.session_id=s.id AND f.message_id IS NOT NULL)
+                    """, Map.of("ids", batch, "owner", owner), String.class);
+            // A case-insensitive database match is not proof of the requested identity.
+            if (!new HashSet<>(eligible).equals(new HashSet<>(batch))) return false;
+        }
+        return true;
     }
 
     private Evidence evidence(String id, Long owner) {
@@ -296,35 +322,89 @@ class SessionLessonStore {
                 StorageTime.now().minusMinutes(15), limit);
     }
 
+    /** Search hints only. Never return candidate text or reuse this read for authorization. */
+    Set<Long> textCandidates(Long owner, List<AiSessionSummary> page, List<String> terms) {
+        var rows = new HashMap<Long, AiSessionSummary>();
+        for (var row : page) {
+            if (owner.equals(row.getUserId()) && row.getPinnedAt() == null && row.getOriginSessionId() == null
+                    && row.getSummary() != null) rows.put(row.getId(), row);
+        }
+        if (rows.isEmpty()) return Set.of();
+        var matches = new HashSet<Long>();
+        var rejected = new HashSet<Long>();
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT m.id,m.session_id,g.session_id AS generated_session_id,l.fields_json
+                  FROM ai_session_summary m
+                  LEFT JOIN ai_experience_source g ON g.session_id=m.session_id
+                  LEFT JOIN ai_experience_lesson l ON l.summary_id=m.id AND l.source_digest=g.source_digest
+                 WHERE m.user_id=:owner AND m.id IN (:ids) AND m.pinned_at IS NULL AND m.origin_session_id IS NULL
+                   AND (g.session_id IS NULL OR (g.state='READY' AND g.summary_id=m.id))
+                """, Map.of("owner", owner, "ids", rows.keySet()), (RowCallbackHandler) rs -> {
+            long id = rs.getLong("id");
+            var row = rows.get(id);
+            if (rejected.contains(id) || !row.getSessionId().equals(rs.getString("session_id"))) return;
+            String fields = rs.getString("fields_json");
+            String block = fields == null ? summaryBlock(row, rs.getString("generated_session_id") == null)
+                    : lessonBlock(row.getSessionId(), fields);
+            // A malformed sibling invalidates even a match already seen for this summary.
+            if (block == null) {
+                rejected.add(id);
+                matches.remove(id);
+            } else if (matchesText(block, terms)) {
+                matches.add(id);
+            }
+        });
+        return matches;
+    }
+
+    static boolean matchesText(String block, List<String> terms) {
+        String lower = block.toLowerCase(Locale.ROOT);
+        return terms.stream().anyMatch(lower::contains);
+    }
+
+    private static String summaryBlock(AiSessionSummary row, boolean legacy) {
+        return new ExperienceLesson(legacy ? "Legacy session summary" : "Session summary", row.getHostsInvolved(),
+                row.getSummary(), "", "", "", row.getOutcome(), "Unverified", List.of()).markdown(row.getSessionId());
+    }
+
+    private static String lessonBlock(String id, String fields) {
+        try {
+            ExperienceLesson lesson = STORED_LESSON.readValue(fields);
+            if (lesson == null || lesson.tags() == null || lesson.tags().stream().anyMatch(Objects::isNull)) return null;
+            return lesson.markdown("Session summary (unverified): " + id);
+        } catch (JsonProcessingException invalid) {
+            return null;
+        }
+    }
+
     /** Private retrieval revalidates the source, not the vector store's stale document or text. */
     List<String> ownerBlocks(AiSessionSummary row) {
         if (row.getPinnedAt() != null || row.getOriginSessionId() != null || row.getSummary() == null) return List.of();
         var current = summaries.findByIdAndUserId(row.getId(), row.getUserId()).orElse(null);
-        if (current == null || current.getPinnedAt() != null || !fingerprint(row).equals(fingerprint(current))) {
+        String expected = fingerprint(row);
+        if (current == null || current.getPinnedAt() != null || !expected.equals(fingerprint(current))) {
             return List.of();
         }
         String id = row.getSessionId();
         State state = state(id);
         if (state == null) {
-            if (!eligibleSource(id, row.getUserId()) || revisions.hasChangedHistory(id)
+            if (!eligibleSources(Set.of(id), row.getUserId()) || revisions.hasChangedHistory(id)
                     || changed(row.getUserId(), id)
                     || !modelHistory.excluded(contexts.activeMessages(id, row.getUserId())).isEmpty()) return List.of();
-            return List.of(new ExperienceLesson("Legacy session summary", row.getHostsInvolved(), row.getSummary(),
-                    "", "", "", row.getOutcome(), "Unverified", List.of()).markdown(id));
+            return List.of(summaryBlock(row, true));
         }
-        if (!fingerprint(row).equals(state.summary) || !"READY".equals(state.status)) return List.of();
+        if (!id.equals(state.sessionId) || !row.getId().equals(state.summaryId)
+                || !expected.equals(state.summary) || !"READY".equals(state.status)) return List.of();
         Snapshot active = snapshot(id, row.getUserId(), 0);
         if (active == null || !active.digest.equals(state.source)) return List.of();
         var blocks = jdbc.query("""
-                SELECT fields_json FROM ai_experience_lesson WHERE summary_id=? AND source_digest=? ORDER BY ordinal
+                SELECT fields_json,source_digest FROM ai_experience_lesson
+                 WHERE summary_id=? AND source_digest=? ORDER BY ordinal
                 """, (rs, n) -> {
-            try {
-                return JSON.readValue(rs.getString(1), ExperienceLesson.class).markdown("Session summary (unverified): " + id);
-            } catch (JsonProcessingException invalid) {
-                throw new IllegalStateException("Invalid experience lesson");
-            }
+            if (!active.digest.equals(rs.getString(2))) return null;
+            return lessonBlock(id, rs.getString(1));
         }, row.getId(), active.digest);
-        return blocks.isEmpty() ? List.of(new ExperienceLesson("Session summary", row.getHostsInvolved(),
-                row.getSummary(), "", "", "", row.getOutcome(), "Unverified", List.of()).markdown(id)) : blocks;
+        if (blocks.stream().anyMatch(Objects::isNull)) return List.of();
+        return blocks.isEmpty() ? List.of(summaryBlock(row, false)) : blocks;
     }
 }

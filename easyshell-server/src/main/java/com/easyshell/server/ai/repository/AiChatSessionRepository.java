@@ -21,6 +21,9 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, St
     @Query("select s from AiChatSession s where s.id = :id")
     Optional<AiChatSession> findByIdForUpdate(@Param("id") String id);
 
+    @Query("select s.id from AiChatSession s where s.id in :ids")
+    List<String> existingIds(@Param("ids") Collection<String> ids);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from AiChatSession s where s.parentSessionId in :parents order by s.id")
     List<AiChatSession> lockChildren(@Param("parents") Collection<String> parents);

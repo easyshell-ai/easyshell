@@ -292,6 +292,17 @@ public class AiSessionAccess {
         return load(sessionId);
     }
 
+    /** Shared history has the same active-account rule for each source, including archived sessions. */
+    public void requireReadableSources(List<String> distinctIds, Long userId) {
+        users.requireActive(userId);
+        for (int i = 0; i < distinctIds.size(); i += TREE_BATCH) {
+            var batch = distinctIds.subList(i, Math.min(i + TREE_BATCH, distinctIds.size()));
+            if (!new LinkedHashSet<>(sessions.existingIds(batch)).equals(new LinkedHashSet<>(batch))) {
+                throw new BusinessException(404, "Session not found");
+            }
+        }
+    }
+
     /** Explicit stop needs an active account and the stored target, even for archived/bound children.
      * Cancellation removes work; it must not depend on current execution qualification. */
     public AiChatSession requireCancellation(String sessionId, Long userId) {

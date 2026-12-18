@@ -33,6 +33,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -48,12 +51,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static com.easyshell.server.ai.memory.SessionSummarizer.Outcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
-@DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=none", showSql = false)
+@DataJpaTest(properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.jpa.properties.hibernate.generate_statistics=true"}, showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -79,6 +83,7 @@ class SessionSummarizerTest {
     @Autowired AiChatMessageRepository messages;
     @Autowired AiSessionSummaryRepository summaries;
     @Autowired PlatformTransactionManager manager;
+    @Autowired jakarta.persistence.EntityManagerFactory persistence;
     private final AgenticConfigService config = mock(AgenticConfigService.class);
     private final ChatModelFactory factory = mock(ChatModelFactory.class);
     private final ChatModel model = mock(ChatModel.class);
@@ -140,6 +145,149 @@ class SessionSummarizerTest {
 
     private ChatResponse response(String json) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(json))));
+    }
+
+    private class ReadCounts extends JdbcTemplate {
+        int pages;
+        int sourceBatches;
+        Runnable afterPage;
+
+        ReadCounts() {
+            super(jdbc.getDataSource());
+        }
+
+        @Override
+        public void query(PreparedStatementCreator statement, RowCallbackHandler handler) {
+            pages++;
+            super.query(statement, handler);
+            if (afterPage != null) afterPage.run();
+        }
+
+        @Override
+        public <T> List<T> query(PreparedStatementCreator statement, RowMapper<T> mapper) {
+            sourceBatches++;
+            return super.query(statement, mapper);
+        }
+    }
+
+    @Test
+    void nonmatchingPagesSkipHistoryAndOnlyTheCurrentMatchingLessonAtTheTailIsRevalidated() {
+        var roots = IntStream.range(0, 64).mapToObj(i -> new Object[]{"page-root-" + i, OWNER}).toList();
+        try {
+            jdbc.batchUpdate("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES (?,?,'root',0)", roots);
+            jdbc.batchUpdate("INSERT INTO ai_session_summary(session_id,user_id,summary) VALUES (?,?,'older')", roots);
+            message("user", "first");
+            when(model.call(any(Prompt.class))).thenReturn(response(GOOD));
+            assertThat(summarizer.summarizeInBackground(ID, OWNER)).isEqualTo(SAVED);
+            jdbc.update("""
+                    INSERT INTO ai_experience_lesson(summary_id,source_digest,ordinal,fields_json)
+                    VALUES (?, ?, 0, '{"title":"ObsoleteNeedle","tags":[]}')
+                    """, summary().getId(), "0".repeat(64));
+            var counts = new ReadCounts();
+            var contexts = spy(new AiMessageContextService(sessions, messages, access, revisions, leases, null, null, manager));
+            var counted = new SessionLessonStore(counts, sessions, summaries, contexts, revisions, leases, manager,
+                    filter, new ModelHistory(jdbc, revisions));
+            var memory = new MemoryRetriever(summaries, config, counted);
+            assertThat(memory.retrieveRelevantMemory(OWNER, "obsoleteNeedle absentTerm late")).isNull();
+            assertThat(counts.pages).isEqualTo(3);
+            assertThat(counts.sourceBatches).isZero();
+            verify(contexts, never()).activeMessages(anyString(), anyLong());
+
+            assertThat(memory.retrieveRelevantMemory(OWNER, "CERTIFICATE")).contains("Certificate", "unknown")
+                    .doesNotContain("Gateway 502", "ObsoleteNeedle");
+            assertThat(counts.pages).isEqualTo(6);
+            assertThat(counts.sourceBatches).isEqualTo(1);
+            verify(contexts).activeMessages(ID, OWNER);
+            assertThat(memory.retrieveRelevantMemory(OWNER, "older")).contains("Legacy session summary", "page-root-0");
+        } finally {
+            jdbc.update("DELETE FROM ai_session_summary WHERE session_id LIKE 'page-root-%'");
+            jdbc.update("DELETE FROM ai_chat_session WHERE id LIKE 'page-root-%'");
+        }
+    }
+
+    @Test
+    void malformedSiblingRejectsOnlyItsSummaryEvenWhenItChangesAfterShortlisting() {
+        message("user", "first");
+        when(model.call(any(Prompt.class))).thenReturn(response(GOOD));
+        assertThat(summarizer.summarizeInBackground(ID, OWNER)).isEqualTo(SAVED);
+        var row = summary();
+        var terms = List.of("gateway", "late");
+        assertThat(store.textCandidates(OWNER, List.of(row), terms)).containsExactly(row.getId());
+        var counts = new ReadCounts();
+        String update = "UPDATE ai_experience_lesson SET fields_json=? WHERE summary_id=? AND ordinal=1";
+        counts.afterPage = () -> assertThat(jdbc.update(update, "{", row.getId())).isOne();
+        var contexts = new AiMessageContextService(sessions, messages, access, revisions, leases, null, null, manager);
+        var counted = new SessionLessonStore(counts, sessions, summaries, contexts, revisions, leases, manager,
+                filter, new ModelHistory(jdbc, revisions));
+        var memory = new MemoryRetriever(summaries, config, counted);
+        String next = "valid-after-malformed";
+        try {
+            jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES (?,?,'root',0)", next, OWNER);
+            jdbc.update("INSERT INTO ai_session_summary(session_id,user_id,summary) VALUES (?,?,'Gateway alternative')",
+                    next, OWNER);
+            assertThat(memory.retrieveRelevantMemory(OWNER, "gateway late")).contains("Gateway alternative")
+                    .doesNotContain(ID, "Gateway 502", "Late retest failed");
+            counts.afterPage = null;
+            for (var malformed : List.of("{", "null", "{}", "{\"tags\":null}")) {
+                jdbc.update(update, malformed, row.getId());
+                assertThat(store.textCandidates(OWNER, List.of(row), terms)).isEmpty();
+                assertThat(store.ownerBlocks(row)).isEmpty();
+                assertThat(memory.retrieveRelevantMemory(OWNER, "gateway late")).contains("Gateway alternative")
+                        .doesNotContain(ID, "Gateway 502", "Late retest failed");
+            }
+        } finally {
+            jdbc.update("DELETE FROM ai_session_summary WHERE session_id=?", next);
+            jdbc.update("DELETE FROM ai_chat_session WHERE id=?", next);
+        }
+    }
+
+    @Test
+    void pinningBetweenShortlistAndDisclosureWithdrawsTheLesson() {
+        message("user", "first");
+        when(model.call(any(Prompt.class))).thenReturn(response(GOOD));
+        assertThat(summarizer.summarizeInBackground(ID, OWNER)).isEqualTo(SAVED);
+        var row = summary();
+        assertThat(store.textCandidates(OWNER, List.of(row), List.of("certificate"))).containsExactly(row.getId());
+        var counts = new ReadCounts();
+        counts.afterPage = () -> assertThat(summaries.updatePin(OWNER, row.getId(), true)).isOne();
+        var contexts = mock(AiMessageContextService.class);
+        var counted = new SessionLessonStore(counts, sessions, summaries, contexts, revisions, leases, manager,
+                filter, new ModelHistory(jdbc, revisions));
+        assertThat(new MemoryRetriever(summaries, config, counted).retrieveRelevantMemory(OWNER, "certificate")).isNull();
+        assertThat(summary().getPinnedAt()).isNotNull();
+        verifyNoInteractions(contexts);
+    }
+
+    @Test
+    void everyDistinctInheritedSourceMustRemainEligibleAcrossBatchBoundaries() {
+        var roots = IntStream.range(0, 257).mapToObj(i -> new Object[]{"inherited-" + i, OWNER}).toList();
+        var contexts = new AiMessageContextService(sessions, messages, access, revisions, leases, null, null, manager);
+        var counts = new ReadCounts();
+        var counted = new SessionLessonStore(counts, sessions, summaries, contexts, revisions, leases, manager,
+                filter, new ModelHistory(jdbc, revisions));
+        try {
+            jdbc.batchUpdate("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES (?,?,'root',2)", roots);
+            jdbc.batchUpdate("INSERT INTO ai_chat_message(session_id,role,content) VALUES (?,'user','input')",
+                    IntStream.range(0, 514).mapToObj(i -> new Object[]{"inherited-" + i / 2}).toList());
+            var inherited = jdbc.query("SELECT session_id,id FROM ai_chat_message WHERE session_id LIKE 'inherited-%' ORDER BY id",
+                    (rs, n) -> new AiMessageContextRepository.Entry(rs.getString(1), rs.getLong(2)));
+            var state = new AiMessageContextRepository.State(ID, 0, null, "inherited-0", inherited.get(0).sourceMessageId(), "THROUGH");
+            revisions.initialize(state, inherited, OWNER, "FORK");
+            var stats = persistence.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+            stats.clear();
+            var claim = counted.begin(ID, OWNER, 1, 300);
+            assertThat(claim).isNotNull();
+            assertThat(stats.getPrepareStatementCount()).isLessThanOrEqualTo(6);
+            assertThat(counts.sourceBatches).isEqualTo(2);
+            jdbc.update("UPDATE ai_chat_session SET user_id=? WHERE id='inherited-256'", OWNER + 1);
+            assertThat(counted.publish(claim, new AiSessionSummary(), List.of())).isFalse();
+            assertThat(counts.sourceBatches).isEqualTo(4);
+            assertThat(summaries.findBySessionId(ID)).isEmpty();
+        } finally {
+            jdbc.update("DELETE FROM ai_chat_context_entry WHERE session_id=?", ID);
+            jdbc.update("DELETE FROM ai_chat_message WHERE session_id LIKE 'inherited-%'");
+            jdbc.update("DELETE FROM ai_chat_session WHERE id LIKE 'inherited-%'");
+        }
     }
 
     @Test
@@ -219,10 +367,12 @@ class SessionSummarizerTest {
                 new AiMessageContextRepository.Entry(ID, last)), OWNER, "INITIAL");
         revisions.advance(state, List.of(new AiMessageContextRepository.Entry(ID, first)), 0L, OWNER, "REVERT");
         assertThat(store.ownerBlocks(original)).isEmpty();
+        assertThat(memory.retrieveRelevantMemory(OWNER, "certificate")).isNull();
         assertThat(summarizer.changedAfter(OWNER, "", 10)).contains(ID);
         assertThat(summarizer.summarizeInBackground(ID, OWNER)).isEqualTo(SAVED);
         assertThat(summary().getId()).isEqualTo(original.getId());
         assertThat(summary().getSummary()).isEqualTo("Old conclusion");
+        assertThat(memory.retrieveRelevantMemory(OWNER, "conclusion")).contains("Old conclusion");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_experience_lesson WHERE summary_id=?",
                 Integer.class, original.getId())).isZero();
         assertThat(calls.get()).isEqualTo(2);
@@ -411,6 +561,7 @@ class SessionSummarizerTest {
                 VALUES (?,'review',?,?,'DETAIL','{}')
                 """, ID, OWNER, answer);
         assertThat(store.ownerBlocks(previous)).isEmpty();
+        assertThat(new MemoryRetriever(summaries, config, store).retrieveRelevantMemory(OWNER, "certificate")).isNull();
         var vectors = mock(VectorStore.class);
         ReflectionTestUtils.setField(summarizer, "vectorStore", vectors);
         assertThat(summarizer.rebuildIndex(OWNER)).isTrue();
