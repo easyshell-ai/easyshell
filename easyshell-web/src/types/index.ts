@@ -950,6 +950,12 @@ export interface HostSoftwareInventory {
   dockerPorts: string | null;
 }
 
+export interface AiModelSettings {
+  provider?: string | null;
+  model?: string | null;
+  reasoningEffort?: '' | 'low' | 'medium' | 'high' | null;
+}
+
 export interface AiScheduledTask {
   executionUserId?: number;
   creatorReviewRequired?: boolean;
