@@ -10,6 +10,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,7 +28,9 @@ class ChatHistoryIndexesMigrationTest {
         var db = new JdbcTemplate(source);
         try (var connection = source.getConnection()) {
             Flyway.configure().dataSource(source).locations(path).target(prior).load().migrate();
-            assertThat(inventory(track, connection)).containsExactlyInAnyOrder(
+            var missing = new ArrayList<String>();
+            ChatHistoryIndexesMigration.verify(connection, missing);
+            assertThat(missing).containsExactlyInAnyOrder(
                     "MISSING_INDEX:ai_chat_message.idx_chat_message_history",
                     "MISSING_INDEX:ai_chat_run_snapshot.idx_chat_run_message",
                     "MISSING_INDEX:ai_chat_run_snapshot.idx_chat_run_latest");
@@ -52,6 +55,7 @@ class ChatHistoryIndexesMigrationTest {
             var restarted = Flyway.configure().dataSource(source).locations(path).target(target).load();
             restarted.validate();
             assertThat(restarted.migrate().migrationsExecuted).isZero();
+            Flyway.configure().dataSource(source).locations(path).load().migrate();
             assertThat(inventory(track, connection)).isEmpty();
             assertThat(JdbcSchemaSupport.indexExists(connection, "ai_chat_message", "idx_chat_message_history")).isFalse();
             assertThat(FinalSchemaContract.hasIndex(connection, "ai_chat_run_snapshot", "idx_chat_run_latest",

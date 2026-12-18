@@ -68,7 +68,10 @@ public final class FinalSchemaContract {
     private static final String NOTIFICATION_DELIVERY = "ai_notification_delivery";
     private static final String NOTIFICATION_CHANNEL = "ai_notification_channel";
     private static final String INQUIRY_REQUEST = "ai_ops_inquiry_request";
+    private static final String REQUEST_EVIDENCE = "ai_chat_request_evidence";
     private static final Map<String, Set<String>> BUSINESS_ACTION_COLUMNS = Map.ofEntries(
+            Map.entry(REQUEST_EVIDENCE, Set.of("invocation_id", "session_id", "actor_id", "run_id", "turn_id",
+                    "attempt_no", "iteration_no", "retry_no", "snapshot_json", "snapshot_sha256", "response_received")),
             Map.entry("job_send_attempt", Set.of("job_id", "attempt_id", "task_id", "agent_id", "generation",
                     "connection_id", "auth_kind", "state", "started_at", "lease_until", "finished_at", "result_status",
                     "result_exit_code", "result_output", "result_payload", "result_coverage")),
@@ -424,13 +427,54 @@ public final class FinalSchemaContract {
         }
     }
 
+    private static void checkRequestEvidence(Connection c, List<String> failures) throws SQLException {
+        if (failures.contains("MISSING_TABLE:" + REQUEST_EVIDENCE)) return;
+        checkPrimaryKey(c, failures, REQUEST_EVIDENCE, "invocation_id");
+        checkIndex(c, failures, REQUEST_EVIDENCE, "idx_chat_request_turn",
+                "session_id", "turn_id", "attempt_no", "iteration_no", "retry_no");
+        var meta = c.getMetaData();
+        String table = meta.storesUpperCaseIdentifiers() ? REQUEST_EVIDENCE.toUpperCase(Locale.ROOT) : REQUEST_EVIDENCE;
+        var missing = new TreeSet<>(List.of("invocation_id", "session_id"));
+        try (var rows = meta.getImportedKeys(c.getCatalog(), c.getSchema(), table)) {
+            while (rows.next()) {
+                String column = rows.getString("FKCOLUMN_NAME").toLowerCase(Locale.ROOT);
+                String parent = rows.getString("PKTABLE_NAME");
+                String key = rows.getString("PKCOLUMN_NAME");
+                int rule = rows.getShort("DELETE_RULE");
+                boolean valid = switch (column) {
+                    case "invocation_id" -> "ai_chat_actual_usage".equalsIgnoreCase(parent)
+                            && "invocation_id".equalsIgnoreCase(key) && (rule == DatabaseMetaData.importedKeyRestrict
+                            || rule == DatabaseMetaData.importedKeyNoAction);
+                    case "session_id" -> "ai_chat_session".equalsIgnoreCase(parent) && "id".equalsIgnoreCase(key)
+                            && rule == DatabaseMetaData.importedKeyCascade;
+                    default -> false;
+                };
+                if (!missing.remove(column) || !valid || rows.getShort("KEY_SEQ") != 1) {
+                    failures.add("INVALID_FOREIGN_KEY:" + REQUEST_EVIDENCE + "." + column);
+                }
+            }
+        }
+        for (String column : missing) failures.add("INVALID_FOREIGN_KEY:" + REQUEST_EVIDENCE + "." + column);
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT 1 FROM information_schema.table_constraints
+                WHERE table_schema=SCHEMA() AND LOWER(table_name)='ai_chat_request_evidence'
+                    AND LOWER(constraint_name)='ck_chat_request_position' AND constraint_type='CHECK' AND enforced='YES'
+                """)) {
+            if (!rows.next()) failures.add("MISSING_CHECK:" + REQUEST_EVIDENCE + ".ck_chat_request_position");
+        }
+        var guarded = ChatRequestEvidenceMigration.guardedEvents(c);
+        for (String event : List.of("insert", "update", "delete")) {
+            if (!guarded.contains(event)) failures.add("MISSING_TRIGGER:" + REQUEST_EVIDENCE + "." + event);
+        }
+    }
+
     private static void checkBusinessColumns(Connection c, List<String> failures) throws SQLException {
         try (var statement = c.createStatement(); var rows = statement.executeQuery("""
                 SELECT LOWER(table_name), LOWER(column_name), is_nullable, column_default, LOWER(data_type),
                        character_maximum_length, datetime_precision
                 FROM information_schema.columns WHERE table_schema=SCHEMA() AND (
                     LOWER(table_name) IN ('ai_chat_draft_receipt','ai_chat_draft_event','ai_notification_delivery',
-                        'ai_notification_channel','ai_ops_inquiry_request')
+                        'ai_notification_channel','ai_ops_inquiry_request','ai_chat_request_evidence')
                     OR (LOWER(table_name)='job_send_attempt' AND LOWER(column_name)='result_coverage')
                     OR (LOWER(table_name)='ai_inspect_report'
                         AND LOWER(column_name) IN ('inspection_verdict','notification_receipts','analysis_deadline','output_coverage'))
@@ -450,28 +494,29 @@ public final class FinalSchemaContract {
                 boolean inquiry = INQUIRY_REQUEST.equals(rows.getString(1));
                 boolean nullable = switch (name) {
                     case "receipt_json" -> NOTIFICATION_CHANNEL.equals(rows.getString(1));
-                    case "run_id" -> !inquiry;
+                    case "run_id" -> !inquiry && !REQUEST_EVIDENCE.equals(rows.getString(1));
                     case "active_binding", "reply_id", "review_incident_ref" -> true;
                     case "inspection_verdict", "notification_receipts", "analysis_deadline", "output_coverage", "result_coverage" -> true;
                     case "watch_at", "chat_provider", "chat_model", "receipt_digest", "cancelled_at", "business_id" -> true;
                     default -> false;
                 };
                 boolean valid = switch (name) {
-                    case "title_pending" -> ("boolean".equals(type) && "FALSE".equalsIgnoreCase(value))
+                    case "title_pending", "response_received" -> ("boolean".equals(type) && "FALSE".equalsIgnoreCase(value))
                             || ("tinyint".equals(type) && "0".equals(value));
+                    case "attempt_no", "iteration_no", "retry_no" -> ("int".equals(type) || "integer".equals(type)) && value == null;
                     case "approval_revision" -> "bigint".equals(type) && "0".equals(value);
-                    case "chat_provider", "channels" -> varchar && size == 128 && value == null;
+                    case "chat_provider", "channels", "invocation_id" -> varchar && size == 128 && value == null;
                     case "chat_model" -> varchar && size == 256 && value == null;
                     case "draft_id" -> varchar && size == 36 && value == null;
                     case "session_id", "turn_id", "producer_run_id", "run_id" -> varchar && size == 64 && value == null;
                     case "step_key", "channel_key" -> varchar && size == 24 && value == null;
                     case "kind", "review_incident_ref" -> varchar && size == 32 && value == null;
                     case "business_digest", "event_key", "receipt_digest", "key_digest", "request_digest",
-                            "binding_digest", "active_binding" ->
+                            "binding_digest", "active_binding", "snapshot_sha256" ->
                             ("char".equals(type) || "character".equals(type)) && size == 64 && value == null;
                     case "output_coverage", "result_coverage" -> varchar && size == 16 && value == null;
                     case "inspection_verdict" -> ("text".equals(type) || varchar && size >= 65_535) && value == null;
-                    case "receipt_json", "notification_receipts" ->
+                    case "receipt_json", "notification_receipts", "snapshot_json" ->
                             ("mediumtext".equals(type) || varchar && size >= 16_777_215) && value == null;
                     case "id", "actor_id", "assistant_message_id", "draft_version", "business_id", "reply_id" ->
                             "bigint".equals(type) && value == null;
@@ -530,6 +575,7 @@ public final class FinalSchemaContract {
             if (!rows.next()) failures.add("MISSING_CHECK:" + INQUIRY_REQUEST + ".ck_ops_inquiry_request_state");
         }
         checkDraftReceipt(c, failures);
+        checkRequestEvidence(c, failures);
         checkBusinessColumns(c, failures);
         checkSendGuards(c, failures);
         checkIndex(c, failures, "ai_inspect_report", "idx_air_analysis_deadline", "postprocess_state", "analysis_deadline", "id");

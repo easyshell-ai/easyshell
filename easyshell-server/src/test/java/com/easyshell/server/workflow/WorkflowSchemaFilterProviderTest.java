@@ -20,7 +20,7 @@ class WorkflowSchemaFilterProviderTest {
                 provider.getMigrateFilter()}) {
             for (String name : new String[]{"workflow", "WORKFLOW_DISPATCH_APPROVAL_BINDING",
                     "host_identity", "agent_enrollment_token", "task_target_snapshot", "ai_chat_run_snapshot", "AI_CHAT_RUN_SNAPSHOT", "ai_chat_actual_usage",
-                    "agent_bound_key", "AGENT_KEY_CHALLENGE", "lite_setup_state", "dispatch_confirmation",
+                    "ai_chat_request_evidence", "agent_bound_key", "AGENT_KEY_CHALLENGE", "lite_setup_state", "dispatch_confirmation",
                     "task_target_snapshot_item", "TASK_TARGET_SNAPSHOT_FUTURE",
                     "resource_ai_agent", "RESOURCE_AI_AGENT", "ai_chat_session", "AI_CHAT_SESSION",
                     "ai_chat_message", "AI_CHAT_MESSAGE", "ai_chat_attachment", "AI_CHAT_ATTACHMENT", "ai_team_identity", "AI_TEAM_PARTICIPANT",
@@ -59,7 +59,7 @@ class WorkflowSchemaFilterProviderTest {
                 "ai_team_tool_work_usage", "AI_TEAM_TOOL_MODEL_USAGE", "ai_team_model_budget", "AI_TEAM_DELEGATION", "ai_team_model_slot", "ai_team_model_charge", "ai_team_tool_provision_ref", "ai_team_tool_reconciliation"}) {
             assertThat(filter.includeTable(table(name))).as(name).isTrue();
         }
-        for (String name : new String[]{"host_identity",
+        for (String name : new String[]{"host_identity", "ai_chat_request_evidence",
                 "task_target_snapshot", "task_target_snapshot_item", "task", "job_send_attempt", "agent_identity_rate_limit", "ai_chat_run_snapshot", "ai_chat_actual_usage"}) {
             assertThat(filter.includeTable(table(name))).as(name).isFalse();
         }

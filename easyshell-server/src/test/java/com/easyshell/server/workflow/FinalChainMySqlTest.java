@@ -3,6 +3,7 @@ package com.easyshell.server.workflow;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.config.DatabaseClockContract;
 import com.zaxxer.hikari.HikariDataSource;
+import db.support.ChatRequestEvidenceAssertions;
 import db.support.FinalSchemaContract;
 import db.support.SendEvidenceAssertions;
 import org.flywaydb.core.Flyway;
@@ -55,6 +56,7 @@ class FinalChainMySqlTest {
             connection.setAutoCommit(false);
             try {
                 var db = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+                ChatRequestEvidenceAssertions.verify(db);
                 SendEvidenceAssertions.seedHistoricalResult(db);
                 SendEvidenceAssertions.verify(db);
             } finally {
