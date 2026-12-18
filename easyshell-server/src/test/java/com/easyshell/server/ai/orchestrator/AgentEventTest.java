@@ -33,14 +33,6 @@ class AgentEventTest {
     }
 
     @Test
-    void heartbeat_isThinkingWithSystemAgent() {
-        AgentEvent e = AgentEvent.heartbeat("alive");
-        assertThat(e.getType()).isEqualTo(AgentEvent.Type.THINKING);
-        assertThat(e.getAgent()).isEqualTo("system");
-        assertThat(e.getContent()).isEqualTo("alive");
-    }
-
-    @Test
     void planAwaitConfirmation_setsTypeAndPlan() {
         ExecutionPlan plan = ExecutionPlan.builder().summary("test").build();
         AgentEvent e = AgentEvent.planAwaitConfirmation(plan, "server-id");

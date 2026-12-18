@@ -60,9 +60,6 @@ import reactor.core.scheduler.Schedulers;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -347,13 +344,6 @@ public class OrchestratorEngine {
         this.copilotAuthService = copilotAuthService;
     }
 
-    private static final ScheduledExecutorService HEARTBEAT_EXECUTOR =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "sse-heartbeat");
-                t.setDaemon(true);
-                return t;
-            });
-
     private static final Pattern PENDING_APPROVAL_PATTERN =
             Pattern.compile("已提交待人工审批。任务ID:\\s*(task_[a-zA-Z0-9]+)");
 
@@ -399,8 +389,6 @@ public class OrchestratorEngine {
             if (future != null) future.cancel(false);
             if (!sink.isCancelled()) sink.complete();
         });
-
-        ScheduledFuture<?> heartbeat = null;
 
         try {
             run.bindSession(request.getSessionId(), sink::next);
@@ -571,16 +559,6 @@ public class OrchestratorEngine {
                 request.setContinuationRuntimeDigest(continuationFp.runtimeDigest());
             }
 
-            heartbeat = HEARTBEAT_EXECUTOR.scheduleAtFixedRate(() -> {
-                if (!run.isCancelled() && !sink.isCancelled()) {
-                    try {
-                        sink.next(AgentEvent.heartbeat(i18n("ai.iteration.start", "Processing...")));
-                    } catch (Exception e) {
-                        log.trace("Heartbeat emit failed (likely stream closed): {}", e.getMessage());
-                    }
-                }
-            }, 15, 15, TimeUnit.SECONDS);
-
             if (run.isCancelled()) return;
 
             boolean build = request.getExecutionMode() == ChatExecutionMode.BUILD && !operations;
@@ -738,9 +716,6 @@ public class OrchestratorEngine {
             }
         } finally {
             finishSteerDelivery(request);
-            if (heartbeat != null) {
-                heartbeat.cancel(false);
-            }
         }
     }
 

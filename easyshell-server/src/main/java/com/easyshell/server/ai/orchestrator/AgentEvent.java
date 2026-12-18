@@ -301,11 +301,6 @@ public class AgentEvent {
                 .build();
     }
 
-    /** Heartbeat event — keeps SSE connection alive during tool execution gaps */
-    public static AgentEvent heartbeat(String statusText) {
-        return AgentEvent.builder().type(Type.THINKING).content(statusText).agent("system").build();
-    }
-
     public static AgentEvent planAwaitConfirmation(ExecutionPlan plan, String planId) {
         return AgentEvent.builder()
                 .type(Type.PLAN_AWAIT_CONFIRMATION)
