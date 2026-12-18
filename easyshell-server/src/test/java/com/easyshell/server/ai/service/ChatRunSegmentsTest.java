@@ -96,6 +96,18 @@ class ChatRunSegmentsTest {
     }
 
     @Test
+    void linksOnlyCompleteStructuredApprovalReceipts() {
+        String id = "task_3142597b8c334a6c";
+        String receipt = ChatApprovalReceipt.waiting(id);
+        assertThat(ChatRunSegments.extractApprovalTaskId(receipt)).isEqualTo(id);
+        for (var invalid : List.of("待确认记录 " + id, "prefix " + receipt, receipt + " trailer",
+                "{\"data\":" + receipt + "}", receipt.replace("WAITING_CONFIRMATION", "UNRELATED"),
+                receipt.replace(id, id + "1"), "{\"status\":\"STALE\"," + receipt.substring(1))) {
+            assertThat(ChatRunSegments.extractApprovalTaskId(invalid)).isNull();
+        }
+    }
+
+    @Test
     void attachesApprovalTaskIdFromRiskConfirmationAwaitEvent() {
         List<AiChatRuns.Event> events = new ArrayList<>();
         events.add(event(1, "CONTENT", "content", "Running command."));

@@ -7,14 +7,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Builds the ordered transcript view from durable run events. */
 public final class ChatRunSegments {
-    private static final Pattern CONFIRMATION_TASK_JSON = Pattern.compile("\"confirmationTaskId\"\\s*:\\s*\"(task_[a-f0-9]{16})\"");
-    private static final Pattern PLAIN_CONFIRMATION_TASK = Pattern.compile("待确认记录[\\s\\S]*?(task_[a-f0-9]{16})");
-
     private ChatRunSegments() {}
 
     public static Map<Long, List<AiChatSegmentVO>> byMessage(List<AiChatRuns.Snapshot> runs) {
@@ -146,11 +141,7 @@ public final class ChatRunSegments {
     }
 
     public static String extractApprovalTaskId(String toolResult) {
-        if (toolResult == null || toolResult.isBlank()) return null;
-        Matcher jsonMatch = CONFIRMATION_TASK_JSON.matcher(toolResult);
-        if (jsonMatch.find()) return jsonMatch.group(1);
-        Matcher plainMatch = PLAIN_CONFIRMATION_TASK.matcher(toolResult);
-        return plainMatch.find() ? plainMatch.group(1) : null;
+        return ChatApprovalReceipt.taskId(toolResult);
     }
 
     private static void flushText(List<AiChatSegmentVO> segments, StringBuilder text) {

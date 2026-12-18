@@ -4,6 +4,7 @@ import com.easyshell.server.ai.model.dto.AiExecutionRequest;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.service.AiExecutionService;
+import com.easyshell.server.ai.service.ChatApprovalReceipt;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
@@ -98,11 +99,7 @@ public class ScriptExecuteTool {
 
         return switch (result.getStatus()) {
             case "executed" -> "脚本已自动执行，任务ID: " + result.getTaskId();
-            case "pending_approval" -> {
-                yield "脚本包含中/高风险命令，已生成待确认记录。任务ID: " + result.getTaskId()
-                        + "\n原因: " + result.getMessage()
-                        + "\n请告知用户本人需要在聊天输入框上方的确认卡或任务中心确认；确认后不会重复创建任务。";
-            }
+            case "pending_approval" -> ChatApprovalReceipt.waiting(result.getTaskId());
             case "rejected" -> "脚本被拒绝执行，封禁命令不能通过审批解除。\n原因: " + result.getMessage();
             default -> "执行状态: " + result.getStatus() + " - " + result.getMessage();
         };

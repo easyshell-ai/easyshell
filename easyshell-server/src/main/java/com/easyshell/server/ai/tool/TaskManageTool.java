@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.service.ChatApprovalReceipt;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
@@ -281,8 +282,7 @@ public class TaskManageTool {
             Task pending = source == null
                     ? taskService.submitForConfirmation(request, currentUserId, "ai-chat", sourceIp)
                     : taskService.submitForConfirmation(request, currentUserId, "ai-chat", sourceIp, source, null);
-            return "脚本需要人工确认，已生成待确认记录。任务ID: " + pending.getId()
-                    + "\n请在聊天输入框上方的确认卡或任务中心由本人确认；确认后不会重复创建任务。";
+            return ChatApprovalReceipt.waiting(pending.getId());
         }
     }
 

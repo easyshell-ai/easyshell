@@ -111,8 +111,7 @@ class TaskManageToolTest {
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.createTask("rm -rf /tmp/x", "ag_1", "cleanup", 60);
 
-        assertThat(result).contains("待确认记录");
-        assertThat(result).contains("task_confirm");
+        assertThat(result).contains("\"status\":\"WAITING_CONFIRMATION\"", "\"confirmationTaskId\":\"task_confirm\"", "\"executed\":false");
         verify(taskService).submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"), eq("10.0.0.1"));
     }
 
