@@ -217,6 +217,46 @@ describe('history pagination', () => {
     expect(mocks.messages).not.toHaveBeenCalled();
   });
 
+  it.each(['append', 'revert', 'denied'])('keeps the expanded window during delayed 409 recovery, then applies %s atomically', async outcome => {
+    let release!: (response: unknown) => void;
+    mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(5), message(6)], {
+      revision: 7, appendBaseRevision: 4, hasMoreMessages: true, nextBeforeId: 5,
+    })).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    mocks.page.mockResolvedValueOnce({ code: 200, data: {
+      revision: 7, appendBaseRevision: 4, items: [message(3), message(4)], hasMore: true, nextBeforeId: 3,
+    } }).mockRejectedValueOnce({ response: { status: 409 } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    await act(async () => { await hook.result.current.loadOlderMessages(); });
+    const { history, messages } = hook.result.current;
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = hook.result.current.loadOlderMessages(); });
+    expect(hook.result.current.history).toBe(history);
+    expect(hook.result.current.messages).toBe(messages);
+    expect(hook.result.current.readingHistory).toBe(true);
+    expect(hook.result.current.loadingOlderMessages).toBe(true);
+    expect(await hook.result.current.loadOlderMessages()).toBe(false);
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      release(outcome === 'denied' ? { code: 403 } : recoveryPage('session', [message(6), message(7), message(8)], {
+        revision: 9, appendBaseRevision: outcome === 'append' ? 4 : 9, hasMoreMessages: true, nextBeforeId: 6,
+      }));
+      await pending;
+    });
+    expect(hook.result.current.readingHistory).toBe(false);
+    expect(hook.result.current.loadingOlderMessages).toBe(false);
+    if (outcome === 'denied') {
+      expect(hook.result.current.runUnavailable).toBe(true);
+      expect(hook.result.current.messages).toEqual([]);
+      expect(hook.result.current.history).toBeUndefined();
+    } else {
+      const expected = outcome === 'append' ? [3, 4, 5, 6, 7, 8] : [6, 7, 8];
+      expect(hook.result.current.messages.map(row => row.id)).toEqual(expected);
+      expect(hook.result.current.history).toMatchObject({ revision: 9, nextBeforeId: expected[0] });
+    }
+    expect(mocks.messages).not.toHaveBeenCalled();
+  });
+
   it.each([
     { base: 6, newest: [5, 6, 7], expected: [3, 4, 5, 6, 7] },
     { base: 7, newest: [5, 6, 7], expected: [3, 4, 5, 6, 7] },

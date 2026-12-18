@@ -1290,16 +1290,21 @@ export function useAiChat(options?: {
     } catch (error) {
       if (mountedRef.current && epoch === getSessionEpoch() && currentSessionIdRef.current === target
         && paginationRef.current.request === request) {
-        paginationRef.current = { ...paginationRef.current, loading: false };
-        setLoadingOlderMessages(false);
         if (readStatus(error) === 409) {
-          setMessagePagination(target);
-          if (activeStream?.sessionId !== target) {
-            setMessages([]);
+          if (activeStream?.sessionId === target) {
+            // The stream owns the next authoritative window.
+            setMessagePagination(target);
+          } else {
+            // Keep the reader's rows and the in-flight cursor mounted until
+            // recovery publishes a replacement. readingHistory fences edits.
             await loadMessages(target, terminalReplyRef.current, 'afterConflict');
           }
         } else if (denied(readStatus(error))) setRunIssue('denied');
         else message.error(t('workspace.history.loadFailed'));
+        if (mountedRef.current && epoch === getSessionEpoch() && paginationRef.current.request === request) {
+          paginationRef.current = { ...paginationRef.current, loading: false };
+          setLoadingOlderMessages(false);
+        }
       }
       return false;
     }

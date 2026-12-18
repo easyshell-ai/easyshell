@@ -13,20 +13,29 @@ const bottomGap = (scroller: Locator) => scroller.evaluate(node => node.scrollHe
 
 test('pages a large transcript without losing the reading anchor or hydrating the entire session', async ({ page, context }) => {
   const fixture = await startChatFixture(context, scenarios[0]);
-  const history = buildHistory(10000);
+  const history = buildHistory(10002).map((row, contextOrdinal) => ({ ...row, contextOrdinal }));
   const cursors: number[] = [];
   const session = `/api/v1/ai/chat/sessions/${sessionId}`;
-  const revision = 37;
-  const latest = history.slice(-50);
-  const meta = { sessionId, revision, nextBeforeId: latest[0].id };
+  const refresh = gate();
+  let refreshing = false;
+  let revision = 37;
+  const length = () => revision === 37 ? 10000 : 10002;
+  const latest = () => history.slice(length() - 50, length());
+  const meta = () => ({ sessionId, revision, appendBaseRevision: 31, nextBeforeId: latest()[0].id });
   let fullReads = 0;
   try {
     await page.route(`**${session}/messages`, route => { fullReads++; return route.abort(); });
-    await page.route(`**${session}/recovery*`, route => route.fulfill({ json: { code: 200, data: {
-      ...meta, recoveryScope: 'PERSISTENT', messages: latest, hasMoreMessages: true, run: null,
-    } } }));
+    await page.route(`**${session}/recovery*`, async route => {
+      if (revision === 39) {
+        refreshing = true;
+        await refresh.promise;
+      }
+      await route.fulfill({ json: { code: 200, data: {
+        ...meta(), recoveryScope: 'PERSISTENT', messages: latest(), hasMoreMessages: true, run: null,
+      } } });
+    });
     await page.route(`**/api/v1/ai/chat/context/${sessionId}*`, route => route.fulfill({ json: { code: 200, data: {
-      ...meta, activeMessages: latest, revertedMessages: [], hasMore: true, canRestore: false, externalOperationsReverted: false,
+      ...meta(), activeMessages: latest(), revertedMessages: [], hasMore: true, canRestore: false, externalOperationsReverted: false,
     } } }));
     await page.route(`**${session}/messages/page*`, route => {
       const params = new URL(route.request().url()).searchParams;
@@ -34,10 +43,14 @@ test('pages a large transcript without losing the reading anchor or hydrating th
       if (cursor) {
         cursors.push(cursor);
         expect(params.get('expectedRevision')).toBe(String(revision));
+        if (cursor === 9751 && revision === 37) {
+          revision = 39;
+          return route.fulfill({ status: 409, json: { code: 409 } });
+        }
       }
-      const end = cursor ? history.findIndex(row => row.id === cursor) : history.length;
+      const end = cursor ? history.findIndex(row => row.id === cursor) : length();
       const items = history.slice(Math.max(0, end - 50), end);
-      return route.fulfill({ json: { code: 200, data: { items, revision, hasMore: end > 50, nextBeforeId: items[0].id } } });
+      return route.fulfill({ json: { code: 200, data: { items, revision, appendBaseRevision: 31, hasMore: end > 50, nextBeforeId: items[0].id } } });
     });
     await page.goto(fixture.origin + chatUrl);
     const viewport = page.locator('.ai-chat-messages');
@@ -53,11 +66,30 @@ test('pages a large transcript without losing the reading anchor or hydrating th
     }
     expect(cursors).toEqual([9951, 9901, 9851, 9801]);
     expect(await rows.count()).toBeLessThan(100);
+    const anchor = viewport.locator('[data-history-row="message:9753"]');
+    const actions = anchor.locator('.workspace-message-actions.has-revert');
+    await expect(viewport.locator('.workspace-message-actions.has-revert').first()).toBeAttached();
+    await viewport.evaluate(node => { node.scrollTop = 0; });
+    await expect.poll(() => refreshing).toBe(true);
+    await expect(viewport.locator('.workspace-history-control > span[role="status"]')).toBeVisible();
+    await expect(anchor).toBeInViewport();
+    await expect(actions).toHaveCount(0);
+    const anchorOffset = () => anchor.evaluate(node => node.getBoundingClientRect().top
+      - node.closest('.ai-chat-messages')!.getBoundingClientRect().top);
+    const offset = await anchorOffset();
+    refresh.release();
+    await expect(actions).toBeAttached();
+    await expect(anchor).toBeInViewport();
+    await expect.poll(async () => Math.abs(await anchorOffset() - offset)).toBeLessThanOrEqual(4);
+    await viewport.locator('.workspace-history-control button').click();
+    await expect.poll(() => viewport.evaluate(node => node.scrollTop)).toBeGreaterThan(300);
+    await expect(anchor).toBeInViewport();
+    expect(cursors.slice(4)).toEqual([9751, 9751]);
     await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
-    await expect(viewport.getByText('Synthetic history row 10000', { exact: true })).toBeInViewport();
+    await expect(viewport.getByText('Synthetic history row 10002', { exact: true })).toBeInViewport();
     expect(fullReads).toBe(0);
     expect(fixture.unexpected).toEqual([]);
-  } finally { await fixture.close(); }
+  } finally { refresh.release(); await fixture.close(); }
 });
 
 test('keeps a short, chronological conversation near the composer on mobile', async ({ page, context }) => {
