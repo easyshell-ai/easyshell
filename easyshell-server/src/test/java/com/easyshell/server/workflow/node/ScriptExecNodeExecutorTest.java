@@ -764,19 +764,71 @@ class ScriptExecNodeExecutorTest extends MigratedH2TestSupport {
     }
 
     @Test
+    @DirtiesContext
+    void variableDiscoveryAndVersionEvidenceUseSeparateOrderedBatches() {
+        WorkflowRun run = newRun();
+        WorkflowNodeRun attempt = newNodeRun(run, "wnr-variable-evidence");
+        jdbc.update("UPDATE agent SET agent_version='before' WHERE id='ag-gate'");
+        jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES('ag-alpha','alpha','192.0.2.1',0)");
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('ag-alpha',2,1)");
+        org.mockito.Mockito.when(acl.isActiveGeneration(42L, "ag-alpha", 2L)).thenReturn(true);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            jdbc.update("UPDATE agent SET agent_version='bound' WHERE id='ag-gate'");
+            return null;
+        }).when(provenanceService).associateTask(eq(run.getId()), anyString());
+        VariableStore variables = new VariableStore();
+        variables.putInput("hosts", List.of("ag-gate", "ag-alpha", "ag-gate"));
+        WorkflowNode script = node("df -h", Map.of("targets", Map.of("mode", "variable", "variableRef", "run.input.hosts")));
+
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            assertThat(executor.execute(context(run, attempt, script, variables))).isEqualTo(NodeOutcome.SUCCEEDED);
+            assertThat(jdbc.queryForObject("""
+                    SELECT SUM(execution_count) FROM information_schema.query_statistics
+                    WHERE LOWER(sql_statement) LIKE '% from agent % in (%'
+                      AND LOWER(sql_statement) NOT LIKE '%query_statistics%'
+                    """, Long.class)).isEqualTo(2L);
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
+        assertThat(attempt.getAgentVersions()).isEqualTo("{\"ag-gate\":\"bound\",\"ag-alpha\":\"null\"}");
+        var ordered = org.mockito.Mockito.inOrder(acl);
+        ordered.verify(acl).isActiveGeneration(42L, "ag-alpha", 2L);
+        ordered.verify(acl, org.mockito.Mockito.atLeastOnce()).isActiveGeneration(42L, "ag-gate", 1L);
+        assertThat(jobRepository.findByTaskId(attempt.getTaskId())).hasSize(2);
+        assertThat(socketWrites.get()).isOne();
+    }
+
+    @Test
     @DisplayName("targets.mode=variable 引用不存在的 agent：执行前校验失败（host-list 规则）")
     void variableTargetsValidatedBeforeExecution() {
         WorkflowRun run = newRun();
         VariableStore variables = new VariableStore();
-        variables.putNodeOutput("disk", "disk", Map.of("hostList", List.of("ag-missing")));
-
-        assertThatThrownBy(() -> executor.execute(context(run, newNodeRun(run, "wnr-gate-8"),
-                node("df -h", Map.of("targets", Map.of("mode", "variable",
-                        "variableRef", "nodes['disk'].output.hostList"))), variables)))
-                .isInstanceOf(NodeFailedException.class)
-                .satisfies(e -> assertThat(((NodeFailedException) e).getCode())
-                        .isEqualTo("WORKFLOW_TYPE_MISMATCH"));
+        var hosts = new java.util.ArrayList<String>();
+        for (int i = 0; i < 500; i++) hosts.add("agent-" + i);
+        jdbc.batchUpdate("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,'192.0.2.2',0)",
+                hosts.stream().map(id -> new Object[]{id, id}).toList());
+        hosts.addAll(List.of("agent-0", "z-missing", "a-missing"));
+        variables.putNodeOutput("disk", "disk", Map.of("hostList", hosts));
+        var ctx = context(run, newNodeRun(run, "wnr-gate-8"), node("df -h", Map.of("targets", Map.of(
+                "mode", "variable", "variableRef", "nodes['disk'].output.hostList"))), variables);
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            assertThatThrownBy(() -> executor.execute(ctx)).isInstanceOfSatisfying(NodeFailedException.class, failure -> {
+                assertThat(failure.getCode()).isEqualTo("WORKFLOW_TYPE_MISMATCH");
+                assertThat(failure.getMessage()).endsWith("z-missing");
+            });
+            assertThat(jdbc.queryForObject("""
+                    SELECT SUM(execution_count) FROM information_schema.query_statistics
+                    WHERE LOWER(sql_statement) LIKE '% from agent %'
+                      AND LOWER(sql_statement) NOT LIKE '%query_statistics%'
+                    """, Long.class)).isEqualTo(2L);
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
         assertThat(taskRepository.count()).isZero();
+        org.mockito.Mockito.verifyNoInteractions(acl);
     }
 
     @Test

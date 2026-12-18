@@ -44,7 +44,14 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * REST API for the workflow engine (19 endpoints, including 14 with path variables).
@@ -69,6 +76,7 @@ import java.util.List;
 public class WorkflowController {
 
     private static final int MAX_PAGE_SIZE = 200;
+    private static final int APPROVAL_LOOKUP_BATCH = 500;
 
     private final WorkflowDefinitionService definitionService;
     private final WorkflowRunService runService;
@@ -320,29 +328,54 @@ public class WorkflowController {
         access.requireApprovalAdmin(user);
         // Return only unexpired pending approvals. WorkflowWatchdog marks expired approvals as timeout.
         List<WorkflowApproval> approvals = approvalRepository.findByStatusAndExpiresAtAfter("pending", LocalDateTime.now());
-        return R.ok(approvals.stream()
-                .map(approval -> approvalResponse(approval, access.canViewApproval(user, approval), user))
-                .toList());
+        return R.ok(approvalResponses(approvals, user));
     }
 
     @GetMapping("/approvals")
-    @org.springframework.security.access.prepost.PreAuthorize("isAuthenticated()")
-    public R<java.util.List<Object>> approvalHistory(
+    @PreAuthorize("isAuthenticated()")
+    public R<List<Object>> approvalHistory(
             @RequestParam(defaultValue = "all") String status, @CurrentUser ActiveUser user) {
         access.requireApprovalAdmin(user);
         var normalized = status == null ? "all" : status;
         var approvals = "all".equals(normalized)
                 ? approvalRepository.findTop100ByOrderByCreatedAtDesc()
                 : approvalRepository.findTop100ByStatusOrderByCreatedAtDesc(normalized);
-        var runsById = runRepository.findAllById(approvals.stream().map(WorkflowApproval::getRunId).distinct().toList())
-                .stream().collect(java.util.stream.Collectors.toMap(WorkflowRun::getId, run -> run));
-        var workflowIds = runsById.values().stream().map(WorkflowRun::getWorkflowId).distinct().toList();
-        var workflowsById = workflowRepository.findAllById(workflowIds).stream()
-                .collect(java.util.stream.Collectors.toMap(Workflow::getId, workflow -> workflow));
-        return R.ok(approvals.stream()
-                .map(approval -> approvalResponse(approval, access.canViewApproval(user, approval), user,
-                        runsById, workflowsById))
-                .toList());
+        return R.ok(approvalResponses(approvals, user));
+    }
+
+    private List<Object> approvalResponses(List<WorkflowApproval> approvals, ActiveUser user) {
+        record Item(WorkflowApproval approval, boolean visible) {}
+        var items = approvals.stream().map(a -> new Item(a, access.canViewApproval(user, a))).toList();
+        var runs = lookup(items.stream().filter(Item::visible).map(item -> item.approval().getRunId()),
+                runRepository::findAllById, WorkflowRun::getId);
+        var workflows = lookup(runs.rows().values().stream().map(WorkflowRun::getWorkflowId),
+                workflowRepository::findAllById, Workflow::getId);
+        return items.stream().map(item -> {
+            var approval = item.approval();
+            var run = runs.rows().get(approval.getRunId());
+            boolean available = item.visible() && !runs.failed().contains(approval.getRunId())
+                    && (run == null || !workflows.failed().contains(run.getWorkflowId()));
+            return approvalResponse(approval, available, user, runs.rows(), workflows.rows());
+        }).toList();
+    }
+
+    private record Lookup<K, V>(Map<K, V> rows, Set<K> failed) {}
+
+    // Missing references retain nullable display fields. Failed reads require the restricted summary.
+    private static <K, V> Lookup<K, V> lookup(Stream<K> keys, Function<List<K>, List<V>> fetch, Function<V, K> id) {
+        var ids = keys.filter(Objects::nonNull).distinct().toList();
+        var rows = new LinkedHashMap<K, V>();
+        var failed = new HashSet<K>();
+        for (int start = 0; start < ids.size(); start += APPROVAL_LOOKUP_BATCH) {
+            var batch = ids.subList(start, Math.min(start + APPROVAL_LOOKUP_BATCH, ids.size()));
+            try {
+                for (var row : fetch.apply(batch)) rows.put(id.apply(row), row);
+            } catch (RuntimeException unavailable) {
+                failed.addAll(batch);
+                log.warn("Unable to load approval references; restricting affected summaries");
+            }
+        }
+        return new Lookup<>(rows, failed);
     }
 
     @PostMapping("/approvals/{approvalId}/decision")
@@ -373,8 +406,8 @@ public class WorkflowController {
     }
 
     private Object approvalResponse(WorkflowApproval approval, boolean canView, ActiveUser user,
-                                    java.util.Map<String, WorkflowRun> runsById,
-                                    java.util.Map<Long, Workflow> workflowsById) {
+                                    Map<String, WorkflowRun> runsById,
+                                    Map<Long, Workflow> workflowsById) {
         if (canView) {
             try {
                 return presenter.approval(approval, access.approvalCapabilities(user, approval, runsById),

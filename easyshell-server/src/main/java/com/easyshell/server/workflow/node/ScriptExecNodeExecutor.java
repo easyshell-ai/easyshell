@@ -6,7 +6,6 @@ import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.WorkflowApproval;
@@ -61,6 +60,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +69,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 /**
  * Execute script-exec nodes using the validation and rendering pipeline (§2.4.3),
@@ -89,6 +91,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
 
     /** Hard limit for a single parameter value (§2.10, MAX_VALUE). */
     private static final int PARAM_VALUE_MAX_CHARS = 262144;
+    private static final int AGENT_BATCH_SIZE = 500;
 
     private final TaskService taskService;
     private final ClusterService clusterService;
@@ -654,13 +657,38 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return truncate("[wf] " + name + " " + token, 120);
     }
 
-    /** Record Agent.agentVersion at dispatch without adding columns to the Job table (B12). */
+    private static void forEachAgentBatch(Set<String> agentIds, Consumer<List<String>> action) {
+        List<String> ids = new ArrayList<>(agentIds);
+        for (int start = 0; start < ids.size(); start += AGENT_BATCH_SIZE) {
+            action.accept(ids.subList(start, Math.min(start + AGENT_BATCH_SIZE, ids.size())));
+        }
+    }
+
+    private void requireVariableAgents(List<String> batch) {
+        var existing = new HashSet<>(entityManager.createQuery(
+                        "select a.id from Agent a where a.id in :ids", String.class)
+                .setParameter("ids", batch).getResultList());
+        for (String agentId : batch) {
+            if (!existing.contains(agentId)) {
+                throw new NodeFailedException("WORKFLOW_TYPE_MISMATCH",
+                        "targets.variableRef 引用的 agent 不存在: " + agentId);
+            }
+        }
+    }
+
+    /** Read version evidence at binding, independently of discovery and managed Agent instances. */
     private String agentVersionsJson(Set<String> agentIds) {
         Map<String, String> versions = new java.util.LinkedHashMap<>();
-        for (String agentId : agentIds) {
-            agentRepository.findById(agentId).ifPresent(agent ->
-                    versions.put(agentId, String.valueOf(agent.getAgentVersion())));
-        }
+        forEachAgentBatch(agentIds, batch -> {
+            Map<String, String> byId = new HashMap<>();
+            var rows = entityManager.createQuery(
+                            "select a.id, a.agentVersion from Agent a where a.id in :ids", Object[].class)
+                    .setParameter("ids", batch).getResultList();
+            for (Object[] row : rows) byId.put((String) row[0], String.valueOf(row[1]));
+            for (String id : batch) {
+                if (byId.containsKey(id)) versions.put(id, byId.get(id));
+            }
+        });
         try {
             return objectMapper.writeValueAsString(versions);
         } catch (Exception e) {
@@ -707,14 +735,8 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                     throw new NodeFailedException("WORKFLOW_TYPE_MISMATCH",
                             "targets.variableRef '" + variableRef + "' 解析结果不是非空字符串数组");
                 }
-                for (Object host : hosts) {
-                    String agentId = String.valueOf(host);
-                    if (agentRepository.findById(agentId).isEmpty()) {
-                        throw new NodeFailedException("WORKFLOW_TYPE_MISMATCH",
-                                "targets.variableRef 引用的 agent 不存在: " + agentId);
-                    }
-                    agentIds.add(agentId);
-                }
+                for (Object host : hosts) agentIds.add(String.valueOf(host));
+                forEachAgentBatch(agentIds, this::requireVariableAgents);
             }
             default -> throw new NodeFailedException("NODE_CONFIG_INVALID", "未知 targets.mode: " + mode);
         }
