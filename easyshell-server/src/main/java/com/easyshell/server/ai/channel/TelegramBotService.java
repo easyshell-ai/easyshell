@@ -178,6 +178,9 @@ public class TelegramBotService implements BotChannelService {
                 if (!id.isIntegralNumber() || !id.canConvertToInt() || id.longValue() < offset) continue;
                 offset = id.longValue() + 1;
                 JsonNode message = update.path("message");
+                // No verified link exists between a platform reply and a delivered report.
+                if (message.has("reply_to_message") || message.has("external_reply") || message.has("quote")
+                        || message.has("reply_to_story") || message.has("reply_to_checklist_task_id")) continue;
                 JsonNode user = message.path("from").path("id");
                 JsonNode bot = message.path("from").path("is_bot");
                 if (!user.isIntegralNumber() || !user.canConvertToLong() || user.longValue() <= 0

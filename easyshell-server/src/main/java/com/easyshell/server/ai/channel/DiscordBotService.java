@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 @Component
 public class DiscordBotService implements BotChannelService {
     private static final String CONFIG = "ai.channel.discord.";
+    private static final int MESSAGE_TYPE_REPLY = 19;
     private final ChannelMessageRouter router;
     private volatile Generation active;
 
@@ -182,6 +183,10 @@ public class DiscordBotService implements BotChannelService {
                 if (!channelId.equals(message.path("channel_id").textValue()) || !snowflake(id)
                         || !newer(id, cursors.get(channelId))) continue;
                 cursors.put(channelId, id);
+                // A reply can omit its target or reference a deleted message. Neither identifies a report.
+                JsonNode type = message.path("type");
+                if (message.has("message_reference") || message.has("referenced_message")
+                        || (type.isIntegralNumber() && type.canConvertToInt() && type.intValue() == MESSAGE_TYPE_REPLY)) continue;
                 JsonNode author = message.path("author");
                 String user = author.path("id").textValue();
                 String text = message.path("content").textValue();

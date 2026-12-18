@@ -1,7 +1,11 @@
 package com.easyshell.server.ai.channel;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.easyshell.server.ai.orchestrator.InquiryExecution;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.service.AuditLogService;
@@ -10,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.ClientResponse;
@@ -144,6 +149,110 @@ class ChannelPrivateAudienceTest {
         ReflectionTestUtils.setField(router, "boundChat", service);
         doCallRealMethod().when(router).routeMessage(any(), any(), any(), any());
         return binding;
+    }
+
+    @Test
+    void telegramSkipsRepliesToEitherReportAndAcceptsTheSameTextIndependently() throws Exception {
+        bind("telegram", "123");
+        String update = """
+                {"update_id":%d,"message":{"chat":{"id":123,"type":"private"},"from":{"id":123,"is_bot":false},
+                "text":"Explain report 42"%s}}""";
+        String replies = "{\"ok\":true,\"result\":[" + String.join(",",
+                update.formatted(1, ",\"reply_to_message\":{\"message_id\":71,\"text\":\"Report 41\"}"),
+                update.formatted(2, ",\"reply_to_message\":{\"message_id\":72,\"text\":\"Report 42\"}"),
+                update.formatted(3, ",\"external_reply\":{\"message_id\":71}"),
+                update.formatted(4, ",\"quote\":{\"text\":\"Report 42\"}"),
+                update.formatted(5, ",\"reply_to_story\":{\"id\":72}"),
+                update.formatted(6, ",\"reply_to_checklist_task_id\":1"),
+                update.formatted(7, ",\"reply_to_message\":null")) + "]}";
+        String plain = "{\"ok\":true,\"result\":[" + update.formatted(8, "") + "]}";
+        var generation = telegram.activate("token", client(replies, plain, PRIVATE_CHAT, PRIVATE_CHAT,
+                "{\"ok\":true,\"result\":{\"message_id\":73}}"), workers);
+        generation.poll();
+        assertRepliesIgnored();
+        generation.poll();
+        runIndependentInquiry();
+        assertEquals(List.of("GET /getUpdates?offset=0&timeout=30", "GET /getUpdates?offset=8&timeout=30",
+                "GET /getChat?chat_id=123", "GET /getChat?chat_id=123", "POST /sendMessage"), requests);
+    }
+
+    @Test
+    void discordSkipsRepliesToEitherReportAndAcceptsTheSameTextIndependently() {
+        bind("discord", "111:222");
+        String message = """
+                {"channel_id":"111","id":"%d","author":{"id":"222"},"content":"Explain report 42",%s}""";
+        String replies = "[" + String.join(",",
+                message.formatted(77, "\"type\":19"),
+                message.formatted(76, "\"referenced_message\":null"),
+                message.formatted(75, "\"message_reference\":{\"message_id\":\"71\"}"),
+                message.formatted(74, "\"referenced_message\":{\"id\":\"72\",\"content\":\"Report 42\"}"),
+                message.formatted(73, "\"referenced_message\":{\"id\":\"71\",\"content\":\"Report 41\"}")) + "]";
+        String plain = "[" + message.formatted(78, "\"type\":0") + "]";
+        var generation = discord.activate("token", client("[]", replies, plain, DIRECT, DIRECT, DIRECT,
+                "{\"id\":\"79\"}"), workers);
+        generation.poll("111");
+        generation.poll("111");
+        assertRepliesIgnored();
+        generation.poll("111");
+        runIndependentInquiry();
+        assertEquals(List.of("GET /channels/111/messages?limit=1", "GET /channels/111/messages?after=0&limit=50",
+                "GET /channels/111/messages?after=77&limit=50", "GET /channels/111", "GET /channels/111",
+                "GET /channels/111", "POST /channels/111/messages"), requests);
+    }
+
+    private void assertRepliesIgnored() {
+        assertTrue(queued.isEmpty());
+        verify(router, never()).routeMessage(any(), any(), any(), any());
+        verifyNoInteractions(execution, audit);
+        assertTrue(requests.stream().noneMatch(request -> request.startsWith("POST")));
+    }
+
+    private void runIndependentInquiry() {
+        assertEquals(1, queued.size());
+        when(execution.channel(anyString(), eq(7L), eq("Explain report 42"), any())).thenAnswer(call -> {
+            call.getArgument(3, Runnable.class).run();
+            return "independent answer";
+        });
+        queued.remove().run();
+        verify(execution).channel(anyString(), eq(7L), eq("Explain report 42"), notNull());
+        verifyNoMoreInteractions(execution);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "discord"})
+    void unboundAndDownstreamFailuresAreSilentWithDistinctSafeCodes(String channel) throws Exception {
+        boolean isTelegram = channel.equals("telegram");
+        var binding = bind(channel, isTelegram ? "999" : "111:999");
+        var logger = (Logger) LoggerFactory.getLogger(ChannelMessageRouter.class);
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            when(execution.channel(anyString(), eq(7L), eq("hello"), any()))
+                    .thenThrow(new BusinessException(503, "PROVIDER_FAILED", "CHANNEL_NOT_AUTHORIZED secret"))
+                    .thenThrow(new IllegalStateException("secret-provider-error"));
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (isTelegram) {
+                    telegram.activate("token", client(TELEGRAM_UPDATE), workers).poll();
+                    queued.remove().run();
+                } else {
+                    discordMessage(DIRECT);
+                }
+                if (attempt == 0) {
+                    verifyNoInteractions(execution, audit);
+                    binding.setExternalId(isTelegram ? "123" : "111:222");
+                }
+            }
+            verify(execution, times(2)).channel(anyString(), eq(7L), eq("hello"), notNull());
+            assertEquals(isTelegram ? 3 : 9, requests.size());
+            assertTrue(requests.stream().noneMatch(request -> request.startsWith("POST")));
+            assertEquals(List.of("CHANNEL_NOT_AUTHORIZED", "CHANNEL_UNAVAILABLE", "CHANNEL_UNAVAILABLE"),
+                    logs.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+            logs.list.forEach(event -> assertNull(event.getThrowableProxy()));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
     }
 
     @Test
