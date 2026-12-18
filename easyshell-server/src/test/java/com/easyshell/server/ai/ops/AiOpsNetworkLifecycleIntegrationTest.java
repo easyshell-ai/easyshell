@@ -25,6 +25,7 @@ import com.easyshell.server.support.AiLifecycleDatabase;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -93,7 +94,9 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1", "spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false",
         "easyshell.ai.ops.wakeup-ms=250", "easyshell.ai.ops.collector-approval-ms=500",
-        "easyshell.ai.ops.repair-reconcile-ms=500"
+        "easyshell.ai.ops.repair-reconcile-ms=500",
+        // Keep private draft replies from consuming another test's model mock.
+        "easyshell.chat.draft-receipt-interval-ms=3600000"
 })
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -616,6 +619,34 @@ class AiOpsNetworkLifecycleIntegrationTest {
         runCollector(false, false, true);
     }
 
+    private JsonNode confirmCollectorDraft(String token, String host) throws Exception {
+        var response = sendChatRun(token, Map.of("message", "Prepare an idle time monitor", "targetAgentIds", List.of(host),
+                "autoApprove", Map.of("mode", "BACKEND", "levels", List.of("HIGH")))).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        var turn = json.readTree(response.body()).required("data");
+        String origin = turn.required("sessionId").asText();
+        awaitCompleted(origin);
+        var evidence = request(token, "/api/v1/ai/chat/sessions/" + origin + "/evidence?runId="
+                + turn.required("runId").asText(), null);
+        var forms = evidence.required("items").valueStream().filter(item -> "FORM".equals(item.path("kind").asText())).toList();
+        assertThat(forms).hasSize(1);
+        var draft = forms.get(0).required("value");
+        assertThat(draft.required("type").asText()).isEqualTo("OPS_PLAN");
+        String key = draft.required("id").asText();
+        String path = "/api/v1/ai/chat/drafts/" + key;
+        ObjectNode fields = draft.required("fields").deepCopy();
+        fields.put("objective", "Watch idle seconds").put("enabled", true);
+        var saved = submitPlan(token, path, Map.of("version", draft.required("version"), "fields", fields), Map.of(), 200);
+        assertThat(request(token, OPS + "/plans", null)).isEmpty();
+        ObjectNode input = saved.required("fields").deepCopy();
+        var plan = submitPlan(token, OPS + "/plans", input.put("autoConfigure", true), Map.of("Idempotency-Key", key,
+                "X-Chat-Draft", key, "X-Chat-Draft-Version", saved.required("version").asText()), 200);
+        assertThat(request(token, path, null).required("businessId")).isEqualTo(plan.required("id"));
+        assertThat(plan.required("objective").asText()).isEqualTo("Watch idle seconds");
+        assertThat(plan.required("initializationSessionId").asText()).isNotBlank().isNotEqualTo(origin);
+        assertThat(plan.required("autoApproveLevels")).isEmpty();
+        return plan;
+    }
+
     private void runCollector(boolean automatic, boolean followUp, boolean early) throws Exception {
         String token = createActorToken();
         String host = "ops-approved-collector-" + UUID.randomUUID().toString().substring(0, 8);
@@ -637,6 +668,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             String script = "awk 'NR == 1 { printf \"%.2f\\n\", $2 }' /proc/uptime";
             assertThat(MonitorCustomReadOnlyScript.accepts(script)).isFalse();
             var model = mock(ChatModel.class);
+            boolean fromChat = !automatic && !early;
             var proposeNext = new java.util.concurrent.atomic.AtomicBoolean(!followUp);
             var resumed = new CompletableFuture<JsonNode>();
             var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Monitoring is configured."))));
@@ -646,6 +678,15 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         .map(callback -> callback.getToolDefinition().name()).toList();
                 if (proposeNext.get()) {
                     var last = prompt.getInstructions().get(prompt.getInstructions().size() - 1);
+                    if (fromChat && !provided.contains("describeOpsPlan")) {
+                        if (!(last instanceof ToolResponseMessage tools)) {
+                            return Flux.just(toolCall("bind-group", "manageTools",
+                                    Map.of("operation", "bind", "ids", List.of("prepareOpsPlan"))));
+                        }
+                        assertBound(prompt, tools.getResponses().get(0), "prepareOpsPlan");
+                        return Flux.just(toolCall("idle-plan", "prepareOpsPlan",
+                                Map.of("name", "Idle observation", "objective", "Monitor idle time")));
+                    }
                     if (!(last instanceof ToolResponseMessage tools)) {
                         assertThat(provided).contains("manageTools").doesNotContain("createOpsRule");
                         return Flux.just(bindGroup(prompt, "ops.rules"));
@@ -667,7 +708,9 @@ class AiOpsNetworkLifecycleIntegrationTest {
             when(model.call(any(Prompt.class))).thenReturn(done);
             when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "collector"));
             when(models.getContextWindowSize(any())).thenReturn(32_000);
-            var plan = request(token, OPS + "/plans", Map.of("name", "Idle observation", "objective", "Watch idle seconds",
+            if (fromChat) when(models.getChatModel(any())).thenReturn(model);
+            var plan = fromChat ? confirmCollectorDraft(token, host)
+                    : request(token, OPS + "/plans", Map.of("name", "Idle observation", "objective", "Watch idle seconds",
                     "targetType", "agent", "targetIds", List.of(host), "enabled", true,
                     "autoApproveLevels", automatic ? List.of("LOW", "MEDIUM", "HIGH") : List.of()));
             long id = plan.required("id").asLong();
@@ -1580,10 +1623,13 @@ class AiOpsNetworkLifecycleIntegrationTest {
     }
 
     private CompletableFuture<HttpResponse<String>> sendChatRun(String token, String session, String message) throws Exception {
-        return http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/ai/chat/runs"))
-                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
-                .header("Idempotency-Key", UUID.randomUUID().toString()).timeout(TIMEOUT)
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("sessionId", session, "message", message))))
+        return sendChatRun(token, Map.of("sessionId", session, "message", message));
+    }
+
+    private CompletableFuture<HttpResponse<String>> sendChatRun(String token, Map<String, ?> body) throws Exception {
+        return http.sendAsync(authenticatedRequest(token, "/api/v1/ai/chat/runs")
+                .header("Content-Type", "application/json").header("Idempotency-Key", UUID.randomUUID().toString())
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
                 .build(), HttpResponse.BodyHandlers.ofString());
     }
 
