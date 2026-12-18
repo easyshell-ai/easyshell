@@ -14,15 +14,13 @@ import TerminalTabs from './components/TerminalTabs';
 import TerminalToolbar from './components/TerminalToolbar';
 import SearchBar from './components/SearchBar';
 import type { TerminalTab, ConnectionStatus } from './types';
-import { statusConfig, terminalTheme } from './types';
+import { MAX_TABS, statusConfig, terminalTheme } from './types';
 import FileManager from './components/FileManager';
 import './terminal.css';
 
-let tabCounter = 1;
-
-function createTab(agentId: string): TerminalTab {
+function createTab(agentId: string, number: number): TerminalTab {
   const id = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-  const label = `Terminal ${tabCounter++}`;
+  const label = `Terminal ${number}`;
   return { id, label, agentId, status: 'connecting' };
 }
 
@@ -41,8 +39,9 @@ const HostTerminal = ({ agentId }: { agentId: string | undefined }) => {
     takeManualTerminalDraft(agentId ?? '', searchParams.get('manualDraft')),
   );
 
+  const nextTabNumber = useRef(2);
   const [tabs, setTabs] = useState<TerminalTab[]>(() =>
-    agentId ? [createTab(agentId)] : []
+    agentId ? [createTab(agentId, 1)] : []
   );
   const [activeTabId, setActiveTabId] = useState<string>(() =>
     tabs.length > 0 ? tabs[0].id : ''
@@ -93,8 +92,8 @@ const HostTerminal = ({ agentId }: { agentId: string | undefined }) => {
 
   // Tab management
   const handleAddTab = useCallback(() => {
-    if (!agentId || tabs.length >= 8) return;
-    const newTab = createTab(agentId);
+    if (!agentId || tabs.length >= MAX_TABS) return;
+    const newTab = createTab(agentId, nextTabNumber.current++);
     setTabs(prev => [...prev, newTab]);
     setActiveTabId(newTab.id);
   }, [agentId, tabs.length]);
