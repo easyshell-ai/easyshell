@@ -1,13 +1,30 @@
 package com.easyshell.server.ai.experience;
 
+import com.easyshell.server.ai.activity.SiteRecords;
+import com.easyshell.server.ai.assistant.AssistantTools;
+import com.easyshell.server.ai.assistant.TurnKnowledge;
 import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.evidence.ChatEvidence;
+import com.easyshell.server.ai.knowledge.KnowledgeBaseService;
 import com.easyshell.server.ai.knowledge.KnowledgeSearchService;
+import com.easyshell.server.ai.ops.OpsStartOrigin;
+import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ChatSessionLinks;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.HostSelection;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.model.InvestigationRef;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -101,11 +118,85 @@ class ExperienceSourceTest {
             assertThat(read).containsEntry("complete", true).containsEntry("status", "HIT")
                     .containsEntry("revision", item.get("revision"));
             assertThat(read.get("content").toString()).startsWith("## ");
-            assertThat(read + " " + item).doesNotContain("personal", "private-", "raw-", "do-not-return",
-                    "authorization", "733311", "execution_json", "ACTIVE");
+            assertPublicLesson(read + " " + item);
         }
         assertThat(source.search(8L, "Proxy", 10, null)).containsExactly(repair);
         verify(users, atLeastOnce()).requireActive(8L);
+    }
+
+    @Test
+    void interactiveKnowledgeCallbacksShareBothLessonsAndRespectSelectedBaseAcrossContexts() throws Exception {
+        var json = new ObjectMapper();
+        var site = mock(SiteRecords.class);
+        when(site.read(8L, "ops:12")).thenReturn(Map.of("ref", "ops:12", "domain", "OPS_INCIDENT", "status", "RECOVERED"));
+        var tools = new AssistantTools(site, new TurnKnowledge(knowledge, null, null, null),
+                mock(ChatEvidence.class), json, "UTC");
+        var base = new KnowledgeBaseService(jdbc).createBase(8L,
+                new KnowledgeBaseService.BaseRequest("Empty library", null, true, null));
+        var expected = source.search(8L, "Gateway", 5, null);
+        assertThat(expected).extracting(hit -> hit.get("experienceKind")).containsExactlyInAnyOrder("chat", "repair");
+        var expectedItems = json.readTree(json.writeValueAsString(expected));
+        String query = "{\"query\":\"Gateway\"}";
+        for (var context : interactiveContexts()) {
+            var turn = new OrchestratorRequest();
+            turn.setSiteInteractive(true);
+            turn.setUserId(context.userId());
+            turn.setSessionId(context.sessionId());
+            turn.setToolContext(context);
+            turn.setExecutionMode(context.executionMode());
+            turn.setIncidentRef(context.links().incidentRef());
+            turn.setReviewOnly(turn.getIncidentRef() != null);
+            turn.setUserMessage("Gateway");
+            var shared = tools.prepare(turn);
+            var selected = turn.subscriptionCopy();
+            selected.setSelectedKnowledgeBaseId(base.id());
+            var scoped = tools.prepare(selected);
+
+            var result = tool(shared, "searchKnowledge").call(query);
+            assertPublicLesson(result);
+            var items = json.readTree(result).required("items");
+            assertThat(items).as(context.sessionId()).isEqualTo(expectedItems);
+            var limited = json.readTree(tool(scoped, "searchKnowledge").call(query));
+            assertThat(limited.required("status").asText()).as(context.sessionId()).isEqualTo("NO_MATCH");
+            assertThat(limited.required("items")).isEmpty();
+            for (var hit : items) {
+                String input = json.writeValueAsString(Map.of("blockRef", hit.required("blockRef")));
+                var block = json.readTree(tool(shared, "readKnowledgeBlock").call(input));
+                assertPublicLesson(block.toString());
+                assertThat(block.required("blockRef")).as(context.sessionId()).isEqualTo(hit.get("blockRef"));
+                assertThat(block.required("content").asText()).startsWith(hit.required("snippet").asText());
+                var denied = json.readTree(tool(scoped, "readKnowledgeBlock").call(input));
+                assertThat(denied.required("status").asText()).as(context.sessionId()).isEqualTo("RESTRICTED");
+                assertThat(denied.has("content")).isFalse();
+            }
+        }
+        verify(site, times(2)).read(8L, "ops:12");
+    }
+
+    private static List<AiToolContext> interactiveContexts() {
+        var host = new ResourceScope("agent-b", ResourceType.HOST, "host-b", 4, 8L, null,
+                List.of(new ResourceScope.HostTarget("host-b", 4)));
+        var hosts = new AiToolContext.Hosts(new HostSelection(List.of(host)));
+        var global = new AiToolContext.Global();
+        var scan = ChatSessionLinks.forScan(new InvestigationRef(11, 8, HostSecurityScanType.MANUAL, null, null));
+        var setup = new ChatSessionLinks.Operations(100, 1L, 8, null, "initial",
+                new OpsStartOrigin(OpsStartOrigin.Kind.MANUAL_RUN, 8L, null));
+        return List.of(
+                new AiToolContext(8L, null, "ordinary", global),
+                new AiToolContext(8L, null, "explicit-host", hosts),
+                new AiToolContext(8L, null, "investigation", hosts).withLinks(scan),
+                new AiToolContext(8L, null, "configuration", global).withLinks(new ChatSessionLinks(setup, null, false)),
+                new AiToolContext(8L, null, "follow-up", global, ChatExecutionMode.PLAN,
+                        new ChatSessionLinks(null, "ops:12", false)));
+    }
+
+    private static ToolCallback tool(AssistantTools.Prepared prepared, String name) {
+        return prepared.callbacks().stream().filter(t -> name.equals(t.getToolDefinition().name())).findFirst().orElseThrow();
+    }
+
+    private static void assertPublicLesson(String data) {
+        assertThat(data).doesNotContain("personal", "private-", "raw-", "do-not-return",
+                "authorization", "733311", "execution_json", "ACTIVE");
     }
 
     @Test
