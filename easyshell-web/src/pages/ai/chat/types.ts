@@ -99,6 +99,7 @@ export interface ActiveStreamState {
   runIssue?: RunIssue;
   reasoningActive?: boolean;
   assistantMessageId?: number | null;
+  persistedAssistantId?: number;
   sessionId: string;
   controller: AbortController;
   content: string;
@@ -145,18 +146,20 @@ export interface ChatRecoverySnapshot {
   findingGeneration?: boolean;
   runtimeStatus?: ChatRunSnapshot['status'] | 'IDLE';
   responseSource?: 'MESSAGE' | 'RUN' | 'NONE';
+  assistantMessageId?: number | null;
   recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
   run: ChatRunSnapshot | null;
   /** Latest page of persisted history; the UI loads older pages by cursor. */
   messages: AiChatMessage[];
-  /** Present when the server pages recovery history; absent on legacy servers. */
-  hasMoreMessages?: boolean;
+  revision: number;
+  hasMoreMessages: boolean;
   nextBeforeId?: number | null;
 }
 
 /** One cursor page of persisted chat history, oldest-to-newest within the page. */
 export interface AiChatMessagePage {
   items: AiChatMessage[];
+  revision: number;
   hasMore: boolean;
   /** Cursor for the next older page; null when the beginning is reached. */
   nextBeforeId: number | null;

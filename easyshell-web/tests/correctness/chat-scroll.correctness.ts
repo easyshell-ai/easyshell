@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator } from '@playwright/test';
 import { chatUrl, startChatFixture } from '../perf/chat-stream.fixture';
-import { buildFixture, prompt, scenarios, sessionId } from '../perf/chat-stream.scenarios';
+import { buildFixture, buildHistory, prompt, scenarios, sessionId } from '../perf/chat-stream.scenarios';
 
 function gate() {
   let release!: () => void;
@@ -10,6 +10,55 @@ function gate() {
 }
 
 const bottomGap = (scroller: Locator) => scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+
+test('pages a large transcript without losing the reading anchor or hydrating the entire session', async ({ page, context }) => {
+  const fixture = await startChatFixture(context, scenarios[0]);
+  const history = buildHistory(10000);
+  const cursors: number[] = [];
+  const session = `/api/v1/ai/chat/sessions/${sessionId}`;
+  const revision = 37;
+  const latest = history.slice(-50);
+  const meta = { sessionId, revision, nextBeforeId: latest[0].id };
+  let fullReads = 0;
+  try {
+    await page.route(`**${session}/messages`, route => { fullReads++; return route.abort(); });
+    await page.route(`**${session}/recovery*`, route => route.fulfill({ json: { code: 200, data: {
+      ...meta, recoveryScope: 'PERSISTENT', messages: latest, hasMoreMessages: true, run: null,
+    } } }));
+    await page.route(`**/api/v1/ai/chat/context/${sessionId}*`, route => route.fulfill({ json: { code: 200, data: {
+      ...meta, activeMessages: latest, revertedMessages: [], hasMore: true, canRestore: false, externalOperationsReverted: false,
+    } } }));
+    await page.route(`**${session}/messages/page*`, route => {
+      const params = new URL(route.request().url()).searchParams;
+      const cursor = Number(params.get('beforeId'));
+      if (cursor) {
+        cursors.push(cursor);
+        expect(params.get('expectedRevision')).toBe(String(revision));
+      }
+      const end = cursor ? history.findIndex(row => row.id === cursor) : history.length;
+      const items = history.slice(Math.max(0, end - 50), end);
+      return route.fulfill({ json: { code: 200, data: { items, revision, hasMore: end > 50, nextBeforeId: items[0].id } } });
+    });
+    await page.goto(fixture.origin + chatUrl);
+    const viewport = page.locator('.ai-chat-messages');
+    const rows = viewport.locator('article.workspace-message');
+    await expect(rows).toHaveCount(50);
+    await expect.poll(() => bottomGap(viewport)).toBeLessThan(12);
+    for (let i = 0; i < 4; i++) {
+      const anchor = viewport.getByText(`Synthetic history row ${9951 - 50 * i}`, { exact: true });
+      await viewport.evaluate(node => { node.scrollTop = 0; });
+      await expect.poll(() => cursors.length).toBe(i + 1);
+      await expect.poll(() => viewport.evaluate(node => node.scrollTop)).toBeGreaterThan(300);
+      await expect(anchor).toBeInViewport();
+    }
+    expect(cursors).toEqual([9951, 9901, 9851, 9801]);
+    expect(await rows.count()).toBeLessThan(100);
+    await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await expect(viewport.getByText('Synthetic history row 10000', { exact: true })).toBeInViewport();
+    expect(fullReads).toBe(0);
+    expect(fixture.unexpected).toEqual([]);
+  } finally { await fixture.close(); }
+});
 
 test('keeps a short, chronological conversation near the composer on mobile', async ({ page, context }) => {
   await page.setViewportSize({ width: 390, height: 844 });

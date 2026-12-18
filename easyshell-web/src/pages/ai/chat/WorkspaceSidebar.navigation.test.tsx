@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   send: vi.fn(), selectTargets: vi.fn(), newChat: vi.fn(), detail: vi.fn(), mobile: false,
   empty: false,
   workspaceStatus: vi.fn(),
+  acceptContext: () => true,
 }));
 vi.mock('../../../api/request', () => ({
   default: {
@@ -56,6 +57,7 @@ vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
       membershipRevision: 2, agents: state.empty ? [] : [{ id: 'h1', hostname: 'Web' }] } : undefined,
     currentSessionId, selectedTargetIds, token: {}, sessions: [], processDataMap: {}, targetsStatus: 'ready',
     pendingApprovals: [], approvalLoading: false, messages: [], loading: false, isStreaming: false,
+    acceptContext: state.acceptContext,
     inputValue, setInputValue, attachments: [],
     hosts: [{ id: 'h1', hostname: 'Web' }],
     targetTreeData: [{ title: 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: state.empty ? [] : [{ title: 'Web', key: 'h1', value: 'h1' }] }],

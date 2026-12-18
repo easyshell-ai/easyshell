@@ -2,11 +2,26 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import request from './request';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from './chatContext';
+import { getChatMessagesPage } from './ai';
 
 const originalAdapter = request.defaults.adapter;
 afterEach(() => { request.defaults.adapter = originalAdapter; });
 
 describe('message context API contract', () => {
+  it('pins older reads even at revision zero and probes only the specified assistant', async () => {
+    const calls: InternalAxiosRequestConfig[] = [];
+    request.defaults.adapter = async config => {
+      calls.push(config);
+      return { status: 200, statusText: 'OK', headers: {}, config, data: { code: 200, data: {} } };
+    };
+    await getChatMessagesPage('source/id', { beforeId: 23, expectedRevision: 0, limit: 50 });
+    await getChatContext('source/id', undefined, 77);
+    expect(calls.map(call => [call.url, call.params])).toEqual([
+      ['/v1/ai/chat/sessions/source%2Fid/messages/page', { beforeId: 23, expectedRevision: 0, limit: 50 }],
+      ['/v1/ai/chat/context/source%2Fid', { assistantId: 77 }],
+    ]);
+  });
+
   it('uses the controller paths, revision bodies and explicit branch boundaries', async () => {
     const calls: InternalAxiosRequestConfig[] = [];
     request.defaults.adapter = (async config => {

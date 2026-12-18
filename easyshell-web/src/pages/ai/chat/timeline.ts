@@ -44,6 +44,15 @@ export function sortChatMessages<T extends AiChatMessage>(messages: T[]): T[] {
   return messages
     .map((message, index) => ({ message, index, at: parseChatTimestamp(message.createdAt) }))
     .sort((left, right) => {
+      // Managed branches can inherit rows with later clocks or larger IDs. Local
+      // additions (including a provisional reply) follow the ordered projection.
+      const a = left.message.contextOrdinal;
+      const b = right.message.contextOrdinal;
+      if (a != null || b != null) {
+        if (a == null) return 1;
+        if (b == null) return -1;
+        return a - b || left.index - right.index;
+      }
       const dated = compareTimelineOrder(
         { at: Number.isFinite(left.at) ? left.at : null, id: String(left.message.id) },
         { at: Number.isFinite(right.at) ? right.at : null, id: String(right.message.id) },
@@ -175,10 +184,12 @@ export function buildChatTimeline(input: {
   const entries: ChatTimelineEntry[] = [];
   const seenMessages = new Set<number>();
   let latestPersistedAt: number | null = null;
+  let firstMessageAt: number | null = null;
   for (const message of orderedMessages) {
     if (seenMessages.has(message.id)) continue;
     seenMessages.add(message.id);
     const at = finiteTimestamp(message.createdAt);
+    if (at != null && (firstMessageAt == null || at < firstMessageAt)) firstMessageAt = at;
     if (at != null && (latestPersistedAt == null || at > latestPersistedAt)) {
       latestPersistedAt = at;
     }
@@ -212,10 +223,6 @@ export function buildChatTimeline(input: {
   // Repaired sessions can reference tasks/questions from older forks through their
   // tool trace. Keep those records out of this conversation's timeline; a five-minute
   // grace covers clock rounding between the session row and its first message.
-  const firstMessageAt = orderedMessages
-    .map(message => finiteTimestamp(message.createdAt))
-    .filter((value): value is number => value != null)
-    .sort((left, right) => left - right)[0] ?? null;
   const conversationStart = firstMessageAt == null ? null : firstMessageAt - 5 * 60_000;
   const historyIsCurrent = (createdAt?: string | null): boolean => {
     if (conversationStart == null) return true;
@@ -229,8 +236,9 @@ export function buildChatTimeline(input: {
   const visibleApprovalHistory = (input.approvalHistory || []).filter(approval =>
     (approval.assistantMessageId != null && seenMessages.has(approval.assistantMessageId))
     || historyIsCurrent(approval.createdAt));
+  const cards: ChatTimelineEntry[] = [];
   for (const question of mergeTimelineQuestions(input.pendingQuestions || [], visibleQuestionHistory)) {
-    entries.push({
+    cards.push({
       kind: 'question',
       key: `question:${question.id}`,
       at: finiteTimestamp(question.createdAt),
@@ -239,7 +247,7 @@ export function buildChatTimeline(input: {
     });
   }
   for (const approval of mergeTimelineApprovals(input.approvals || [], visibleApprovalHistory)) {
-    entries.push({
+    cards.push({
       kind: 'approval',
       key: `approval:${approval.taskId}`,
       at: finiteTimestamp(approval.createdAt),
@@ -247,8 +255,15 @@ export function buildChatTimeline(input: {
       approval,
     });
   }
-  return entries
-    .map((entry, index) => ({ entry, index }))
-    .sort((left, right) => compareTimelineOrder(left.entry, right.entry) || left.index - right.index)
-    .map(entry => entry.entry);
+  // Merge cards into the message stream without a second timestamp sort that
+  // would undo server order or move a pending turn before an undated row.
+  if (!cards.length) return entries;
+  cards.sort(compareTimelineOrder);
+  const merged: ChatTimelineEntry[] = [];
+  let next = 0;
+  for (const entry of entries) {
+    while (next < cards.length && compareTimelineOrder(cards[next], entry) < 0) merged.push(cards[next++]);
+    merged.push(entry);
+  }
+  return merged.concat(cards.slice(next));
 }

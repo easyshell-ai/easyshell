@@ -261,12 +261,13 @@ export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMe
  */
 export function getChatMessagesPage(
   sessionId: string,
-  options: { beforeId?: number; limit?: number } = {},
+  options: { beforeId?: number; limit?: number; expectedRevision?: number } = {},
 ): Promise<ApiResponse<AiChatMessagePage>> {
   return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages/page`, {
     reject4xxEnvelope: true,
     params: {
       ...(options.beforeId != null ? { beforeId: options.beforeId } : {}),
+      ...(options.expectedRevision != null ? { expectedRevision: options.expectedRevision } : {}),
       ...(options.limit != null ? { limit: options.limit } : {}),
     },
   });

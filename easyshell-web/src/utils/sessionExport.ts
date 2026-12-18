@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
+import { backgroundMessage } from './chatBackground';
 import { chatTitle, maskChatSecrets } from './chatDisplay';
 import { chatMessageText } from './chatFacts';
 
@@ -28,9 +29,12 @@ function sessionHeading(session: AiChatSession, depth: number, t: TFunction): st
 
 function messageBlock(message: AiChatMessage, t: TFunction): string {
   if (message.role === 'background') {
-    const body = line(message.content) || t('sessionExport.noText');
-    // Indent every line as literal Markdown code, including any fences in the report.
-    return `### ${t('workspace.subagentResult')} · ${message.createdAt || t('sessionExport.timeUnknown')}\n\n${body.replace(/^/gm, '    ')}\n`;
+    const { label, content, isTask } = backgroundMessage(message, t);
+    const heading = `### ${label} · ${message.createdAt || t('sessionExport.timeUnknown')}\n`;
+    const body = line(content);
+    if (isTask && !body) return heading;
+    // Keep reports and objectives literal, including embedded Markdown fences.
+    return `${heading}\n${(body || t('sessionExport.noText')).replace(/^/gm, '    ')}\n`;
   }
   const role = message.role === 'user' ? t('sessionExport.user') : message.role === 'assistant' ? 'Assistant' : line(message.role);
   const attachments = (message.attachments || []).length

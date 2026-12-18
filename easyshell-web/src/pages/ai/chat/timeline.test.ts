@@ -26,6 +26,20 @@ function pending(id: number, content: string, submittedAt: number, baselineMessa
 }
 
 describe('chronological chat timeline', () => {
+  it('keeps managed order through the card merge and appends local additions in chronological order', () => {
+    const managed = [
+      { ...message(2, 'assistant', 'inherited', '2026-11-18T10:00:00Z'), contextOrdinal: 1 },
+      { ...message(90, 'user', 'source', '2026-11-18T10:01:00Z'), contextOrdinal: 0 },
+    ];
+    const messages = [message(4, 'assistant', 'reply', '2026-11-18T10:03:00Z'), ...managed,
+      message(3, 'user', 'local', '2026-11-18T10:02:00Z')];
+    expect(sortChatMessages(messages).map(row => row.id)).toEqual([90, 2, 3, 4]);
+    const entries = buildChatTimeline({ messages, pendingQuestions: [question('q', '2026-11-18T10:01:30Z')],
+      pendingMessages: [pending(-1, 'new turn', 1000, [])] });
+    expect(entries.map(entry => entry.id)).toEqual(['90', '2', 'q', '3', '4', '-1']);
+    expect(entries[0]).toMatchObject({ kind: 'message', message: managed[1] });
+  });
+
   it('orders messages, questions and approvals by createdAt then stable id', () => {
     const approvals: ApprovalRequest[] = [
       { taskId: 'task_c', description: 'third', status: 'pending', createdAt: '2026-11-18T10:04:00' },

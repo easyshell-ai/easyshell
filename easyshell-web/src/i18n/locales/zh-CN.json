@@ -1481,6 +1481,18 @@
     "noChildAgents": "暂无子 Agent",
     "childAgents": "子 Agent",
     "subagentResult": "子 Agent 结果",
+    "taskOrigin": {
+      "opsConfigure": "运维计划配置",
+      "opsManual": "手动运行运维计划",
+      "opsIncident": "运维事件调查",
+      "scanManual": "手动发起安全调查",
+      "scanRetry": "重试安全调查",
+      "scanTimer": "定时安全调查",
+      "scanImmediate": "立即运行安全调查",
+      "findingGeneration": "为安全风险生成脚本",
+      "delegation": "委派任务",
+      "unknown": "后台任务"
+    },
     "childContextTitle": "子 Agent 会话（只读）",
     "childContextHint": "主 Agent 的完整对话保留在父会话；返回后可继续查看。",
     "openParent": "查看主 Agent",

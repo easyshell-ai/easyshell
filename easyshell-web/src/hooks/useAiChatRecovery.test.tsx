@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import { getMe } from '../api/auth';
-import { getChatMessages, getChatSessions, saveProcessData } from '../api/ai';
+import { getChatMessages, getChatMessagesPage, getChatSessions, saveProcessData } from '../api/ai';
 import { ChatSubmissionError, type RecoverableChatRun } from '../api/ai';
 import { getChatAttachment, uploadChatAttachment } from '../api/chatAttachments';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
@@ -29,6 +29,7 @@ vi.mock('../api/ai', async importOriginal => ({
   steerChat: mocks.steer, enqueueChatQueue: mocks.enqueue,
   getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }),
   getChatMessages: vi.fn().mockResolvedValue({ code: 200, data: [] }),
+  getChatMessagesPage: vi.fn().mockResolvedValue({ code: 503 }),
   getChatRecovery: mocks.recovery, sendChatRunStream: mocks.send, stopChatRun: mocks.stop, getChatRun: mocks.runStatus,
   sendChatStream: vi.fn(), deleteChatSession: vi.fn(), approveExecution: mocks.approveExecution, rejectExecution: vi.fn(),
   saveProcessData: vi.fn().mockResolvedValue({ code: 200 }),
@@ -416,7 +417,9 @@ describe('chat run hook recovery', () => {
       mocks.recovery.mockRejectedValueOnce(new Error('offline'))
         .mockResolvedValueOnce({ code: 200, data: { sessionId: 'session', messages, run: { ...run, sessionId: 'other' } } })
         .mockResolvedValueOnce({ code: 200, data: { sessionId: 'session', messages, run } });
-      vi.mocked(getChatMessages).mockResolvedValueOnce({ code: 200, data: messages } as never);
+      vi.mocked(getChatMessagesPage).mockResolvedValueOnce({ code: 200, data: {
+        items: messages, revision: 0, hasMore: false, nextBeforeId: null,
+      } } as never);
       const hook = renderHook(() => useAiChat());
       await act(async () => hook.result.current.handleSelectSession('session'));
       expect(hook.result.current.runIssue).toBe('unverified');

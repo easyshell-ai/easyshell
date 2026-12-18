@@ -1398,6 +1398,18 @@
     "noChildAgents": "還沒有副劑",
     "childAgents": "副劑",
     "subagentResult": "子代理結果",
+    "taskOrigin": {
+      "opsConfigure": "維運計畫設定",
+      "opsManual": "手動執行維運計畫",
+      "opsIncident": "維運事件調查",
+      "scanManual": "手動發起安全調查",
+      "scanRetry": "重試安全調查",
+      "scanTimer": "排程安全調查",
+      "scanImmediate": "立即執行安全調查",
+      "findingGeneration": "為安全風險產生指令碼",
+      "delegation": "委派任務",
+      "unknown": "背景任務"
+    },
     "childContextTitle": "子代理會話( 只讀)",
     "childContextHint": "主代理的完整對話停留在母會話中;您可以隨時返回.",
     "openParent": "檢視主代理",

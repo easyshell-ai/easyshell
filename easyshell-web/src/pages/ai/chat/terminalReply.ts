@@ -13,8 +13,12 @@ export function exactRunAssistantId(reply: TerminalChatReply, run?: ChatRunSnaps
 }
 
 export function contextContainsTerminalAssistant(view: ChatContextView, assistantId?: number | null) {
-  // An absent row is not evidence of exclusion. Only this exact assistant in
-  // active history or in the explicit reverted suffix settles the local reply.
+  if (assistantId == null) return false;
+  // The exact receipt covers rows outside both bounded windows. ABSENT may
+  // precede the finalizer's commit and must not retire the provisional reply.
+  if (view.assistantId != null || view.assistantState != null) {
+    return view.assistantId === assistantId && (view.assistantState === 'ACTIVE' || view.assistantState === 'REVERTED');
+  }
   return !!(findTerminalAssistant(view.activeMessages, view.sessionId, assistantId)
     || findTerminalAssistant(view.revertedMessages ?? [], view.sessionId, assistantId));
 }

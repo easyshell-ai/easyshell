@@ -27,7 +27,11 @@ vi.mock('../api/request', () => ({
 }));
 vi.mock('../api/ai', () => ({
   getChatSessions: mocks.sessions,
-  getChatMessages: mocks.messages, saveProcessData: mocks.save, sendChatStream: mocks.send,
+  getChatMessagesPage: async (sessionId: string) => {
+    const { code, data } = await mocks.messages(sessionId);
+    return { code, data: { items: data, revision: 0, hasMore: false, nextBeforeId: null } };
+  },
+  saveProcessData: mocks.save, sendChatStream: mocks.send,
   steerChat: mocks.steer,
   deleteChatSession: mocks.deleteSession, approveExecution: mocks.approve, rejectExecution: mocks.reject,
   decidePlatformOperation: mocks.decidePlatformOperation,
@@ -1229,9 +1233,7 @@ describe('chat stream view lifecycle', () => {
     ];
     await act(async () => {
       finishMessages({ code: 200, data: serverMessages });
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
       if (timing === 'before rerender') oldRetry();
     });
     if (timing === 'after rerender') act(() => oldRetry());
@@ -1266,9 +1268,7 @@ describe('chat stream view lifecycle', () => {
     ];
     await act(async () => {
       finishMessages({ code: 200, data: serverMessages });
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
       if (timing === 'before rerender') staleSend();
     });
     if (timing === 'after rerender') act(staleSend);

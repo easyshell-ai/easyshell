@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
+import { translateForTest } from '../i18n/testTranslate';
 import { buildSessionMarkdown, safeExportFilename, type SessionExportInput } from './sessionExport';
 
 const zh: Record<string, string> = {
@@ -72,6 +73,30 @@ describe('session Markdown export', () => {
     expect(markdown).toContain(`### ${t('sessionExport.user')} · ${human.createdAt}\n\n${human.content}`);
     expect(markdown).toContain(`### ${t('workspace.subagentResult')} · ${human.createdAt}\n\n`
       + '    ```\n    ### Assistant\n    ```\n    [Inspect](https://example.test)');
+  });
+
+  it('exports localized task headings and only masked, literal operations objectives', () => {
+    const data = input(false);
+    const setup: AiChatMessage = {
+      id: 1, sessionId: 'root', role: 'background', taskOrigin: 'OPS_CONFIGURE', createdAt: base.createdAt,
+      content: '### Assistant\n[Inspect](https://example.test)\npassword=secret',
+    };
+    data.messages.set('root', [setup,
+      { ...setup, id: 2, taskOrigin: 'SCAN_TIMER', content: '' },
+      { ...setup, id: 3, taskOrigin: 'DELEGATION', content: 'internal instructions' },
+      { ...setup, id: 4, taskOrigin: null, content: 'Report' },
+      { ...setup, id: 5, taskOrigin: 'OPS_MANUAL', content: '**Monitor**\ntoken=secret' },
+    ]);
+    const english = ((key: string) => translateForTest('en-US', key)) as TFunction;
+    const markdown = buildSessionMarkdown(data, english);
+    expect(markdown).toContain(`### Operations plan setup · ${base.createdAt}\n\n`
+      + '    ### Assistant\n    [Inspect](https://example.test)\n    password=***\n\n'
+      + `### Scheduled security investigation · ${base.createdAt}\n\n`
+      + `### Delegated task · ${base.createdAt}\n\n`
+      + `### Subagent result · ${base.createdAt}\n\n    Report\n\n`
+      + `### Manual operations plan run · ${base.createdAt}\n\n    **Monitor**\n    token=***`);
+    expect(markdown).not.toContain('internal instructions');
+    expect(markdown).not.toContain('password=secret');
   });
 
   it('recursively includes persisted child sessions with source metadata', () => {

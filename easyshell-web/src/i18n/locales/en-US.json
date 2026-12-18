@@ -1481,6 +1481,18 @@
     "noChildAgents": "No subagents yet",
     "childAgents": "Subagents",
     "subagentResult": "Subagent result",
+    "taskOrigin": {
+      "opsConfigure": "Operations plan setup",
+      "opsManual": "Manual operations plan run",
+      "opsIncident": "Operations incident investigation",
+      "scanManual": "Manual security investigation",
+      "scanRetry": "Security investigation retry",
+      "scanTimer": "Scheduled security investigation",
+      "scanImmediate": "Immediate security investigation",
+      "findingGeneration": "Script generation for a security finding",
+      "delegation": "Delegated task",
+      "unknown": "Background task"
+    },
     "childContextTitle": "Subagent session (read-only)",
     "childContextHint": "The main agent's full conversation stays in the parent session; you can return to it at any time.",
     "openParent": "View main agent",

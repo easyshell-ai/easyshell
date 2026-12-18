@@ -1398,6 +1398,18 @@
     "noChildAgents": "Sem subagentes ainda",
     "childAgents": "Subagentes",
     "subagentResult": "Resultado do subagente",
+    "taskOrigin": {
+      "opsConfigure": "Configuração do plano de operações",
+      "opsManual": "Execução manual do plano de operações",
+      "opsIncident": "Investigação de um incidente de operações",
+      "scanManual": "Investigação de segurança iniciada manualmente",
+      "scanRetry": "Nova tentativa de investigação de segurança",
+      "scanTimer": "Investigação de segurança agendada",
+      "scanImmediate": "Investigação de segurança imediata",
+      "findingGeneration": "Geração de script para um problema de segurança",
+      "delegation": "Tarefa delegada",
+      "unknown": "Tarefa em segundo plano"
+    },
     "childContextTitle": "Sessão de subagente (somente leitura)",
     "childContextHint": "A conversação completa do agente principal permanece na sessão de pais; você pode retornar a ela a qualquer momento.",
     "openParent": "Ver o agente principal",

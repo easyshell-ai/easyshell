@@ -48,7 +48,7 @@ describe('chat lifecycle authority', () => {
   });
 
   it('does not turn a history-only or contradictory recovery response into idle evidence', () => {
-    const data = { sessionId, recoveryScope: 'PERSISTENT' as const, run: null, messages: [] };
+    const data = { sessionId, recoveryScope: 'PERSISTENT' as const, run: null, messages: [], revision: 0, hasMoreMessages: false };
     expect(verifiedRecovery(sessionId, { ...data, runtimeStatus: 'RUNNING' })).toBe(false);
     expect(verifiedRecovery(sessionId, { ...data, sessionId: 'other' })).toBe(false);
     expect(verifiedRecovery(sessionId, { ...data, runtimeStatus: 'IDLE', responseSource: 'NONE' })).toBe(true);

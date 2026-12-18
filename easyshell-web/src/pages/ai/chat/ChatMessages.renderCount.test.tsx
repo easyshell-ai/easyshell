@@ -64,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -123,6 +124,98 @@ function props(liveReply = createLiveReplyStore().reader): React.ComponentProps<
     }],
   };
 }
+
+function longHistory(): ChatContextMessage[] {
+  return Array.from({ length: 1200 }, (_, index) => ({
+    id: index + 1, sessionId: 's1', role: index === 399 ? 'user' : 'background',
+    createdAt: '', content: `History ${index + 1}`,
+  }));
+}
+
+it('windows 1200 rows in both directions and keeps a detached anchor through resize, prepend and live growth', () => {
+  const reply = createLiveReplyStore();
+  const messages = longHistory();
+  const input = { ...props(reply.reader), messages, questionHistory: [], hasOlderMessages: true, onLoadOlderMessages: vi.fn() };
+  const heights = new Map<string, number>();
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const key = this.dataset.historyRow;
+    return new DOMRect(0, 0, 640, key ? heights.get(key) ?? 120 : 0);
+  });
+  const observers = new Set<() => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    callback: () => void;
+    constructor(callback: () => void) { this.callback = callback; }
+    observe(element: HTMLElement) { if (element.dataset.historyRow) observers.add(this.callback); }
+    unobserve() {}
+    disconnect() { observers.delete(this.callback); }
+  });
+  const view = render(<ChatMessages {...input} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperties(viewport, { clientHeight: { value: 600 }, scrollHeight: { value: 150_000 } });
+  const scroll = (top: number) => {
+    viewport.scrollTop = top;
+    fireEvent.scroll(viewport);
+    expect(viewport.querySelectorAll('article').length).toBeLessThan(80);
+  };
+  expect(screen.getByText('History 1200')).toBeTruthy();
+  expect(screen.queryByText('History 1')).toBeNull();
+  scroll(120 * 399 + 35);
+  const anchor = screen.getByText('History 400');
+  const action = anchor.closest('article')!.querySelector('button')!;
+  action.focus();
+  heights.set('message:399', 220);
+  heights.set('message:401', 260);
+  act(() => observers.forEach(callback => callback()));
+  expect(viewport.scrollTop).toBe(120 * 399 + 35 + 100);
+  scroll(0);
+  expect(input.onLoadOlderMessages).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(action);
+  expect(screen.getByText('History 1')).toBeTruthy();
+  scroll(145);
+  heights.set('message:1201', 350);
+  view.rerender(<ChatMessages {...input} hasOlderMessages={false} messages={[
+    { ...messages[0], id: 1201, content: 'Earlier page' }, ...messages,
+    { ...messages[0], id: 1202, content: 'Later page' },
+  ]} />);
+  act(() => reply.publish('New live tail', []));
+  expect(screen.getByText('New live tail')).toBeTruthy();
+  expect(viewport.scrollTop).toBe(145 + 350);
+  scroll(120 * 850);
+  expect(screen.getByText('History 850')).toBeTruthy();
+  expect(screen.queryByText('History 1')).toBeNull();
+  scroll(149_400);
+  expect(screen.getByText('Later page')).toBeTruthy();
+  expect(viewport.dataset.following).toBe('true');
+});
+
+it('finds an unmounted public message, keeps a pending tool form, and reverts by the original ID', () => {
+  const messages = longHistory();
+  messages[1] = { ...messages[1], taskOrigin: 'DELEGATION', content: 'private launch text' };
+  messages[2] = { ...messages[2], role: 'assistant', content: '', segments: [
+    { kind: 'tool', toolName: 'askUser', toolCallId: 'ask', questionId: 'q1' },
+  ] };
+  const input = props();
+  const question = { ...input.questionHistory![0], state: 'PENDING' as const, allowText: true };
+  const view = render(<ChatMessages {...input} loading={false} isStreaming={false} messages={messages}
+    pendingQuestions={[question]} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  const draft = screen.getByRole('textbox', { name: 'questions.text' }) as HTMLTextAreaElement;
+  fireEvent.change(draft, { target: { value: 'draft' } });
+  expect(screen.queryByText('History 400')).toBeNull();
+  fireEvent.keyDown(viewport, { key: 'f', ctrlKey: true });
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'private launch text' } });
+  expect(screen.getByText('0 / 0')).toBeTruthy();
+  fireEvent.change(search, { target: { value: 'history 400' } });
+  expect(screen.getByText('1 / 1')).toBeTruthy();
+  fireEvent.keyDown(search, { key: 'Escape' });
+  expect(document.activeElement).toBe(viewport);
+  expect(draft.isConnected && draft.value).toBe('draft');
+  expect(viewport.querySelectorAll('[data-question-id="q1"]')).toHaveLength(1);
+  expect(screen.getByText('History 400')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.context.revert' }));
+  expect(input.onRevertMessage).toHaveBeenCalledWith(400);
+});
 
 /**
  * Before WEB-03 every stream token re-rendered all eight historical rows: after 2000 tokens the

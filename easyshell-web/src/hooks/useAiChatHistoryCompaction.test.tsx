@@ -3,6 +3,8 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import type { AiChatCompaction } from '../pages/ai/chat/types';
 import type { AiChatMessage } from '../types';
+import type { ChatContextView } from '../api/chatContext';
+import { contextContainsTerminalAssistant } from '../pages/ai/chat/terminalReply';
 
 const mocks = vi.hoisted(() => ({
   epoch: 0,
@@ -62,7 +64,13 @@ function message(id: number, role: 'user' | 'assistant' = id % 2 ? 'user' : 'ass
 }
 
 function recoveryPage(sessionId: string, messages: AiChatMessage[], extra: Record<string, unknown> = {}) {
-  return { code: 200, data: { sessionId, messages, run: null, ...extra } };
+  return { code: 200, data: { sessionId, messages, revision: 0, hasMoreMessages: false, run: null, ...extra } };
+}
+
+function contextPage(activeMessages: AiChatMessage[], overrides: Partial<ChatContextView> = {}): ChatContextView {
+  return { sessionId: 'session', revision: 0, hasMore: true, nextBeforeId: activeMessages[0].id,
+    activeMessages, revertedMessages: [], canRestore: false, branchSourceSessionId: null,
+    branchFromMessageId: null, branchBoundary: null, externalOperationsReverted: false, ...overrides };
 }
 
 function compaction(overrides: Partial<AiChatCompaction> = {}): AiChatCompaction {
@@ -76,7 +84,7 @@ function compaction(overrides: Partial<AiChatCompaction> = {}): AiChatCompaction
 
 beforeEach(() => {
   mocks.recovery.mockReset().mockResolvedValue(recoveryPage('session', []));
-  mocks.page.mockReset().mockResolvedValue({ code: 200, data: { items: [], hasMore: false, nextBeforeId: null } });
+  mocks.page.mockReset().mockResolvedValue({ code: 200, data: { revision: 0, items: [], hasMore: false, nextBeforeId: null } });
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.sessions.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.compaction.mockReset().mockResolvedValue({ code: 200, data: null });
@@ -112,7 +120,7 @@ describe('history pagination', () => {
 
   it('uses the page endpoint when recovery is unavailable', async () => {
     mocks.recovery.mockResolvedValue({ code: 404, data: null });
-    mocks.page.mockResolvedValue({ code: 200, data: { items: [message(10), message(11)], hasMore: true, nextBeforeId: 10 } });
+    mocks.page.mockResolvedValue({ code: 200, data: { revision: 0, items: [message(10), message(11)], hasMore: true, nextBeforeId: 10 } });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
 
@@ -122,15 +130,15 @@ describe('history pagination', () => {
     expect(hook.result.current.oldestMessageId).toBe(10);
   });
 
-  it('derives the recovery cursor from timeline order, not the smallest numeric id', async () => {
+  it('retains the server order and cursor even when source IDs and timestamps disagree', async () => {
     mocks.recovery.mockResolvedValue(recoveryPage('session', [
-      { ...message(10), createdAt: '2026-11-27T09:00:00' },
-      { ...message(2), createdAt: '2026-11-27T12:00:00' },
-    ], { hasMoreMessages: true }));
+      { ...message(10), contextOrdinal: 10, createdAt: '2026-11-27T13:00:00' },
+      { ...message(2), contextOrdinal: 11, createdAt: '2026-11-27T12:00:00' },
+    ], { revision: 9, hasMoreMessages: true, nextBeforeId: 10 }));
     mocks.page.mockResolvedValue({
       code: 200,
       data: {
-        items: [{ ...message(5), createdAt: '2026-11-27T08:00:00' }],
+        revision: 9, items: [{ ...message(5), contextOrdinal: 9, createdAt: '2026-11-27T14:00:00' }],
         hasMore: false,
         nextBeforeId: null,
       },
@@ -140,7 +148,7 @@ describe('history pagination', () => {
     expect(hook.result.current.oldestMessageId).toBe(10);
 
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
-    expect(mocks.page).toHaveBeenCalledWith('session', { beforeId: 10, limit: 50 });
+    expect(mocks.page).toHaveBeenCalledWith('session', { beforeId: 10, expectedRevision: 9, limit: 50 });
     expect(hook.result.current.messages.map(item => item.id)).toEqual([5, 10, 2]);
   });
 
@@ -150,7 +158,7 @@ describe('history pagination', () => {
     }));
     mocks.page.mockResolvedValue({
       code: 200,
-      data: { items: [message(1), message(2), message(3)], hasMore: false, nextBeforeId: null },
+      data: { revision: 0, items: [message(1), message(2), message(3)], hasMore: false, nextBeforeId: null },
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
@@ -158,11 +166,68 @@ describe('history pagination', () => {
 
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
 
-    expect(mocks.page).toHaveBeenCalledWith('session', { beforeId: 3, limit: 50 });
+    expect(mocks.page).toHaveBeenCalledWith('session', { beforeId: 3, expectedRevision: 0, limit: 50 });
     expect(hook.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4]);
     expect(hook.result.current.messages.filter(item => item.id === 3)).toHaveLength(1);
     expect(hook.result.current.hasOlderMessages).toBe(false);
     expect(hook.result.current.oldestMessageId).toBe(1);
+  });
+
+  it.each(['context first', 'older first'])('preserves expanded pages and their cursor when context arrives (%s)', async order => {
+    mocks.recovery.mockResolvedValue(recoveryPage('session', [message(4), message(5)], { hasMoreMessages: true, nextBeforeId: 4 }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    let resolve!: (value: unknown) => void;
+    mocks.page.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    act(() => { void hook.result.current.loadOlderMessages(); });
+    const publish = () => act(() => {
+      hook.result.current.acceptContext(contextPage([message(4), message(5), message(6)]));
+    });
+    if (order === 'context first') publish();
+    await act(async () => resolve({ code: 200, data: { revision: 0, items: [message(2), message(3)], hasMore: true, nextBeforeId: 2 } }));
+    if (order === 'older first') publish();
+    expect(hook.result.current.history?.messages.map(item => item.id)).toEqual([2, 3, 4, 5, 6]);
+    expect(hook.result.current.messages).toEqual(hook.result.current.history?.messages);
+    expect(hook.result.current.history?.nextBeforeId).toBe(2);
+  });
+
+  it('fences a late page and a stale context after a new revision, even with an identical cursor', async () => {
+    mocks.recovery.mockResolvedValue(recoveryPage('session', [message(4), message(5)], { hasMoreMessages: true, nextBeforeId: 4 }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    let resolve!: (value: unknown) => void;
+    mocks.page.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    act(() => { void hook.result.current.loadOlderMessages(); });
+    act(() => { hook.result.current.acceptContext(contextPage([message(4)], { revision: 1 })); });
+    await act(async () => resolve({ code: 200, data: { revision: 0, items: [message(2), message(3)], hasMore: false } }));
+    act(() => { expect(hook.result.current.acceptContext(contextPage([message(4), message(5)]))).toBe(false); });
+    expect(hook.result.current.messages).toEqual([message(4)]);
+    expect(hook.result.current.loadingOlderMessages).toBe(false);
+  });
+
+  it.each([409, 200])('restarts from recovery on a cursor conflict or mismatched page revision (%s)', async code => {
+    mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(4)], { hasMoreMessages: true, nextBeforeId: 4 }))
+      .mockResolvedValueOnce(recoveryPage('session', [message(8)], { revision: 2 }));
+    mocks.page.mockResolvedValue({ code, data: { revision: 2, items: [message(3)], hasMore: false } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    await act(async () => { await hook.result.current.loadOlderMessages(); });
+    expect(hook.result.current.messages).toEqual([message(8)]);
+    expect(hook.result.current.hasOlderMessages).toBe(false);
+    expect(mocks.messages).not.toHaveBeenCalled();
+  });
+
+  it('drops a disconnected cached prefix and does not replay a finalized assistant outside the recovery window', async () => {
+    mocks.recovery.mockResolvedValueOnce(recoveryPage('session', [message(2)]))
+      .mockResolvedValueOnce(recoveryPage('session', [message(8)], { hasMoreMessages: true, nextBeforeId: 8,
+        responseSource: 'MESSAGE', assistantMessageId: 6, run: { runId: 'earlier', sessionId: 'session',
+          status: 'COMPLETED', finalized: true, assistantMessageId: 6, content: 'stored outside page' } }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    expect(hook.result.current.messages).toEqual([message(8)]);
+    expect(hook.result.current.hasOlderMessages).toBe(true);
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('does not retire a pending row against older pages or revive it when a later view hides the receipt', async () => {
@@ -170,7 +235,7 @@ describe('history pagination', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => { hook.result.current.handleSelectSession('session'); });
     act(() => { hook.result.current.addPendingOutgoing('message-1'); });
-    mocks.page.mockResolvedValue({ code: 200, data: { items: [message(1)], hasMore: false } });
+    mocks.page.mockResolvedValue({ code: 200, data: { revision: 0, items: [message(1)], hasMore: false } });
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
     expect(hook.result.current.pendingMessages).toHaveLength(1);
     mocks.recovery.mockResolvedValue(recoveryPage('session', [{ ...message(5), content: 'message-1' }]));
@@ -187,7 +252,7 @@ describe('history pagination', () => {
       : recoveryPage('b', [message(9)], { hasMoreMessages: false })));
     mocks.page.mockResolvedValue({
       code: 200,
-      data: { items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
+      data: { revision: 0, items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('a'); });
@@ -218,7 +283,7 @@ describe('history pagination', () => {
     }));
     mocks.page.mockResolvedValue({
       code: 200,
-      data: { items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
+      data: { revision: 0, items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
@@ -252,12 +317,12 @@ describe('history pagination', () => {
     mocks.page
       .mockResolvedValueOnce({
         code: 200,
-        data: { items: [message(2), message(3)], hasMore: true, nextBeforeId: 2 },
+        data: { revision: 0, items: [message(2), message(3)], hasMore: true, nextBeforeId: 2 },
       })
       .mockResolvedValueOnce({
         code: 200,
         data: {
-          items: [
+          revision: 0, items: [
             message(4), message(5),
             message(6, 'user'), message(7, 'assistant'),
           ],
@@ -290,25 +355,18 @@ describe('history pagination', () => {
 
     mocks.page.mockResolvedValueOnce({
       code: 200,
-      data: { items: [message(1)], hasMore: false, nextBeforeId: null },
+      data: { revision: 0, items: [message(1)], hasMore: false, nextBeforeId: null },
     });
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
-    expect(mocks.page).toHaveBeenLastCalledWith('session', { beforeId: 2, limit: 50 });
+    expect(mocks.page).toHaveBeenLastCalledWith('session', { beforeId: 2, expectedRevision: 0, limit: 50 });
     expect(hook.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(hook.result.current.hasOlderMessages).toBe(false);
   });
 
-  it('falls back to the legacy full read only when the terminal assistant is not on the newest page', async () => {
+  it('keeps the provisional reply for exact bounded reconciliation when the page misses it', async () => {
     mocks.page.mockResolvedValueOnce({
       code: 200,
-      data: { items: [message(4), message(5)], hasMore: true, nextBeforeId: 4 },
-    });
-    mocks.messages.mockResolvedValue({
-      code: 200,
-      data: [
-        message(4), message(5),
-        message(6, 'user'), message(7, 'assistant'),
-      ],
+      data: { revision: 0, items: [message(4), message(5)], hasMore: true, nextBeforeId: 4 },
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
@@ -324,9 +382,17 @@ describe('history pagination', () => {
     await act(async () => { complete(); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 
-    expect(mocks.messages).toHaveBeenCalledWith('session');
-    expect(hook.result.current.messages.map(item => item.id)).toEqual([4, 5, 6, 7]);
-    expect(hook.result.current.hasOlderMessages).toBe(false);
+    expect(mocks.messages).not.toHaveBeenCalled();
+    const reply = hook.result.current.terminalReply;
+    expect(reply?.message?.content).toBe('answer');
+    const view = contextPage([message(8), message(9)], { assistantId: 7, assistantState: 'ACTIVE' });
+    expect(contextContainsTerminalAssistant(view, 8)).toBe(false);
+    expect(contextContainsTerminalAssistant({ ...view, assistantState: 'ABSENT' }, 7)).toBe(false);
+    expect(contextContainsTerminalAssistant({ ...view, assistantState: 'REVERTED' }, 7)).toBe(true);
+    act(() => { hook.result.current.acceptContext(view, reply, contextContainsTerminalAssistant(view, reply?.assistantMessageId)); });
+    expect(hook.result.current.messages.map(item => item.id)).toEqual([8, 9]);
+    expect(hook.result.current.terminalReply).toBeUndefined();
+    expect(hook.result.current.hasOlderMessages).toBe(true);
   });
 
   it('uses the bounded recovery page when the page endpoint is unavailable', async () => {
@@ -360,7 +426,7 @@ describe('history pagination', () => {
     }));
     mocks.page.mockResolvedValue({
       code: 200,
-      data: { items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
+      data: { revision: 0, items: [message(1), message(2)], hasMore: false, nextBeforeId: null },
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });

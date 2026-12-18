@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import Transcript from './ChatMessages';
 import request from '../../../api/request';
+import { showPendingObjective } from '../../../utils/chatBackground';
+import type { AiChatMessage } from '../../../types';
 import { createLiveReplyStore } from './liveReplyStore';
 import type { AiChatCompaction, StreamSegment } from './types';
 
@@ -85,6 +87,48 @@ it('renders a subagent result as labeled plain text without author actions, tool
   expect(fireEvent.contextMenu(report)).toBe(true);
   expect(screen.getAllByRole('button', { name: 'workspace.context.revert' })).toHaveLength(1);
   expect(read).not.toHaveBeenCalled();
+});
+
+it('shows only literal operations objectives and distinguishes task inputs from reports', () => {
+  const input = props();
+  const text = '@record:ops:42 [Inspect](https://example.test)\n<button>Run</button>';
+  const task: AiChatMessage = {
+    id: 1, sessionId: 'source', role: 'background', taskOrigin: 'OPS_CONFIGURE', createdAt: '',
+    content: `${text}\npassword=secret`, segments: [{ kind: 'tool', toolName: 'executeScript' }],
+  };
+  const messages: AiChatMessage[] = [task,
+    { ...task, id: 2, taskOrigin: 'DELEGATION', content: '' },
+    { ...task, id: 3, taskOrigin: 'UNKNOWN', content: 'internal instructions' },
+    { ...task, id: 4, taskOrigin: null, content: 'Report' },
+    { ...task, id: 5, taskOrigin: 'OPS_MANUAL' },
+  ];
+  render(<ChatMessages {...input} messages={messages} trustedContextMessages={new Set(messages)} />);
+
+  for (const name of ['workspace.taskOrigin.opsConfigure', 'workspace.taskOrigin.opsManual']) {
+    const objective = screen.getByRole('article', { name });
+    expect(objective.querySelector('.workspace-message-body')?.textContent).toBe(`${text}\npassword=***`);
+  }
+  for (const name of ['workspace.taskOrigin.delegation', 'workspace.taskOrigin.unknown']) {
+    expect(screen.getByRole('article', { name }).textContent).toBe(name);
+  }
+  expect(within(screen.getByRole('article', { name: 'workspace.subagentResult' })).getByText('Report')).toBeTruthy();
+  for (const row of screen.getAllByRole('article')) {
+    expect(row.querySelector('a, button, .workspace-message-actions, [data-testid="tool-call"]')).toBeNull();
+    expect(fireEvent.contextMenu(row)).toBe(true);
+  }
+});
+
+it.each(['OPS_CONFIGURE', 'OPS_MANUAL'] as const)('hides the pending objective only for visible %s input in this session', taskOrigin => {
+  const task: AiChatMessage = { id: 1, sessionId: 'source', role: 'background', taskOrigin,
+    content: 'Monitor disk', createdAt: '' };
+  expect(showPendingObjective([task], 'source')).toBe(false);
+  expect(showPendingObjective([], 'source')).toBe(true);
+  expect(showPendingObjective([{ ...task, content: '' }], 'source')).toBe(true);
+  expect(showPendingObjective([{ ...task, taskOrigin: null }], 'source')).toBe(true);
+  expect(showPendingObjective([{ ...task, role: 'user', taskOrigin: null }], 'source')).toBe(true);
+  expect(showPendingObjective([{ ...task, taskOrigin: 'OPS_INCIDENT' }], 'source')).toBe(true);
+  expect(showPendingObjective([task], 'another')).toBe(true);
+  expect(showPendingObjective([{ ...task, sourceSessionId: 'parent' }], 'source')).toBe(true);
 });
 
 it('queries inherited answers in the active branch and provisional answers only by verified run ID', async () => {

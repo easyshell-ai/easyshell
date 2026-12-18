@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Spin, theme } from 'antd';
 import {
-  ArrowDownOutlined, ArrowUpOutlined, DesktopOutlined, HistoryOutlined, LineChartOutlined, SecurityScanOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, CloseOutlined, DesktopOutlined, HistoryOutlined, LineChartOutlined, SearchOutlined, SecurityScanOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
+import { backgroundMessage } from '../../../utils/chatBackground';
+import { chatFactsText } from '../../../utils/chatFacts';
+import { splitDraftResources } from '../../../utils/chatResources';
 import { ApprovalCard } from './components';
 import LiveReply from './LiveReply';
 import type { LiveReplyReader } from './liveReplyStore';
@@ -24,6 +27,7 @@ import type { ShellInvocation } from '../../../api/shellInvocations';
 import { ChatQuestionTimelineCard } from './ChatQuestionsDock';
 import { buildChatTimeline, sortChatMessages } from './timeline';
 import { useChatScroll } from './useChatScroll';
+import { useChatWindow } from './useChatWindow';
 import { EMPTY_SHELL_INVOCATIONS } from './shellInvocations';
 import './chat-workspace.css';
 
@@ -71,7 +75,7 @@ function useLatestRef<T>(value: T) {
 
 interface ChatMessagesProps {
   contextActionsDisabled?: boolean;
-  /** Active context in server order, including messages outside the rendered page. */
+  /** Loaded active context in server order, including rows outside the DOM window. */
   trustedContextMessages?: ReadonlySet<ChatContextMessage>;
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
@@ -186,7 +190,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(chatView ?? currentSessionId);
+  const view = JSON.stringify([currentSessionId, chatView]);
+  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(view);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
@@ -195,38 +200,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     () => new Map(shellInvocations.map(item => [item.invocationId, item])),
     [shellInvocations],
   );
-  const firstMessageId = orderedMessages[0]?.id ?? null;
-  const onLoadOlderRef = useLatestRef(onLoadOlderMessages);
-  const loadAnchorRef = useRef<{ height: number; top: number; firstId: number | null } | null>(null);
-  const beginLoadOlder = useCallback(() => {
-    const viewport = viewportRef.current;
-    if (viewport) {
-      // Capture before React prepends anything; useLayoutEffect restores the eye line.
-      loadAnchorRef.current = { height: viewport.scrollHeight, top: viewport.scrollTop, firstId: firstMessageId };
-      // A resize during the read must not schedule a follow-to-bottom frame.
-      suspendFollow();
-    }
-    onLoadOlderRef.current?.();
-  }, [firstMessageId, onLoadOlderRef, suspendFollow, viewportRef]);
-  useLayoutEffect(() => {
-    const anchor = loadAnchorRef.current;
-    const viewport = viewportRef.current;
-    if (!anchor || !viewport) return;
-    if (firstMessageId !== anchor.firstId) {
-      const delta = viewport.scrollHeight - anchor.height;
-      viewport.scrollTop = anchor.top + Math.max(0, delta);
-      loadAnchorRef.current = null;
-    } else if (!loadingOlderMessages) {
-      // A failed/empty page leaves the viewport where the reader left it.
-      loadAnchorRef.current = null;
-    }
-  }, [firstMessageId, loadingOlderMessages, viewportRef]);
-  const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
-    onScroll(event);
-    if (event.target !== event.currentTarget) return;
-    if (!hasOlderMessages || loadingOlderMessages || event.currentTarget.scrollTop > 8) return;
-    beginLoadOlder();
-  }, [onScroll, hasOlderMessages, loadingOlderMessages, beginLoadOlder]);
   const { beforeLivePending, afterLivePending } = useMemo(() => {
     if (!pendingMessages.length) {
       return { beforeLivePending: EMPTY_PENDING_MESSAGES, afterLivePending: EMPTY_PENDING_MESSAGES };
@@ -408,6 +381,83 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       historicalApprovalsByMessage: historicalAnchored,
     };
   }, [currentSessionId, liveApprovals, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
+  const { visibleHistory, pinned } = useMemo(() => {
+    const pinned = new Set<string>();
+    const tail = orderedMessages.at(-1);
+    if (tail) pinned.add(`message:${tail.id}`);
+    const liveIds = new Set(liveEndQuestions.map(question => question.id));
+    const visibleHistory = historyEntries.filter(entry => {
+      if (entry.kind !== 'question') return true;
+      if (!questionsById.has(entry.id) || liveQuestionIds.has(entry.id) || liveIds.has(entry.id)) return false;
+      const owner = storedQuestionOwner.get(entry.id);
+      // Keep unfinished forms mounted, including forms in a stored tool slot.
+      if (entry.question.state === 'PENDING') pinned.add(owner == null ? entry.key : `message:${owner}`);
+      return owner == null;
+    });
+    return { visibleHistory, pinned };
+  }, [historyEntries, liveEndQuestions, liveQuestionIds, orderedMessages, questionsById, storedQuestionOwner]);
+  const { historyRef, rows, windowed, onHistoryScroll, reveal, pinReader } = useChatWindow(
+    view, visibleHistory, pinned, viewportRef, detached, suspendFollow,
+  );
+  const beginLoadOlder = () => {
+    pinReader();
+    onLoadOlderMessages?.();
+  };
+  const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    onScroll(event);
+    onHistoryScroll(event.currentTarget);
+    if (hasOlderMessages && !loadingOlderMessages && event.currentTarget.scrollTop <= 8) beginLoadOlder();
+  };
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState<{ view: string; query: string; key?: string }>();
+  const searching = windowed && find != null && find.view === view;
+  // Browser find cannot see unmounted rows. Index only the same public, masked
+  // fields shown by the transcript, never raw task inputs or tool payloads.
+  const searchable = useMemo(() => {
+    if (!searching) return [];
+    return visibleHistory.map(entry => {
+      let text: string;
+      if (entry.kind === 'question') text = entry.question.question;
+      else if (entry.kind === 'approval') text = entry.approval.description;
+      else {
+        const msg = entry.message;
+        const segments = storedSegmentsByMessage.get(msg.id);
+        if (msg.role === 'background') text = backgroundMessage(msg, t).content;
+        else if (msg.role === 'user') text = splitDraftResources(msg.content).body;
+        else if (segments) text = segments.map(segment => {
+          if (segment.kind === 'text') return maskChatSecrets(segment.text);
+          if (segment.kind === 'facts') return chatFactsText(segment.facts, t);
+          if (segment.kind === 'tool' && segment.call.questionId && storedQuestionOwner.get(segment.call.questionId) === msg.id) {
+            return questionsById.get(segment.call.questionId)?.question;
+          }
+        }).filter(Boolean).join('\n');
+        else text = msg.content;
+      }
+      return { key: entry.key, text: maskChatSecrets(text).toLowerCase() };
+    });
+  }, [questionsById, searching, storedQuestionOwner, storedSegmentsByMessage, t, visibleHistory]);
+  const matches = (query: string) => {
+    const needle = query.trim().toLowerCase();
+    return needle ? searchable.filter(item => item.text.includes(needle)) : [];
+  };
+  const results = searching ? matches(find.query) : [];
+  const selected = results.findIndex(item => item.key === find?.key);
+  const selectMatch = (query: string, key?: string) => {
+    setFind({ view, query, key });
+    if (key) reveal(key);
+  };
+  const moveMatch = (step: number) => {
+    if (find && results.length) selectMatch(find.query, results[(selected + step + results.length) % results.length].key);
+  };
+  const closeFind = () => {
+    setFind(undefined);
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+  const openFind = () => {
+    if (searching) searchInput.current?.select();
+    else setFind({ view, query: '' });
+  };
   const streamingResults = useMemo(() => new Map<string, unknown>(
     uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
       .filter(result => !shownCallIds.has(result.callId))
@@ -571,9 +621,27 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   };
 
   return (
-    <div className="workspace-messages-shell" style={{ color: token.colorText }}>
+    <div className="workspace-messages-shell" style={{ color: token.colorText }} onKeyDown={event => {
+      if (windowed && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        openFind();
+      } else if (searching && event.key === 'Escape') closeFind();
+    }}>
+      {searching && <div role="search" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 12px' }}>
+        <input ref={searchInput} type="search" autoFocus aria-label={t('terminal.toolbar.search')}
+          placeholder={t('terminal.search.placeholder')} style={{ flex: 1, minWidth: 0, color: token.colorText,
+            background: token.colorBgContainer, border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, padding: 6 }}
+          value={find.query} onChange={event => selectMatch(event.target.value, matches(event.target.value)[0]?.key)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) moveMatch(event.shiftKey ? -1 : 1);
+          }} />
+        <span aria-live="polite">{selected + 1} / {results.length}</span>
+        <Button type="text" icon={<ArrowUpOutlined />} aria-label={t('common.back')} disabled={!results.length} onClick={() => moveMatch(-1)} />
+        <Button type="text" icon={<ArrowDownOutlined />} aria-label={t('task.composer.next')} disabled={!results.length} onClick={() => moveMatch(1)} />
+        <Button type="text" icon={<CloseOutlined />} aria-label={t('common.close')} onClick={closeFind} />
+      </div>}
       <div className="workspace-message-viewport">
-      <div className="ai-chat-messages" ref={viewportRef} tabIndex={0}
+      <div className="ai-chat-messages" ref={viewportRef} tabIndex={0} style={{ overflowAnchor: 'none' }}
         data-following={!detached} onScroll={handleScroll} onWheel={onWheel}
         onKeyDown={onKeyDown} onTouchStart={onTouchStart} onTouchMove={onTouchMove}>
         <div ref={columnRef} className={`workspace-reading-column${showWelcome ? ' workspace-empty' : ''}`}>
@@ -610,17 +678,21 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 compaction={compaction}
               />
             )}
-            {historyEntries.map((entry) => {
+            <div key={view} ref={historyRef}>
+            {rows.map(({ entry, index, gapStart }) => {
+              const row = (content: React.ReactNode) => <React.Fragment key={entry.key}>
+                {index > gapStart && <div aria-hidden="true" />}
+                <div data-history-row={entry.key} style={{ display: 'flow-root',
+                  outline: searching && find.key === entry.key ? `2px solid ${token.colorPrimary}` : undefined }}>{content}</div>
+              </React.Fragment>;
               if (entry.kind === 'question') {
-                if (storedQuestionOwner.has(entry.id) || liveQuestionIds.has(entry.id)
-                    || liveEndQuestions.some(question => question.id === entry.id)) return null;
-                return renderQuestion(entry.id);
+                return row(renderQuestion(entry.id));
               }
               if (entry.kind === 'approval') {
-                return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
+                return row(<div className="workspace-timeline-card" data-approval-task-id={entry.approval.taskId}>
                   <ApprovalCard approval={entry.approval} onApprove={onApprove} onAlwaysApprove={onAlwaysApprove} onReject={onReject}
                     loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(entry.approval.taskId) : approvalLoading} />
-                </div>;
+                </div>);
               }
               const msg = entry.message;
               const isPending = pendingMessageIds.has(msg.id) || 'pendingState' in msg;
@@ -640,7 +712,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const rowChildSessions = !isPending && storedSegments && msg.id === lastSegmentedDelegateId
                  && !liveOwnsChildren ? childSessions : undefined;
               const pendingState = 'pendingState' in msg ? (msg as PendingChatMessage).pendingState : null;
-              return <React.Fragment key={entry.key}>
+              return row(<>
                 <MessageRow
                   message={msg}
                   currentSessionId={currentSessionId}
@@ -673,8 +745,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 {unansweredTurns.has(msg) && <EvidenceCards key={`${currentSessionId}:${msg.id}`}
                   sessionId={currentSessionId} messageId={msg.id} actionsOnly onExpand={suspendFollow} />}
                 {showHistoricalChildren && childSessions}
-              </React.Fragment>;
+              </>);
             })}
+            </div>
           </>}
           <LiveReply active={liveActive} reply={liveReply} waitingForInput={waitingForInput}
             childSessions={liveOwnsChildren ? childSessions : undefined} opsIncident={opsIncident}
@@ -720,6 +793,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           </>}
         </div>
       </div>
+      {windowed && !searching && <Button aria-label={t('terminal.toolbar.search')} shape="circle" icon={<SearchOutlined />} onClick={openFind}
+        style={{ position: 'absolute', top: 8, right: 24, zIndex: 10 }} />}
       {detached && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={jumpToLatest} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
       </div>
       {approvalDock.length > 0 && <section className="workspace-approval-dock workspace-shell-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>

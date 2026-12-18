@@ -747,12 +747,21 @@ export interface AiChatSegment {
 
 type ChatInputRole = 'user' | 'background';
 
+export type ChatTaskOrigin =
+  | 'OPS_CONFIGURE' | 'OPS_MANUAL' | 'OPS_INCIDENT'
+  | 'SCAN_MANUAL' | 'SCAN_RETRY' | 'SCAN_TIMER' | 'SCAN_IMMEDIATE'
+  | 'FINDING_GENERATION' | 'DELEGATION' | 'UNKNOWN';
+
 export interface AiChatMessage {
   id: number;
   sessionId: string;
+  /** Position in a managed context, independent of source timestamps and IDs. */
+  readonly contextOrdinal?: number;
   /** Original attachment/message provenance when displayed in a user branch. */
   readonly sourceSessionId?: string;
   role: ChatInputRole | 'assistant' | 'system' | 'tool';
+  /** Background task input only; a subagent report has no origin. */
+  readonly taskOrigin?: ChatTaskOrigin | null;
   content: string;
   toolName?: string;
   processData?: string;

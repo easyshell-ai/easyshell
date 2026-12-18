@@ -2,7 +2,8 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } fr
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../i18n/visibleError';
-import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, decidePlatformOperation } from '../api/ai';
+import { getChatSessions, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, decidePlatformOperation } from '../api/ai';
+import type { ChatContextView } from '../api/chatContext';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
 import { useChatAccount } from './useChatAccount';
@@ -28,7 +29,7 @@ import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 import { denied, readStatus, settledRun, verifiedRecovery } from '../pages/ai/chat/chatLifecycle';
 import type { RunIssue } from '../pages/ai/chat/types';
 import { appendSteerApplied, applySteerAdmitted } from '../pages/ai/chat/steerTimeline';
-import { filterPendingMessages, parseChatTimestamp, sortChatMessages } from '../pages/ai/chat/timeline';
+import { filterPendingMessages, parseChatTimestamp } from '../pages/ai/chat/timeline';
 import { createLiveReplyStore } from '../pages/ai/chat/liveReplyStore';
 import { findTerminalAssistant } from '../pages/ai/chat/terminalReply';
 import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/ai/chat/workflowToolResult';
@@ -64,7 +65,8 @@ function liveToolResults(calls: AiToolCall[]) {
 }
 
 function hasPersistedRunMessage(stream: ActiveStreamState) {
-  return !!findTerminalAssistant(stream.messages, stream.sessionId, stream.assistantMessageId);
+  return (stream.persistedAssistantId != null && stream.persistedAssistantId === stream.assistantMessageId)
+    || !!findTerminalAssistant(stream.messages, stream.sessionId, stream.assistantMessageId);
 }
 
 function runStateOf({ sessionId, runId, status, finalized, errorCode }: ChatRunSnapshot): ChatRunState {
@@ -136,21 +138,26 @@ function nextOptimisticCreatedAt(existing: ReadonlyArray<{ createdAt?: string | 
 const CHAT_HISTORY_PAGE_SIZE = 50;
 const COMPACTION_POLL_INTERVAL_MS = 2_000;
 
-/**
- * First persisted row in the timeline's own order. The server's cursor is the
- * oldest item by (createdAt, id), not necessarily the smallest numeric id.
- */
-function oldestPersistedMessageId(messages: ReadonlyArray<AiChatMessage>): number | null {
-  for (const message of messages) {
-    if (Number.isSafeInteger(message.id) && message.id > 0) return message.id;
-  }
-  return null;
+interface HistoryPage {
+  messages: AiChatMessage[];
+  revision: number;
+  nextBeforeId: number | null;
 }
 
-function newestHistoryPage(items: AiChatMessage[], hasMore: boolean, cursor?: number | null) {
-  const messages = sortChatMessages(items);
-  const nextBeforeId = hasMore ? cursor ?? oldestPersistedMessageId(messages) : null;
-  return { messages, hasOlderMessages: nextBeforeId != null, nextBeforeId };
+function historyPage(messages: AiChatMessage[], revision: number, hasMore: boolean, cursor?: number | null): HistoryPage {
+  if (!Array.isArray(messages) || (hasMore && (!Number.isSafeInteger(revision) || revision < 0
+    || !Number.isSafeInteger(cursor) || cursor == null || cursor <= 0 || cursor !== messages[0]?.id))) throw new Error('Invalid history page');
+  return { messages, revision, nextBeforeId: hasMore ? cursor ?? null : null };
+}
+
+function historyProcesses(sessionId: string, messages: AiChatMessage[]) {
+  const processes: Record<number, ProcessData> = {};
+  for (const msg of messages) {
+    if (msg.role !== 'assistant' || msg.sessionId !== sessionId) continue;
+    const parsed = historyProcessData(msg);
+    if (parsed) processes[msg.id] = parsed;
+  }
+  return processes;
 }
 
 // Module-level mutable state — survives React navigation (unmount/remount).
@@ -159,85 +166,53 @@ let activeStream: ActiveStreamState | null = null;
 let completedStreamResult: CompletedStreamResult | null = null;
 let completedStreamOwner: ActiveStreamState | null = null;
 let latestStream: ActiveStreamState | null = null;
-const sessionMessageCache = new Map<string, {
+const sessionMessageCache = new Map<string, HistoryPage & {
   epoch: number;
-  messages: AiChatMessage[];
   processDataMap: Record<number, ProcessData>;
-  hasOlderMessages: boolean;
-  nextBeforeId: number | null;
 }>();
 function cacheSessionTranscript(
   sessionId: string,
   epoch: number,
-  messages: AiChatMessage[],
+  page: HistoryPage,
   processDataMap: Record<number, ProcessData>,
-  pagination?: { hasOlderMessages: boolean; nextBeforeId: number | null },
 ) {
-  if (!sessionId || !messages.length) return;
-  if (sessionMessageCache.has(sessionId)) sessionMessageCache.delete(sessionId);
-  sessionMessageCache.set(sessionId, {
-    epoch,
-    messages,
-    processDataMap,
-    hasOlderMessages: pagination?.hasOlderMessages ?? false,
-    nextBeforeId: pagination?.nextBeforeId ?? null,
-  });
+  sessionMessageCache.delete(sessionId);
+  sessionMessageCache.set(sessionId, { ...page, epoch, processDataMap });
   if (sessionMessageCache.size > 30) {
     const oldest = sessionMessageCache.keys().next().value;
     if (oldest) sessionMessageCache.delete(oldest);
   }
 }
 
-/**
- * Rebuilds a transcript from the newest server page plus any older pages already cached
- * for this session. Recovery reads are bounded now, so a resumed stream must not replace
- * an already-expanded history with only its latest page.
- */
-function mergeCachedOlderPages(
-  sessionId: string,
-  epoch: number,
-  pageMessages: AiChatMessage[],
-  pageHasMore: boolean,
-  pageNextBeforeId: number | null,
-): { messages: AiChatMessage[]; hasOlderMessages: boolean; nextBeforeId: number | null } {
+function mergeCachedOlderPages(sessionId: string, epoch: number, page: HistoryPage): HistoryPage {
   const cached = sessionMessageCache.get(sessionId);
-  if (!cached || cached.epoch !== epoch || !cached.messages.length) {
-    return { messages: pageMessages, hasOlderMessages: pageHasMore, nextBeforeId: pageHasMore ? pageNextBeforeId : null };
-  }
-  const known = new Set(pageMessages.map(message => message.id));
-  const retained = cached.messages.filter(message => !known.has(message.id));
-  const messages = retained.length ? sortChatMessages([...retained, ...pageMessages]) : pageMessages;
-  let hasOlderMessages = cached.hasOlderMessages;
-  const nextBeforeId = hasOlderMessages ? cached.nextBeforeId : null;
-  if (hasOlderMessages && nextBeforeId == null) hasOlderMessages = false;
-  return { messages, hasOlderMessages, nextBeforeId };
+  if (!cached || cached.epoch !== epoch || cached.revision !== page.revision || page.nextBeforeId == null) return page;
+  // Ordinary sessions can advance by many turns at revision zero. Without
+  // overlap, reusing an old cursor could silently skip an entire page.
+  const boundary = cached.messages.findIndex(row => row.id === page.nextBeforeId);
+  if (boundary < 0) return page;
+  if (boundary === 0) return page;
+  return { ...page, messages: [...cached.messages.slice(0, boundary), ...page.messages], nextBeforeId: cached.nextBeforeId };
 }
 
-/**
- * Reads only the newest persisted page for a completed run. Returns null when the
- * paged/recovery surface is unavailable so callers can use the legacy full read.
- */
-async function loadNewestHistoryPage(sessionId: string): Promise<{
-  messages: AiChatMessage[];
-  hasOlderMessages: boolean;
-  nextBeforeId: number | null;
-} | null> {
-  if ('getChatMessagesPage' in aiApi) {
-    try {
-      const page = await aiApi.getChatMessagesPage(sessionId, { limit: CHAT_HISTORY_PAGE_SIZE });
-      if (denied(page?.code)) throw page;
-      if (page?.code === 200 && page.data) {
-        return newestHistoryPage(page.data.items || [], !!page.data.hasMore, page.data.nextBeforeId);
-      }
-    } catch (error) { if (denied(readStatus(error))) throw error; }
-  }
+async function requestHistoryPage(sessionId: string, cursor?: { beforeId: number; expectedRevision: number }) {
+  const { code, data } = await aiApi.getChatMessagesPage(sessionId, { ...cursor, limit: CHAT_HISTORY_PAGE_SIZE });
+  if (code !== 200 || !data) throw { code };
+  return historyPage(data.items, data.revision, data.hasMore, data.nextBeforeId);
+}
+
+async function loadNewestHistoryPage(sessionId: string): Promise<HistoryPage | null> {
+  try {
+    return await requestHistoryPage(sessionId);
+  } catch (error) { if (denied(readStatus(error))) throw error; }
   if ('getChatRecovery' in aiApi) {
     try {
       const recovery = await aiApi.getChatRecovery(sessionId, CHAT_HISTORY_PAGE_SIZE);
       if (denied(recovery?.code)) throw recovery;
       if (recovery?.code === 200 && recovery.data?.sessionId === sessionId
         && typeof recovery.data.hasMoreMessages === 'boolean') {
-        return newestHistoryPage(recovery.data.messages || [], recovery.data.hasMoreMessages, recovery.data.nextBeforeId);
+        const { messages, revision, hasMoreMessages, nextBeforeId } = recovery.data;
+        return historyPage(messages, revision, hasMoreMessages, nextBeforeId);
       }
     } catch (error) { if (denied(readStatus(error))) throw error; }
   }
@@ -552,33 +527,25 @@ export function useAiChat(options?: {
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
-  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [history, setHistory] = useState<HistoryPage>();
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
-  const [oldestMessageId, setOldestMessageId] = useState<number | null>(null);
   const [compaction, setCompaction] = useState<AiChatCompaction | null>(null);
   const paginationRef = useRef<{
     sessionId: string | null;
-    hasMore: boolean;
-    nextBeforeId: number | null;
+    page?: HistoryPage;
     loading: boolean;
     request: number;
-  }>({ sessionId: null, hasMore: false, nextBeforeId: null, loading: false, request: 0 });
-  const setMessagePagination = useCallback((
-    sessionId: string | null,
-    hasMore: boolean,
-    nextBeforeId: number | null,
-    history: ReadonlyArray<AiChatMessage>,
-  ) => {
+  }>({ sessionId: null, loading: false, request: 0 });
+  const setMessagePagination = useCallback((sessionId: string | null, page?: HistoryPage) => {
+    const previous = paginationRef.current;
+    const keepRequest = previous.loading && previous.sessionId === sessionId && page != null
+      && previous.page?.revision === page.revision && previous.page?.nextBeforeId === page.nextBeforeId;
     paginationRef.current = {
-      sessionId,
-      hasMore,
-      nextBeforeId,
-      loading: false,
-      request: paginationRef.current.request + 1,
+      sessionId, page, loading: keepRequest, request: previous.request + (keepRequest ? 0 : 1),
     };
-    setHasOlderMessages(hasMore);
-    setLoadingOlderMessages(false);
-    setOldestMessageId(oldestPersistedMessageId(history));
+    setHistory(page);
+    setLoadingOlderMessages(keepRequest);
   }, []);
 
   const { provider, model, reasoningEffort, handleProviderChange, setModel, setReasoningEffort,
@@ -638,17 +605,6 @@ export function useAiChat(options?: {
     terminalReplyRef.current = reply;
     setTerminalReplyState(reply);
   }, []);
-  const acceptTerminalContext = useCallback((reply: TerminalChatReply, history: AiChatMessage[]) => {
-    if (terminalReplyRef.current !== reply || currentSessionIdRef.current !== reply.sessionId) return false;
-    if (completedStreamResult?.terminalReply === reply) {
-      completedStreamResult = null;
-      // A late /messages read must not restore an older context projection.
-      completedStreamOwner = null;
-    }
-    setMessages(history);
-    setTerminalReply();
-    return true;
-  }, [setMessages, setTerminalReply]);
   const [streamingPlan, setStreamingPlan] = useState<ExecutionPlan | null>(null);
   const [streamingStepIndex, setStreamingStepIndex] = useState(-1);
   const [streamingThinkingLog, setStreamingThinkingLog] = useState<string[]>([]);
@@ -682,11 +638,32 @@ export function useAiChat(options?: {
   const [reviewResult, setReviewResult] = useState<string | undefined>();
   const [parallelProgress, setParallelProgress] = useState<Array<{ group: number; completed: number; total: number }>>([]);
   const [processDataMap, setProcessDataMap] = useState<Record<number, ProcessData>>({});
-  const processDataMapRef = useRef<Record<number, ProcessData>>({});
-  useEffect(() => { processDataMapRef.current = processDataMap; }, [processDataMap]);
   const abortRef = useRef<AbortController | null>(null);
   const viewVersionRef = useRef(0);
   const historyRequestRef = useRef(0);
+  const acceptContext = useCallback((view: ChatContextView, reply?: TerminalChatReply, settle = false) => {
+    const { sessionId, revision, activeMessages, hasMore, nextBeforeId } = view;
+    const cached = sessionMessageCache.get(sessionId);
+    if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || currentSessionIdRef.current !== sessionId
+      || activeStream?.sessionId === sessionId || terminalReplyRef.current !== reply
+      || (cached?.epoch === sessionEpoch && cached.revision > revision)) return false;
+    const page = mergeCachedOlderPages(sessionId, sessionEpoch, historyPage(activeMessages, revision, hasMore, nextBeforeId));
+    const processes = historyProcesses(sessionId, page.messages);
+    cacheSessionTranscript(sessionId, sessionEpoch, page, processes);
+    setMessagePagination(sessionId, page);
+    const provisional = !settle && reply?.message;
+    const visible = provisional && !findTerminalAssistant(page.messages, sessionId, reply?.assistantMessageId)
+      ? [...page.messages, provisional] : page.messages;
+    setMessages(visible);
+    setProcessDataMap(previous => provisional && previous[provisional.id]
+      ? { ...processes, [provisional.id]: previous[provisional.id] } : processes);
+    if (reply && completedStreamResult?.terminalReply === reply) {
+      if (settle) completedStreamResult = completedStreamOwner = null;
+      else completedStreamResult = { ...completedStreamResult, messages: visible };
+    }
+    if (settle) setTerminalReply();
+    return true;
+  }, [sessionEpoch, setMessagePagination, setMessages, setTerminalReply]);
   const titleTimers = useRef<number[]>([]);
   const clearTitleRefresh = useCallback(() => {
     titleTimers.current.forEach(timer => window.clearTimeout(timer));
@@ -821,7 +798,7 @@ export function useAiChat(options?: {
   }, []);
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
   const sessionsRequestRef = useRef(0);
-  const recoverRunRef = useRef<(run: ChatRunSnapshot, messages: AiChatMessage[]) => void>(() => {});
+  const recoverRunRef = useRef<(run: ChatRunSnapshot, messages: AiChatMessage[], persistedAssistantId?: number) => void>(() => {});
   const detachStream = useCallback(() => {
     unsubscribeStreamRef.current?.();
     unsubscribeStreamRef.current = null;
@@ -1054,7 +1031,7 @@ export function useAiChat(options?: {
       currentSessionIdRef.current = null;
       setCurrentSessionId(null);
       setMessages([]);
-      setMessagePagination(null, false, null, []);
+      setMessagePagination(null);
       setCompaction(null);
       setTerminalReply();
       clearPendingOutgoing();
@@ -1104,7 +1081,7 @@ export function useAiChat(options?: {
       setCurrentSessionId(id);
       const cached = sessionMessageCache.get(id);
       if (cached?.epoch === getSessionEpoch()) {
-        setMessagePagination(id, cached.hasOlderMessages, cached.nextBeforeId, cached.messages);
+        setMessagePagination(id, cached);
       }
     };
     resumeStreamView(stream => {
@@ -1181,23 +1158,22 @@ export function useAiChat(options?: {
       && request === historyRequestRef.current && !deletedSessions.has(sessionId);
     setReadingHistory(true);
     try {
-      let msgs: AiChatMessage[] | null = null;
-      let pageHasMore = false;
-      let pageNextBeforeId: number | null = null;
+      let newest: HistoryPage | undefined;
       let run: aiApi.RecoverableChatRun | null = null;
+      let persistedAssistantId: number | undefined;
       // Prefer the recovery read: it carries the live run plus only the newest page.
       if ('getChatRecovery' in aiApi) {
         try {
           const recovery = snapshot ? { code: 200, data: snapshot } : await aiApi.getChatRecovery(sessionId, CHAT_HISTORY_PAGE_SIZE);
           if (!isCurrentView()) return false;
           if (recovery?.code === 200 && verifiedRecovery(sessionId, recovery.data)) {
-            const items = recovery.data.messages || [];
-            const history = newestHistoryPage(items, recovery.data.hasMoreMessages ?? (items.length >= CHAT_HISTORY_PAGE_SIZE),
-              recovery.data.nextBeforeId);
-            msgs = history.messages;
-            pageHasMore = history.hasOlderMessages;
-            pageNextBeforeId = history.nextBeforeId;
+            const { messages, revision, hasMoreMessages, nextBeforeId } = recovery.data;
+            newest = historyPage(messages, revision, hasMoreMessages, nextBeforeId);
+            const cached = sessionMessageCache.get(sessionId);
+            if (cached?.epoch === epoch && cached.revision > revision) return false;
             run = recovery.data.run?.sessionId === sessionId ? recovery.data.run : null;
+            if (recovery.data.responseSource === 'MESSAGE' && run?.assistantMessageId != null
+              && recovery.data.assistantMessageId === run.assistantMessageId) persistedAssistantId = run.assistantMessageId;
             if (run) observeModelRun(run);
             setRecoveryLinks({ sessionId, epoch, opsSession: recovery.data.opsSession,
               securityInvestigation: recovery.data.securityInvestigation, findingGeneration: recovery.data.findingGeneration });
@@ -1212,72 +1188,34 @@ export function useAiChat(options?: {
           if (denied(readStatus(error))) { setRunIssue('denied'); return false; }
         }
         if (!isCurrentView()) return false;
-        if (msgs == null) setRunIssue('unverified');
+        if (!newest) setRunIssue('unverified');
       }
-      // No recovery facts: request only the newest page when the paged endpoint exists.
-      if (msgs == null && 'getChatMessagesPage' in aiApi) {
-        try {
-          const page = await aiApi.getChatMessagesPage(sessionId, { limit: CHAT_HISTORY_PAGE_SIZE });
-          if (!isCurrentView()) return false;
-          if (denied(page?.code)) { setRunIssue('denied'); return false; }
-          if (page?.code === 200 && page.data) {
-            const history = newestHistoryPage(page.data.items || [], !!page.data.hasMore, page.data.nextBeforeId);
-            msgs = history.messages;
-            pageHasMore = history.hasOlderMessages;
-            pageNextBeforeId = history.nextBeforeId;
-          }
-        } catch (error) {
-          if (!isCurrentView()) return false;
-          if (denied(readStatus(error))) { setRunIssue('denied'); return false; }
-        }
-        if (!isCurrentView()) return false;
-      }
-      // Legacy surface: /messages remains a full compatible read.
-      if (msgs == null) {
-        const res = await getChatMessages(sessionId);
-        if (!isCurrentView()) return false;
-        if (denied(res?.code)) { setRunIssue('denied'); return false; }
-        if (res?.code !== 200) throw new Error('Messages unavailable');
-        msgs = sortChatMessages(res.data || []);
-        pageHasMore = false;
-        pageNextBeforeId = null;
-      }
+      newest ??= await requestHistoryPage(sessionId);
       if (!isCurrentView()) return false;
-      if (pageHasMore && pageNextBeforeId == null) pageHasMore = false;
-      // Re-selecting a cached conversation keeps its already-loaded older pages.
-      // The latest page is still authoritative for new rows, run state and cursor.
-      const mergedHistory = preserveOlder && msgs.length
-        ? mergeCachedOlderPages(sessionId, epoch, msgs, pageHasMore, pageNextBeforeId)
-        : { messages: msgs, hasOlderMessages: pageHasMore,
-            nextBeforeId: pageHasMore ? pageNextBeforeId : null };
-      const history = mergedHistory.messages;
-      const hasOlderMessages = mergedHistory.hasOlderMessages;
-      const nextBeforeId = mergedHistory.nextBeforeId;
-      const pagination = {
-        hasOlderMessages,
-        nextBeforeId: hasOlderMessages ? nextBeforeId : null,
-      };
-      const sameTerminal = preservedReply && terminalReplyRef.current === preservedReply
-        && (!run || run.runId === preservedReply.runId);
-      const draft = sameTerminal ? preservedReply.message : undefined;
+      const cached = sessionMessageCache.get(sessionId);
+      if (cached?.epoch === epoch && cached.revision > newest.revision) return false;
+      const page = preserveOlder ? mergeCachedOlderPages(sessionId, epoch, newest) : newest;
+      const history = page.messages;
+      const currentReply = preservedReply && terminalReplyRef.current === preservedReply ? preservedReply : undefined;
+      const sameTerminal = currentReply && (!run || (run.runId === currentReply.runId
+        && (currentReply.assistantMessageId == null || currentReply.assistantMessageId === run.assistantMessageId)));
+      const draft = currentReply?.message;
       const exact = draft && findTerminalAssistant(history, sessionId,
-        preservedReply?.assistantMessageId ?? run?.assistantMessageId);
-      setMessages(draft && !exact ? [...history, draft] : history);
-      setMessagePagination(sessionId, pagination.hasOlderMessages, pagination.nextBeforeId, history);
+        currentReply?.assistantMessageId ?? (sameTerminal ? run?.assistantMessageId : undefined));
+      const saved = run && persistedAssistantId != null && settledRun(run);
+      setMessages(draft && !exact && !(saved && sameTerminal) ? [...history, draft] : history);
+      setMessagePagination(sessionId, page);
+      setHistoryVersion(request);
       contextRefreshBlocked.current.delete(sessionId);
-      const newProcessDataMap: Record<number, ProcessData> = {};
-      for (const msg of history) {
-        if (msg.role === 'assistant' && msg.sessionId === sessionId) {
-          const parsed = historyProcessData(msg);
-          if (parsed) newProcessDataMap[msg.id] = parsed;
+      const processes = historyProcesses(sessionId, history);
+      cacheSessionTranscript(sessionId, epoch, page, processes);
+      setProcessDataMap(processes);
+      if (run && (saved || settledHistory(run, history)
+        || (run.status === 'FAILED' && settledRun(run) && findTerminalAssistant(history, sessionId, run.assistantMessageId)))) {
+        if (sameTerminal) {
+          if (completedStreamResult?.terminalReply === preservedReply) completedStreamResult = completedStreamOwner = null;
+          setTerminalReply();
         }
-      }
-      if (history.length) cacheSessionTranscript(sessionId, epoch, history, newProcessDataMap, pagination);
-      else sessionMessageCache.delete(sessionId);
-      setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
-      if (run?.status === 'FAILED' && settledRun(run) && findTerminalAssistant(history, sessionId, run.assistantMessageId)) return true;
-      if (run && settledHistory(run, history)) {
-        if (preservedReply && terminalReplyRef.current === preservedReply) setTerminalReply();
         return true;
       }
       if (sameTerminal && (!run || (run.finalized !== false && !['RUNNING', 'STOPPING'].includes(run.status)))) return true;
@@ -1286,7 +1224,7 @@ export function useAiChat(options?: {
         // finally block no longer owns the history loading state.
         setLoadingMessages(false);
         setReadingHistory(false);
-        recoverRunRef.current(run, history);
+        recoverRunRef.current(run, history, persistedAssistantId);
       } else if (run && ['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
         if (run.content && !findTerminalAssistant(history, sessionId, run.assistantMessageId)) {
           const interrupted: AiChatMessage = { id: run.assistantMessageId ?? -1, sessionId, role: 'assistant',
@@ -1318,45 +1256,32 @@ export function useAiChat(options?: {
     const target = sessionId || currentSessionIdRef.current;
     if (!target || !mountedRef.current || currentSessionIdRef.current !== target) return false;
     const state = paginationRef.current;
-    const cursor = state.nextBeforeId;
-    if (state.sessionId !== target || state.loading || !state.hasMore || cursor == null) return false;
+    const cursor = state.page?.nextBeforeId;
+    if (state.sessionId !== target || state.loading || !state.page || cursor == null) return false;
+    const expectedRevision = state.page.revision;
     const epoch = getSessionEpoch();
     const request = state.request + 1;
     paginationRef.current = { ...state, loading: true, request };
     setLoadingOlderMessages(true);
-    let items: AiChatMessage[] = [];
-    let serverHasMore = false;
-    let serverNextBeforeId: number | null = null;
+    let page: HistoryPage;
     try {
-      let pageLoaded = false;
-      if ('getChatMessagesPage' in aiApi) {
-        try {
-          const page = await aiApi.getChatMessagesPage(target, { beforeId: cursor, limit: CHAT_HISTORY_PAGE_SIZE });
-          if (denied(page?.code)) throw page;
-          if (page?.code === 200 && page.data) {
-            items = page.data.items || [];
-            serverHasMore = !!page.data.hasMore;
-            serverNextBeforeId = page.data.nextBeforeId ?? null;
-            pageLoaded = true;
-          }
-        } catch (error) {
-          if (denied(readStatus(error))) throw error;
-          // Older server: fall back to the compatible full read.
-        }
-      }
-      if (!pageLoaded) {
-        // Legacy full read: derive the older slice from the same cursor.
-        const res = await getChatMessages(target);
-        if (denied(res?.code)) throw res;
-        if (res?.code !== 200) throw new Error('Older messages unavailable');
-        items = sortChatMessages(res.data || []).filter(message => message.id > 0 && message.id < cursor);
+      page = await requestHistoryPage(target, { beforeId: cursor, expectedRevision });
+      if (page.revision !== expectedRevision || page.nextBeforeId === cursor) {
+        throw { code: 409 };
       }
     } catch (error) {
       if (mountedRef.current && epoch === getSessionEpoch() && currentSessionIdRef.current === target
         && paginationRef.current.request === request) {
         paginationRef.current = { ...paginationRef.current, loading: false };
         setLoadingOlderMessages(false);
-        if (denied(readStatus(error))) setRunIssue('denied');
+        if (readStatus(error) === 409) {
+          setMessagePagination(target);
+          sessionMessageCache.delete(target);
+          if (activeStream?.sessionId !== target) {
+            setMessages([]);
+            await loadMessages(target, terminalReplyRef.current);
+          }
+        } else if (denied(readStatus(error))) setRunIssue('denied');
         else message.error(t('workspace.history.loadFailed'));
       }
       return false;
@@ -1366,29 +1291,20 @@ export function useAiChat(options?: {
     // Merge against the live list, not the list captured before the request.
     const current = messagesRef.current;
     const known = new Set(current.map(message => message.id));
-    const older = sortChatMessages(items.filter(message => {
+    const older = page.messages.filter(message => {
       if (known.has(message.id)) return false;
       known.add(message.id);
       return true;
-    }));
-    const merged = older.length ? sortChatMessages([...older, ...current]) : current;
-    const nextCursor = serverHasMore ? (serverNextBeforeId ?? oldestPersistedMessageId(merged)) : null;
-    // Every successful page must move the cursor; otherwise the control cannot end.
-    const canContinue = serverHasMore && nextCursor != null && nextCursor !== cursor;
-    const nextPagination = {
-      hasOlderMessages: canContinue,
-      nextBeforeId: canContinue ? nextCursor : null,
-    };
-    paginationRef.current = {
-      sessionId: target,
-      hasMore: nextPagination.hasOlderMessages,
-      nextBeforeId: nextPagination.nextBeforeId,
-      loading: false,
-      request,
-    };
-    setHasOlderMessages(nextPagination.hasOlderMessages);
-    setLoadingOlderMessages(false);
-    setOldestMessageId(oldestPersistedMessageId(merged));
+    });
+    const merged = older.length ? [...older, ...current] : current;
+    const persisted = paginationRef.current.page;
+    const cached = sessionMessageCache.get(target);
+    if (!persisted || (cached?.epoch === epoch && cached.revision > expectedRevision)) {
+      setMessagePagination(target);
+      return false;
+    }
+    const nextPage = { ...page, messages: [...older, ...persisted.messages] };
+    setMessagePagination(target, nextPage);
     if (older.length) {
       // A running/terminal snapshot owns the next timeline write; keep the older
       // rows in that snapshot so finalization does not drop them.
@@ -1407,21 +1323,15 @@ export function useAiChat(options?: {
       }
       setMessages(merged);
     }
-    const olderProcessData: Record<number, ProcessData> = {};
-    for (const msg of older) {
-      if (msg.role === 'assistant' && msg.sessionId === target) {
-        const parsed = historyProcessData(msg);
-        if (parsed) olderProcessData[msg.id] = parsed;
-      }
-    }
-    const mergedProcessData = { ...processDataMapRef.current, ...olderProcessData };
+    const olderProcessData = historyProcesses(target, older);
+    const mergedProcessData = { ...(cached?.epoch === epoch && cached.revision === expectedRevision
+      ? cached.processDataMap : historyProcesses(target, persisted.messages)), ...olderProcessData };
     if (Object.keys(olderProcessData).length) {
-      processDataMapRef.current = mergedProcessData;
       setProcessDataMap(prev => ({ ...prev, ...olderProcessData }));
     }
-    cacheSessionTranscript(target, epoch, merged, mergedProcessData, nextPagination);
+    cacheSessionTranscript(target, epoch, nextPage, mergedProcessData);
     return true;
-  }, [setMessages, setPendingOutgoing, t]);
+  }, [loadMessages, setMessagePagination, setMessages, setPendingOutgoing, t]);
 
   const resetStreamingUI = useCallback(() => {
     setRecovering(false);
@@ -1466,7 +1376,7 @@ export function useAiChat(options?: {
     setMessages([]);
     setTerminalReply();
     clearPendingOutgoing();
-    setMessagePagination(currentSessionId, false, null, []);
+    setMessagePagination(currentSessionId);
     setProcessDataMap({});
     setCompaction(null);
   }, [runUnavailable, currentSessionId, chatView, clearTitleRefresh, detachStream, resetStreamingUI,
@@ -1513,13 +1423,13 @@ export function useAiChat(options?: {
     const cached = sessionMessageCache.get(sessionId);
     const cachedTranscript = cached && cached.epoch === epoch ? cached : null;
     // A page fetch from the previous conversation must not prepend into this one.
-    setMessagePagination(sessionId, false, null, []);
+    setMessagePagination(sessionId);
 
     if (activeStream && activeStream.sessionId === sessionId) {
       setLoadingMessages(false);
       attachToActiveStream();
       if (cachedTranscript) {
-        setMessagePagination(sessionId, cachedTranscript.hasOlderMessages, cachedTranscript.nextBeforeId, cachedTranscript.messages);
+        setMessagePagination(sessionId, cachedTranscript);
       }
     } else if (completedStreamResult && completedStreamResult.sessionId === sessionId) {
       const result = completedStreamResult;
@@ -1529,19 +1439,13 @@ export function useAiChat(options?: {
       setTerminalReply(result.terminalReply);
       setProcessDataMap(prev => ({ ...prev, ...result.processDataMap }));
       if (cachedTranscript) {
-        setMessagePagination(sessionId, cachedTranscript.hasOlderMessages, cachedTranscript.nextBeforeId, cachedTranscript.messages);
+        setMessagePagination(sessionId, cachedTranscript);
       }
     } else {
-      if (cachedTranscript) {
-        setLoadingMessages(false);
-        setMessages(cachedTranscript.messages);
-        setProcessDataMap(cachedTranscript.processDataMap);
-        setMessagePagination(sessionId, cachedTranscript.hasOlderMessages, cachedTranscript.nextBeforeId, cachedTranscript.messages);
-      } else {
-        setMessages([]);
-        setProcessDataMap({});
-        setLoadingMessages(true);
-      }
+      // Only a fresh server window can authorize reuse of a cached prefix.
+      setMessages([]);
+      setProcessDataMap({});
+      setLoadingMessages(true);
       loadMessages(sessionId, undefined, !!cachedTranscript);
     }
     return true;
@@ -1565,9 +1469,7 @@ export function useAiChat(options?: {
     detachStream();
     resetStreamingUI();
     setProcessDataMap({});
-    // A context mutation invalidates every cached page, not just the newest one.
-    sessionMessageCache.delete(sessionId);
-    return await loadMessages(sessionId, preservedReply);
+    return await loadMessages(sessionId, preservedReply, true);
   }, [sessionEpoch, loadMessages, detachStream, resetStreamingUI, setTerminalReply, stopReceipt, runUnavailable]);
 
   // The checkpoint is presentation-only: a missing endpoint on older servers
@@ -1633,7 +1535,7 @@ export function useAiChat(options?: {
     setCurrentSessionId(null);
     setLoadingMessages(false);
     setMessages([]);
-    setMessagePagination(null, false, null, []);
+    setMessagePagination(null);
     setCompaction(null);
     setTerminalReply();
     clearPendingOutgoing();
@@ -1663,7 +1565,7 @@ export function useAiChat(options?: {
         resetStreamingUI();
         setCurrentSessionId(null);
         setMessages([]);
-        setMessagePagination(null, false, null, []);
+        setMessagePagination(null);
         setCompaction(null);
         setTerminalReply();
         clearPendingOutgoing();
@@ -1825,9 +1727,10 @@ export function useAiChat(options?: {
   const handleReject = useCallback((taskId: string) => decideLiveApproval(taskId, 'rejected'), [decideLiveApproval]);
 
   const viewVersion = viewVersionRef.current;
-  const doSend = useCallback(async (text: string, { composer, retryMessages, recovered, initialApproval, cancelQuestion }: {
+  const doSend = useCallback(async (text: string, { composer, retryMessages, recovered, persistedAssistantId, initialApproval, cancelQuestion }: {
     composer?: boolean;
     retryMessages?: AiChatMessage[];
+    persistedAssistantId?: number;
     recovered?: ChatRunSnapshot;
     initialApproval?: AiChatRequest['autoApprove'];
     cancelQuestion?: AiChatRequest['cancelQuestion'];
@@ -1993,6 +1896,7 @@ export function useAiChat(options?: {
       runId: recovered?.runId,
       runState: recovered && runStateOf(recovered),
       assistantMessageId: recovered?.assistantMessageId,
+      persistedAssistantId,
       controller: null as unknown as AbortController,
       content: '',
       plan: null,
@@ -2562,7 +2466,8 @@ export function useAiChat(options?: {
         }
 
         const finalize = async () => {
-          const valid = () => isCurrentEpoch() && latestStream === singletonState && !!streamSessionId && !deletedSessions.has(streamSessionId)
+          const valid = () => isCurrentEpoch() && latestStream === singletonState && completedStreamOwner === singletonState
+            && !!streamSessionId && !deletedSessions.has(streamSessionId)
             && (!modernTransport || stillViewing());
           const waitForDeletes = async () => {
             while (valid()) {
@@ -2574,69 +2479,28 @@ export function useAiChat(options?: {
           await waitForDeletes();
           if (valid()) {
             try {
-              let msgs: AiChatMessage[] | null = null;
-              let hasOlderMessages = false;
-              let nextBeforeId: number | null = null;
-              const page = await loadNewestHistoryPage(streamSessionId);
+              const newest = await loadNewestHistoryPage(streamSessionId);
               await waitForDeletes();
-              if (valid() && page) {
-                const terminalOnPage = findTerminalAssistant(
-                  page.messages, streamSessionId, reply.assistantMessageId);
-                if (!reply.message || terminalOnPage) {
-                  const merged = mergeCachedOlderPages(streamSessionId, epoch, page.messages,
-                    page.hasOlderMessages, page.nextBeforeId);
-                  msgs = merged.messages;
-                  hasOlderMessages = merged.hasOlderMessages;
-                  nextBeforeId = merged.nextBeforeId;
-                }
+              if (!valid() || !newest?.messages.length) return;
+              const cached = sessionMessageCache.get(streamSessionId);
+              if (cached?.epoch === epoch && cached.revision > newest.revision) return;
+              // Context membership, not another transcript read, resolves an
+              // assistant outside the newest page or awaiting publication.
+              if (modernTransport && reply.message
+                && !findTerminalAssistant(newest.messages, streamSessionId, reply.assistantMessageId)) return;
+              const page = mergeCachedOlderPages(streamSessionId, epoch, newest);
+              const processes = historyProcesses(streamSessionId, page.messages);
+              cacheSessionTranscript(streamSessionId, epoch, page, processes);
+              if (stillViewing() && !activeStream && terminalReplyRef.current === reply) {
+                setMessages(page.messages);
+                setMessagePagination(streamSessionId, page);
+                if (!modernTransport) setTerminalReply();
+                setProcessDataMap(processes);
               }
-              if (valid() && msgs == null) {
-                // Legacy fallback only when paged/recovery reads are unavailable or the
-                // terminal assistant is outside the newest page.
-                const res = await getChatMessages(streamSessionId);
-                if (denied(res?.code)) throw res;
-                await waitForDeletes();
-                if (valid() && res.code === 200) {
-                  msgs = sortChatMessages(res.data || []);
-                  hasOlderMessages = false;
-                  nextBeforeId = null;
-                }
-              }
-              if (valid() && msgs) {
-                const newProcessDataMap: Record<number, ProcessData> = {};
-                for (const msg of msgs) {
-                  if (msg.role === 'assistant' && msg.sessionId === streamSessionId) {
-                    const parsed = historyProcessData(msg);
-                    if (parsed) newProcessDataMap[msg.id] = parsed;
-                  }
-                }
-                const exact = findTerminalAssistant(msgs, streamSessionId, reply.assistantMessageId);
-                const legacy = !('sendChatRunStream' in aiApi);
-                const acceptMessages = msgs.length > 0 && (!reply.message || !!exact || legacy);
-                if (acceptMessages) {
-                  cacheSessionTranscript(streamSessionId, epoch, msgs, newProcessDataMap,
-                    { hasOlderMessages, nextBeforeId });
-                }
-                if (mountedRef.current && viewVersionRef.current === finalizeVersion && currentSessionIdRef.current === streamSessionId && !activeStream
-                    && terminalReplyRef.current === reply) {
-                  if (acceptMessages) {
-                    setMessages(msgs);
-                    setMessagePagination(streamSessionId, hasOlderMessages, nextBeforeId, msgs);
-                    if (legacy) setTerminalReply(); // Legacy stream has no run identity.
-                  }
-                  if (Object.keys(newProcessDataMap).length > 0) {
-                    setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
-                  }
-                }
-                if (!activeStream && completedStreamOwner === singletonState && completedStreamResult && completedStreamResult.sessionId === streamSessionId) {
-                  completedStreamResult = {
-                    sessionId: streamSessionId,
-                    runState: singletonState.runState,
-                    messages: acceptMessages ? msgs : completedStreamResult.messages,
-                    terminalReply: acceptMessages && legacy ? undefined : completedStreamResult.terminalReply,
-                    processDataMap: { ...completedStreamResult.processDataMap, ...newProcessDataMap },
-                  };
-                }
+              if (!activeStream && completedStreamResult?.sessionId === streamSessionId) {
+                completedStreamResult = { ...completedStreamResult, messages: page.messages,
+                  terminalReply: modernTransport ? completedStreamResult.terminalReply : undefined,
+                  processDataMap: processes };
               }
             } catch (error) {
               if (valid() && stillViewing() && denied(readStatus(error))) setRunIssue('denied');
@@ -2700,7 +2564,7 @@ export function useAiChat(options?: {
             setCurrentSessionId(run.sessionId);
             setChatView(view => view + 1);
             setMessages(singletonState.messages);
-            setMessagePagination(run.sessionId, false, null, []);
+            setMessagePagination(run.sessionId);
             setProcessDataMap({});
           }
           handleEvent({ type: 'SESSION', sessionId: run.sessionId });
@@ -2793,8 +2657,8 @@ export function useAiChat(options?: {
     submissionPending, consumeSubmissionDraft, releaseSubmissionDraft, rememberReviewSession, detachStream, accountId, getDraft, isCurrentEditor, pinDraft, selectDraft, t]);
 
   useLayoutEffect(() => {
-    recoverRunRef.current = (run, history) => {
-      if (run.sessionId === currentSessionIdRef.current) void doSend('', { retryMessages: history, recovered: run });
+    recoverRunRef.current = (run, history, persistedAssistantId) => {
+      if (run.sessionId === currentSessionIdRef.current) void doSend('', { retryMessages: history, recovered: run, persistedAssistantId });
     };
   }, [doSend]);
 
@@ -3335,7 +3199,8 @@ export function useAiChat(options?: {
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
     messages, loading, loadingMessages, pendingMessages,
     runState, recovering, runIssue, runUnavailable, verifyingRun, retryRun, withdrawTranscript, readingHistory, stopPending: !!stopReceipt,
-    hasOlderMessages, loadingOlderMessages, oldestMessageId, loadOlderMessages,
+    history, historyVersion, hasOlderMessages: history?.nextBeforeId != null, loadingOlderMessages,
+    oldestMessageId: history?.messages[0]?.id ?? null, loadOlderMessages,
     compaction,
     addPendingOutgoing, markPendingOutgoing, removePendingOutgoing, reconcileQueue,
     inputValue, setInputValue, setTransientInputValue,
@@ -3353,7 +3218,7 @@ export function useAiChat(options?: {
     selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets, hosts: catalog?.hosts ?? [], targetsStatus, activeWorkspace,
     targetSelectionMode, resetTargetSelection, targetPersistence: targetSelection.persistence, setTargetPersistence,
     targetPreferencesLoading: !targetPreferencesLoaded,
-    liveReply: liveReplyStore.reader, terminalReply, acceptTerminalContext, streamingHasDelegate, streamingPlan, streamingStepIndex,
+    liveReply: liveReplyStore.reader, terminalReply, acceptContext, streamingHasDelegate, streamingPlan, streamingStepIndex,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
     streamingToolCalls, streamingRunId, isStreaming, pendingApprovals, pendingPlatformOperations, approvalLoading, decidingApprovalTaskIds,
     reviewResult, parallelProgress,

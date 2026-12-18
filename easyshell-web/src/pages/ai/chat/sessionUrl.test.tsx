@@ -92,6 +92,8 @@ vi.mock('../../../hooks/useAiChat', () => ({
   useAiChat: (options: unknown) => {
     state.admission = options;
     const [currentSessionId, setSession] = useState<string | null>(state.restored);
+    const [context, setContext] = useState<{ revision: number; activeMessages: unknown[] }>();
+    const [acceptContext] = useState(() => (view: NonNullable<typeof context>) => { setContext(view); return true; });
     const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
     const [inputValue, setInputValue] = useState(state.draft);
     const [, refresh] = useState(0);
@@ -104,6 +106,7 @@ vi.mock('../../../hooks/useAiChat', () => ({
       setTransientInputValue: (value: string) => { setInputValue(value); return () => setInputValue(''); },
       inputRef: { current: null },
       messages: state.messages,
+      acceptContext, history: context && { revision: context.revision, messages: context.activeMessages },
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
       handleSend: state.send, handleKeyDown: state.keyDown,
       reloadCurrentSessionHistory: state.reloadContext,

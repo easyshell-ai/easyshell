@@ -20,14 +20,18 @@ export function marker(index: number) {
   return `P${String(index).padStart(4, '0')}Z`;
 }
 
-export function buildFixture(scenario: Scenario) {
-  const history: AiChatMessage[] = Array.from({ length: scenario.historyRows }, (_, i) => ({
+export function buildHistory(count: number): AiChatMessage[] {
+  return Array.from({ length: count }, (_, i) => ({
     id: i + 1,
     sessionId,
     role: i % 2 === 0 ? 'user' : 'assistant',
     content: `Synthetic history row ${i + 1}`,
     createdAt: new Date(Date.UTC(2025, 0, 1, 0, 0, i)).toISOString(),
   }));
+}
+
+export function buildFixture(scenario: Scenario) {
+  const history = buildHistory(scenario.historyRows);
   const assistantId = history.length + 2;
   const frames: Frame[] = [];
   const push = (event: AgentEvent, contentIndex?: number) => {

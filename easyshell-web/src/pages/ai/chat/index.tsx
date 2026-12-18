@@ -19,6 +19,7 @@ import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ProcessModal from './ProcessModal';
+import { showPendingObjective } from '../../../utils/chatBackground';
 import { chatTitle, maskChatSecrets } from '../../../utils/chatDisplay';
 import { viewerZone } from '../../../utils/timeZone';
 import { useResourceSessionAdmission } from './useResourceSessionAdmission';
@@ -99,8 +100,6 @@ const AiChat: React.FC = () => {
     || (opsSession === 'CONFIGURATION' && chat.currentSessionId !== opsSetup.sessionId);
   const setupError = opsSetup.context?.configuration.error;
   const setupFailed = !!setupError || ['FAILED', 'CANCELLED', 'INTERRUPTED'].includes(opsSetup.status ?? '');
-  const pendingObjective = opsSetup.context?.objective && (setupFailed || !chat.messages.some(item =>
-    item.sessionId === opsSetup.sessionId && item.role === 'user')) ? opsSetup.context.objective : undefined;
   const [retireSubmissionEpoch, setRetireSubmissionEpoch] = useState<number | null>(null);
   const aiReadiness = useAiReadiness();
   const aiBlocked = !aiReadiness.loading && !aiReadiness.error && !!aiReadiness.readiness
@@ -241,23 +240,27 @@ const AiChat: React.FC = () => {
   const contextMutation = useRef(false);
   const contextReadVersion = useRef(0);
   const contextReadController = useRef<AbortController | null>(null);
-  const reconciledContext = useRef<{ epoch: number; chatView: number; view: ChatContextView } | null>(null);
+  const reconciledContext = useRef<{ epoch: number; chatView: number; historyVersion: number; sessionId: string } | null>(null);
   const visibleSession = useRef(chat.currentSessionId);
   const visibleChatView = useRef(chat.chatView);
   useLayoutEffect(() => { visibleSession.current = chat.currentSessionId; }, [chat.currentSessionId]);
   useLayoutEffect(() => { visibleChatView.current = chat.chatView; }, [chat.chatView]);
   const knownContext = contextState?.epoch === renderEpoch && contextState.view.sessionId === readableSessionId
     ? contextState.view : null;
-  const activeContext = contextState?.chatView === chat.chatView && contextState?.terminal === chat.terminalReply ? knownContext : null;
+  const activeContext = contextState?.chatView === chat.chatView && contextState?.terminal === chat.terminalReply
+    && knownContext?.revision === chat.history?.revision ? knownContext : null;
+  const contextMessages = activeContext && chat.history?.messages;
   const provisionalReply = chat.terminalReply?.message;
-  const trustedContextMessages = useMemo(() => new Set(activeContext?.activeMessages), [activeContext]);
+  const trustedContextMessages = useMemo(() => new Set(contextMessages), [contextMessages]);
   const hideTranscript = lifecycle.transcript === 'withdrawn' || routeMismatch;
   const transcriptMessages = useMemo(() => {
     if (hideTranscript) return [];
-    if (chat.loading || chat.isStreaming || !activeContext) return chat.messages;
-    if (!provisionalReply) return activeContext.activeMessages;
+    if (chat.loading || chat.isStreaming || !contextMessages) return chat.messages;
+    if (!provisionalReply || contextMessages.some(row => row.id === chat.terminalReply?.assistantMessageId && row.role === 'assistant')) {
+      return contextMessages;
+    }
     let latestContextMs = Number.NEGATIVE_INFINITY;
-    for (const item of activeContext.activeMessages) {
+    for (const item of contextMessages) {
       const parsed = parseChatTimestamp(item.createdAt);
       if (Number.isFinite(parsed) && parsed > latestContextMs) latestContextMs = parsed;
     }
@@ -266,15 +269,15 @@ const AiChat: React.FC = () => {
       && (!Number.isFinite(provisionalMs) || provisionalMs <= latestContextMs)
       ? { ...provisionalReply, createdAt: new Date(latestContextMs + 1).toISOString() }
       : provisionalReply;
-    return [...activeContext.activeMessages, anchoredProvisional];
-  }, [activeContext, chat.loading, chat.isStreaming, chat.messages, hideTranscript, provisionalReply]);
+    return [...contextMessages, anchoredProvisional];
+  }, [contextMessages, chat.loading, chat.isStreaming, chat.messages, chat.terminalReply, hideTranscript, provisionalReply]);
+  const pendingObjective = setupPlan?.objective && showPendingObjective(transcriptMessages, setupPlan.configuration.sessionId)
+    ? setupPlan.objective : undefined;
   const activeContextError = contextError?.epoch === renderEpoch && contextError.sessionId === readableSessionId && contextError.chatView === chat.chatView
     ? contextError.code : null;
   const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId
     && contextAction.chatView === chat.chatView ? contextAction : null;
-  const { terminalReply, acceptTerminalContext, withdrawTranscript } = chat;
-  // A terminal reply owns one retry budget; incidental history updates must not restart it.
-  const contextReadKey = terminalReply ?? chat.messages;
+  const { terminalReply, acceptContext, withdrawTranscript, historyVersion } = chat;
   const terminalContextBusy = !!terminalReply && contextBusy;
 
   useEffect(() => {
@@ -283,8 +286,8 @@ const AiChat: React.FC = () => {
       || terminalContextBusy || contextMutation.current) return;
     const reconciled = reconciledContext.current;
     reconciledContext.current = null;
-    if (reconciled?.view.sessionId === sessionId && reconciled.epoch === renderEpoch && reconciled.chatView === chat.chatView
-      && reconciled.view.activeMessages === contextReadKey) return;
+    if (!terminalReply && reconciled?.sessionId === sessionId && reconciled.epoch === renderEpoch && reconciled.chatView === chat.chatView
+      && reconciled.historyVersion === historyVersion) return;
 
     const controller = new AbortController();
     contextReadController.current = controller;
@@ -308,7 +311,7 @@ const AiChat: React.FC = () => {
     };
     controller.signal.addEventListener('abort', clearTimers, { once: true });
     const read = async () => {
-      const response = await getChatContext(sessionId, controller.signal);
+      const response = await getChatContext(sessionId, controller.signal, assistantId ?? undefined);
       if (denied(response.code)) throw response;
       if (response.code !== 200 || response.data?.sessionId !== sessionId) throw new Error('Context unavailable');
       return response.data;
@@ -318,9 +321,9 @@ const AiChat: React.FC = () => {
       setContextError(null);
     };
     const settle = (view: ChatContextView) => {
+      if (!terminal || !acceptContext(view, terminal, true)) { schedule(); return; }
       clearTimers();
-      if (!terminal || !acceptTerminalContext(terminal, view.activeMessages)) return;
-      reconciledContext.current = { epoch: renderEpoch, chatView: chat.chatView, view };
+      reconciledContext.current = { epoch: renderEpoch, chatView: chat.chatView, historyVersion, sessionId };
       publish(view);
     };
     function schedule() {
@@ -354,7 +357,7 @@ const AiChat: React.FC = () => {
       if (!current()) return;
       if (!chat.stopPending && terminal && (!terminal.message || contextContainsTerminalAssistant(view, assistantId))) settle(view);
       else {
-        publish(view, terminal);
+        if (acceptContext(view, terminal)) publish(view, terminal);
         if (needsReconciliation) schedule();
       }
     }).catch(error => {
@@ -367,8 +370,8 @@ const AiChat: React.FC = () => {
       unsubscribeEpoch();
       if (contextReadController.current === controller) contextReadController.current = null;
     };
-  }, [chat.currentSessionId, chat.chatView, routeSessionId, contextReadKey, chat.loading, chat.isStreaming,
-    chat.readingHistory, chat.runUnavailable, chat.stopPending, terminalReply, terminalContextBusy, acceptTerminalContext, withdrawTranscript, renderEpoch]);
+  }, [chat.currentSessionId, chat.chatView, routeSessionId, historyVersion, chat.loading, chat.isStreaming,
+    chat.readingHistory, chat.runUnavailable, chat.stopPending, terminalReply, terminalContextBusy, acceptContext, withdrawTranscript, renderEpoch]);
   const resourceScopeLocked = admission.status !== 'legacy';
   const resourceBlocked = !admission.conversationAvailable;
   const admissionError = admission.reason === 'temporary' ? 'workspace.resourceSessionTemporary'
@@ -1287,23 +1290,20 @@ const AiChat: React.FC = () => {
     void reloadHistory(true);
   }, [currentQueuedMessages, queueSessionId, chat.isStreaming, chat.loading, chat.runIssue, chat.stopPending, resourceBlocked, reloadHistory]);
 
-  const contextActionsDisabled = contextBusy || childReadOnly || findingGeneration || !chat.currentSessionId || chat.loading || chat.isStreaming || !!chat.runIssue
+  const contextActionsDisabled = contextBusy || childReadOnly || findingGeneration || !chat.currentSessionId || chat.loading || chat.isStreaming || chat.readingHistory || !!chat.runIssue
     || chat.submissionPending || chat.submissionChecking || setupLocked
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
   const isContextActionAvailable = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
     if (contextActionsDisabled || !activeContext) return false;
     if (kind === 'commit' || kind === 'restore') return !provisionalReply && activeContext.canRestore;
-    const target = activeContext.activeMessages.find(message => message.id === messageId);
+    const target = contextMessages?.find(message => message.id === messageId);
     if (!target || messageId === provisionalReply?.id) return false;
     return kind === 'revert' || boundary === 'BEFORE' ? target.role === 'user' : boundary === 'THROUGH' && target.role === 'assistant';
   };
   const revertedComposerText = (messageId?: number) => {
     if (messageId == null) return null;
-    // The active context view is the rendered source once it is loaded; chat.messages is
-    // the fallback while the context request is still in flight.
-    const contextMessages = activeContext?.activeMessages || [];
-    const messages = contextMessages.length ? contextMessages : (chat.messages || []);
+    const messages = contextMessages ?? [];
     const index = messages.findIndex(message => message.id === messageId);
     if (index < 0) return null;
     // Reverting an assistant reply still edits the user turn that produced it.
@@ -1340,7 +1340,7 @@ const AiChat: React.FC = () => {
             void chat.reloadCurrentSessionHistory(true);
           } else {
             const latest = await getChatContext(action.sessionId);
-            if (stillCurrent() && latest.code === 200 && latest.data?.sessionId === action.sessionId) {
+            if (stillCurrent() && latest.code === 200 && latest.data?.sessionId === action.sessionId && acceptContext(latest.data)) {
               setContextState({ epoch: action.epoch, chatView: chat.chatView, view: latest.data });
             }
           }
@@ -1355,7 +1355,7 @@ const AiChat: React.FC = () => {
       } else {
         const view = response.data as ChatContextView;
         if (view.sessionId !== action.sessionId) throw new Error('Unexpected context session');
-        if (terminalReply) acceptTerminalContext(terminalReply, view.activeMessages);
+        if (!acceptContext(view, terminalReply, true)) return;
         setContextState({ epoch: action.epoch, chatView: chat.chatView, view });
         if (action.kind === 'revert' && revertText != null && revertText !== '') {
           if (chat.connectorId) chat.consumeConnector();

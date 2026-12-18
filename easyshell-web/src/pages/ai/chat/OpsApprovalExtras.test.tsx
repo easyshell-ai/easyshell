@@ -100,7 +100,7 @@ it('resumes only the original account and task after a remount; an unknown outco
   fireEvent.click(button('common.refresh'));
   await waitFor(() => expect(get).toHaveBeenCalledTimes(5));
   expect(get.mock.calls.slice(-2).map(call => call[1]?.headers?.['Idempotency-Key'])).toEqual([key, key]);
-  fireEvent.click(button('aiOps.inquiryNew'));
+  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.inquiryNew' }));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe('');
   expect(get.mock.calls.at(-1)?.[1]?.headers?.['Idempotency-Key']).toBeUndefined();

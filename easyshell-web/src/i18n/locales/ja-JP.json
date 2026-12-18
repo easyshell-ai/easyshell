@@ -1398,6 +1398,18 @@
     "noChildAgents": "サブエージェントはまだありません",
     "childAgents": "サブエージェント",
     "subagentResult": "サブエージェントの結果",
+    "taskOrigin": {
+      "opsConfigure": "運用計画の設定",
+      "opsManual": "運用計画の手動実行",
+      "opsIncident": "運用インシデントの調査",
+      "scanManual": "手動で開始したセキュリティ調査",
+      "scanRetry": "セキュリティ調査の再試行",
+      "scanTimer": "スケジュールによるセキュリティ調査",
+      "scanImmediate": "セキュリティ調査の即時実行",
+      "findingGeneration": "セキュリティ検出事項に対するスクリプト生成",
+      "delegation": "委任されたタスク",
+      "unknown": "バックグラウンドタスク"
+    },
     "childContextTitle": "サブエージェントセッション(読み取り専用)",
     "childContextHint": "メインエージェントの会話は、親セッションにとどまります。いつでも返すことができます。",
     "openParent": "主要代理店を見る",

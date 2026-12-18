@@ -1,7 +1,8 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Button, Dropdown, Tag } from 'antd';
 import type { MenuProps } from 'antd';
-import { BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, TeamOutlined, UndoOutlined } from '@ant-design/icons';
+import { BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, ProfileOutlined, TeamOutlined, UndoOutlined } from '@ant-design/icons';
+import { backgroundMessage } from '../../../utils/chatBackground';
 import { chatFactsText, chatMessageText } from '../../../utils/chatFacts';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
@@ -213,10 +214,11 @@ const MessageRow: React.FC<MessageRowProps> = ({
   const storedResults = useMemo(() => new Map<string, unknown>(
     draftResults.map(result => [result.callId, result])), [draftResults]);
   if (message.role === 'background') {
-    const label = t('workspace.subagentResult');
+    const { label, content, isTask } = backgroundMessage(message, t);
+    const Icon = isTask ? ProfileOutlined : TeamOutlined;
     return <article className="workspace-message workspace-background-message" aria-label={label}>
-      <div className="workspace-message-label workspace-child-line-label"><TeamOutlined aria-hidden="true" />{label}</div>
-      <div className="workspace-message-body" dir="auto">{maskChatSecrets(message.content)}</div>
+      <div className="workspace-message-label workspace-child-line-label"><Icon aria-hidden="true" />{label}</div>
+      {(!isTask || content) && <div className="workspace-message-body" dir="auto">{maskChatSecrets(content)}</div>}
     </article>;
   }
   const time = formatMessageTime(message.createdAt);

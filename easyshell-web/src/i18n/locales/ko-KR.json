@@ -1398,6 +1398,18 @@
     "noChildAgents": "아직 미사일이 없습니다",
     "childAgents": "제품정보",
     "subagentResult": "하위 에이전트 결과",
+    "taskOrigin": {
+      "opsConfigure": "운영 계획 설정",
+      "opsManual": "운영 계획 수동 실행",
+      "opsIncident": "운영 사고 조사",
+      "scanManual": "수동 보안 조사",
+      "scanRetry": "보안 조사 재시도",
+      "scanTimer": "예약된 보안 조사",
+      "scanImmediate": "보안 조사 즉시 실행",
+      "findingGeneration": "보안 발견 사항에 대한 스크립트 생성",
+      "delegation": "위임된 작업",
+      "unknown": "백그라운드 작업"
+    },
     "childContextTitle": "시약 세션 (read-only)",
     "childContextHint": "주요 에이전트의 전체 대화는 부모 세션에 머물; 당신은 언제든지 그것을 반환 할 수 있습니다.",
     "openParent": "본문 바로가기",

@@ -1398,6 +1398,18 @@
     "noChildAgents": "Noch keine Subagenten",
     "childAgents": "Subagenten",
     "subagentResult": "Ergebnis des Subagenten",
+    "taskOrigin": {
+      "opsConfigure": "Einrichtung des Betriebsplans",
+      "opsManual": "Manueller Start des Betriebsplans",
+      "opsIncident": "Untersuchung eines Betriebsvorfalls",
+      "scanManual": "Manuell gestartete Sicherheitsuntersuchung",
+      "scanRetry": "Erneuter Versuch der Sicherheitsuntersuchung",
+      "scanTimer": "Zeitgesteuerte Sicherheitsuntersuchung",
+      "scanImmediate": "Sofort gestartete Sicherheitsuntersuchung",
+      "findingGeneration": "Skripterstellung für einen Sicherheitsbefund",
+      "delegation": "Delegierte Aufgabe",
+      "unknown": "Hintergrundaufgabe"
+    },
     "childContextTitle": "Subagenten-Sitzung (schreibgeschützt)",
     "childContextHint": "Die vollständige Unterhaltung des Hauptagenten bleibt in der übergeordneten Sitzung; Sie können jederzeit dorthin zurückkehren.",
     "openParent": "Hauptagent anzeigen",

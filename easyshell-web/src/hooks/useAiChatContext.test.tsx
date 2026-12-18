@@ -11,7 +11,7 @@ vi.mock('../api/request', () => ({ getSessionEpoch: () => mocks.epoch, subscribe
   mocks.listeners.add(listener); return () => { mocks.listeners.delete(listener); };
 } }));
 vi.mock('../api/ai', () => ({
-  getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }), getChatMessages: vi.fn(),
+  getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }), getChatMessagesPage: vi.fn().mockResolvedValue({ code: 503 }),
   getChatRecovery: mocks.recovery, sendChatRunStream: mocks.send,
   stopChatRun: vi.fn(), sendChatStream: vi.fn(), deleteChatSession: vi.fn(), approveExecution: vi.fn(), rejectExecution: vi.fn(),
   saveProcessData: vi.fn(),
