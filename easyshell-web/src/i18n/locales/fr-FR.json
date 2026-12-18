@@ -6977,6 +6977,8 @@
     "ATTACHMENT_MATERIAL_UNAVAILABLE": "Une pièce jointe n’est plus disponible. Vérifiez vos droits d’accès ou téléversez à nouveau le fichier.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "La requête dépasse la fenêtre de contexte. Compressez la conversation ou choisissez un modèle avec une fenêtre plus grande.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "Trop d’outils pour ce modèle. Retirez des outils ou changez de modèle.",
+    "CHAT_RUN_FAILED": "Le traitement a échoué. Vérifiez la conversation avant de réessayer.",
+    "CHILD_RESPONSE_AUDIT_FAILED": "Impossible d’enregistrer la trace d’audit de la réponse du sous-agent.",
     "CHAT_CONTINUATION_FAILED": "La mise en pause n’a pas pu être enregistrée. Vérifiez la conversation avant de réessayer.",
     "CHAT_MODEL_UNAVAILABLE": "Aucun modèle de discussion compatible. Vérifiez les paramètres.",
     "MODEL_CONNECTION_CHANGED": "La connexion a changé pendant la synchronisation. Actualisez la liste des modèles.",

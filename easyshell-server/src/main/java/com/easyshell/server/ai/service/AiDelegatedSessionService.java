@@ -171,7 +171,7 @@ public class AiDelegatedSessionService {
                 lifetime.fail();
                 log.warn("AI_DELEGATED_EXECUTION_FAILED runId={} stage={} exception={}",
                         lifetime.runId(), lifetime.stage(), error.getClass().getName());
-                sink.next(AgentEvent.error("Delegated execution failed"));
+                sink.next(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
             }
         });
         try {

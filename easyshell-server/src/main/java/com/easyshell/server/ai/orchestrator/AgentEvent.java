@@ -116,7 +116,7 @@ public class AgentEvent {
         MODEL_STREAM_TIMEOUT, MODEL_REASONING_OUTPUT_LIMIT, MODEL_UNCONSUMED_GENERATION,
         MODEL_EMPTY_RESPONSE, MODEL_REQUEST_FAILED, MODEL_MEDIA_UNSUPPORTED, MODEL_TOOL_LIMIT_EXCEEDED,
         MODEL_CONTEXT_WINDOW_EXCEEDED, ATTACHMENT_MATERIAL_UNAVAILABLE,
-        CHAT_CONTINUATION_FAILED
+        CHAT_CONTINUATION_FAILED, CHAT_RUN_FAILED, CHILD_RESPONSE_AUDIT_FAILED
     }
 
     private Failure errorCode;
@@ -205,10 +205,6 @@ public class AgentEvent {
         return AgentEvent.builder().type(Type.MODEL_REASONING).reasoningActive(active).build();
     }
 
-    public static AgentEvent thinking(String text, String agent) {
-        return AgentEvent.builder().type(Type.THINKING).content(text).agent(agent).build();
-    }
-
     public static AgentEvent toolCall(String toolName, String toolArgs, String agent) {
         return AgentEvent.builder().type(Type.TOOL_CALL).toolName(toolName).toolArgs(toolArgs).agent(agent).build();
     }
@@ -239,7 +235,7 @@ public class AgentEvent {
 
     public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
         return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
-                .callId(callId).content("Waiting for user input").build();
+                .callId(callId).build();
     }
 
     public static AgentEvent steerAdmitted(int iteration, Long sealedAssistantMessageId, String sealedContent,
@@ -287,17 +283,12 @@ public class AgentEvent {
     }
 
     public static AgentEvent platformOperationConfirmation(Map<String, Object> data) {
-        return AgentEvent.builder().type(Type.PLATFORM_OPERATION_CONFIRMATION).content("平台操作等待确认")
+        return AgentEvent.builder().type(Type.PLATFORM_OPERATION_CONFIRMATION)
                 .platformOperationData(data).build();
     }
 
-    public static AgentEvent iterationStart(int iteration, int maxIterations, String content) {
-        return AgentEvent.builder()
-                .type(Type.ITERATION_START)
-                .iteration(iteration)
-                .maxIterations(maxIterations)
-                .content(content)
-                .build();
+    public static AgentEvent iterationStart(int iteration) {
+        return AgentEvent.builder().type(Type.ITERATION_START).iteration(iteration).build();
     }
 
     public static AgentEvent subtaskStarted(String taskId, String agentName, String description) {

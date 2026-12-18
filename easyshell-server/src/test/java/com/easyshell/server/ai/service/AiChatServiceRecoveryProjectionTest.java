@@ -172,17 +172,17 @@ class AiChatServiceRecoveryProjectionTest {
         service.runEvents(run.runId(), 1L, 0).blockLast(Duration.ofSeconds(3));
     }
 
-    @Test void externalErrorUsesFilteredStableTextWithoutProviderSecrets() {
+    @Test void externalErrorUsesStableCodeWithoutProviderSecrets() {
         String canary = "password=PRIVATE_PROVIDER_CANARY";
         when(dependency(OrchestratorEngine.class).process(any(), any()))
                 .thenReturn(Flux.error(new IllegalStateException(canary)));
-        when(dependency(SensitiveDataFilter.class).filter("AI chat failed")).thenReturn("safe failure");
         var events = service.chatStream(request(), 1L, "ip").collectList().block(Duration.ofSeconds(3));
         assertThat(events).singleElement().satisfies(event -> {
             assertThat(event.getType()).isEqualTo(AgentEvent.Type.ERROR);
-            assertThat(event.getContent()).isEqualTo("safe failure").doesNotContain(canary);
+            assertThat(event.getContent()).isNull();
+            assertThat(event.getErrorCode()).hasToString("CHAT_RUN_FAILED");
+            assertThat(event.toString()).doesNotContain(canary);
         });
-        verify(dependency(SensitiveDataFilter.class)).filter("AI chat failed");
         verify(dependency(SensitiveDataFilter.class), never()).filter(canary);
     }
 

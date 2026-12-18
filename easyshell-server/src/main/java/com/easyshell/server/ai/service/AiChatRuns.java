@@ -1176,7 +1176,9 @@ public class AiChatRuns {
                 if (quiesced()) return;
                 terminalStatus = "UNKNOWN".equals(status) || "UNKNOWN".equals(terminal) ? "UNKNOWN"
                         : "FAILED".equals(status) ? status : terminal;
-                if ("FAILED".equals(terminalStatus) && error == null && errorCode == null) error = "AI chat failed";
+                if ("FAILED".equals(terminalStatus) && error == null && errorCode == null) {
+                    errorCode = AgentEvent.Failure.CHAT_RUN_FAILED.name();
+                }
                 deliveryState = DeliveryState.CLOSED;
                 finishedAtMs = System.currentTimeMillis();
                 markDirty();
@@ -1240,13 +1242,14 @@ public class AiChatRuns {
             boolean needsPersist = false;
             synchronized (this) {
                 // Source failure is not quiescence. Keep ownership/capacity and SSE alive until finalized.
-                sourceFailure = error instanceof BusinessException ? error
-                        : new BusinessException(500, "AI chat failed");
+                var cause = error instanceof BusinessException business ? business
+                        : BusinessException.coded(500, AgentEvent.Failure.CHAT_RUN_FAILED.name());
+                sourceFailure = cause;
                 sourceSettled = true;
                 if (!sealed() && failure == null) {
                     status = "FAILED";
-                    this.error = filter.filter(sourceFailure.getMessage());
-                    this.errorCode = error instanceof BusinessException business ? business.getErrorCode() : null;
+                    this.error = null;
+                    this.errorCode = cause.getErrorCode() != null ? cause.getErrorCode() : AgentEvent.Failure.CHAT_RUN_FAILED.name();
                     markDirty();
                     needsPersist = true;
                 }
@@ -1305,8 +1308,8 @@ public class AiChatRuns {
                     reportFailure("chat-child-audit", id, rejected.getCause());
                     synchronized (this) {
                         if (!"UNKNOWN".equals(terminalStatus)) terminalStatus = "FAILED";
-                        error = "Child response audit failed";
-                        errorCode = null;
+                        error = null;
+                        errorCode = AgentEvent.Failure.CHILD_RESPONSE_AUDIT_FAILED.name();
                         delegatedMessage = null;
                         record = durableRecord();
                     }

@@ -163,6 +163,8 @@ class AiChatRunsPersistenceTest {
                 .doFinally(signal -> observed.countDown()), failedDone, () -> null);
         assertThat(observed.await(3, TimeUnit.SECONDS)).isTrue();
         assertThat(runs.snapshot(failed.runId()).status()).isEqualTo("FAILED");
+        assertThat(runs.snapshot(failed.runId()).errorCode()).isEqualTo("CHAT_RUN_FAILED");
+        assertThat(runs.snapshot(failed.runId()).error()).isNull();
         assertThat(store.find(failed.runId()).orElseThrow().finished()).isFalse();
         var eof = runs.events(failed.runId(), runs.snapshot(failed.runId()).latestSequence()).then().toFuture();
         assertThatThrownBy(() -> eof.get(200, TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
@@ -171,7 +173,7 @@ class AiChatRunsPersistenceTest {
         assertThatThrownBy(() -> eof.get(3, TimeUnit.SECONDS))
                 .isInstanceOf(java.util.concurrent.ExecutionException.class)
                 .hasCauseInstanceOf(com.easyshell.server.common.exception.BusinessException.class)
-                .hasRootCauseMessage("AI chat failed");
+                .hasRootCauseMessage("CHAT_RUN_FAILED");
         assertThat(runs.latest("session").runId()).isEqualTo(active.runId());
         assertThat(store.find(failed.runId()).orElseThrow().finished()).isTrue();
         activeDone.complete(null);

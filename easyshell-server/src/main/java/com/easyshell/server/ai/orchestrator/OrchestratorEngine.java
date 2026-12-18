@@ -435,7 +435,7 @@ public class OrchestratorEngine {
         var budget = RequestWindow.measure(prompt, 0, 0, resolved.capabilities(), agenticConfigService);
         if (budget != null && !budget.fits()) throw new RequestWindow.Exceeded();
 
-        if (receipt) sink.next(iterationEvent(1, "Agent execution"));
+        if (receipt) sink.next(AgentEvent.iterationStart(1));
         var stream = trackedModelStream(() -> {
             // Inside usage admission and the run ticket: either guard may have blocked or lost ownership.
             revalidate.run();
@@ -943,7 +943,7 @@ public class OrchestratorEngine {
         while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
-            sink.next(iterationEvent(iteration, "Agent execution"));
+            sink.next(AgentEvent.iterationStart(iteration));
             if (primary) pendingSteers.addAll(injectPendingSteers(request, iteration, messages, sink));
             if (pendingSteers.stream().anyMatch(ChatSteerService.SteerItem::report)) tools.withdrawForms();
 
@@ -1153,7 +1153,6 @@ public class OrchestratorEngine {
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
                             null, call.name(), visible, null, "assistant", null, invocationId);
                     sink.next(AgentEvent.toolCall(call.name(), visible, "assistant", invocationId));
-                    sink.next(AgentEvent.thinking("Executing: " + call.name(), "assistant"));
                 }
                 @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
                     requireResourceScope(request.getToolContext());
@@ -1169,7 +1168,6 @@ public class OrchestratorEngine {
                     request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
                     request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult());
                     sink.next(resultEvent);
-                    sink.next(AgentEvent.thinking(call.name() + " done (" + elapsed + "ms)", "assistant"));
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
                             null, call.name(), null, result, "assistant", elapsed, invocationId);
                 }
@@ -1180,7 +1178,6 @@ public class OrchestratorEngine {
                     failedResult.setCallId(invocationId);
                     request.getRun().recordToolResult(invocationId, call.name(), error);
                     sink.next(failedResult);
-                    sink.next(AgentEvent.thinking(call.name() + " failed (" + elapsed + "ms)", "assistant"));
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
                             error, call.name(), null, error, "assistant", elapsed, invocationId);
                 }
@@ -1189,13 +1186,6 @@ public class OrchestratorEngine {
                     AgentEvent unknownResult = AgentEvent.toolResult(call.name(), error, "assistant");
                     unknownResult.setCallId(invocationId);
                     sink.next(unknownResult);
-                }
-                @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
-                                                  String waitKind, String waitRef) {
-                    // The suspension transaction must commit before an ASK is announced.
-                    if (!"askUser".equals(call.name())) {
-                        sink.next(AgentEvent.thinking("Waiting for user input: " + waitKind, "assistant"));
-                    }
                 }
                 @Override public String unknownResponse(String toolName) {
                     if (assembled.invalid()) {
@@ -2158,11 +2148,6 @@ public class OrchestratorEngine {
     }
 
     private static boolean isRunCancelled() { return isRunCancelled(OrchestrationRun.current()); }
-    private static AgentEvent iterationEvent(int iteration, String content) {
-        AgentEvent event = AgentEvent.iterationStart(iteration, 0, content);
-        event.setMaxIterations(null); // No cumulative business limit; retain the legacy DTO field for other consumers.
-        return event;
-    }
     private static boolean isRunCancelled(OrchestrationRun run) { return run != null && run.isCancelled(); }
 
     List<ChatSteerService.SteerItem> injectPendingSteers(String sessionId, List<Message> messages) {

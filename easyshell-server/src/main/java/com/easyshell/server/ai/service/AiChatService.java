@@ -890,7 +890,7 @@ public class AiChatService {
                         .onErrorResume(error -> {
                             subscriptionRequest.getRun().fail();
                             log.error("AI_CHAT_STREAM_FAILED session={} exceptionClass={}", sid, error.getClass().getName());
-                            return Flux.just(AgentEvent.error(sensitiveDataFilter.filter("AI chat failed")));
+                            return Flux.just(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
                         });
             });
         };
@@ -1505,7 +1505,7 @@ public class AiChatService {
                         .doOnNext(event -> { if (event.getType() == AgentEvent.Type.ERROR) lifetime.getRun().fail(); })
                         .onErrorResume(error -> {
                             lifetime.getRun().fail();
-                            return Flux.just(AgentEvent.error(sensitiveDataFilter.filter("Resource chat failed")));
+                            return Flux.just(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
                         });
             });
         };

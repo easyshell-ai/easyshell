@@ -42,7 +42,6 @@ final class ToolDispatchLoop {
                           String result, long elapsed);
         void afterFailure(AssistantMessage.ToolCall call, String invocationId, String error, long elapsed);
         void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error);
-        void onSuspended(AssistantMessage.ToolCall call, String invocationId, String waitKind, String waitRef);
         String unknownResponse(String toolName);
         String failureResponse(AssistantMessage.ToolCall call, Exception failure);
     }
@@ -99,7 +98,6 @@ final class ToolDispatchLoop {
                     }
                     String pendingId = lookup.requestApproval(call.arguments(), runId, call.id());
                     if (host.cancelled()) break;
-                    host.onSuspended(call, invocationId, "QUESTION", pendingId);
                     return new Batch(responses,
                             new Suspension("QUESTION", pendingId, call, invocationId,
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
@@ -123,7 +121,6 @@ final class ToolDispatchLoop {
             if (allowSuspension && shellInvocations != null && ShellInvocationService.isShellTool(call.name())) {
                 String task = shellInvocations.approvalTaskId(context, host.runId(), invocationId, call.name());
                 if (task != null) {
-                    host.onSuspended(call, invocationId, "RISK_CONFIRMATION", task);
                     return new Batch(responses, new Suspension("RISK_CONFIRMATION", task, call, invocationId,
                             List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
                 }
@@ -138,7 +135,6 @@ final class ToolDispatchLoop {
                 String pendingId = allowSuspension && questions != null
                         ? questions.waitingQuestionId(context, call.name(), result) : null;
                 if (pendingId != null) {
-                    host.onSuspended(call, invocationId, "QUESTION", pendingId);
                     return new Batch(responses,
                             new Suspension("QUESTION", pendingId, call, invocationId,
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);

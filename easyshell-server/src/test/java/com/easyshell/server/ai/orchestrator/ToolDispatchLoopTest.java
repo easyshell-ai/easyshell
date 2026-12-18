@@ -53,10 +53,6 @@ class ToolDispatchLoopTest {
             @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
                 events.add("unknown:" + call.name());
             }
-            @Override public void onSuspended(AssistantMessage.ToolCall call, String invocationId,
-                                              String waitKind, String waitRef) {
-                events.add("wait:" + waitKind + ":" + waitRef);
-            }
             @Override public String unknownResponse(String toolName) { return "unknown " + toolName; }
             @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) { return "failed " + call.name(); }
         };
@@ -128,7 +124,7 @@ class ToolDispatchLoopTest {
         assertThat(batch.suspension().remainingCalls()).extracting(AssistantMessage.ToolCall::name)
                 .containsExactly("after");
         assertThat(batch.responses()).isEmpty();
-        assertThat(events).containsExactly("call:askUser", "wait:QUESTION:q1");
+        assertThat(events).containsExactly("call:askUser");
         verifyNoInteractions(after);
     }
 
@@ -168,7 +164,7 @@ class ToolDispatchLoopTest {
         assertThat(batch.responses()).isEmpty();
         verify(script).call("{}");
         verifyNoInteractions(sibling);
-        assertThat(events).containsExactly("call:executeScript", "wait:RISK_CONFIRMATION:task_1");
+        assertThat(events).containsExactly("call:executeScript");
     }
 
     @Test void shellOutputAloneCannotPublishAnApproval() {

@@ -6977,6 +6977,8 @@
     "ATTACHMENT_MATERIAL_UNAVAILABLE": "附件已無法使用，請檢查存取權限或重新上傳檔案。",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "請求超出模型的上下文視窗，請壓縮對話或切換至上下文視窗更大的模型。",
     "MODEL_TOOL_LIMIT_EXCEEDED": "此對話的工具數量超過模型上限，請移除部分工具或切換模型。",
+    "CHAT_RUN_FAILED": "本輪對話失敗，請先檢查對話再重試。",
+    "CHILD_RESPONSE_AUDIT_FAILED": "無法儲存子代理程式回覆的稽核記錄。",
     "CHAT_CONTINUATION_FAILED": "無法儲存對話的暫停狀態，請先檢查對話再重試。",
     "CHAT_MODEL_UNAVAILABLE": "沒有可用的對話模型，請檢查模型設定。",
     "MODEL_CONNECTION_CHANGED": "同步期間連線已變更，請重新整理模型清單。",

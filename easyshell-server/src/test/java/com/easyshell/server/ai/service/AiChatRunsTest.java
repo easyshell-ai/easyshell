@@ -128,7 +128,7 @@ class AiChatRunsTest {
         var finalized = new CompletableFuture<Void>();
         var lifetime = new OrchestrationRun();
         var failed = new CountDownLatch(1);
-        var failure = new BusinessException(429, "Quota exceeded");
+        var failure = new BusinessException(429, "QUOTA_EXCEEDED", "Quota exceeded");
         var snapshot = runs.start("session", Flux.<AgentEvent>error(failure)
                 .doFinally(signal -> failed.countDown()), finalized, () -> lifetime);
         assertThat(failed.await(3, TimeUnit.SECONDS)).isTrue();
@@ -136,7 +136,8 @@ class AiChatRunsTest {
         assertThat(replay.isDone()).isFalse();
         assertThat(runs.snapshot(snapshot.runId()).status()).isEqualTo("FAILED");
         assertThat(runs.snapshot(snapshot.runId()).finalized()).isFalse();
-        assertThat(runs.snapshot(snapshot.runId()).error()).isEqualTo("Quota exceeded");
+        assertThat(runs.snapshot(snapshot.runId()).error()).isNull();
+        assertThat(runs.snapshot(snapshot.runId()).errorCode()).isEqualTo("QUOTA_EXCEEDED");
         finalized.complete(null);
         assertThat(runs.snapshot(snapshot.runId()).finalized()).isTrue();
         assertThatThrownBy(() -> replay.get(3, TimeUnit.SECONDS))

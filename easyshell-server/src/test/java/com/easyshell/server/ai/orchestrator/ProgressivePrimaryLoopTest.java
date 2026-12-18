@@ -1101,6 +1101,10 @@ class ProgressivePrimaryLoopTest {
         verifyTrace(request, 1, 1, List.of("manageTools", "readWorkflow"), Map.of(), 1);
         verifyTrace(request, 2, 2, List.of("readWorkflow"), Map.of("readWorkflow", "selected"), 1);
         verifyTrace(request, 3, 3, List.of(), Map.of("readWorkflow", "selected"), 1);
+        assertThat(events).extracting(AgentEvent::getType).doesNotContain(AgentEvent.Type.THINKING)
+                .containsSubsequence(AgentEvent.Type.TOOL_CALL, AgentEvent.Type.TOOL_RESULT);
+        assertThat(events).filteredOn(e -> e.getType() == AgentEvent.Type.ITERATION_START)
+                .isNotEmpty().allSatisfy(event -> assertThat(event.getContent()).isNull());
         assertThat(events).filteredOn(e -> e.getType() == AgentEvent.Type.CONTENT)
                 .extracting(AgentEvent::getContent).containsExactly("checking", "done");
     }

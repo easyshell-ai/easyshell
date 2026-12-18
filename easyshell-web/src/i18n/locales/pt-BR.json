@@ -6977,6 +6977,8 @@
     "ATTACHMENT_MATERIAL_UNAVAILABLE": "Um anexo não está mais disponível. Verifique suas permissões ou envie o arquivo novamente.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "A solicitação excede a janela de contexto. Compacte a conversa ou escolha um modelo com uma janela maior.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "Há ferramentas demais para este modelo. Remova algumas ou troque de modelo.",
+    "CHAT_RUN_FAILED": "O chat falhou. Confira a conversa antes de tentar novamente.",
+    "CHILD_RESPONSE_AUDIT_FAILED": "Não foi possível salvar o registro de auditoria da resposta do subagente.",
     "CHAT_CONTINUATION_FAILED": "Não foi possível salvar o estado de pausa. Confira a conversa antes de tentar novamente.",
     "CHAT_MODEL_UNAVAILABLE": "Nenhum modelo de chat compatível disponível. Confira as configurações.",
     "MODEL_CONNECTION_CHANGED": "A conexão mudou durante a sincronização. Atualize a lista de modelos.",

@@ -7060,6 +7060,8 @@
     "ATTACHMENT_MATERIAL_UNAVAILABLE": "附件已不可用，请检查访问权限或重新上传文件。",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "请求超出模型的上下文窗口，请压缩会话或切换到上下文窗口更大的模型。",
     "MODEL_TOOL_LIMIT_EXCEEDED": "当前会话的工具数量超出模型上限，请卸载部分工具或切换模型。",
+    "CHAT_RUN_FAILED": "本轮对话失败，请先检查会话再重试。",
+    "CHILD_RESPONSE_AUDIT_FAILED": "无法保存子智能体回复的审计记录。",
     "CHAT_CONTINUATION_FAILED": "未能保存会话的暂停状态，请先检查会话再重试。",
     "CHAT_MODEL_UNAVAILABLE": "没有可用的对话模型，请检查模型设置。",
     "MODEL_CONNECTION_CHANGED": "同步期间连接已变更，请刷新模型列表。",

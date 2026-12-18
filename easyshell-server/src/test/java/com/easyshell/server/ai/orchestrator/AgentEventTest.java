@@ -8,6 +8,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("AgentEvent factory methods")
 class AgentEventTest {
+    @Test void pendingInteractionsSerializeFactsWithoutInterfaceCopy() {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var data = java.util.Map.<String, Object>of("action", "SEND_NOTIFICATION", "notificationMessage", "review me");
+        var confirmation = json.valueToTree(AgentEvent.platformOperationConfirmation(data));
+        var awaiting = json.valueToTree(AgentEvent.awaitingInput("QUESTION", "q1", "inv"));
+        assertThat(confirmation.path("platformOperationData").path("notificationMessage").asText()).isEqualTo("review me");
+        assertThat(confirmation.path("type").asText()).isEqualTo("PLATFORM_OPERATION_CONFIRMATION");
+        assertThat(awaiting.path("waitKind").asText()).isEqualTo("QUESTION");
+        assertThat(awaiting.path("waitRef").asText()).isEqualTo("q1");
+        assertThat(awaiting.path("callId").asText()).isEqualTo("inv");
+        assertThat(confirmation.has("content")).isFalse();
+        assertThat(awaiting.has("content")).isFalse();
+    }
+
     @Test
     void toolCallKeepsExactInvocationIdAndLegacyResultsStayTextOnly() {
         AgentEvent call = AgentEvent.toolCall("readWorkflow", "{}", "assistant", "exact-call");
