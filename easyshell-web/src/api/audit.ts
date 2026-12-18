@@ -11,10 +11,10 @@ export function getAuditLogList(params: {
   to?: string;
   page?: number;
   size?: number;
-}): Promise<ApiResponse<PageResponse<AuditLog>>> {
-  return request.get('/v1/audit/list', { params });
+}, signal?: AbortSignal): Promise<ApiResponse<PageResponse<AuditLog>>> {
+  return request.get('/v1/audit/list', { params, signal });
 }
 
-export function getAuditStats(): Promise<ApiResponse<AuditLogStats>> {
-  return request.get('/v1/audit/stats');
+export function getAuditStats(signal?: AbortSignal): Promise<ApiResponse<AuditLogStats>> {
+  return request.get('/v1/audit/stats', { signal });
 }

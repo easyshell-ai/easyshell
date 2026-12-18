@@ -5,8 +5,8 @@ export function getHostList(signal?: AbortSignal): Promise<ApiResponse<Agent[]>>
   return request.get('/v1/host/list', { signal });
 }
 
-export function getHostDetail(agentId: string): Promise<ApiResponse<Agent>> {
-  return request.get(`/v1/host/${agentId}`);
+export function getHostDetail(agentId: string, signal?: AbortSignal): Promise<ApiResponse<Agent>> {
+  return request.get(`/v1/host/${encodeURIComponent(agentId)}`, { signal });
 }
 
 export function getDashboardStats(): Promise<ApiResponse<DashboardStats>> {

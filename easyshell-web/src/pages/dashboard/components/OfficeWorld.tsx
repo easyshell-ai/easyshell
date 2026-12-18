@@ -349,8 +349,8 @@ export function OfficeWorld({
     }
     if (!ctx) return;
 
-    if (!simRef.current) simRef.current = new OfficeSimulation(text);
     const sim = simRef.current;
+    if (!sim) return;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(floorplan.width * dpr);

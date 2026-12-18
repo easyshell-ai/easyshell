@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert, Avatar, Button, Card, DatePicker, Descriptions, Empty, Input, Select, Space, Table, Tag,
   Typography, theme,
@@ -117,11 +117,10 @@ const emptyStats: AuditLogStats = {
 const AuditPage: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const [data, setData] = useState<AuditLog[]>([]);
-  const [stats, setStats] = useState<AuditLogStats>(emptyStats);
-  const [loading, setLoading] = useState(true);
-  const [statsLoading, setStatsLoading] = useState(false);
-  const [total, setTotal] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [aggregate, setAggregate] = useState({ refresh: -1, stats: emptyStats });
+  const stats = aggregate.stats;
+  const statsLoading = aggregate.refresh !== refresh;
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [filterAction, setFilterAction] = useState<string | undefined>(undefined);
@@ -129,27 +128,7 @@ const AuditPage: React.FC = () => {
   const [filterResult, setFilterResult] = useState<string | undefined>(undefined);
   const [keyword, setKeyword] = useState('');
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
-  const [error, setError] = useState(false);
-  const generation = useRef(0);
-  const statsGeneration = useRef(0);
-
-  const fetchStats = useCallback(() => {
-    const request = ++statsGeneration.current;
-    setStatsLoading(true);
-    getAuditStats()
-      .then(res => {
-        if (request !== statsGeneration.current) return;
-        if (res.code === 200 && res.data) setStats(res.data);
-      })
-      .catch(() => { /* keep the last known aggregate */ })
-      .finally(() => { if (request === statsGeneration.current) setStatsLoading(false); });
-  }, []);
-
-  const fetchData = useCallback(() => {
-    const request = ++generation.current;
-    setLoading(true);
-    setError(false);
-    getAuditLogList({
+  const params = useMemo(() => ({
       action: filterAction,
       resourceType: filterResourceType,
       result: filterResult,
@@ -158,26 +137,32 @@ const AuditPage: React.FC = () => {
       to: range?.[1]?.add(1, 'day').startOf('day').toISOString(),
       page,
       size: pageSize,
-    })
-      .then((res) => {
-        if (request !== generation.current) return;
-        if (res.code === 200 && res.data) {
-          setData(res.data.content || []);
-          setTotal(res.data.totalElements || 0);
-        } else throw new Error('audit');
-      })
-      .catch(() => { if (request === generation.current) setError(true); })
-      .finally(() => { if (request === generation.current) setLoading(false); });
-  }, [page, pageSize, filterAction, filterResourceType, filterResult, keyword, range]);
+  }), [page, pageSize, filterAction, filterResourceType, filterResult, keyword, range]);
+  const [result, setResult] = useState<{
+    params: typeof params; refresh: number; data: AuditLog[]; total: number; error: boolean;
+  }>();
+  const loading = result?.params !== params || result.refresh !== refresh;
+  const error = !loading && result.error;
+  const data = result?.params === params ? result.data : [];
+  const total = result?.total ?? 0;
+  const retry = () => setRefresh(value => value + 1);
 
   useEffect(() => {
-    fetchStats();
-  }, [fetchStats]);
+    const request = new AbortController();
+    getAuditStats(request.signal).then(res => res.code === 200 ? res.data : null).catch(() => null).then(next => {
+      if (!request.signal.aborted) setAggregate(previous => ({ refresh, stats: next ?? previous.stats }));
+    });
+    return () => request.abort();
+  }, [refresh]);
 
   useEffect(() => {
-    fetchData();
-    return () => { ++generation.current; };
-  }, [fetchData]);
+    const request = new AbortController();
+    getAuditLogList(params, request.signal).then(res => res.code === 200 ? res.data : null).catch(() => null).then(next => {
+      if (!request.signal.aborted) setResult({ params, refresh, data: next?.content ?? [],
+        total: next?.totalElements ?? 0, error: !next });
+    });
+    return () => request.abort();
+  }, [params, refresh]);
 
   const actionOptions = useMemo(() => {
     const keys = new Set<string>([...Object.keys(actionLabelMap), ...stats.topActions.map(item => item.key)]);
@@ -307,7 +292,7 @@ const AuditPage: React.FC = () => {
         <Space>
           <HelpTip title={t('audit.stats.hint')} ariaLabel={t('audit.stats.hintAria')} />
           <Button icon={<ReloadOutlined />} loading={loading || statsLoading}
-            onClick={() => { fetchData(); fetchStats(); }}>
+            onClick={retry}>
             {t('common.refresh')}
           </Button>
         </Space>
@@ -404,7 +389,7 @@ const AuditPage: React.FC = () => {
           showIcon
           style={{ marginBottom: 12 }}
           title={t('audit.fetchFailed')}
-          action={<Button size="small" onClick={fetchData}>{t('common.retry')}</Button>}
+          action={<Button size="small" onClick={retry}>{t('common.retry')}</Button>}
         />
       )}
 

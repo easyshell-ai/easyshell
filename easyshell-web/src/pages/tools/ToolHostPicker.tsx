@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, Empty, Input, Progress, Row, Tag, Typography, theme } from 'antd';
 import { CodeOutlined, DesktopOutlined, FolderOpenOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -11,6 +11,7 @@ import type { Agent } from '../../types';
 import './tools.css';
 
 export type CommonToolMode = 'terminal' | 'files';
+const EMPTY_HOSTS: Agent[] = [];
 
 /**
  * Shared host picker for the Common tools section. Online hosts open the
@@ -20,30 +21,22 @@ export default function ToolHostPicker({ mode }: { mode: CommonToolMode }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [hosts, setHosts] = useState<Agent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [result, setResult] = useState<{ version: number; hosts: Agent[]; error: boolean }>();
   const [search, setSearch] = useState('');
   const [requestVersion, setRequestVersion] = useState(0);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(false);
-    try {
-      const response = await getHostList();
-      if (response.code !== 200) throw new Error('hosts');
-      setHosts(response.data ?? []);
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const hosts = result?.hosts ?? EMPTY_HOSTS;
+  const loading = result?.version !== requestVersion;
+  const error = !loading && result.error;
+  const refresh = () => setRequestVersion(value => value + 1);
 
   useEffect(() => {
-    void load();
-    return undefined;
-  }, [load, requestVersion]);
+    const request = new AbortController();
+    getHostList(request.signal).then(res => res.code === 200 ? res.data : null).catch(() => null).then(rows => {
+      if (!request.signal.aborted) setResult({ version: requestVersion, hosts: rows ?? [], error: !rows });
+    });
+    return () => request.abort();
+  }, [requestVersion]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -60,7 +53,7 @@ export default function ToolHostPicker({ mode }: { mode: CommonToolMode }) {
       title={t(titleKey)}
       icon={isTerminal ? <CodeOutlined /> : <FolderOpenOutlined />}
       description={t(descriptionKey)}
-      extra={<Button icon={<ReloadOutlined />} onClick={() => setRequestVersion(value => value + 1)} loading={loading}>{t('common.refresh')}</Button>}
+      extra={<Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>{t('common.refresh')}</Button>}
       filter={<div className="tool-filter-bar">
         <Input
           allowClear
@@ -80,7 +73,7 @@ export default function ToolHostPicker({ mode }: { mode: CommonToolMode }) {
           type="error"
           showIcon
           title={t('host.agentsLoadFailed')}
-          action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>}
+          action={<Button onClick={refresh}>{t('common.refresh')}</Button>}
         />
       ) : loading && hosts.length === 0 ? (
         <Card className="tool-host-empty"><Typography.Text type="secondary">{t('common.loading')}</Typography.Text></Card>

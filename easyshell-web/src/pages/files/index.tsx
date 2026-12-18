@@ -18,39 +18,31 @@ import '../terminal/terminal.css';
 
 export default function FileManagerPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  return <HostFiles key={agentId} agentId={agentId} />;
+}
+
+function HostFiles({ agentId }: { agentId?: string }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [host, setHost] = useState<Agent | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [managerKey, setManagerKey] = useState(0);
+  const [result, setResult] = useState<{ version: number; host?: Agent }>();
   const [hostVersion, setHostVersion] = useState(0);
+  const loading = !!agentId && result?.version !== hostVersion;
+  const host = loading ? undefined : result?.host;
+  const error = !loading && !host;
   const [currentPath, setCurrentPath] = useState('/');
   const [batchUploadOpen, setBatchUploadOpen] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!agentId) {
-      setError(true);
-      setLoading(false);
-      return undefined;
-    }
-    setLoading(true);
-    setError(false);
-    void getHostDetail(agentId)
-      .then(response => {
-        if (cancelled) return;
-        if (response.code === 200 && response.data) {
-          setHost(response.data);
-        } else {
-          setError(true);
-        }
-      })
-      .catch(() => { if (!cancelled) setError(true); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    if (!agentId) return;
+    const request = new AbortController();
+    void getHostDetail(agentId, request.signal).then(response => {
+      if (request.signal.aborted) return;
+      const host = response.code === 200 && response.data?.id === agentId ? response.data : undefined;
+      setResult({ version: hostVersion, host });
+    }).catch(() => { if (!request.signal.aborted) setResult({ version: hostVersion }); });
+    return () => request.abort();
   }, [agentId, hostVersion]);
 
   const online = host?.status === 1;
@@ -65,11 +57,11 @@ export default function FileManagerPage() {
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/files')}>{t('commonTools.backToHosts')}</Button>
         <Button icon={<UploadOutlined />} disabled={!online} onClick={() => setBatchUploadOpen(true)}>{t('terminal.files.batchUploadAction')}</Button>
         <Button icon={<CodeOutlined />} disabled={!online} onClick={() => navigate(`/terminal/${encodeURIComponent(agentId || '')}`)}>{t('host.terminal')}</Button>
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => { setHostVersion(value => value + 1); setManagerKey(key => key + 1); }}>{t('common.refresh')}</Button>
+        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => { setBatchUploadOpen(false); setHostVersion(value => value + 1); }}>{t('common.refresh')}</Button>
       </Space>}
       loading={loading}
     >
-      {!online && !loading && (
+      {host && !online && (
         <Alert
           type="warning"
           showIcon
@@ -87,7 +79,7 @@ export default function FileManagerPage() {
       ) : agentId && host && online ? (
         <div className="file-page-manager" style={{ color: token.colorText }}>
           <FileManager
-            key={managerKey}
+            key={hostVersion}
             agentId={agentId}
             visible
             variant="page"
