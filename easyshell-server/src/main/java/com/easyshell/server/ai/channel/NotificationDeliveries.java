@@ -49,8 +49,20 @@ public class NotificationDeliveries {
 
     @Transactional(propagation = Propagation.NEVER)
     public Receipt submit(long actor, String key, Request request) {
+        return deliver(actor, keyDigest(key), request, null);
+    }
+
+    /** A chat invocation cannot collide with an API-supplied idempotency key. */
+    @Transactional(propagation = Propagation.NEVER)
+    public Receipt submitReviewed(long actor, String invocation, String message, String channel, String revision) {
+        if (revision == null || revision.isBlank() || !revision.equals(router.destinationRevision(channel))) {
+            throw BusinessException.coded(409, "NOTIFICATION_DESTINATION_CHANGED");
+        }
+        return deliver(actor, sha256Hex("chat\0" + keyDigest(invocation)), new Request(message, List.of(channel)), revision);
+    }
+
+    private Receipt deliver(long actor, String id, Request request, String revision) {
         users.requireActive(actor);
-        String id = keyDigest(key);
         if (request == null || request.message() == null || request.message().isBlank() || request.message().length() > 4096
                 || request.channels() == null || request.channels().isEmpty() || request.channels().size() > CHANNELS.size()) {
             throw BusinessException.coded(400, "NOTIFICATION_INVALID_REQUEST");
@@ -60,6 +72,7 @@ public class NotificationDeliveries {
         String scope = String.join(",", channels);
         String digest = sha256Hex(scope + '\0' + request.message());
         String body = filter.filter(request.message());
+        if (revision != null && !body.equals(request.message())) throw BusinessException.coded(409, "NOTIFICATION_MESSAGE_CHANGED");
         try {
             transaction.executeWithoutResult(tx -> {
                 jdbc.update("""
@@ -72,7 +85,7 @@ public class NotificationDeliveries {
             return read(actor, id, digest);
         }
         try {
-            for (var channel : channels) send(actor, id, channel, body);
+            for (var channel : channels) send(actor, id, channel, body, revision);
         } catch (RuntimeException interrupted) {
             // The claim is durable. A later interruption cannot reject an earlier platform acknowledgement.
             throw BusinessException.coded(503, "NOTIFICATION_DELIVERY_UNCERTAIN");
@@ -80,7 +93,7 @@ public class NotificationDeliveries {
         return read(actor, id, digest);
     }
 
-    private void send(long actor, String id, String channel, String body) {
+    private void send(long actor, String id, String channel, String body, String revision) {
         // Commit uncertainty before crossing the platform boundary. Never hold a transaction across network I/O.
         if (jdbc.update("""
                 UPDATE ai_notification_channel SET state='UNKNOWN'
@@ -89,7 +102,8 @@ public class NotificationDeliveries {
         users.requireActive(actor);
         PushReceipt result;
         try {
-            result = router.pushMessageDetailed(channel, body);
+            result = revision == null ? router.pushMessageDetailed(channel, body)
+                    : router.pushMessageDetailed(channel, body, revision);
         } catch (RuntimeException uncertain) {
             return;
         }

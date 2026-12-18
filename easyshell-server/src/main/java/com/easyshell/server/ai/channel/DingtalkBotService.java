@@ -23,7 +23,6 @@ import java.util.Map;
 
 @Component
 public class DingtalkBotService implements BotChannelService {
-    private static final String CONFIG = "ai.channel.dingtalk.";
     private static final String TOKEN_URL = "https://api.dingtalk.com/v1.0/oauth2/accessToken";
     private static final String GROUP_MESSAGE_URL = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
     private static final String USER_MESSAGE_URL = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
@@ -53,12 +52,13 @@ public class DingtalkBotService implements BotChannelService {
     public synchronized void start() {
         active = null;
         // The stored stream mode selects direct HTTP targets. No inbound connection is needed.
-        boolean direct = "stream".equalsIgnoreCase(router.getConfigValue(CONFIG + "mode"));
-        String id = direct ? router.decryptConfig(CONFIG + "client-id") : null;
-        String key = direct ? router.decryptConfig(CONFIG + "client-secret") : null;
-        URI webhook = ChannelHttp.webhookUri(router.decryptConfig(CONFIG + "webhook-url"));
+        var settings = router.settings(getChannelKey());
+        boolean direct = settings.streamMode();
+        String id = direct ? settings.secret("client-id") : null;
+        String key = direct ? settings.secret("client-secret") : null;
+        URI webhook = ChannelHttp.webhookUri(settings.secret("webhook-url"));
         if (direct ? id == null || id.isBlank() || key == null || key.isBlank() : webhook == null) return;
-        active = new Generation(id, key, webhook, router.decryptConfig(CONFIG + "secret"));
+        active = new Generation(settings, id, key, webhook);
     }
 
     @Override
@@ -67,14 +67,8 @@ public class DingtalkBotService implements BotChannelService {
     }
 
     @Override
-    public boolean isRunning() {
-        return active != null;
-    }
-
-    @Override
-    public boolean isStreamMode() {
-        Generation generation = active;
-        return generation != null && generation.clientId != null;
+    public Transport activeTransport() {
+        return active;
     }
 
     public boolean verifySignature(String timestamp, String sign) {
@@ -96,67 +90,63 @@ public class DingtalkBotService implements BotChannelService {
         return URLEncoder.encode(Base64.getEncoder().encodeToString(signData), StandardCharsets.UTF_8);
     }
 
-    @Override
-    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
-        Generation generation = active;
-        if (generation == null) return PushOutcome.CHANNEL_NOT_RUNNING;
-        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
-        if ("webhook".equals(targetId)) return generation.sendWebhookMessage(message);
-        if (targetId == null || generation.clientId == null) return PushOutcome.INVALID_TARGET;
-        String[] target = targetId.split(":", 2);
-        if (target.length != 2 || target[1].isBlank()) return PushOutcome.INVALID_TARGET;
-        return switch (target[0]) {
-            case "group" -> generation.sendApiMessage(target[1].trim(), true, message);
-            case "user" -> generation.sendApiMessage(target[1].trim(), false, message);
-            default -> PushOutcome.INVALID_TARGET;
-        };
-    }
-
-    private final class Generation {
+    private final class Generation extends AppTransport {
+        private static final int PARAM_LIMIT = 15_000;
         private final String clientId;
         private final String clientSecret;
-        private final URI webhook;
-        private final String secret;
-        private String accessToken;
-        private long tokenExpireTime;
 
-        Generation(String clientId, String clientSecret, URI webhook, String secret) {
+        Generation(ChannelMessageRouter.Settings settings, String clientId, String clientSecret, URI webhook) {
+            super(DingtalkBotService.this, settings, outboundHttp, webhook);
             this.clientId = clientId;
             this.clientSecret = clientSecret;
-            this.webhook = webhook;
-            this.secret = secret;
         }
 
-        private boolean current() {
-            return active == this && !Thread.currentThread().isInterrupted();
+        @Override boolean accepts(String target) {
+            if ("webhook".equals(target)) return webhook != null;
+            return clientId != null && target != null && (target.startsWith("group:") || target.startsWith("user:"))
+                    && !target.substring(target.indexOf(':') + 1).isBlank();
         }
 
-        private final WebClient http = ChannelHttp.forGeneration(outboundHttp, this::current);
+        @Override boolean fits(String target, String message) {
+            if ("webhook".equals(target)) return true;
+            try {
+                return parameter(message, true).length <= PARAM_LIMIT;
+            } catch (JsonProcessingException invalid) {
+                return false;
+            }
+        }
 
-        // Only token loads for the same credentials serialize. Stop and replacement never wait on HTTP.
-        private synchronized String token() {
-            if (!current()) return null;
-            long now = System.currentTimeMillis();
-            if (accessToken != null && tokenExpireTime > now + 300_000) return accessToken;
+        @Override PushOutcome send(String target, String message, WebClient http) {
+            if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+            if ("webhook".equals(target)) return sendWebhookMessage(message, http);
+            if (!accepts(target)) return PushOutcome.INVALID_TARGET;
+            return sendApiMessage(target.substring(target.indexOf(':') + 1).trim(), target.startsWith("group:"), message, http);
+        }
+
+        @Override Token requestToken(WebClient http) {
             var response = ChannelHttp.exchange(http.post().uri(TOKEN_URL).contentType(MediaType.APPLICATION_JSON)
                     .bodyValue(Map.of("appKey", clientId, "appSecret", clientSecret)));
             JsonNode body = response.json();
             JsonNode token = body.path("accessToken");
             if (!current() || !response.successful() || !ChannelHttp.hasText(token)) return null;
-            accessToken = token.textValue();
-            tokenExpireTime = now + body.path("expireIn").asLong(7200) * 1000;
-            return accessToken;
+            return new Token(token.textValue(), body.path("expireIn").asLong(7200));
         }
 
-        private PushOutcome sendApiMessage(String target, boolean group, String content) {
+        private byte[] parameter(String content, boolean exact) throws JsonProcessingException {
+            return exact ? objectMapper.writeValueAsBytes(Map.of("content", content))
+                    : ChannelHttp.boundedTextJson(objectMapper, content, PARAM_LIMIT, text -> Map.of("content", text));
+        }
+
+        private PushOutcome sendApiMessage(String target, boolean group, String content, WebClient http) {
             String msgParam;
             try {
-                msgParam = new String(ChannelHttp.boundedTextJson(objectMapper, content, 15_000,
-                        text -> Map.of("content", text)), StandardCharsets.UTF_8);
+                byte[] encoded = parameter(content, http == reviewedHttp);
+                if (encoded.length > PARAM_LIMIT) return PushOutcome.INVALID_MESSAGE;
+                msgParam = new String(encoded, StandardCharsets.UTF_8);
             } catch (JsonProcessingException invalid) {
                 return PushOutcome.INVALID_MESSAGE;
             }
-            String token = token();
+            String token = token(http);
             if (!current()) return PushOutcome.CHANNEL_NOT_RUNNING;
             if (token == null) return PushOutcome.AUTH_UNAVAILABLE;
             Map<String, Object> request = Map.of(
@@ -189,7 +179,7 @@ public class DingtalkBotService implements BotChannelService {
             });
         }
 
-        private PushOutcome sendWebhookMessage(String content) {
+        private PushOutcome sendWebhookMessage(String content, WebClient http) {
             URI url = webhook;
             if (url == null) return PushOutcome.NOT_CONFIGURED;
             try {

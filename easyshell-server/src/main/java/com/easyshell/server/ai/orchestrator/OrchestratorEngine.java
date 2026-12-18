@@ -1739,8 +1739,8 @@ public class OrchestratorEngine {
                 || !(context.scope() instanceof AiToolContext.Global) || isSecurityScanSession(context)) {
             return base;
         }
+        request.getRun().bindInteractiveToolContext(context);
         if (ruleClusterTool != null) {
-            request.getRun().bindInteractiveToolContext(context);
             base.register(Origin.RULE_CLUSTERS, ruleClusterTool.callbacks(context, request.getRun()));
         }
         if (canPinExperience(request)) {
@@ -1788,7 +1788,7 @@ public class OrchestratorEngine {
         if (result.interactive() || context.executionMode() == ChatExecutionMode.BUILD) {
             register(result, Origin.SHELL, scriptExecuteTool.forContext(context));
             register(result, Origin.SOFTWARE, softwareDetectTool.forUser(user, ip));
-            register(result, Origin.NOTIFICATION, notificationTool.forUser(user, ip));
+            register(result, Origin.NOTIFICATION, notificationTool.forContext(context));
             if (hostManageTool != null) register(result, Origin.HOST_MANAGEMENT, hostManageTool.forUser(user, ip));
         }
     }
@@ -2353,7 +2353,8 @@ public class OrchestratorEngine {
 
     private String invokeTool(AiToolContext context, OrchestrationRun run, ToolCallback callback,
                               String arguments, String invocationId) {
-        return ServerToolInvocation.call(invocationId, generation(context) || tracksInvocation(context, run) ? context : null,
+        return ServerToolInvocation.call(invocationId, generation(context) || tracksInvocation(context, run)
+                        || context != null && run.matchesInteractiveToolContext(context) ? context : null,
                 callback.getToolDefinition().name(), () -> callback.call(arguments));
     }
 

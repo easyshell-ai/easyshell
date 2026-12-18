@@ -2,6 +2,8 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.action.BusinessFormTools;
 import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
+import com.easyshell.server.ai.channel.NotificationDeliveries;
+import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -13,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -24,6 +27,14 @@ public final class ChatMessageServerSegments {
     static final String FIELD = "serverSegments";
     private static final String DISPLAY_ONLY = "serverDisplayOnly";
     private static final String DELEGATE = "delegateTask";
+    private static final String NOTIFY = "sendNotification";
+    private static final Set<String> NOTIFICATION_STATUSES = Set.of("REJECTED", "NOT_EXECUTED", "NOT_BOUND",
+            "MODE_REQUIRED", "SCOPE_REQUIRED", "INVALID_TOOL_BATCH", "OUTCOME_UNKNOWN");
+    private static final Set<String> NOTIFICATION_CODES = Set.of("NOTIFICATION_DENIED", "NOTIFICATION_INVALID_CHANNEL",
+            "NOTIFICATION_INVALID_MESSAGE", "NOTIFICATION_INVALID_TYPE", "NOTIFICATION_INVALID_REQUEST",
+            "NOTIFICATION_DESTINATION_UNAVAILABLE", "NOTIFICATION_DESTINATION_CHANGED", "NOTIFICATION_MESSAGE_CHANGED",
+            "NOTIFICATION_DELIVERY_UNCERTAIN", "NOTIFICATION_STATE_CHANGED", "NOTIFICATION_RECEIPT_UNAVAILABLE",
+            "NOTIFICATION_NOT_FOUND", "NOTIFICATION_KEY_CONFLICT", "NOTIFICATION_KEY_INVALID");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectReader RECEIPT = JSON.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
             DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -45,7 +56,7 @@ public final class ChatMessageServerSegments {
     public static boolean protectedTool(String name) {
         return evidenceTool(name) || "findCapabilities".equals(name) || "toolCatalog".equals(name)
                 || "manageTools".equals(name) || DELEGATE.equals(name) || "getTaskResult".equals(name)
-                || "startSecurityInvestigation".equals(name)
+                || "startSecurityInvestigation".equals(name) || NOTIFY.equals(name)
                 || BusinessFormTools.isForm(name)
                 || "pinExperience".equals(name) || "reuseOpsRepair".equals(name)
                 || "listProjectKnowledge".equals(name) || "loadDocumentSkill".equals(name)
@@ -74,10 +85,14 @@ public final class ChatMessageServerSegments {
     /** Iteration history omits private results; ordered segments also need a completion marker. */
     public static String traceResult(String name, String result) {
         if (result == null || !privatePayload(name, result)) return result;
-        if (!DELEGATE.equals(name)) return null;
-        // Legacy receipts can include the entire child response. Only publish structured facts.
+        if (!DELEGATE.equals(name) && !NOTIFY.equals(name)) return null;
+        if (NOTIFY.equals(name) && NOTIFICATION_CODES.contains(result)) return result;
+        // Legacy receipts can echo private arguments or an entire child response.
         try {
-            if (!(RECEIPT.readTree(result) instanceof ObjectNode source)) return null;
+            JsonNode parsed = RECEIPT.readTree(result);
+            if (parsed == null) return null;
+            if (NOTIFY.equals(name)) return notificationReceipt(parsed);
+            if (!(parsed instanceof ObjectNode source)) return null;
             var receipt = JSON.createObjectNode();
             for (var entry : source.properties()) {
                 var value = entry.getValue();
@@ -95,6 +110,36 @@ public final class ChatMessageServerSegments {
         } catch (JsonProcessingException malformed) {
             return null;
         }
+    }
+
+    private static String notificationReceipt(JsonNode source) {
+        // Spring AI quotes non-JSON string results. Never publish free-form errors or legacy previews.
+        if (source.isTextual() && NOTIFICATION_CODES.contains(source.textValue())) return source.textValue();
+        if (!(source instanceof ObjectNode object)) return null;
+        if (!object.has("channels")) {
+            if (!NOTIFICATION_STATUSES.contains(object.path("status").asText(""))) return null;
+            object.retain("status", "executed", "retryable");
+            if (!object.path("executed").isBoolean()) object.remove("executed");
+            if (!object.path("retryable").isBoolean()) object.remove("retryable");
+            return object.toString();
+        }
+        var channels = object.path("channels");
+        if (!channels.isArray() || channels.size() != 1 || !(channels.get(0) instanceof ObjectNode channel)
+                || !NotificationDeliveries.CHANNELS.contains(channel.path("channel").asText(""))
+                || !channel.path("partial").isBoolean() || !(channel.path("targets") instanceof ObjectNode targets)) {
+            return null;
+        }
+        try {
+            PushOutcome.valueOf(channel.path("outcome").asText(""));
+            // The router assigns consecutive ordinals; an arbitrary key could be a real destination.
+            for (int i = 1; i <= targets.size(); i++) {
+                PushOutcome.valueOf(targets.path("target-" + i).asText(""));
+            }
+        } catch (IllegalArgumentException invalidOutcome) {
+            return null;
+        }
+        channel.retain("channel", "outcome", "partial", "targets");
+        return object.retain("channels").toString();
     }
 
     private static String placeholder(String name) {
@@ -121,7 +166,7 @@ public final class ChatMessageServerSegments {
                 if (object.hasNonNull("toolArgs")) object.put("toolArgs", "{}");
                 if (object.hasNonNull("toolResult")) {
                     JsonNode result = object.get("toolResult");
-                    object.put("toolResult", DELEGATE.equals(name)
+                    object.put("toolResult", DELEGATE.equals(name) || NOTIFY.equals(name)
                             ? displayResult(name, result.isTextual() ? result.textValue() : result.toString())
                             : placeholder(name));
                 }

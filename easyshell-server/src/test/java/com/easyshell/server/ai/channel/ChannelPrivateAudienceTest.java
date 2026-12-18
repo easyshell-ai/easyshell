@@ -49,6 +49,12 @@ class ChannelPrivateAudienceTest {
 
     @BeforeEach
     void configure() {
+        var settings = new ChannelMessageRouterTest.Channels();
+        settings.set("telegram", "bot-token", "token");
+        settings.set("discord", "bot-token", "token");
+        settings.set("telegram", "allowed-chat-ids", "123");
+        settings.set("discord", "allowed-channel-ids", "111,333");
+        when(router.settings(anyString())).thenAnswer(call -> settings.router.settings(call.getArgument(0)));
         when(router.getConfigValue("ai.channel.telegram.enabled")).thenReturn("true");
         when(router.getConfigValue("ai.channel.telegram.allowed-chat-ids")).thenReturn("123");
         when(router.decryptConfig("ai.channel.telegram.bot-token")).thenReturn("token");

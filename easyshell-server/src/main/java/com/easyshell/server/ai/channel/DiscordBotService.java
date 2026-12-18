@@ -4,9 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
-import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
-import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
@@ -39,13 +37,14 @@ public class DiscordBotService implements BotChannelService {
     public synchronized void start() {
         stop();
         try {
-            String token = router.decryptConfig(CONFIG + "bot-token");
+            var settings = router.settings(getChannelKey());
+            String token = settings.secret("bot-token");
             if (token == null || token.isBlank()) return;
             WebClient client = ChannelHttp.builder(Duration.ofSeconds(40))
                     .baseUrl("https://discord.com/api/v10")
                     .defaultHeader("Authorization", "Bot " + token)
                     .defaultHeader("Content-Type", "application/json").build();
-            Generation generation = activate(token, client, ChannelExecutors.messageExecutor("discord-msg-handler"));
+            Generation generation = activate(settings, token, client, ChannelExecutors.messageExecutor("discord-msg-handler"));
             generation.poller.submit(generation::pollLoop);
         } catch (RuntimeException failed) {
             stop();
@@ -54,8 +53,14 @@ public class DiscordBotService implements BotChannelService {
     }
 
     synchronized Generation activate(String token, WebClient client, ExecutorService workers) {
+        var settings = router.settings(getChannelKey());
+        if (!token.equals(settings.secret("bot-token"))) throw new IllegalArgumentException("CHANNEL_TOKEN_CHANGED");
+        return activate(settings, token, client, workers);
+    }
+
+    private Generation activate(ChannelMessageRouter.Settings settings, String token, WebClient client, ExecutorService workers) {
         stop();
-        active = new Generation(token, client, workers);
+        active = new Generation(settings, token, client, workers, Sinks.empty());
         return active;
     }
 
@@ -71,15 +76,8 @@ public class DiscordBotService implements BotChannelService {
     }
 
     @Override
-    public boolean isRunning() {
-        return active != null;
-    }
-
-    @Override
-    public PushOutcome pushMessageWithOutcome(String channelId, String message) {
-        Generation generation = active;
-        if (generation == null) return PushOutcome.CHANNEL_NOT_RUNNING;
-        return generation.send(channelId, () -> message);
+    public Transport activeTransport() {
+        return active;
     }
 
     private Set<String> allowedChannels() {
@@ -97,11 +95,11 @@ public class DiscordBotService implements BotChannelService {
         return id.length() != previous.length() ? id.length() > previous.length() : id.compareTo(previous) > 0;
     }
 
-    final class Generation {
+    final class Generation extends Transport {
+        private static final int MAX_LENGTH = 2000;
         private final String token;
-        private final WebClient client;
-        private final Sinks.Empty<Void> stopped = Sinks.empty();
-        private final Set<String> allowed = allowedChannels();
+        private final Sinks.Empty<Void> stopped;
+        private final Set<String> allowed;
         private final ExecutorService workers;
         private final ExecutorService poller = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "discord-polling");
@@ -111,16 +109,26 @@ public class DiscordBotService implements BotChannelService {
         // Owned exclusively by this generation's polling thread.
         private final Map<String, String> cursors = new HashMap<>();
 
-        Generation(String token, WebClient client, ExecutorService workers) {
+        Generation(ChannelMessageRouter.Settings settings, String token, WebClient client, ExecutorService workers,
+                   Sinks.Empty<Void> stopped) {
+            super(DiscordBotService.this, settings, client.mutate().filter((request, next) ->
+                    next.exchange(request).takeUntilOther(stopped.asMono())).build());
             this.token = token;
-            // Fence subscription as well as request construction, including notification callers outside the pool.
-            this.client = client.mutate().filter((request, next) -> Mono.<ClientResponse>defer(() ->
-                    current() ? next.exchange(request) : Mono.empty()).takeUntilOther(stopped.asMono())).build();
+            this.allowed = settings.targets.stream().filter(DiscordBotService::snowflake).collect(Collectors.toUnmodifiableSet());
+            this.stopped = stopped;
             this.workers = workers;
         }
 
-        private boolean current() {
-            return active == this && !Thread.currentThread().isInterrupted();
+        @Override boolean accepts(String channelId) {
+            return snowflake(channelId);
+        }
+
+        @Override boolean fits(String channelId, String message) {
+            return message.length() <= MAX_LENGTH;
+        }
+
+        @Override PushOutcome send(String channelId, String message, WebClient client) {
+            return send(channelId, () -> message, client);
         }
 
         private boolean authorized(String channelId) {
@@ -152,8 +160,8 @@ public class DiscordBotService implements BotChannelService {
             if (!current() || !allowed.contains(channelId)) return;
             String after = cursors.get(channelId);
             var request = after == null
-                    ? client.get().uri("/channels/{id}/messages?limit=1", channelId)
-                    : client.get().uri("/channels/{id}/messages?after={cursor}&limit=50", channelId, after);
+                    ? http.get().uri("/channels/{id}/messages?limit=1", channelId)
+                    : http.get().uri("/channels/{id}/messages?after={cursor}&limit=50", channelId, after);
             var response = ChannelHttp.exchange(request);
             if (!current() || !response.successful()) return;
             JsonNode messages = response.json();
@@ -186,7 +194,7 @@ public class DiscordBotService implements BotChannelService {
 
         private boolean directMessage(String channelId, String user) {
             if (!authorized(channelId)) return false;
-            var response = ChannelHttp.exchange(client.get().uri("/channels/{id}", channelId));
+            var response = ChannelHttp.exchange(http.get().uri("/channels/{id}", channelId));
             if (!response.successful()) return false;
             JsonNode channel = response.json();
             JsonNode type = channel.path("type");
@@ -202,23 +210,23 @@ public class DiscordBotService implements BotChannelService {
                 if (!directMessage(channelId, user) || !authorized(channelId)) return;
                 var reply = router.routeMessage(getChannelKey(), text, channelId + ":" + user,
                         () -> directMessage(channelId, user) && authorized(channelId));
-                if (reply != null && directMessage(channelId, user)) send(channelId, reply);
+                if (reply != null && directMessage(channelId, user)) send(channelId, reply, http);
             } catch (RuntimeException failed) {
                 log.warn("Discord message handling failed");
             }
         }
 
-        private PushOutcome send(String channelId, BoundChannelChatService.Reply reply) {
+        private PushOutcome send(String channelId, BoundChannelChatService.Reply reply, WebClient client) {
             if (!snowflake(channelId)) return PushOutcome.INVALID_TARGET;
             if (!authorized(channelId)) return current() ? PushOutcome.INVALID_TARGET : PushOutcome.CHANNEL_NOT_RUNNING;
             String text = reply.authorizedText();
             if (!current()) return PushOutcome.CHANNEL_NOT_RUNNING;
             if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
-            String truncated = ChannelHttp.truncateCharacters(text, 2000);
+            String truncated = ChannelHttp.truncateCharacters(text, MAX_LENGTH);
             var request = client.post().uri("/channels/{id}/messages", channelId).bodyValue(
                     Map.of("content", truncated, "allowed_mentions", Map.of("parse", List.of())));
-            return ChannelHttp.exchange(request).outcome(response -> ChannelHttp.hasText(response.json().path("id"))
-                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
+            return ChannelHttp.deliver(request, result -> result.outcome(response -> ChannelHttp.hasText(response.json().path("id"))
+                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN));
         }
     }
 }

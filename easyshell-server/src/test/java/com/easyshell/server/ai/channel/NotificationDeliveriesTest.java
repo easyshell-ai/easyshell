@@ -41,6 +41,20 @@ class NotificationDeliveriesTest {
     }
 
     @Test
+    void reviewedMessagesCannotChangeDestinationOrReplayAnUncertainSubmission() {
+        when(router.destinationRevision("telegram")).thenReturn("changed", "reviewed");
+        assertThatThrownBy(() -> notices.submitReviewed(1, KEY, "body", "telegram", "reviewed"))
+                .isInstanceOf(BusinessException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_notification_delivery", Integer.class)).isZero();
+        when(router.pushMessageDetailed("telegram", "body", "reviewed")).thenThrow(new IllegalStateException());
+        var result = notices.submitReviewed(1, KEY, "body", "telegram", "reviewed");
+        assertThat(result.channels().get(0).outcome()).isEqualTo(PushOutcome.UNKNOWN);
+        assertThat(notices.submitReviewed(1, KEY, "body", "telegram", "reviewed")).isEqualTo(result);
+        verify(router).pushMessageDetailed("telegram", "body", "reviewed");
+        assertThatThrownBy(() -> notices.lookup(1, KEY)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
     void duplicateDuringSendingReadsTheClaimAndCannotRepeatAnUncertainPush() throws Exception {
         var request = new Request("Maintenance token=private-value", List.of("wecom", "telegram", "wechat-work"));
         var started = new CompletableFuture<Void>();

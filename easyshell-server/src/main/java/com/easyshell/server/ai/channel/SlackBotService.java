@@ -6,11 +6,9 @@ import org.springframework.context.annotation.Lazy;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.security.MessageDigest;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 @Component
@@ -18,9 +16,7 @@ public class SlackBotService implements BotChannelService {
 
     private final ChannelMessageRouter router;
 
-    private volatile String webhookUrl;
-    private volatile String botToken;
-    private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile Generation active;
 
     public SlackBotService(@Lazy ChannelMessageRouter router) {
         this.router = router;
@@ -32,43 +28,48 @@ public class SlackBotService implements BotChannelService {
     }
 
     @Override
-    public void start() {
-        webhookUrl = router.decryptConfig("ai.channel.slack.webhook-url");
-        botToken = router.decryptConfig("ai.channel.slack.bot-token");
+    public synchronized void start() {
+        active = null;
+        var settings = router.settings(getChannelKey());
+        String webhookUrl = settings.secret("webhook-url");
         if (webhookUrl == null || webhookUrl.isBlank()) {
             log.warn("Slack webhook-url not configured, skipping start");
             return;
         }
-        running.set(true);
+        active = new Generation(settings, webhookUrl);
         log.info("Slack bot started (webhook mode)");
     }
 
     @Override
-    public void stop() {
-        running.set(false);
+    public synchronized void stop() {
+        active = null;
         log.info("Slack bot stopped");
     }
 
     @Override
-    public boolean isRunning() {
-        return running.get();
+    public Transport activeTransport() {
+        return active;
     }
 
-    @Override
-    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
-        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
-        if (!"webhook".equals(targetId)) return PushOutcome.INVALID_TARGET;
-        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
-        URI url = ChannelHttp.webhookUri(webhookUrl);
-        if (url == null) return PushOutcome.NOT_CONFIGURED;
+    private final class Generation extends Webhook {
+        private final String botToken;
 
-        String truncated = ChannelHttp.truncateCharacters(message, 40_000);
-        return ChannelHttp.exchange(ChannelHttp.create().post().uri(url).bodyValue(Map.of("text", truncated)))
-                .outcome(response -> response.status() == 200 && "ok".equals(response.body().strip())
-                        ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
+        Generation(ChannelMessageRouter.Settings settings, String url) {
+            super(SlackBotService.this, settings, url);
+            botToken = settings.secret("bot-token");
+        }
+
+        @Override String bounded(String message) { return ChannelHttp.truncateCharacters(message, 40_000); }
+        @Override Object payload(String text) { return Map.of("text", text); }
+        @Override PushOutcome receipt(ChannelHttp.Response response) {
+            return response.status() == 200 && "ok".equals(response.body().strip())
+                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
+        }
     }
 
     public boolean verifySlackSignature(String timestamp, String rawBody, String expectedSignature) {
+        var generation = active;
+        String botToken = generation == null ? null : generation.botToken;
         if (botToken == null || botToken.isBlank()) {
             log.error("Slack signature verification requested but no signing secret is configured");
             return false;
@@ -85,7 +86,7 @@ public class SlackBotService implements BotChannelService {
                 hexString.append(hex);
             }
             String calculated = "v0=" + hexString.toString();
-            return MessageDigest.isEqual(
+            return active == generation && MessageDigest.isEqual(
                     calculated.getBytes(StandardCharsets.UTF_8),
                     expectedSignature == null ? new byte[0] : expectedSignature.getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {

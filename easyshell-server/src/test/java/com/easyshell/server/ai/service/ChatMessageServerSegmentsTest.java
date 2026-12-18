@@ -1,18 +1,22 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.assistant.GuardedAnswer;
+import com.easyshell.server.ai.channel.NotificationDeliveries;
+import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
-import com.easyshell.server.ai.assistant.GuardedAnswer;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,7 +42,7 @@ class ChatMessageServerSegmentsTest {
     @ParameterizedTest
     @ValueSource(strings = {"pinExperience", "reuseOpsRepair", "listOpsRepairExperience", "getOpsRepairStatus",
             "findCapabilities", "toolCatalog", "manageTools", "loadDocumentSkill", "listProjectKnowledge", "getTaskResult",
-            "notebook", "sessionTodos", "utilities", "findFiles", "readFile", "delegateTask"})
+            "notebook", "sessionTodos", "utilities", "findFiles", "readFile", "delegateTask", "sendNotification"})
     void liveEventsSealedSegmentsAndFallbackReplayKeepIdentityWithoutPayload(String tool) throws Exception {
         var run = new OrchestrationRun();
         run.recordToolCall("call-1", tool, "PRIVATE-args");
@@ -68,6 +72,70 @@ class ChatMessageServerSegmentsTest {
             assertThat(segment.getPartStatus()).isEqualTo("COMPLETED");
             assertThat(segment.getToolResult()).isNotBlank().doesNotContain("PRIVATE-");
         });
+    }
+
+    @Test
+    void rejectedNotificationHidesProposalInLiveEventsIterationHistoryAndRecovery() throws Exception {
+        String name = "sendNotification";
+        String args = "{\"message\":\"PRIVATE-body\",\"channelName\":\"PRIVATE-destination\",\"messageType\":\"info\"}";
+        var call = AgentEvent.toolCall(name, args, "assistant", "proposal");
+        call.setContent(args);
+        ChatMessageServerSegments.protectEvidence(call);
+        assertThat(call.getToolArgs()).isEqualTo("{}");
+        assertThat(call.getContent()).isNull();
+        var denied = AgentEvent.toolResult(name, json.writeValueAsString("NOTIFICATION_INVALID_CHANNEL"), "assistant");
+        ChatMessageServerSegments.protectEvidence(denied);
+        assertThat(denied.getToolResult()).isEqualTo("NOTIFICATION_INVALID_CHANNEL");
+
+        var trace = new AiIterationMessage();
+        trace.setToolName(name);
+        trace.setToolArgs(args);
+        trace.setContent(args);
+        trace.setToolResult("{\"status\":\"REJECTED\",\"executed\":false,\"message\":\"PRIVATE-copy\"}");
+        assertThat(trace.getToolArgs()).isNull();
+        assertThat(trace.getContent()).isNull();
+        assertThat(trace.getToolResult()).isEqualTo("{\"status\":\"REJECTED\",\"executed\":false}");
+
+        var projection = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
+        var legacy = projection.putArray("presentationEvents").addObject().put("type", "TOOL_RESULT")
+                .put("toolName", name).put("callId", "proposal").put("content", args).put("toolArgs", args);
+        legacy.putObject("toolResult").put("status", "NOT_BOUND").put("executed", false).put("message", args);
+        var restored = new AiChatRuns.Event(0, projection);
+        assertThat(json.writeValueAsString(List.of(call, denied, trace, restored)))
+                .contains("proposal", "NOT_BOUND", "NOTIFICATION_INVALID_CHANNEL").doesNotContain("PRIVATE-");
+    }
+
+    @Test
+    void notificationReceiptsSurviveHistoryAndClientMergeWithoutLegacyPayloads() throws Exception {
+        String name = "sendNotification";
+        var receipt = new NotificationDeliveries.Receipt(List.of(new NotificationDeliveries.Channel("telegram",
+                PushOutcome.DELIVERED, true, Map.of("target-1", PushOutcome.DELIVERED, "target-2", PushOutcome.UNKNOWN))));
+        String safe = json.writeValueAsString(receipt);
+        var result = json.readTree(safe);
+        var channel = (ObjectNode) result.at("/channels/0");
+        channel.put("message", "PRIVATE-body");
+        var raw = json.createObjectNode();
+        raw.putArray("serverSegments").addObject().put("kind", "tool").put("toolName", name)
+                .put("toolCallId", "delivery").put("toolArgs", "PRIVATE-args").put("text", "PRIVATE-preview")
+                .put("toolResult", result.toString()).put("partStatus", "COMPLETED");
+        raw.putArray("toolCalls").addObject().put("toolName", name).put("toolArgs", "PRIVATE-copy").set("toolResult", result);
+        var merged = ChatMessageServerSegments.mergeClientProcessData(raw.toString(), raw.toString());
+        assertThat(merged).doesNotContain("PRIVATE-");
+        assertThat(json.readTree(merged).at("/toolCalls/0/toolResult").asText()).isEqualTo(safe);
+        assertThat(ChatMessageServerSegments.readServerSegments(merged)).singleElement().satisfies(tool -> {
+            assertThat(tool.getToolArgs()).isEqualTo("{}");
+            assertThat(tool.getToolResult()).isEqualTo(safe);
+            assertThat(tool.getToolCallId()).isEqualTo("delivery");
+        });
+        var trace = new AiIterationMessage();
+        trace.setToolName(name);
+        trace.setToolResult(result.toString());
+        assertThat(trace.getToolResult()).isEqualTo(safe);
+        for (String unsafe : List.of(safe.replace("target-1", "PRIVATE-target"), safe.replace("UNKNOWN", "PRIVATE-outcome"),
+                safe.replace("telegram", "PRIVATE-channel"), safe + " {}", "NOTIFICATION_PRIVATE")) {
+            trace.setToolResult(unsafe);
+            assertThat(trace.getToolResult()).isNull();
+        }
     }
 
     @Test
@@ -126,7 +194,7 @@ class ChatMessageServerSegmentsTest {
                 .put("toolResult", rejection);
         projection.addObject().put("type", "STEER_ADMITTED").putArray("segments").addObject()
                 .put("toolName", "delegateTask").put("toolArgs", "PRIVATE-sealed").put("text", "PRIVATE-copy");
-        var restored = json.readValue(json.writeValueAsString(java.util.Map.of("sequence", 0, "event", event)),
+        var restored = json.readValue(json.writeValueAsString(Map.of("sequence", 0, "event", event)),
                 AiChatRuns.Event.class);
         var snapshot = new AiChatRuns.Snapshot("run", "s", "COMPLETED", 7, 9, "", false,
                 List.of(restored), "PERSISTENT", 10L);

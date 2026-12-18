@@ -1,29 +1,32 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.ai.channel.*;
+import com.easyshell.server.ai.channel.ChannelMessageRouter;
+import com.easyshell.server.ai.channel.NotificationDeliveries;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
 
 class ToolActiveAccountTest {
-    @Test void notificationBindingRechecksActorAndMasksOutput() {
-        var users=mock(LiteUserAccess.class);var router=mock(ChannelMessageRouter.class);
-        var root=new NotificationTool(router);
-        org.springframework.test.util.ReflectionTestUtils.setField(root,"users",users);
-        org.springframework.test.util.ReflectionTestUtils.setField(root,"filter",new SensitiveDataFilter());
-        var first=root.forUser(1L,"");var second=root.forUser(2L,"");
-        when(router.pushMessageDetailed(eq("telegram"),anyString()))
-                .thenReturn(new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, java.util.Map.of()));
-        assertTrue(first.sendNotification("password=hidden","telegram","info").contains("已发送"));
+    @Test void notificationBindingRechecksActorAndCannotSendOutsideAnInteractiveRun() {
+        var users = mock(LiteUserAccess.class);
+        var router = mock(ChannelMessageRouter.class);
+        var deliveries = mock(NotificationDeliveries.class);
+        var root = new NotificationTool(router, deliveries, users, new SensitiveDataFilter(), null, new ObjectMapper());
+        var first = root.forContext(new AiToolContext(1L, "", "a", new AiToolContext.Global()));
+        var second = root.forContext(new AiToolContext(2L, "", "b", new AiToolContext.Global()));
+        when(router.enabledChannels()).thenReturn(Map.of("telegram", true));
+        assertEquals("NOTIFICATION_DENIED",first.sendNotification("password=hidden","telegram","info"));
         doThrow(new IllegalStateException("disabled")).when(users).requireActive(1L);
-        assertTrue(first.sendNotification("never","telegram","info").contains("失败"));
-        assertTrue(second.sendNotification("safe","telegram","info").contains("已发送"));
-        verify(router,never()).pushMessageDetailed(anyString(),contains("hidden"));
-        verify(router,never()).pushMessageDetailed(anyString(),contains("never"));
+        assertEquals("NOTIFICATION_CHANNELS_UNAVAILABLE",first.listChannels());
+        assertEquals("{\"telegram\":true}",second.listChannels());
+        verifyNoInteractions(deliveries);
     }
 
     @Test void disabledClusterActorCannotReadEvenEmptyMetadata() {

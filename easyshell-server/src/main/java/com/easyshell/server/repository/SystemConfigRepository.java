@@ -16,6 +16,8 @@ public interface SystemConfigRepository extends JpaRepository<SystemConfig, Long
 
     List<SystemConfig> findByConfigGroup(String configGroup);
 
+    List<SystemConfig> findByConfigKeyStartingWithOrderByConfigKey(String prefix);
+
     @org.springframework.data.jpa.repository.Query("""
             select c from SystemConfig c where c.configKey in ('ai.prompt.base','ai.orchestrator.system-prompt-override')
                or c.configKey like 'ai.prompt.task.%' order by c.configKey

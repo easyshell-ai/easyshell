@@ -22,7 +22,6 @@ import java.util.Map;
 
 @Component
 public class FeishuBotService implements BotChannelService {
-    private static final String CONFIG = "ai.channel.feishu.";
     private static final String TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal";
     private static final String SEND_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages";
 
@@ -51,12 +50,13 @@ public class FeishuBotService implements BotChannelService {
     public synchronized void start() {
         active = null;
         // The stored stream mode selects direct HTTP targets. No inbound connection is needed.
-        boolean direct = "stream".equalsIgnoreCase(router.getConfigValue(CONFIG + "mode"));
-        String id = direct ? router.decryptConfig(CONFIG + "app-id") : null;
-        String key = direct ? router.decryptConfig(CONFIG + "app-secret") : null;
-        URI webhook = ChannelHttp.webhookUri(router.decryptConfig(CONFIG + "webhook-url"));
+        var settings = router.settings(getChannelKey());
+        boolean direct = settings.streamMode();
+        String id = direct ? settings.secret("app-id") : null;
+        String key = direct ? settings.secret("app-secret") : null;
+        URI webhook = ChannelHttp.webhookUri(settings.secret("webhook-url"));
         if (direct ? id == null || id.isBlank() || key == null || key.isBlank() : webhook == null) return;
-        active = new Generation(id, key, webhook, router.decryptConfig(CONFIG + "secret"));
+        active = new Generation(settings, id, key, webhook);
     }
 
     @Override
@@ -65,14 +65,8 @@ public class FeishuBotService implements BotChannelService {
     }
 
     @Override
-    public boolean isRunning() {
-        return active != null;
-    }
-
-    @Override
-    public boolean isStreamMode() {
-        Generation generation = active;
-        return generation != null && generation.appId != null;
+    public Transport activeTransport() {
+        return active;
     }
 
     public boolean verifyEventSignature(String timestamp, String nonce, String signature, String rawBody) {
@@ -89,72 +83,77 @@ public class FeishuBotService implements BotChannelService {
         }
     }
 
-    @Override
-    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
-        Generation generation = active;
-        if (generation == null) return PushOutcome.CHANNEL_NOT_RUNNING;
-        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
-        if ("webhook".equals(targetId)) return generation.sendWebhookMessage(message);
-        if (targetId == null || generation.appId == null) return PushOutcome.INVALID_TARGET;
-        String[] target = targetId.split(":", 2);
-        if (target.length != 2) return PushOutcome.INVALID_TARGET;
-        String recipient = target[1].trim();
-        return switch (target[0]) {
-            case "chat" -> recipient.matches("oc_[a-zA-Z0-9]+")
-                    ? generation.sendApiMessage("chat_id", recipient, message) : PushOutcome.INVALID_TARGET;
-            case "user" -> recipient.matches("ou_[a-zA-Z0-9]+")
-                    ? generation.sendApiMessage("open_id", recipient, message) : PushOutcome.INVALID_TARGET;
-            default -> PushOutcome.INVALID_TARGET;
-        };
-    }
-
-    private final class Generation {
+    private final class Generation extends AppTransport {
+        private static final int WEBHOOK_LIMIT = 20_000;
+        private static final int API_LIMIT = 150_000;
         private final String appId;
         private final String appSecret;
-        private final URI webhook;
-        private final String secret;
-        private String accessToken;
-        private long tokenExpireTime;
 
-        Generation(String appId, String appSecret, URI webhook, String secret) {
+        Generation(ChannelMessageRouter.Settings settings, String appId, String appSecret, URI webhook) {
+            super(FeishuBotService.this, settings, outboundHttp, webhook);
             this.appId = appId;
             this.appSecret = appSecret;
-            this.webhook = webhook;
-            this.secret = secret;
         }
 
-        private boolean current() {
-            return active == this && !Thread.currentThread().isInterrupted();
+        @Override boolean accepts(String target) {
+            if ("webhook".equals(target)) return webhook != null;
+            if (appId == null || target == null) return false;
+            String[] parts = target.split(":", 2);
+            if (parts.length != 2) return false;
+            String id = parts[1].trim();
+            return switch (parts[0]) {
+                case "chat" -> id.matches("oc_[a-zA-Z0-9]+");
+                case "user" -> id.matches("ou_[a-zA-Z0-9]+");
+                default -> false;
+            };
         }
 
-        private final WebClient http = ChannelHttp.forGeneration(outboundHttp, this::current);
+        @Override boolean fits(String target, String message) {
+            try {
+                return "webhook".equals(target) ? webhookPayload(message, true).length <= WEBHOOK_LIMIT
+                        : apiPayload(recipient(target), message).length <= API_LIMIT;
+            } catch (GeneralSecurityException | JsonProcessingException invalid) {
+                return false;
+            }
+        }
 
-        private synchronized String token() {
-            if (!current()) return null;
-            long now = System.currentTimeMillis();
-            if (accessToken != null && tokenExpireTime > now + 300_000) return accessToken;
+        private String recipient(String target) {
+            return target.substring(target.indexOf(':') + 1).trim();
+        }
+
+        @Override PushOutcome send(String target, String message, WebClient http) {
+            if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+            if ("webhook".equals(target)) return sendWebhookMessage(message, http);
+            if (!accepts(target)) return PushOutcome.INVALID_TARGET;
+            String type = target.startsWith("chat:") ? "chat_id" : "open_id";
+            return sendApiMessage(type, recipient(target), message, http);
+        }
+
+        @Override Token requestToken(WebClient http) {
             var response = ChannelHttp.exchange(http.post().uri(TOKEN_URL).contentType(MediaType.APPLICATION_JSON)
                     .bodyValue(Map.of("app_id", appId, "app_secret", appSecret)));
             JsonNode body = response.json();
             JsonNode token = body.path("tenant_access_token");
             if (!current() || !response.successful() || ChannelHttp.codeOutcome(body.path("code")) != PushOutcome.DELIVERED
                     || !ChannelHttp.hasText(token)) return null;
-            accessToken = token.textValue();
-            tokenExpireTime = now + body.path("expire").asLong(7200) * 1000;
-            return accessToken;
+            return new Token(token.textValue(), body.path("expire").asLong(7200));
         }
 
-        private PushOutcome sendApiMessage(String receiveIdType, String receiveId, String content) {
+        private byte[] apiPayload(String receiveId, String content) throws JsonProcessingException {
+            String contentJson = objectMapper.writeValueAsString(Map.of("text", content));
+            return objectMapper.writeValueAsBytes(Map.of(
+                    "receive_id", receiveId, "msg_type", "text", "content", contentJson));
+        }
+
+        private PushOutcome sendApiMessage(String receiveIdType, String receiveId, String content, WebClient http) {
             byte[] payload;
             try {
-                String contentJson = objectMapper.writeValueAsString(Map.of("text", content));
-                payload = objectMapper.writeValueAsBytes(Map.of(
-                        "receive_id", receiveId, "msg_type", "text", "content", contentJson));
+                payload = apiPayload(receiveId, content);
             } catch (JsonProcessingException invalid) {
                 return PushOutcome.INVALID_MESSAGE;
             }
-            if (payload.length > 150_000) return PushOutcome.INVALID_MESSAGE;
-            String token = token();
+            if (payload.length > API_LIMIT) return PushOutcome.INVALID_MESSAGE;
+            String token = token(http);
             if (!current()) return PushOutcome.CHANNEL_NOT_RUNNING;
             if (token == null) return PushOutcome.AUTH_UNAVAILABLE;
             return ChannelHttp.deliver(http.post().uri(SEND_MESSAGE_URL + "?receive_id_type=" + receiveIdType)
@@ -174,28 +173,35 @@ public class FeishuBotService implements BotChannelService {
             });
         }
 
-        private PushOutcome sendWebhookMessage(String content) {
-            if (webhook == null) return PushOutcome.NOT_CONFIGURED;
+        private byte[] webhookPayload(String content, boolean exact) throws GeneralSecurityException, JsonProcessingException {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("msg_type", "text");
             if (secret != null && !secret.isBlank()) {
                 String timestamp = Long.toString(System.currentTimeMillis() / 1000);
-                try {
-                    String stringToSign = timestamp + "\n" + secret;
-                    Mac mac = Mac.getInstance("HmacSHA256");
-                    mac.init(new SecretKeySpec(stringToSign.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-                    body.put("timestamp", timestamp);
-                    body.put("sign", Base64.getEncoder().encodeToString(mac.doFinal()));
-                } catch (GeneralSecurityException invalid) {
-                    return PushOutcome.NOT_CONFIGURED;
-                }
+                String stringToSign = timestamp + "\n" + secret;
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(stringToSign.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                body.put("timestamp", timestamp);
+                body.put("sign", Base64.getEncoder().encodeToString(mac.doFinal()));
             }
+            if (exact) {
+                body.put("content", Map.of("text", content));
+                return objectMapper.writeValueAsBytes(body);
+            }
+            return ChannelHttp.boundedTextJson(objectMapper, content, WEBHOOK_LIMIT, text -> {
+                body.put("content", Map.of("text", text));
+                return body;
+            });
+        }
+
+        private PushOutcome sendWebhookMessage(String content, WebClient http) {
+            if (webhook == null) return PushOutcome.NOT_CONFIGURED;
             byte[] payload;
             try {
-                payload = ChannelHttp.boundedTextJson(objectMapper, content, 20_000, text -> {
-                    body.put("content", Map.of("text", text));
-                    return body;
-                });
+                payload = webhookPayload(content, http == reviewedHttp);
+                if (payload.length > WEBHOOK_LIMIT) return PushOutcome.INVALID_MESSAGE;
+            } catch (GeneralSecurityException invalid) {
+                return PushOutcome.NOT_CONFIGURED;
             } catch (JsonProcessingException invalid) {
                 return PushOutcome.INVALID_MESSAGE;
             }
