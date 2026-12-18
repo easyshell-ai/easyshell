@@ -138,7 +138,10 @@ func TestConnectAndListenDoesNotLeakPingGoroutine(t *testing.T) {
 
 	before := runtime.NumGoroutine()
 	errs := make(chan error, 1)
-	go func() { errs <- c.connectAndListen(context.Background()) }()
+	go func() {
+		_, err := c.connectAndListen(context.Background())
+		errs <- err
+	}()
 
 	<-connected
 	close(release) // server closes the connection, the agent's read loop fails

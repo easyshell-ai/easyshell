@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -164,11 +165,14 @@ func (c *Client) Start(ctx context.Context) {
 			slog.Info("websocket client stopped")
 			return
 		default:
-			connectedAt := time.Now()
-			if err := c.connectAndListen(ctx); err != nil {
+			connectedFor, err := c.connectAndListen(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
 				slog.Error("websocket connection error", "error", err)
 			}
-			delay = nextReconnectDelay(delay, time.Since(connectedAt))
+			delay = nextReconnectDelay(delay, connectedFor)
 			wait := jitterDelay(delay)
 			select {
 			case <-ctx.Done():
@@ -202,9 +206,9 @@ func jitterDelay(delay time.Duration) time.Duration {
 	return delay + time.Duration(rand.Int64N(2*spread+1)) - time.Duration(spread)
 }
 
-func (c *Client) connectAndListen(ctx context.Context) error {
+func (c *Client) connectAndListen(ctx context.Context) (time.Duration, error) {
 	if err := c.httpClient.RefreshToken(ctx, true); err != nil {
-		return err
+		return 0, err
 	}
 	wsURL := c.buildWSURL()
 	slog.Info("connecting websocket", "url", wsURL)
@@ -217,25 +221,31 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 		header.Set("X-EasyShell-Migration", c.MigrationSession)
 	}
 
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err != nil {
-		return fmt.Errorf("dial: %w", err)
+	// Gorilla's DialContext sets deadlines but a stalled HTTP upgrade may not see cancellation.
+	dialer := *websocket.DefaultDialer
+	var stopClose func() bool
+	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		socket, err := (&net.Dialer{}).DialContext(dialCtx, network, addr)
+		if err == nil {
+			stopClose = context.AfterFunc(ctx, func() { _ = socket.Close() })
+		}
+		return socket, err
 	}
-
-	c.mu.Lock()
-	c.conn = conn
-	c.mu.Unlock()
-
-	// A cancelled context must interrupt a blocked ReadMessage immediately, not
-	// only after the next frame or the 90s read deadline.
-	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopClose()
+	conn, _, err := dialer.DialContext(ctx, wsURL, header)
+	if stopClose != nil {
+		defer stopClose()
+	}
+	if err != nil {
+		return 0, fmt.Errorf("dial: %w", err)
+	}
+	connectedAt := time.Now()
 
 	// One writer owns every data frame. Callers only enqueue; the read path and
 	// ping control frames never wait for a slow socket write.
 	writeCh := make(chan outbound, 256)
 	writerDone := make(chan struct{})
 	c.mu.Lock()
+	c.conn = conn
 	c.writeCh = writeCh
 	c.writerDone = writerDone
 	c.mu.Unlock()
@@ -274,11 +284,11 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return time.Since(connectedAt), nil
 		default:
 			_, message, err := conn.ReadMessage()
 			if err != nil {
-				return fmt.Errorf("read: %w", err)
+				return time.Since(connectedAt), fmt.Errorf("read: %w", err)
 			}
 			c.handleMessage(ctx, message)
 		}
@@ -302,6 +312,7 @@ func pingLoop(ctx context.Context, conn *websocket.Conn, done <-chan struct{}, i
 		case <-ticker.C:
 			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(pingWriteTimeout)); err != nil {
 				slog.Warn("ping send failed", "error", err)
+				_ = conn.Close()
 				return
 			}
 			slog.Debug("ping sent")
@@ -677,6 +688,7 @@ func writeLoop(conn *websocket.Conn, writeCh <-chan outbound, done <-chan struct
 			}
 			if err != nil {
 				slog.Debug("websocket write failed", "error", err)
+				_ = conn.Close()
 				return
 			}
 		case <-done:
