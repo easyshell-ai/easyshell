@@ -171,6 +171,23 @@ class AiChatQuestionServiceTest {
                 .isEqualTo("CANCELLED");
     }
 
+    @Test void missingActiveRunCannotVerifyAPrivateStage() {
+        var q = stage();
+        jdbc.update("UPDATE ai_chat_run_snapshot SET finished=TRUE, status='INTERRUPTED' WHERE run_id='origin'");
+        var receipt = "{\"status\":\"WAITING_INPUT\",\"questionId\":\"" + q.id() + "\"}";
+        assertThat(service.waitingQuestionId(ACTOR, "askUser", receipt)).isNull();
+        assertThat(service.pendingQuestion(ACTOR, q.id())).isNull();
+        assertThat(service.list("chat_1", 1L, false)).isEmpty();
+        assertThat(q.notices().unread(1L, null)).isZero();
+    }
+
+    @Test void unboundToolRunCannotCreateALegacyPublicQuestion() {
+        var run = new OrchestrationRun();
+        assertThatThrownBy(() -> run.call(() -> service.ask(ACTOR, "Which host?", List.of("a"),
+                false, true, false, 300))).isInstanceOf(BusinessException.class).hasMessage("QUESTION_RUN_ENDED");
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_question", String.class)).isEmpty();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"state='CANCELLED'", "run_id='other'", "requested_by=2", "session_id='other'",
             "request_version=2", "request_type='MCP_APPROVAL'", "answer_json='{}'", "expires_at=NOW(6)"})
@@ -257,6 +274,12 @@ class AiChatQuestionServiceTest {
         assertThat(service.answer(q.id(), ANSWER, 1L, "ip").suspended()).isTrue();
         assertThat(q.notices().unread(1L, null)).isZero();
         assertThat(continuations.find(id).state()).isEqualTo("READY");
+        resume(q, id);
+        restart(q, "WAITING_INPUT");
+        assertThat(continuations.claimReady(id)).isNull();
+        assertThat(jdbc.queryForList("SELECT successor_run_id FROM ai_chat_continuation WHERE wait_ref=?",
+                String.class, q.id())).containsExactly("next");
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_question", String.class)).containsExactly(q.id());
     }
 
     @ParameterizedTest

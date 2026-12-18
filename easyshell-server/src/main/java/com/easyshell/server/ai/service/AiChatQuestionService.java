@@ -199,10 +199,11 @@ public class AiChatQuestionService {
                 : Math.max(60, (int) Math.min(continuations.defaultQuestionTtl().toSeconds(), timeoutSeconds));
         String id = UUID.randomUUID().toString();
         OrchestrationRun run = OrchestrationRun.current();
-        if (run != null && (run.isCancelled() || run.sessionId() != null && !run.sessionId().equals(context.sessionId()))) {
+        if (run != null && (run.isCancelled() || run.runId() == null || run.runId().isBlank()
+                || run.sessionId() != null && !run.sessionId().equals(context.sessionId()))) {
             throw new BusinessException(409, "QUESTION_RUN_ENDED");
         }
-        String runId = run != null && run.runId() != null ? run.runId() : activeRun(context.sessionId());
+        String runId = run != null ? run.runId() : activeRun(context.sessionId());
         ObjectNode schema = json.createObjectNode();
         ArrayNode optionArray = schema.putArray("options");
         normalized.forEach(optionArray::add);
@@ -213,6 +214,12 @@ public class AiChatQuestionService {
         // created_at is a display/order column and must share the JVM-local convention used by
         // ai_chat_message. Expiry uses the same storage clock.
         LocalDateTime createdAt = StorageTime.now();
+        if (run != null) {
+            // Arm cleanup before the insert: commit may succeed without an acknowledgement.
+            run.quiescence().whenComplete((ignored, failure) -> {
+                if (!run.isWaitingInput()) cancelUnpublishedAsk(id);
+            });
+        }
         transaction.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
@@ -221,12 +228,8 @@ public class AiChatQuestionService {
                     "AI_CHAT_QUESTION_ASK", "ai_chat_question", id, "session=" + context.sessionId(),
                     context.sourceIp(), "success");
         });
-        if (runId == null) {
-            if (notifications != null) notifications.questionPending(context.userId(), context.sessionId(), null, id, text);
-        } else if (run != null) {
-            run.quiescence().whenComplete((ignored, failure) -> {
-                if (!run.isWaitingInput()) cancelUnpublishedAsk(id);
-            });
+        if (runId == null && notifications != null) {
+            notifications.questionPending(context.userId(), context.sessionId(), null, id, text);
         }
         ObjectNode waiting = json.createObjectNode();
         waiting.put("status", "WAITING_INPUT");
@@ -246,26 +249,18 @@ public class AiChatQuestionService {
         }
     }
 
-    public boolean isWaitingResult(String toolName, String result) {
-        if (!"askUser".equals(toolName) || result == null || result.isBlank()) return false;
-        try {
-            JsonNode node = json.readTree(result);
-            return "WAITING_INPUT".equals(node.path("status").asText());
-        } catch (Exception invalid) {
-            return false;
-        }
-    }
-
     /** Only the trusted askUser tool can suspend, and only for a PENDING row of this session/run. */
     public String waitingQuestionId(AiToolContext context, String toolName, String result) {
-        if (context == null || !isWaitingResult(toolName, result)) return null;
+        if (context == null || !"askUser".equals(toolName) || result == null || result.isBlank()) return null;
+        JsonNode receipt;
         try {
-            String id = json.readTree(result).path("questionId").asText(null);
-            Pending pending = pendingQuestion(context, id, false);
-            return pending == null ? null : pending.questionId();
+            receipt = json.readTree(result);
         } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
             return null;
         }
+        if (!"WAITING_INPUT".equals(receipt.path("status").textValue())) return null;
+        Pending pending = pendingQuestion(context, receipt.path("questionId").textValue(), false);
+        return pending == null ? null : pending.questionId();
     }
 
     private Pending pendingRow(String id) {
@@ -292,8 +287,7 @@ public class AiChatQuestionService {
         if (rows.isEmpty()) return null;
         Pending pending = rows.get(0);
         if (!pending.expiresAt().isAfter(StorageTime.now())) return null;
-        String active = activeRun(context.sessionId());
-        if (pending.runId() != null && active != null && !pending.runId().equals(active)) return null;
+        if (pending.runId() == null || !pending.runId().equals(activeRun(context.sessionId()))) return null;
         return pending;
     }
 

@@ -1,18 +1,41 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.action.BusinessFormTools.Preparation;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.ai.service.ShellInvocationService;
+import com.easyshell.server.ai.service.stream.ChatRunRepository;
+import com.easyshell.server.ai.tool.AskUserTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -132,8 +155,7 @@ class ToolDispatchLoopTest {
         var after = mock(ToolCallback.class);
         var events = new ArrayList<String>();
         var waiting = "{\"status\":\"WAITING_INPUT\",\"questionId\":\"q1\"}";
-        when(questions.isWaitingResult("askUser", waiting)).thenReturn(true);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+        assertThatThrownBy(() ->
                 new ToolDispatchLoop(questions, null).dispatch(
                         List.of(call("1", "askUser"), call("2", "after")),
                         Map.of("askUser", callback(waiting), "after", after),
@@ -141,6 +163,112 @@ class ToolDispatchLoopTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThat(events).containsExactly("call:askUser");
         verifyNoInteractions(after);
+    }
+
+    private enum Fault { INSERT_ACK, PENDING_READ, ACTIVE_READ, PUBLICATION_ROLLBACK, PUBLICATION_ACK }
+
+    private static JdbcTemplate questionReads(DriverManagerDataSource source, Fault fault) {
+        return new JdbcTemplate(source) {
+            @Override public <T> List<T> query(String sql, RowMapper<T> mapper, Object... args) {
+                if (fault == Fault.PENDING_READ && sql.contains("FROM ai_chat_question WHERE id=? AND state='PENDING'")
+                        || fault == Fault.ACTIVE_READ && sql.contains("FROM ai_chat_run_snapshot WHERE session_id=?")) {
+                    throw new DataAccessResourceFailureException(fault.name());
+                }
+                return super.query(sql, mapper, args);
+            }
+        };
+    }
+
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    void questionStorageFaultStopsTheBatchAndOnlyACommittedWaitIsVisible(Fault fault) {
+        var source = new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
+        var jdbc = new JdbcTemplate(source);
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('session',1,'chat',0)");
+        new ChatRunRepository(jdbc).save(new ChatRunRepository.Row("run", "session", "RUNNING",
+                1, 0, "", false, "[]", false, null));
+        var transactions = new DataSourceTransactionManager(source) {
+            private int commits;
+            private boolean publicationAttempted;
+            @Override protected void doCommit(DefaultTransactionStatus status) {
+                // The private insert commits first, followed by the locked publication.
+                commits++;
+                if (commits == 2) {
+                    publicationAttempted = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation "
+                            + "WHERE pending_tool_call_id='q' AND suspended_run_id='run'", Integer.class) == 1;
+                }
+                if (commits == 2 && fault == Fault.PUBLICATION_ROLLBACK) {
+                    super.doRollback(status);
+                    throw new TransactionSystemException(fault.name());
+                }
+                super.doCommit(status);
+                if (commits == 1 && fault == Fault.INSERT_ACK || commits == 2 && fault == Fault.PUBLICATION_ACK) {
+                    throw new TransactionSystemException(fault.name());
+                }
+            }
+        };
+        var access = mock(AiSessionAccess.class);
+        var users = mock(LiteUserAccess.class);
+        when(users.requireActive(1L)).thenReturn(new User());
+        var filter = new SensitiveDataFilter();
+        var json = new ObjectMapper();
+        var notices = new ChatNotificationService(jdbc, filter);
+        var waits = new AiChatContinuationService(jdbc, json, transactions, access);
+        var service = new AiChatQuestionService(questionReads(source, fault), json, users, access,
+                mock(AuditLogService.class), filter, transactions);
+        ReflectionTestUtils.setField(service, "continuations", waits);
+        ReflectionTestUtils.setField(service, "notifications", notices);
+        var engine = mock(OrchestratorEngine.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(engine, "continuations", waits);
+        ReflectionTestUtils.setField(engine, "questionService", service);
+        var run = new OrchestrationRun("run");
+        var request = new OrchestratorRequest();
+        request.setSessionId(context.sessionId());
+        request.setUserId(context.userId());
+        request.setToolContext(context);
+        request.setContinuationFingerprint("fp");
+        request.setRun(run);
+        var ask = ToolCallbacks.from(new AskUserTool(service).forContext(context))[0];
+        var sibling = mock(ToolCallback.class);
+        var calls = List.of(new AssistantMessage.ToolCall("q", "function", "askUser", "{\"question\":\"Which host?\"}"),
+                call("other", "after"), call("again", "askUser"));
+        var events = new ArrayList<String>();
+        var stream = run.events(Runnable::run, sink -> {
+            var batch = new ToolDispatchLoop(service, null).dispatch(calls, Map.of("askUser", ask, "after", sibling),
+                    context, host(new boolean[]{false}, events), true);
+            assertThat(service.list("session", 1L, false)).isEmpty();
+            assertThat(notices.unread(1L, null)).isZero();
+            engine.suspendMainLoop(batch.suspension(), batch.responses(), calls,
+                    List.of(AssistantMessage.builder().content("").toolCalls(calls).build()), request, sink, 1, 1);
+        });
+        switch (fault) {
+            case INSERT_ACK -> assertThatThrownBy(stream::blockLast).isInstanceOf(IllegalStateException.class)
+                    .hasRootCauseInstanceOf(TransactionSystemException.class);
+            case PENDING_READ, ACTIVE_READ -> assertThatThrownBy(stream::blockLast)
+                    .isInstanceOf(DataAccessResourceFailureException.class).hasMessage(fault.name());
+            case PUBLICATION_ROLLBACK -> assertThat(stream.collectList().block()).extracting(AgentEvent::getType)
+                    .containsExactly(AgentEvent.Type.ERROR);
+            case PUBLICATION_ACK -> assertThat(stream.collectList().block()).extracting(AgentEvent::getType)
+                    .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        }
+        assertThat(events).containsExactly("call:askUser");
+        verifyNoInteractions(sibling);
+        boolean published = fault == Fault.PUBLICATION_ACK;
+        assertThat(transactions.publicationAttempted).isEqualTo(published || fault == Fault.PUBLICATION_ROLLBACK);
+        assertThat(run.isWaitingInput()).isEqualTo(published);
+        assertThat(run.isFailed()).isEqualTo(!published);
+        String id = jdbc.queryForObject("SELECT id FROM ai_chat_question", String.class);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question", String.class))
+                .isEqualTo(published ? "PENDING" : "CANCELLED");
+        var visible = published ? List.of(id) : List.<String>of();
+        assertThat(jdbc.queryForList("SELECT wait_ref FROM ai_chat_continuation", String.class))
+                .containsExactlyElementsOf(visible);
+        assertThat(service.list("session", 1L, false)).extracting(AiChatQuestionService.QuestionView::id)
+                .containsExactlyElementsOf(visible);
+        assertThat(service.history("session", 1L, false)).isEmpty();
+        assertThat(notices.list(1L, null, 10)).extracting(ChatNotificationService.NotificationView::requestId)
+                .containsExactlyElementsOf(visible);
     }
 
     @org.junit.jupiter.params.ParameterizedTest

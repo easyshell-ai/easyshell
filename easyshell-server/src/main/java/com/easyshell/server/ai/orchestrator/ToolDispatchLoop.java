@@ -118,6 +118,16 @@ final class ToolDispatchLoop {
                 failure = error;
             }
             if (host.cancelled()) break;
+            if ("askUser".equals(call.name())) {
+                // A thrown callback can still have committed its private question. Never offer a retry
+                // or advance this batch without a verified suspension.
+                if (failure != null) throw new IllegalStateException("Question creation failed", failure);
+                String pendingId = allowSuspension && questions != null
+                        ? questions.waitingQuestionId(context, call.name(), result) : null;
+                if (pendingId == null) throw new IllegalStateException("Unverified pending question");
+                return new Batch(responses, new Suspension("QUESTION", pendingId, call, invocationId,
+                        List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
+            }
             if (allowSuspension && shellInvocations != null && ShellInvocationService.isShellTool(call.name())) {
                 String task = shellInvocations.approvalTaskId(context, host.runId(), invocationId, call.name());
                 if (task != null) {
@@ -130,18 +140,6 @@ final class ToolDispatchLoop {
                 host.afterFailure(call, invocationId, error, System.currentTimeMillis() - started);
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
                 continue;
-            }
-            if ("askUser".equals(call.name())) {
-                String pendingId = allowSuspension && questions != null
-                        ? questions.waitingQuestionId(context, call.name(), result) : null;
-                if (pendingId != null) {
-                    return new Batch(responses,
-                            new Suspension("QUESTION", pendingId, call, invocationId,
-                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
-                }
-                if (questions == null || questions.isWaitingResult(call.name(), result)) {
-                    throw new IllegalStateException("Unverified pending question");
-                }
             }
             host.afterSuccess(call, callback, invocationId, result,
                     System.currentTimeMillis() - started);
