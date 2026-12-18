@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import MultiHostWorkspace from './MultiHostWorkspace';
 import { getHostList } from '../../../api/host';
@@ -59,6 +59,51 @@ afterEach(() => {
 });
 
 describe('multi-host workspace', () => {
+  it('aborts superseded reads and ignores late replies even when the transport resolves', async () => {
+    let finish!: (result: Awaited<ReturnType<typeof getHostList>>) => void;
+    vi.mocked(getHostList).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, message: '', data: [host(1)] });
+    vi.mocked(getClusterList).mockResolvedValue({ code: 200, message: '', data: [] });
+    const view = (mode: 'files' | 'terminal') => (
+      <MemoryRouter initialEntries={['/terminal?hosts=agent-1,Agent-1']}>
+        <MultiHostWorkspace mode={mode} />
+        <Location />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view('files'));
+    rerender(view('terminal'));
+    await screen.findByTestId('terminal-instance-agent-1');
+    expect(vi.mocked(getHostList).mock.calls[0][0]?.aborted).toBe(true);
+    await act(async () => { finish({ code: 200, message: '', data: [host(2)] }); });
+    expect(screen.getByTestId('workspace-location').textContent).toBe('/terminal?hosts=agent-1');
+    expect(screen.queryByTestId('host-workspace-chip-agent-2')).toBeNull();
+  });
+
+  it('keeps the existing terminal mounted on failed refresh and forgets focus when a host is removed', async () => {
+    renderWorkspace([host(1), host(2)]);
+    const chip = await screen.findByTestId('host-workspace-chip-agent-1');
+    fireEvent.click(chip);
+    const terminal = await screen.findByTestId('terminal-instance-agent-1');
+    fireEvent.click(chip);
+    expect(screen.getByTestId('host-workspace-card-agent-1').getAttribute('data-focused')).toBe('true');
+    vi.mocked(getHostList).mockRejectedValueOnce(new Error());
+    fireEvent.click(screen.getByText('common.refresh'));
+    const retry = await screen.findByText('common.retry');
+    expect(screen.getByTestId('terminal-instance-agent-1')).toBe(terminal);
+    vi.mocked(getHostList).mockResolvedValueOnce({ code: 200, message: '', data: [host(2)] });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByTestId('workspace-location').textContent).toBe('/terminal'));
+    expect(screen.queryByTestId('terminal-instance-agent-1')).toBeNull();
+    expect(screen.queryByTestId('host-workspace-chip-agent-1')).toBeNull();
+    const refresh = await screen.findByRole('button', { name: /common\.refresh/, busy: false });
+    fireEvent.click(refresh);
+    expect(getHostList).toHaveBeenCalledTimes(4);
+    const returned = await screen.findByTestId('host-workspace-chip-agent-1');
+    expect(screen.queryByTestId('terminal-instance-agent-1')).toBeNull();
+    fireEvent.click(returned);
+    expect((await screen.findByTestId('host-workspace-card-agent-1')).getAttribute('data-focused')).toBe('false');
+  });
+
   it('opens host cards, focuses a card and syncs the open set in the URL', async () => {
     renderWorkspace([host(1), host(2)]);
     fireEvent.click(await screen.findByTestId('host-workspace-chip-agent-1'));
@@ -80,6 +125,18 @@ describe('multi-host workspace', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: 'terminal.workspace.close' })[0]);
     await waitFor(() => expect(screen.queryByTestId('host-workspace-card-agent-1')).toBeNull());
+  });
+
+  it('requires a new selection after a host replacement with the same ID', async () => {
+    renderWorkspace([{ ...host(1), generation: 1 }]);
+    fireEvent.click(await screen.findByTestId('host-workspace-chip-agent-1'));
+    await screen.findByTestId('terminal-instance-agent-1');
+    vi.mocked(getHostList).mockResolvedValueOnce({ code: 200, message: '', data: [{ ...host(1), generation: 2 }] });
+    fireEvent.click(screen.getByText('common.refresh'));
+    await waitFor(() => expect(screen.getByTestId('workspace-location').textContent).toBe('/terminal'));
+    expect(screen.queryByTestId('terminal-instance-agent-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('host-workspace-chip-agent-1'));
+    await screen.findByTestId('terminal-instance-agent-1');
   });
 
   it('filters the host rail by cluster while keeping hostname and IP search', async () => {

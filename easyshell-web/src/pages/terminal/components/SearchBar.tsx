@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Input, Button, Checkbox, Space, theme } from 'antd';
 import type { InputRef } from 'antd';
 import {
@@ -31,19 +31,19 @@ const SearchBar: React.FC<SearchBarProps> = ({ getSearchAddon, visible, onClose 
 
   const searchOptions = { caseSensitive, regex };
 
-  const findNext = useCallback(() => {
+  const findNext = () => {
     const searchAddon = getSearchAddon();
     if (searchAddon && searchTerm) {
       searchAddon.findNext(searchTerm, searchOptions);
     }
-  }, [getSearchAddon, searchTerm, searchOptions]);
+  };
 
-  const findPrevious = useCallback(() => {
+  const findPrevious = () => {
     const searchAddon = getSearchAddon();
     if (searchAddon && searchTerm) {
       searchAddon.findPrevious(searchTerm, searchOptions);
     }
-  }, [getSearchAddon, searchTerm, searchOptions]);
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {

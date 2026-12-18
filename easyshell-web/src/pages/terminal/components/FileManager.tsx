@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Tooltip, Typography, Upload, Modal, theme, Progress, message } from 'antd';
 import {
   ArrowUpOutlined,
@@ -33,27 +33,59 @@ interface FileManagerProps {
   refreshToken?: number;
 }
 
-const FileManager: React.FC<FileManagerProps> = ({
+const FileManager: React.FC<FileManagerProps> = props => (
+  props.visible && props.agentId
+    ? <HostFiles key={JSON.stringify([props.agentId, props.variant ?? 'panel'])} {...props} />
+    : null
+);
+
+const HostFiles = (props: FileManagerProps) => {
+  const { agentId, onPathChange, refreshToken } = props;
+  const manager = useFileManager(agentId);
+  const { currentPath } = manager;
+  const lastRefreshToken = useRef(refreshToken);
+  const openRoot = useEffectEvent(() => { void manager.navigate('/'); });
+  const refresh = useEffectEvent(() => { void manager.refresh(); });
+
+  useEffect(() => { openRoot(); }, []);
+
+  useEffect(() => {
+    onPathChange?.(agentId, currentPath);
+  }, [agentId, currentPath, onPathChange]);
+
+  useEffect(() => {
+    const previous = lastRefreshToken.current;
+    lastRefreshToken.current = refreshToken;
+    if (previous != null && refreshToken != null && previous !== refreshToken) refresh();
+  }, [refreshToken]);
+
+  return <Directory key={currentPath} {...props} manager={manager} />;
+};
+
+const Directory = ({
   agentId,
-  visible,
   onClose,
   variant = 'panel',
   hostLabel,
   selectable,
   canTransfer = false,
   onTransferRequest,
-  onPathChange,
-  refreshToken,
-}) => {
+  manager,
+}: FileManagerProps & { manager: ReturnType<typeof useFileManager> }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const [pathInput, setPathInput] = useState('/');
+  const [pathInput, setPathInput] = useState(manager.currentPath);
   const [newFolderVisible, setNewFolderVisible] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [selectedNames, setSelectedNames] = useState<Set<string>>(() => new Set());
   const [batchDownload, setBatchDownload] = useState<BatchDownloadState | null>(null);
   const stopDownloadRef = useRef(false);
-  const lastRefreshToken = useRef<number | undefined>(refreshToken);
+  const disposed = useRef(false);
+
+  useLayoutEffect(() => {
+    disposed.current = false;
+    return () => { disposed.current = true; };
+  }, []);
 
   const {
     files,
@@ -70,42 +102,7 @@ const FileManager: React.FC<FileManagerProps> = ({
     rename,
     refresh,
     goUp,
-  } = useFileManager(agentId);
-
-  useEffect(() => {
-    if (visible && agentId) {
-      void navigate('/');
-    }
-  }, [visible, agentId, navigate]);
-
-  useEffect(() => {
-    setPathInput(currentPath);
-    setSelectedNames(new Set());
-  }, [currentPath]);
-
-  useEffect(() => {
-    setSelectedNames(previous => {
-      const available = new Set(files.filter(file => !file.isDir).map(file => file.name));
-      const next = new Set([...previous].filter(name => available.has(name)));
-      return next.size === previous.size ? previous : next;
-    });
-  }, [files]);
-
-  useEffect(() => {
-    if (agentId && currentPath) onPathChange?.(agentId, currentPath);
-  }, [agentId, currentPath, onPathChange]);
-
-  useEffect(() => {
-    if (refreshToken == null) return;
-    if (lastRefreshToken.current == null) {
-      lastRefreshToken.current = refreshToken;
-      return;
-    }
-    if (refreshToken !== lastRefreshToken.current) {
-      lastRefreshToken.current = refreshToken;
-      void refresh();
-    }
-  }, [refreshToken, refresh]);
+  } = manager;
 
   const selectedFiles = useMemo<FileSelectionItem[]>(() => {
     const byName = new Map<string, FileInfo>(files.filter(file => !file.isDir).map(file => [file.name, file]));
@@ -118,6 +115,11 @@ const FileManager: React.FC<FileManagerProps> = ({
         path: currentPath.endsWith('/') ? `${currentPath}${file.name}` : `${currentPath}/${file.name}`,
       }));
   }, [currentPath, files, selectedNames]);
+
+  // A removed file must not become selected again if its name is reused.
+  if (selectedFiles.length !== selectedNames.size) {
+    setSelectedNames(new Set(selectedFiles.map(file => file.name)));
+  }
 
   const selectedBytes = useMemo(
     () => selectedFiles.reduce((total, file) => total + file.size, 0),
@@ -181,6 +183,7 @@ const FileManager: React.FC<FileManagerProps> = ({
       if (stopDownloadRef.current) break;
       setBatchDownload({ done, total, current: file.name });
       const success = await download(file.path, file.name, { silent: true });
+      if (disposed.current) return;
       if (!success) failed += 1;
       done += 1;
       setBatchDownload({ done, total, current: null });
@@ -203,8 +206,6 @@ const FileManager: React.FC<FileManagerProps> = ({
       files: selectedFiles,
     });
   };
-
-  if (!visible) return null;
 
   const page = variant === 'page';
   const card = variant === 'card';

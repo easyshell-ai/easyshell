@@ -96,6 +96,7 @@ export default function BatchUploadModal({
   const [running, setRunning] = useState(false);
 
   useEffect(() => () => {
+    cancelledRef.current = true;
     abortControllersRef.current.forEach(controller => controller.abort());
   }, []);
 
@@ -260,7 +261,7 @@ export default function BatchUploadModal({
           onCancel: () => resolve(false),
         });
       });
-      if (!confirmed) {
+      if (!confirmed || cancelledRef.current) {
         setRunning(false);
         setTasks([]);
         return;

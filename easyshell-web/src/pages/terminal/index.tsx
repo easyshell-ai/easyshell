@@ -27,9 +27,13 @@ function createTab(agentId: string): TerminalTab {
 }
 
 const TerminalPage: React.FC = () => {
+  const { agentId } = useParams<{ agentId: string }>();
+  return <HostTerminal key={agentId} agentId={agentId} />;
+};
+
+const HostTerminal = ({ agentId }: { agentId: string | undefined }) => {
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [host, setHost] = useState<Agent | null>(null);
@@ -43,6 +47,7 @@ const TerminalPage: React.FC = () => {
   const [activeTabId, setActiveTabId] = useState<string>(() =>
     tabs.length > 0 ? tabs[0].id : ''
   );
+  const [draftTabId] = useState(activeTabId);
   const [isFullscreen, setIsFullscreen] = useState(false);
   // On a phone the file manager takes the full workbench width; start with the terminal visible.
   // A pasted remediation draft also starts full-width so long scripts stay readable.
@@ -60,7 +65,7 @@ const TerminalPage: React.FC = () => {
     let cancelled = false;
     void getHostDetail(agentId)
       .then(response => {
-        if (!cancelled && response.code === 200 && response.data) setHost(response.data);
+        if (!cancelled && response.code === 200 && response.data?.id === agentId) setHost(response.data);
       })
       .catch(() => { /* Header falls back to the agent id. */ });
     return () => { cancelled = true; };
@@ -95,24 +100,18 @@ const TerminalPage: React.FC = () => {
   }, [agentId, tabs.length]);
 
   const handleCloseTab = useCallback((tabId: string) => {
-    setTabs(prev => {
-      const newTabs = prev.filter(t => t.id !== tabId);
-      if (newTabs.length === 0) {
-        navigate(-1);
-        return prev;
-      }
-      return newTabs;
-    });
-    if (activeTabId === tabId) {
-      setTabs(prev => {
-        const idx = prev.findIndex(t => t.id === tabId);
-        const newActive = prev[idx > 0 ? idx - 1 : idx + 1];
-        if (newActive) setActiveTabId(newActive.id);
-        return prev;
-      });
+    const index = tabs.findIndex(tab => tab.id === tabId);
+    if (index < 0) return;
+    if (tabs.length === 1) {
+      navigate(-1);
+      return;
     }
-    instanceRefs.current.delete(tabId);
-  }, [activeTabId, navigate]);
+    setTabs(prev => prev.filter(tab => tab.id !== tabId));
+    if (tabId === draftTabId) setManualDraft(null);
+    if (activeTabId === tabId) {
+      setActiveTabId(tabs[index > 0 ? index - 1 : 1].id);
+    }
+  }, [activeTabId, draftTabId, navigate, tabs]);
 
   const handleRenameTab = useCallback((tabId: string, newLabel: string) => {
     setTabs(prev => prev.map(t => t.id === tabId ? { ...t, label: newLabel } : t));
@@ -248,14 +247,14 @@ const TerminalPage: React.FC = () => {
       {/* Terminal area + File manager share one rounded workbench. */}
       <div className="terminal-workbench">
         <div className="terminal-canvas">
-          {tabs.map((tab, index) => (
+          {tabs.map(tab => (
             <TerminalInstance
               key={tab.id}
               ref={setInstanceRef(tab.id)}
               tabId={tab.id}
               agentId={tab.agentId}
               isActive={tab.id === activeTabId}
-              initialDraft={index === 0 ? manualDraft?.content : undefined}
+              initialDraft={tab.id === draftTabId ? manualDraft?.content : undefined}
               onStatusChange={handleStatusChange}
             />
           ))}

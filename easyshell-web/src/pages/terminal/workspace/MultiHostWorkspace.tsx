@@ -43,14 +43,7 @@ const MAX_OPEN = 10;
 
 function parseHostIds(value: string | null): string[] {
   if (!value) return [];
-  return Array.from(
-    new Set(
-      value
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean),
-    ),
-  ).slice(0, MAX_OPEN);
+  return [...new Set(value.split(',').filter(Boolean))].slice(0, MAX_OPEN);
 }
 
 function hostLabel(host: Agent): string {
@@ -58,15 +51,18 @@ function hostLabel(host: Agent): string {
 }
 
 export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceMode }) {
+  return <Workspace key={mode} mode={mode} />;
+}
+
+function Workspace({ mode }: { mode: MultiHostWorkspaceMode }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [hosts, setHosts] = useState<Agent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [inventory, setInventory] = useState({
+    hosts: [] as Agent[], token: -1, failed: false, removed: new Set<string>(),
+  });
   const [search, setSearch] = useState('');
-  const [openIds, setOpenIds] = useState<string[]>(() => parseHostIds(searchParams.get('hosts')));
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, ConnectionStatus>>({});
   const [reloadToken, setReloadToken] = useState(0);
@@ -75,6 +71,23 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
   const [batchUploadOpen, setBatchUploadOpen] = useState(false);
   const [transferSelection, setTransferSelection] = useState<FileTransferSelection | null>(null);
   const clusterFilter = useClusterFilter();
+  const { matches } = clusterFilter;
+  const { hosts } = inventory;
+  const loading = inventory.token !== reloadToken;
+  const loadError = !loading && inventory.failed;
+  const hostById = useMemo(() => new Map(hosts.map((host) => [host.id, host])), [hosts]);
+  const requested = searchParams.get('hosts');
+  const openIds = useMemo(() => {
+    const ids = parseHostIds(requested);
+    if (inventory.token < 0 || (inventory.failed && !hosts.length)) return ids;
+    return ids.filter(id => hostById.has(id) && !inventory.removed.has(id));
+  }, [requested, hostById, inventory, hosts.length]);
+
+  if (focusedId !== null && !openIds.includes(focusedId)) setFocusedId(null);
+  if (transferSelection && (!openIds.includes(transferSelection.sourceAgentId)
+    || hostById.get(transferSelection.sourceAgentId)?.status !== 1)) {
+    setTransferSelection(null);
+  }
 
   const isTerminal = mode === 'terminal';
   const title = isTerminal ? t('terminal.workspace.title') : t('terminal.workspace.filesTitle');
@@ -82,66 +95,77 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
     ? t('terminal.workspace.description')
     : t('terminal.workspace.filesDescription');
 
-  const loadHosts = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const response = await getHostList();
-      if (response.code !== 200) throw new Error('hosts');
-      setHosts(response.data ?? []);
-      setOpenIds((previous) =>
-        previous.filter((id) => (response.data ?? []).some((host) => host.id === id)),
-      );
-    } catch {
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    void loadHosts();
-  }, [loadHosts, reloadToken]);
+    const controller = new AbortController();
+    void getHostList(controller.signal).then(response => {
+      if (controller.signal.aborted) return;
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('hosts');
+      // The workspace URL uses commas as delimiters. Never split one host into other targets.
+      const hosts = response.data.filter(host => host.id && !host.id.includes(','));
+      const refreshed = new Map(hosts.map(host => [host.id, host]));
+      setInventory(previous => {
+        const removed = new Set<string>();
+        for (const host of previous.hosts) {
+          const next = refreshed.get(host.id);
+          // A replacement or newly online PTY requires a fresh, explicit selection.
+          if (next && (next.generation !== host.generation || (isTerminal && host.status !== 1 && next.status === 1))) {
+            removed.add(host.id);
+          }
+        }
+        return { hosts, token: reloadToken, failed: false, removed };
+      });
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setInventory(previous => ({ ...previous, token: reloadToken, failed: true }));
+      }
+    });
+    return () => controller.abort();
+  }, [isTerminal, reloadToken]);
 
-  useEffect(() => {
+  const setOpenIds = useCallback((ids: string[]) => {
     const next = new URLSearchParams(searchParams);
-    if (openIds.length === 0) next.delete('hosts');
-    else next.set('hosts', openIds.join(','));
+    if (ids.length === 0) next.delete('hosts');
+    else next.set('hosts', ids.join(','));
     if (next.toString() !== searchParams.toString()) {
       setSearchParams(next, { replace: true });
     }
-  }, [openIds, searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
-    if (focusedId && !openIds.includes(focusedId)) setFocusedId(null);
-  }, [focusedId, openIds]);
+    if (!loading && !loadError) setOpenIds(openIds);
+  }, [loading, loadError, openIds, setOpenIds]);
 
   const filteredHosts = useMemo(() => {
     const query = search.trim().toLowerCase();
     return hosts.filter((host) => {
-      if (!clusterFilter.matches(host.id)) return false;
+      if (!matches(host.id)) return false;
       if (!query) return true;
       return `${host.hostname || ''} ${host.ip || ''} ${host.id}`.toLowerCase().includes(query);
     });
-  }, [clusterFilter.matches, hosts, search]);
+  }, [matches, hosts, search]);
 
-  const hostById = useMemo(() => new Map(hosts.map((host) => [host.id, host])), [hosts]);
+  const openHosts = (ids: string[]) => {
+    if (ids.some(id => inventory.removed.has(id))) {
+      setInventory(previous => {
+        const removed = new Set(previous.removed);
+        ids.forEach(id => removed.delete(id));
+        return { ...previous, removed };
+      });
+    }
+    setOpenIds([...openIds, ...ids]);
+  };
 
   const addHost = (host: Agent) => {
     if (host.status !== 1) return;
-    if (openIds.includes(host.id)) {
-      setFocusedId(host.id);
-      return;
-    }
     if (openIds.length >= MAX_OPEN) {
       void message.warning(t('terminal.workspace.maxReached'));
       return;
     }
-    setOpenIds((previous) => [...previous, host.id]);
+    openHosts([host.id]);
   };
 
   const closeHost = (agentId: string) => {
-    setOpenIds((previous) => previous.filter((id) => id !== agentId));
+    setOpenIds(openIds.filter((id) => id !== agentId));
     if (focusedId === agentId) setFocusedId(null);
   };
 
@@ -215,7 +239,7 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
     }
     const toAdd = unopenedFilteredOnline.slice(0, slots).map(host => host.id);
     if (toAdd.length > 0) {
-      setOpenIds(previous => [...previous, ...toAdd]);
+      openHosts(toAdd);
     }
   };
 
@@ -245,6 +269,7 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
           )}
           <Button
             icon={<ReloadOutlined />}
+            aria-busy={loading}
             loading={loading}
             onClick={() => setReloadToken((value) => value + 1)}
           >
@@ -286,14 +311,15 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
         </div>
       }
     >
-      {loadError ? (
+      {loadError && (
         <Alert
           type="error"
           showIcon
           title={t('host.agentsLoadFailed')}
           action={<Button onClick={() => setReloadToken((value) => value + 1)}>{t('common.retry')}</Button>}
         />
-      ) : (
+      )}
+      {(!loadError || hosts.length > 0) && (
         <>
           <div className="host-workspace-rail" aria-label={t('terminal.workspace.addHost')}>
             {loading && hosts.length === 0 ? (
@@ -438,7 +464,7 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
                           tabId={agentId}
                           agentId={agentId}
                           isActive={focusedId == null || focused}
-                          onStatusChange={(_tabId, status) => handleStatusChange(agentId, status)}
+                          onStatusChange={handleStatusChange}
                         />
                       ) : (
                         <FileManager
@@ -461,20 +487,26 @@ export default function MultiHostWorkspace({ mode }: { mode: MultiHostWorkspaceM
         </>
       )}
 
-      <BatchUploadModal
-        open={batchUploadOpen}
-        onClose={() => setBatchUploadOpen(false)}
-        hosts={batchHosts}
-        defaultDir={batchDefaultDir}
-        onCompleted={refreshHosts}
-      />
-      <TransferModal
-        open={transferSelection != null}
-        source={transferSelection}
-        targets={transferTargets}
-        onClose={() => setTransferSelection(null)}
-        onCompleted={(targetAgentId) => refreshHosts([targetAgentId])}
-      />
+      {batchUploadOpen && (
+        <BatchUploadModal
+          key={JSON.stringify(batchHosts.map(host => [host.id, host.online]))}
+          open
+          onClose={() => setBatchUploadOpen(false)}
+          hosts={batchHosts}
+          defaultDir={batchDefaultDir}
+          onCompleted={refreshHosts}
+        />
+      )}
+      {transferSelection && (
+        <TransferModal
+          key={JSON.stringify(transferTargets.map(host => host.id))}
+          open
+          source={transferSelection}
+          targets={transferTargets}
+          onClose={() => setTransferSelection(null)}
+          onCompleted={(targetAgentId) => refreshHosts([targetAgentId])}
+        />
+      )}
     </PageShell>
   );
 }

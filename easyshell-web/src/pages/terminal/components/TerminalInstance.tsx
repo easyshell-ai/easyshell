@@ -1,4 +1,4 @@
-import { useEffect, useRef, useImperativeHandle, forwardRef, useCallback } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useImperativeHandle, forwardRef, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { message } from 'antd';
 import { Terminal } from '@xterm/xterm';
@@ -27,43 +27,115 @@ export interface TerminalInstanceRef {
   focus: () => void;
 }
 
-const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
+const TerminalSession = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
   ({ tabId, agentId, isActive, onStatusChange, initialDraft }, ref) => {
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement>(null);
     const termRef = useRef<Terminal | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
     const searchAddonRef = useRef<SearchAddon | null>(null);
-    const sendRef = useRef<(data: string) => boolean>(() => false);
+    const [status, setStatus] = useState<ConnectionStatus>('connecting');
+    const ended = useRef(false);
+    const clipboardRequest = useRef<symbol | null>(null);
     const draftPastedRef = useRef(false);
 
     const copySelection = useCallback(() => {
       if (termRef.current) {
         const selection = termRef.current.getSelection();
         if (selection) {
-          navigator.clipboard.writeText(selection).catch(() => message.error(t('common.copyFailed')));
+          navigator.clipboard.writeText(selection).catch(() => {
+            if (termRef.current) message.error(t('common.copyFailed'));
+          });
         }
       }
     }, [t]);
 
-    const pasteFromClipboard = useCallback(() => {
-      navigator.clipboard.readText().then((text) => {
-        sendRef.current(JSON.stringify({ type: 'input', data: text }));
-      }).catch(() => message.error(t('common.pasteUnavailable')));
-    }, [t]);
+    const announceConnecting = useEffectEvent((term: Terminal) => {
+      onStatusChange(tabId, 'connecting');
+      term.writeln('\x1b[36m' + t('terminal.system') + '\x1b[0m ' + t('terminal.connectingHost'));
+    });
 
-    const focus = useCallback(() => {
-      termRef.current?.focus();
-    }, []);
+    const finishReady = useEffectEvent((term: Terminal) => {
+      if (term !== termRef.current || ended.current) return;
+      fitAddonRef.current?.fit();
+      send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      if (initialDraft && !draftPastedRef.current) {
+        draftPastedRef.current = true;
+        term.paste(initialDraft);
+        if (isActive) term.focus();
+      }
+    });
+
+    const disconnect = (error: boolean) => {
+      const term = termRef.current;
+      if (!term || ended.current) return;
+      ended.current = true;
+      setStatus('disconnected');
+      onStatusChange(tabId, 'disconnected');
+      const color = error ? '\x1b[31m' : '\x1b[33m';
+      term.writeln(`\r\n${color}${t('terminal.system')}\x1b[0m ${error ? t('terminal.connectionError') : t('terminal.disconnectedRefresh')}`);
+    };
+
+    // Disable visibility-driven connection attempts as well as retries after losing the PTY.
+    const { send } = useReconnectingWebSocket(
+      (ticket) => buildTerminalWsUrl(agentId, ticket, window.location),
+      {
+        enabled: !!agentId && status !== 'disconnected',
+        connectKey: agentId,
+        autoReconnect: false,
+        onOpen: () => {
+          if (!ended.current) termRef.current?.writeln('\x1b[36m' + t('terminal.system') + '\x1b[0m ' + t('terminal.wsConnected'));
+        },
+        onMessage: (event: MessageEvent) => {
+          const term = termRef.current;
+          if (!term || ended.current) return;
+          try {
+            const msg = JSON.parse(event.data as string) as { type: string; data?: string };
+            switch (msg.type) {
+              case 'terminal_ready':
+                setStatus('connected');
+                onStatusChange(tabId, 'connected');
+                break;
+              case 'output':
+                if (msg.data) term.write(msg.data);
+                break;
+              case 'error':
+              case 'terminal_error':
+                term.writeln(`\x1b[31m[${t('terminal.error')}]\x1b[0m ${msg.data || t('terminal.unknownError')}`);
+                break;
+            }
+          } catch {
+            term.write(event.data as string);
+          }
+        },
+        onClose: () => disconnect(false),
+        onError: () => disconnect(true),
+      },
+    );
+
+    const pasteFromClipboard = useCallback(() => {
+      if (!isActive || !termRef.current || ended.current) return;
+      const request = Symbol();
+      clipboardRequest.current = request;
+      navigator.clipboard.readText().then((text) => {
+        if (request === clipboardRequest.current && !ended.current) send(JSON.stringify({ type: 'input', data: text }));
+      }).catch(() => {
+        if (request === clipboardRequest.current && !ended.current) message.error(t('common.pasteUnavailable'));
+      });
+    }, [isActive, send, t]);
+
+    const sendTerminalEvent = useEffectEvent((term: Terminal, event: object) => {
+      if (term === termRef.current && !ended.current) send(JSON.stringify(event));
+    });
 
     useImperativeHandle(ref, () => ({
-      searchAddon: searchAddonRef.current,
+      get searchAddon() { return searchAddonRef.current; },
       copySelection,
       pasteFromClipboard,
-      focus,
-    }), [copySelection, pasteFromClipboard, focus]);
+      focus: () => termRef.current?.focus(),
+    }), [copySelection, pasteFromClipboard]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (!containerRef.current || !agentId) return;
 
       const term = new Terminal({
@@ -89,28 +161,23 @@ const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
       fitAddonRef.current = fitAddon;
       searchAddonRef.current = searchAddon;
 
-      setTimeout(() => fitAddon.fit(), 100);
-
-      onStatusChange(tabId, 'connecting');
-      term.writeln('\x1b[36m' + t('terminal.system') + '\x1b[0m ' + t('terminal.connectingHost'));
+      announceConnecting(term);
 
       const inputDisposable = term.onData((data: string) => {
-        sendRef.current(JSON.stringify({ type: 'input', data }));
+        sendTerminalEvent(term, { type: 'input', data });
       });
 
       const resizeDisposable = term.onResize(({ cols, rows }: { cols: number; rows: number }) => {
-        sendRef.current(JSON.stringify({ type: 'resize', cols, rows }));
+        sendTerminalEvent(term, { type: 'resize', cols, rows });
       });
 
-      const handleResize = () => {
-        if (fitAddonRef.current) {
-          fitAddonRef.current.fit();
-        }
-      };
-      window.addEventListener('resize', handleResize);
+      const observer = new ResizeObserver(() => {
+        if (termRef.current === term) fitAddon.fit();
+      });
+      observer.observe(containerRef.current);
 
       return () => {
-        window.removeEventListener('resize', handleResize);
+        observer.disconnect();
         inputDisposable.dispose();
         resizeDisposable.dispose();
         term.dispose();
@@ -118,71 +185,22 @@ const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
         fitAddonRef.current = null;
         searchAddonRef.current = null;
       };
-    }, [agentId, tabId]);
+    }, [agentId]);
 
-    // A terminal cannot replay a lost PTY, so it reconnects manually (page refresh)
-    // instead of silently attaching a new shell. Every attempt still fetches a ticket.
-    const { send } = useReconnectingWebSocket(
-      (ticket) => buildTerminalWsUrl(agentId, ticket, window.location),
-      {
-        enabled: !!agentId,
-        connectKey: agentId,
-        autoReconnect: false,
-        onOpen: () => {
-          termRef.current?.writeln('\x1b[36m' + t('terminal.system') + '\x1b[0m ' + t('terminal.wsConnected'));
-        },
-        onMessage: (event: MessageEvent) => {
-          const term = termRef.current;
-          if (!term) return;
-          try {
-            const msg = JSON.parse(event.data as string) as { type: string; data?: string };
-            switch (msg.type) {
-              case 'terminal_ready':
-                onStatusChange(tabId, 'connected');
-                setTimeout(() => {
-                  fitAddonRef.current?.fit();
-                  sendRef.current(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-                  if (initialDraft && !draftPastedRef.current) {
-                    draftPastedRef.current = true;
-                    term.paste(initialDraft);
-                    term.focus();
-                  }
-                }, 200);
-                break;
-              case 'output':
-                if (msg.data) {
-                  term.write(msg.data);
-                }
-                break;
-              case 'error':
-              case 'terminal_error':
-                term.writeln(`\x1b[31m[${t('terminal.error')}]\x1b[0m ${msg.data || t('terminal.unknownError')}`);
-                break;
-            }
-          } catch {
-            term.write(event.data as string);
-          }
-        },
-        onClose: () => {
-          onStatusChange(tabId, 'disconnected');
-          termRef.current?.writeln('\r\n\x1b[33m' + t('terminal.system') + '\x1b[0m ' + t('terminal.disconnectedRefresh'));
-        },
-        onError: () => {
-          onStatusChange(tabId, 'disconnected');
-          termRef.current?.writeln('\r\n\x1b[31m' + t('terminal.system') + '\x1b[0m ' + t('terminal.connectionError'));
-        },
-      },
-    );
-    sendRef.current = send;
+    useEffect(() => {
+      const term = termRef.current;
+      if (status !== 'connected' || !term) return;
+      const timer = window.setTimeout(() => finishReady(term), 200);
+      return () => window.clearTimeout(timer);
+    }, [status]);
 
     // Refit when tab becomes active
-    useEffect(() => {
-      if (isActive && fitAddonRef.current) {
-        setTimeout(() => {
-          fitAddonRef.current?.fit();
-          termRef.current?.focus();
-        }, 50);
+    useLayoutEffect(() => {
+      if (isActive) {
+        fitAddonRef.current?.fit();
+        termRef.current?.focus();
       }
+      return () => { clipboardRequest.current = null; };
     }, [isActive]);
 
     return (
@@ -199,6 +217,11 @@ const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>(
   }
 );
 
+TerminalSession.displayName = 'TerminalSession';
+
+const TerminalInstance = forwardRef<TerminalInstanceRef, TerminalInstanceProps>((props, ref) => (
+  <TerminalSession key={JSON.stringify([props.agentId, props.tabId])} {...props} ref={ref} />
+));
 TerminalInstance.displayName = 'TerminalInstance';
 
 export default TerminalInstance;

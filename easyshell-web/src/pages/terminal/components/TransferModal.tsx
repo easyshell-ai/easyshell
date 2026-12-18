@@ -77,6 +77,7 @@ export default function TransferModal({
   );
 
   useEffect(() => () => {
+    cancelledRef.current = true;
     abortRef.current?.abort();
   }, []);
 
@@ -160,8 +161,8 @@ export default function TransferModal({
       item.status === 'queued' ? { ...item, status: 'canceled' } : item
     ));
     setRunning(false);
-    if (done + failed > 0) onCompleted(targetId);
     if (!cancelledRef.current && done + failed > 0) {
+      onCompleted(targetId);
       if (failed === 0) void message.success(t('terminal.files.transferDone'));
       else void message.warning(t('terminal.files.transferPartial', { failed }));
     }
