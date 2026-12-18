@@ -22,7 +22,6 @@ import java.util.List;
 public class HostProvisionController {
 
     private final HostProvisionService hostProvisionService;
-    private final com.easyshell.server.service.UnifiedHostQueryService unifiedHosts;
     private final com.easyshell.server.service.provision.HostProvisionAttempts attempts;
     private final HostUninstallService hostUninstallService;
 

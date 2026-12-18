@@ -70,11 +70,7 @@ public interface AgentRepository extends JpaRepository<Agent, String> {
     int changeHeartbeatStatus(@Param("id") String id, @Param("currentStatus") int currentStatus,
                               @Param("next") int next, @Param("now") LocalDateTime now);
 
-    List<Agent> findByStatusAndLastHeartbeatBefore(Integer status, LocalDateTime threshold);
-
     long countByStatus(Integer status);
-
-    List<Agent> findByStatusOrderByLastHeartbeatDesc(Integer status);
 
     @Query("select a.id from Agent a where lower(a.id) like :q "
             + "or lower(a.hostname) like :q or lower(a.ip) like :q "
