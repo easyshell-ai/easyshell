@@ -27,7 +27,9 @@ public class AiInspectController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size, Authentication auth) {
         Long userId = requireUserId(auth);
-        if (page < 0 || size < 1 || size > 100) throw new BusinessException(400, "Invalid pagination");
+        if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
+            throw BusinessException.coded(400, "INVALID_PAGINATION");
+        }
         Page<AiInspectReportVO> result = access.page(userId, page, size).map(this::toVO);
         return R.ok(Map.of("content", result.getContent(), "totalElements", result.getTotalElements(),
                 "totalPages", result.getTotalPages(), "number", result.getNumber(), "size", result.getSize()));
@@ -44,7 +46,7 @@ public class AiInspectController {
     private Long requireUserId(Authentication auth) {
         Long userId = AuditUsers.id(auth);
         if (userId == null || !auth.isAuthenticated()) {
-            throw new BusinessException(403, "Access denied");
+            throw BusinessException.coded(403, "ACCESS_DENIED");
         }
         return userId;
     }

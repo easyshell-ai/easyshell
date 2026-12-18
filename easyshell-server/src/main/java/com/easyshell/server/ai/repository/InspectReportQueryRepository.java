@@ -21,7 +21,7 @@ public class InspectReportQueryRepository {
     public Page<AiInspectReport> page(long actor, int page, int size) {
         var active = em.createNativeQuery("SELECT id FROM sys_user WHERE id=:actor AND status=1")
                 .setParameter("actor", actor).getResultList();
-        if (active.size()!=1) throw new BusinessException(403,"Active user required");
+        if (active.size() != 1) throw BusinessException.coded(403, "ACCESS_DENIED");
         var pageable = PageRequest.of(page,size);
         long total=((Number)em.createNativeQuery("SELECT COUNT(*) FROM ai_inspect_report").getSingleResult()).longValue();
         var rows=em.createNativeQuery("SELECT r.* FROM ai_inspect_report r ORDER BY r.created_at DESC,r.id DESC",AiInspectReport.class)

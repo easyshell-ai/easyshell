@@ -28,4 +28,12 @@ class AiInspectControllerTest {
         assertThatThrownBy(() -> controller.getReport(7L, null)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(access);
     }
+
+    @Test void overflowIsAClientErrorBeforeReadingReports() {
+        var access = mock(InspectReportAccessService.class);
+        var auth = new UsernamePasswordAuthenticationToken(1L, "user", List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        assertThatThrownBy(() -> new AiInspectController(access).listReports(Integer.MAX_VALUE, 100, auth))
+                .isInstanceOf(BusinessException.class).hasFieldOrPropertyWithValue("errorCode", "INVALID_PAGINATION");
+        verifyNoInteractions(access);
+    }
 }
