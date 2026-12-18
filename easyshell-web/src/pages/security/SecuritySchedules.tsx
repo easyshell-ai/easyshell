@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Button,
@@ -103,7 +103,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
   const [scanStatuses, setScanStatuses] = useState<Record<number, SecurityScanStatus | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const requestRef = useRef(0);
+  const [revision, setRevision] = useState(0);
 
   const openScan = (scanId: number) => {
     if (onOpenScan) {
@@ -113,13 +113,16 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
     navigate(securityScanDetailPath(scanId));
   };
 
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
+  const load = () => {
     setLoading(true);
     setError(null);
-    try {
-      const response = await getScheduledTasks();
-      if (request !== requestRef.current) return;
+    setRevision(value => value + 1);
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getScheduledTasks().then(async response => {
+      if (signal.aborted) return;
       if (response.code !== 200 || !response.data) {
         setTasks([]);
         setLatest({});
@@ -131,7 +134,6 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
       const securityTasks = (response.data as SecurityTask[]).filter(
         (task) => task.taskType?.toUpperCase() === 'SECURITY_SCAN',
       );
-      setTasks(securityTasks);
 
       const occurrenceEntries = await Promise.all(
         securityTasks.map(async (task) => {
@@ -148,12 +150,11 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
           }
         }),
       );
-      if (request !== requestRef.current) return;
+      if (signal.aborted) return;
       const latestMap = Object.fromEntries(occurrenceEntries) as Record<
         number,
         SecurityOccurrence | null
       >;
-      setLatest(latestMap);
 
       const scanIds = Array.from(
         new Set(
@@ -166,31 +167,27 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
         scanIds.map(async (scanId) => {
           try {
             const scan = await getSecurityScan(scanId);
-            return [scanId, scan.code === 200 && scan.data ? scan.data.status : null] as const;
+            return [scanId, scan.code === 200 && scan.data?.id === scanId ? scan.data.status : null] as const;
           } catch {
             return [scanId, null] as const;
           }
         }),
       );
-      if (request !== requestRef.current) return;
+      if (signal.aborted) return;
+      setTasks(securityTasks);
+      setLatest(latestMap);
+      setError(null);
       setScanStatuses(
         Object.fromEntries(scanEntries) as Record<number, SecurityScanStatus | null>,
       );
-    } catch (requestError) {
-      if (request !== requestRef.current) return;
+    }).catch(requestError => {
+      if (signal.aborted) return;
       setError(securityRequestError(requestError, t('security.schedules.fetchFailed')));
-    } finally {
-      if (request === requestRef.current) setLoading(false);
-    }
-  }, [t]);
-
-  useEffect(() => {
-    const reqRef = requestRef;
-    void load();
-    return () => {
-      ++reqRef.current;
-    };
-  }, [load]);
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [revision, t]);
 
   const goCreate = () => navigate('/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&create=1');
   const goEdit = (id: number) =>

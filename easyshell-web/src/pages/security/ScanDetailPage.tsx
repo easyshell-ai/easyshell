@@ -34,7 +34,6 @@ import {
   resumeSecurityScan,
   stopSecurityScan,
   type SecurityDisposition,
-  type SecurityFindingSummary,
   type SecurityScan,
   type SecurityScanFinishStatus,
   type SecurityScanTargetState,
@@ -239,12 +238,8 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
 
-  const [findings, setFindings] = useState<SecurityFindingSummary[]>([]);
-  const [findingsTotal, setFindingsTotal] = useState(0);
   const [findingsPage, setFindingsPage] = useState(0);
   const [findingsPageSize, setFindingsPageSize] = useState(20);
-  const [findingsLoading, setFindingsLoading] = useState(false);
-  const [findingsError, setFindingsError] = useState(false);
   const [findingKeyword, setFindingKeyword] = useState('');
   const [findingKeywordInput, setFindingKeywordInput] = useState('');
   const [findingSeverity, setFindingSeverity] = useState<SecuritySeverity | undefined>();
@@ -252,14 +247,20 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
   const [findingSort, setFindingSort] = useState<FindingSort>('lastSeenDesc');
 
   const [selectedFindingId, setSelectedFindingId] = useState<number | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [stopRequested, setStopRequested] = useState(false);
-  const [archiving, setArchiving] = useState(false);
+  type Mutation = 'start' | 'stop' | 'archive';
+  const [mutation, setMutation] = useState<Mutation | null>(null);
+  const mutationOwner = useRef<symbol | null>(null);
+  const starting = mutation === 'start';
+  const stopping = mutation === 'stop';
+  const archiving = mutation === 'archive';
+  const [stopState, setStopState] = useState<'uncertain' | 'requested' | null>(null);
+  const stopFenced = stopState !== null;
+  const [reconciling, setReconciling] = useState(false);
   const [archiveStatus, setArchiveStatus] = useState<SecurityScanFinishStatus | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<SessionApproval[]>([]);
-  const [approvalRefreshes, setApprovalRefreshes] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshOwner = useRef<symbol | null>(null);
   const [decidingApprovals, setDecidingApprovals] = useState<ReadonlySet<string>>(new Set());
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const autoApprovedRef = useRef<Set<string>>(new Set());
@@ -277,80 +278,90 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
     return () => { active.current = false; };
   }, []);
   const canAct = useCallback(() => active.current && controlsAvailable && session.epoch === getSessionEpoch(), [controlsAvailable, session]);
-  const canArchive = controlsAvailable && !isTerminalScanStatus(scan.status) && !scan.canStop;
+  const canArchive = controlsAvailable && !isTerminalScanStatus(scan.status) && !scan.canStop && !stopFenced;
   const scanSessionId = controlsAvailable ? scan.aiSessionId : null;
   const policy = useAutoApprovePolicy(onAutoApproveSaveError, !!scanSessionId && !loadError && !loading, scanSessionId);
   const { policy: autoApprove, version: approvalVersion, isCurrent: policyCurrent, reload: reloadPolicy } = policy;
-  const currentSession = useRef(scanSessionId);
-  useLayoutEffect(() => { currentSession.current = scanSessionId; }, [scanSessionId]);
+  const [approvalRevision, setApprovalRevision] = useState(0);
+  const approvalScope = useMemo(() => ({ scanSessionId, run: scan?.aiRunId, approvalRevision }),
+    [scanSessionId, scan?.aiRunId, approvalRevision]);
+  const [shownScope, setShownScope] = useState(approvalScope);
+  if (shownScope !== approvalScope) {
+    setShownScope(approvalScope);
+    setApprovals([]);
+    setDecidingApprovals(new Set());
+    setApprovalError(null);
+  }
+  const currentScope = useRef(approvalScope);
+  const approvalsReqRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    if (currentScope.current.scanSessionId !== approvalScope.scanSessionId) {
+      autoApprovedRef.current.clear();
+      resolvedApprovalIdsRef.current.clear();
+    }
+    currentScope.current = approvalScope;
+    approvalsReqRef.current = null;
+    decidingApprovalsRef.current.clear();
+  }, [approvalScope]);
 
-  const scanReqRef = useRef(0);
-  const findingsReqRef = useRef(0);
-  const approvalsReqRef = useRef(0);
+  const scanRead = useRef<symbol | null>(null);
+  const lastVersion = useRef<number | null>(null);
+  const acceptScan = useCallback((next: SecurityScan) => {
+    if (lastVersion.current != null && (next.version == null || next.version < lastVersion.current)) return false;
+    lastVersion.current = next.version;
+    setScan(next);
+    setNotFound(false);
+    setLoadError(null);
+    setReconciling(false);
+    // RUNNING and WAITING can still be returned while cancellation drains, even at a newer version.
+    if (isTerminalScanStatus(next.status)) setStopState(null);
+    return true;
+  }, []);
 
   const loadScan = useCallback(
-    async (quiet = false) => {
-      const req = ++scanReqRef.current;
-      if (!quiet) {
-        setLoading(true);
-        setLoadError(null);
-      }
-      try {
-        const res = await getSecurityScan(validId);
-        if (req !== scanReqRef.current) return;
+    (poll = false) => {
+      if (!active.current || mutationOwner.current || (poll && scanRead.current)) return;
+      const req = Symbol();
+      scanRead.current = req;
+      const epoch = getSessionEpoch();
+      const current = () => active.current && scanRead.current === req && epoch === getSessionEpoch();
+      return getSecurityScan(validId).then(res => {
+        if (!current()) return;
         if (res.code === 200 && res.data?.id === validId) {
-          setScan(res.data);
-          setNotFound(false);
-          setLoadError(null);
-          if (isTerminalScanStatus(res.data.status)) {
-            setStopRequested(false);
-          }
+          if (!acceptScan(res.data)) setLoadError(t('security.scans.detailFetchFailed'));
         } else {
           if (res.code === 200) setScan(null);
           if (res.code === 404) setNotFound(true);
           setLoadError(res.message || t('security.scans.detailFetchFailed'));
         }
-      } catch (err: unknown) {
-        if (req !== scanReqRef.current) return;
+      }).catch((err: unknown) => {
+        if (!current()) return;
         const status = (err as { response?: { status?: number } })?.response?.status;
         if (status === 404) setNotFound(true);
         setLoadError(securityRequestError(err, t('security.scans.detailFetchFailed')));
-      } finally {
-        if (req === scanReqRef.current && !quiet) setLoading(false);
-      }
+      }).finally(() => {
+        if (!current()) return;
+        scanRead.current = null;
+        setLoading(false);
+      });
     },
-    [validId, t],
+    [validId, t, acceptScan],
   );
 
-  const loadFindings = useCallback(
-    async (quiet = false) => {
-      const req = ++findingsReqRef.current;
-      if (!quiet) setFindingsLoading(true);
-      setFindingsError(false);
-      try {
-        const res = await getSecurityFindings({
-          scanId: validId,
-          keyword: findingKeyword.trim() || undefined,
-          severity: findingSeverity,
-          status: findingDisposition,
-          page: findingsPage,
-          size: findingsPageSize,
-        });
-        if (req !== findingsReqRef.current) return;
-        if (res.code === 200 && res.data) {
-          setFindings(res.data.items ?? []);
-          setFindingsTotal(res.data.total ?? 0);
-        } else {
-          setFindingsError(true);
-        }
-      } catch {
-        if (req === findingsReqRef.current) setFindingsError(true);
-      } finally {
-        if (req === findingsReqRef.current && !quiet) setFindingsLoading(false);
-      }
-    },
-    [validId, findingsPage, findingsPageSize, findingKeyword, findingSeverity, findingDisposition],
-  );
+  const readFindings = useCallback(() => getSecurityFindings({
+    scanId: validId,
+    keyword: findingKeyword.trim() || undefined,
+    severity: findingSeverity,
+    status: findingDisposition,
+    page: findingsPage,
+    size: findingsPageSize,
+  }), [validId, findingsPage, findingsPageSize, findingKeyword, findingSeverity, findingDisposition]);
+  const shouldPoll = scan != null && !isTerminalScanStatus(scan.status)
+    && scan.launchState !== 'NOT_STARTED' && scan.launchState !== 'UNKNOWN';
+  const { data: findingResult, error: findingsError, loading: findingsLoading, reload: loadFindings } =
+    useOpsResource(readFindings, shouldPoll ? 5000 : undefined, scan != null);
+  const findings = findingResult?.items ?? [];
+  const findingsTotal = findingResult?.total ?? 0;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -360,16 +371,14 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
     return () => window.clearTimeout(timer);
   }, [findingKeywordInput]);
 
-  const loadApprovals = useCallback(async () => {
-    if (!scanSessionId || !canAct()) {
-      setApprovals([]);
-      setApprovalError(null);
-      return;
-    }
-    const req = ++approvalsReqRef.current;
-    try {
-      const res = await getSessionApprovals(scanSessionId, true);
-      if (req !== approvalsReqRef.current || !canAct()) return;
+  const loadApprovals = useCallback((poll = false) => {
+    if (!scanSessionId || !canAct() || currentScope.current !== approvalScope || mutationOwner.current
+      || (poll && approvalsReqRef.current)) return;
+    const req = Symbol();
+    approvalsReqRef.current = req;
+    const current = () => req === approvalsReqRef.current && canAct() && currentScope.current === approvalScope;
+    return getSessionApprovals(scanSessionId, true).then(res => {
+      if (!current()) return;
       if (res.code === 200) {
         const resolved = resolvedApprovalIdsRef.current;
         setApprovals((res.data ?? []).filter(item => !resolved.has(item.id)));
@@ -381,8 +390,8 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
       } else {
         setApprovalError(res.message || t('common.error'));
       }
-    } catch (error) {
-      if (req !== approvalsReqRef.current || !canAct()) return;
+    }).catch(error => {
+      if (!current()) return;
       const status = (error as { response?: { status?: number } })?.response?.status;
       if (status === 403 || status === 404) {
         setApprovals([]);
@@ -390,16 +399,19 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
         return;
       }
       setApprovalError(t('common.error'));
-    }
-  }, [canAct, scanSessionId, t]);
+    }).finally(() => {
+      if (current()) approvalsReqRef.current = null;
+    });
+  }, [canAct, scanSessionId, approvalScope, t]);
 
   const decideApproval = useCallback(async (
     taskId: string,
     decision: 'approved' | 'rejected',
     automatic?: { version: number },
   ) => {
-    const current = () => canAct() && currentSession.current === scanSessionId;
-    if (!current() || !scanSessionId || decidingApprovalsRef.current.has(taskId)) return;
+    const current = () => canAct() && currentScope.current === approvalScope;
+    if (!current() || !scanSessionId || mutationOwner.current || reconciling || stopFenced
+      || decidingApprovalsRef.current.has(taskId)) return;
     decidingApprovalsRef.current.add(taskId);
     setDecidingApprovals(new Set(decidingApprovalsRef.current));
     setApprovalError(null);
@@ -415,7 +427,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
         if (!automatic) {
           message.success(t(decision === 'approved' ? 'chat.executionConfirmed' : 'chat.executionCancelled'));
         }
-        void loadScan(true);
+        void loadScan();
       } else if (!automatic && res.code === 409) {
         // Another page/tab already made the same personal decision.
         resolvedApprovalIdsRef.current.add(taskId);
@@ -436,76 +448,55 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
         void loadApprovals();
       }
     }
-  }, [canAct, scanSessionId, loadApprovals, loadScan, reloadPolicy, t]);
+  }, [canAct, scanSessionId, approvalScope, reconciling, stopFenced, loadApprovals, loadScan, reloadPolicy, t]);
 
   useEffect(() => {
-    const reqRef = scanReqRef;
+    const read = scanRead;
     void loadScan();
-    return () => {
-      ++reqRef.current;
-    };
+    return () => { read.current = null; };
   }, [loadScan]);
 
-  useEffect(() => {
-    const reqRef = findingsReqRef;
-    void loadFindings();
-    return () => {
-      ++reqRef.current;
-    };
-  }, [loadFindings]);
-
-  const shouldPoll =
-    scan != null &&
-    !isTerminalScanStatus(scan.status) &&
-    scan.launchState !== 'NOT_STARTED' &&
-    scan.launchState !== 'UNKNOWN';
+  const refreshAttempt = useCallback(async (poll: boolean) => {
+    if (document.hidden || mutationOwner.current || (poll && scanRead.current)) return;
+    if (!scanSessionId || reconciling || stopFenced || (poll && approvalsReqRef.current)) {
+      await loadScan(poll);
+      return;
+    }
+    // Both halves of a visible refresh must settle before using the page approval policy.
+    const owner = Symbol();
+    refreshOwner.current = owner;
+    setRefreshing(true);
+    await Promise.all([loadScan(poll), loadApprovals(poll)]);
+    if (active.current && refreshOwner.current === owner) {
+      refreshOwner.current = null;
+      setRefreshing(false);
+    }
+  }, [loadScan, loadApprovals, scanSessionId, stopFenced, reconciling]);
 
   useEffect(() => {
     if (!shouldPoll) return undefined;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void loadScan(true);
-      void loadFindings(true);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [shouldPoll, loadScan, loadFindings]);
-
-  useEffect(() => {
-    ++approvalsReqRef.current;
-    autoApprovedRef.current.clear();
-    decidingApprovalsRef.current.clear();
-    resolvedApprovalIdsRef.current.clear();
-    setApprovals([]);
-    setDecidingApprovals(new Set());
-    setApprovalError(null);
-  }, [scanSessionId]);
-
-  useEffect(() => {
-    void loadApprovals();
-    if (!scanSessionId) return undefined;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void loadApprovals();
-    }, shouldPoll ? 5000 : 15000);
-    return () => window.clearInterval(timer);
-  }, [loadApprovals, shouldPoll, scanSessionId]);
-
-  useEffect(() => {
-    if (!scanSessionId || !shouldPoll || loading || starting || stopping || archiving) return;
-    const onVisible = async () => {
-      if (document.hidden || !canAct()) return;
-      // Recheck both the active attempt and its waiting tasks alongside the policy on tab return.
-      setApprovalRefreshes(count => count + 1);
-      await Promise.all([loadScan(true), loadApprovals()]);
-      if (active.current) setApprovalRefreshes(count => count - 1);
-    };
+    const timer = window.setInterval(() => void refreshAttempt(true), 5000);
+    const onVisible = () => void refreshAttempt(false);
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [canAct, loadScan, loadApprovals, shouldPoll, scanSessionId, loading, starting, stopping, archiving]);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [shouldPoll, refreshAttempt]);
 
   useEffect(() => {
-    if (!scanSessionId || !shouldPoll || !canAct() || document.hidden || approvalRefreshes
-      || starting || stopping || stopRequested || archiving
+    if (!scanSessionId || mutation || reconciling || stopFenced) return;
+    const read = approvalsReqRef;
+    void loadApprovals();
+    const timer = shouldPoll ? undefined : window.setInterval(() => {
+      if (!document.hidden) void loadApprovals(true);
+    }, 15000);
+    return () => { read.current = null; window.clearInterval(timer); };
+  }, [loadApprovals, shouldPoll, scanSessionId, mutation, reconciling, stopFenced]);
+
+  useEffect(() => {
+    if (!scanSessionId || !shouldPoll || !canAct() || document.hidden || refreshing
+      || mutation || mutationOwner.current || stopFenced || reconciling || loading || loadError || scanRead.current
       || (scan.status !== 'RUNNING' && scan.status !== 'WAITING') || approvalError || approvalVersion == null
       || !policyCurrent() || !autoApprove.enabled || autoApprove.mode !== 'frontend') return;
     const allowed = new Set<string>(autoApprove.levels);
@@ -516,7 +507,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
       void decideApproval(approval.id, 'approved', { version: approvalVersion });
     }
   }, [approvals, autoApprove, scanSessionId, approvalVersion, policyCurrent, decideApproval, shouldPoll, scan,
-    canAct, approvalRefreshes, starting, stopping, stopRequested, archiving, approvalError]);
+    canAct, refreshing, mutation, stopFenced, reconciling, loading, loadError, approvalError]);
 
   const handleCopyLink = async () => {
     try {
@@ -527,72 +518,60 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
     }
   };
 
-  const handleStart = async (failedRun?: string) => {
-    if (!canAct() || !scan || starting) return;
-    if (failedRun ? !scan.canResume || scan.aiRunId !== failedRun || scan.status !== 'FAILED' : !scan.canStart) return;
-    const request = ++scanReqRef.current;
-    setStarting(true);
+  const mutate = async (kind: Mutation, send: () => ReturnType<typeof stopSecurityScan>, fallback: string) => {
+    if (!canAct() || !scan || mutationOwner.current || reconciling) return;
+    if (stopFenced && !(kind === 'stop' && stopState === 'uncertain')) return;
+    // A write owns the scan until it settles. A read already in flight cannot prove its outcome.
+    const owner = Symbol();
+    mutationOwner.current = owner;
+    refreshOwner.current = null;
+    setRefreshing(false);
+    scanRead.current = null;
+    approvalsReqRef.current = null;
+    const current = () => mutationOwner.current === owner && canAct();
+    setMutation(kind);
+    if (kind === 'stop') setStopState('uncertain');
+    setLoading(false);
+    setReconciling(true);
+    setApprovalRevision(value => value + 1);
     setActionError(null);
+    let accepted = false;
     try {
-      const res = await (failedRun ? resumeSecurityScan(scan.id, failedRun) : startSecurityScan(scan.id));
-      if (request !== scanReqRef.current || !canAct()) return;
-      if (res.code === 200 && res.data?.id === validId) {
-        setScan(res.data);
+      const res = await send();
+      if (!current()) return;
+      if (res.code === 200 && res.data?.id === validId && res.data.actorUserId === session?.userId) {
+        accepted = acceptScan(res.data);
+        if (!accepted) setActionError(fallback);
+        else if (kind === 'stop' && !isTerminalScanStatus(res.data.status)) setStopState('requested');
       } else {
-        setActionError(res.message || t('security.invest.detail.startFailed'));
+        setActionError(res.message || fallback);
       }
     } catch (err) {
-      if (request === scanReqRef.current && canAct()) {
-        setActionError(securityRequestError(err, t('security.invest.detail.startFailed')));
-        if (failedRun) void loadScan();
-      }
+      if (current()) setActionError(securityRequestError(err, fallback));
     } finally {
-      setStarting(false);
+      if (current()) {
+        mutationOwner.current = null;
+        setMutation(null);
+        if (kind === 'archive') setArchiveStatus(null);
+        // Reconcile scan data separately from the stop fence.
+        if (!accepted) void loadScan();
+      }
     }
   };
 
-  const handleStop = async () => {
-    if (!canAct() || !scan?.canStop || stopping) return;
-    const request = ++scanReqRef.current;
-    setStopping(true);
-    setActionError(null);
-    try {
-      const res = await stopSecurityScan(scan.id);
-      if (request !== scanReqRef.current) return;
-      if (res.code === 200 && res.data?.id === validId) {
-        setScan(res.data);
-        if (!isTerminalScanStatus(res.data.status)) {
-          setStopRequested(true);
-        }
-      } else {
-        setActionError(res.message || t('security.invest.detail.stopFailed'));
-      }
-    } catch (err) {
-      setActionError(securityRequestError(err, t('security.invest.detail.stopFailed')));
-    } finally {
-      setStopping(false);
-    }
+  const handleStart = (failedRun?: string) => {
+    if (!scan || (failedRun ? !scan.canResume || scan.aiRunId !== failedRun || scan.status !== 'FAILED' : !scan.canStart)) return;
+    return mutate('start', () => failedRun ? resumeSecurityScan(validId, failedRun) : startSecurityScan(validId),
+      t('security.invest.detail.startFailed'));
   };
 
-  const handleArchiveRecord = async () => {
-    if (!canAct() || !canArchive || !archiveStatus || archiving) return;
-    const request = ++scanReqRef.current;
-    setArchiving(true);
-    setActionError(null);
-    try {
-      const res = await finishSecurityScan(scan.id, archiveStatus);
-      if (request !== scanReqRef.current) return;
-      if (res.code === 200 && res.data?.id === validId) {
-        setScan(res.data);
-      } else {
-        setActionError(res.message || t('security.invest.detail.archiveFailed'));
-      }
-    } catch (err) {
-      setActionError(securityRequestError(err, t('security.invest.detail.archiveFailed')));
-    } finally {
-      setArchiving(false);
-      setArchiveStatus(null);
-    }
+  const handleStop = () => {
+    if (scan?.canStop) return mutate('stop', () => stopSecurityScan(validId), t('security.invest.detail.stopFailed'));
+  };
+
+  const handleArchiveRecord = () => {
+    if (!canArchive || !archiveStatus) return;
+    return mutate('archive', () => finishSecurityScan(validId, archiveStatus), t('security.invest.detail.archiveFailed'));
   };
 
   const visibleApprovals = approvals.filter(approval => {
@@ -653,7 +632,9 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
           <Button
             icon={<ReloadOutlined />}
             loading={loading}
+            disabled={!!mutation}
             onClick={() => {
+              setLoading(true);
               void loadScan();
               void loadFindings();
             }}
@@ -695,7 +676,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
                     {t(`security.scanType.${scan.scanType}`)}
                   </Tag>
                   {controlsAvailable && <ScanApprovalControl key={scanSessionId} approvals={policy}
-                    disabled={isTerminalScanStatus(scan.status) || stopping || stopRequested || archiving} />}
+                    disabled={isTerminalScanStatus(scan.status) || stopFenced || archiving} />}
                 </div>
                 <h2 className="security-scan-hero-title">
                   {objective || t('security.invest.detail.noObjective')}
@@ -749,7 +730,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
                     cancelText={t('common.cancel')}
                     onConfirm={() => void handleStop()}
                   >
-                    <Button danger icon={<StopOutlined />} loading={stopping} data-testid="security-scan-stop-btn">
+                    <Button danger icon={<StopOutlined />} loading={stopping} disabled={stopState === 'requested' || reconciling} data-testid="security-scan-stop-btn">
                       {t('security.invest.detail.stopButton')}
                     </Button>
                   </Popconfirm>
@@ -848,7 +829,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
               />
             )}
 
-            {(stopRequested || ((scan.inFlightTasks ?? 0) > 0 && !isTerminalScanStatus(scan.status))) && (
+            {(stopState === 'requested' || ((scan.inFlightTasks ?? 0) > 0 && !isTerminalScanStatus(scan.status))) && (
               <Alert
                 type="warning"
                 showIcon
@@ -999,8 +980,8 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
         open={selectedFindingId !== null}
         onClose={() => setSelectedFindingId(null)}
         onChanged={() => {
-          void loadFindings(true);
-          void loadScan(true);
+          loadFindings();
+          void loadScan();
         }}
         onAddToChat={(fid, title) => navigate(securityFindingChatPath(fid, title))}
       />

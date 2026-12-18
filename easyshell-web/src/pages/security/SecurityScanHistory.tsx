@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Button,
@@ -64,45 +64,40 @@ export default function SecurityScanHistory({
   const { t } = useTranslation();
   const session = useVerifiedSession();
   const navigate = useNavigate();
-  const [items, setItems] = useState<SecurityScanSummary[]>([]);
-  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [status, setStatus] = useState<SecurityScanStatus | undefined>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const requestRef = useRef(0);
-
-  const load = useCallback(() => {
-    const request = ++requestRef.current;
-    setLoading(true);
-    setError(null);
-    getSecurityScans({ status, page, size: pageSize })
-      .then((response) => {
-        if (request !== requestRef.current) return;
-        if (response.code === 200 && response.data) {
-          setItems(response.data.items ?? []);
-          setTotal(response.data.total ?? 0);
-        } else {
-          setError(response.message || t('security.scans.fetchFailed'));
-        }
-      })
-      .catch((err: unknown) => {
-        if (request !== requestRef.current) return;
-        setError(securityRequestError(err, t('security.scans.fetchFailed')));
-      })
-      .finally(() => {
-        if (request === requestRef.current) setLoading(false);
-      });
-  }, [status, page, pageSize, t]);
+  const [revision, setRevision] = useState(0);
+  const load = () => setRevision(value => value + 1);
+  const query = JSON.stringify([session?.epoch, session?.userId, status, page, pageSize]);
+  const key = JSON.stringify([query, revision, refreshToken]);
+  const [result, setResult] = useState<{
+    query: string; key: string; items: SecurityScanSummary[]; total: number; error?: string;
+  }>();
+  const items = result?.query === query ? result.items : [];
+  const total = result?.query === query ? result.total : 0;
+  const loading = result?.key !== key;
+  const error = !loading && result?.error;
 
   useEffect(() => {
-    const reqRef = requestRef;
-    load();
-    return () => {
-      ++reqRef.current;
+    let active = true;
+    const fail = (error: string) => {
+      if (active) setResult(previous => ({ query, key, error,
+        items: previous?.query === query ? previous.items : [],
+        total: previous?.query === query ? previous.total : 0 }));
     };
-  }, [load, refreshToken]);
+    getSecurityScans({ status, page, size: pageSize })
+      .then((response) => {
+        if (!active) return;
+        if (response.code === 200 && response.data) {
+          setResult({ query, key, items: response.data.items ?? [], total: response.data.total ?? 0 });
+        } else {
+          fail(response.message || t('security.scans.fetchFailed'));
+        }
+      })
+      .catch((err: unknown) => fail(securityRequestError(err, t('security.scans.fetchFailed'))));
+    return () => { active = false; };
+  }, [status, page, pageSize, query, key, t]);
 
   useEffect(() => {
     if (requestedScanId != null && requestedScanId > 0) {

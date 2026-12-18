@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useOpsResource } from '../../hooks/useOpsResource';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { Alert, Button, Input, Select, Space, Tabs, Tag } from 'antd';
 import { PlusOutlined, SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -10,8 +12,6 @@ import {
   getSecurityFindings,
   getSecurityOverview,
   type SecurityDisposition,
-  type SecurityFindingSummary,
-  type SecurityOverview,
   type SecurityScan,
   type SecuritySeverity,
 } from '../../api/security';
@@ -46,7 +46,13 @@ export interface SecurityPageProps {
   defaultAiSessionId?: string | null;
 }
 
-export default function SecurityPage({
+export default function SecurityPage(props: SecurityPageProps) {
+  const session = useVerifiedSession();
+  const { search } = useLocation();
+  return <SecurityCenter key={`${session?.epoch}:${session?.userId}:${search}`} {...props} />;
+}
+
+function SecurityCenter({
   onAddToChat,
   onOpenChat,
   hosts: propHosts,
@@ -74,14 +80,7 @@ export default function SecurityPage({
   const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
   const hosts = propHosts ?? loadedHosts;
 
-  const [overview, setOverview] = useState<SecurityOverview | null>(null);
-  const [overviewError, setOverviewError] = useState(false);
-
-  const [findings, setFindings] = useState<SecurityFindingSummary[]>([]);
-  const [findingsLoading, setFindingsLoading] = useState(true);
-  const [findingsError, setFindingsError] = useState(false);
-  const [hasLoadedFindings, setHasLoadedFindings] = useState(false);
-  const [total, setTotal] = useState(0);
+  const { data: overview, error: overviewError, reload: loadOverview } = useOpsResource(getSecurityOverview);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
 
@@ -96,9 +95,6 @@ export default function SecurityPage({
   const [scanOpen, setScanOpen] = useState(false);
   const [requestedScanId, setRequestedScanId] = useState<number | null>(null);
   const [scanRefreshToken, setScanRefreshToken] = useState(0);
-
-  const overviewRequestRef = useRef(0);
-  const findingsRequestRef = useRef(0);
 
   useEffect(() => {
     if (propHosts !== undefined) return undefined;
@@ -115,67 +111,19 @@ export default function SecurityPage({
     };
   }, [propHosts]);
 
-  const loadOverview = useCallback(() => {
-    const request = ++overviewRequestRef.current;
-    setOverviewError(false);
-    getSecurityOverview()
-      .then((response) => {
-        if (request !== overviewRequestRef.current) return;
-        if (response.code === 200 && response.data) setOverview(response.data);
-        else setOverviewError(true);
-      })
-      .catch(() => {
-        if (request === overviewRequestRef.current) setOverviewError(true);
-      });
-  }, []);
-
-  const loadFindings = useCallback(() => {
-    const request = ++findingsRequestRef.current;
-    setFindingsLoading(true);
-    setFindingsError(false);
-    getSecurityFindings({
-      severity,
-      status: disposition,
-      host: host.trim() || undefined,
-      keyword: keyword.trim() || undefined,
-      scanId: scanFilterId ?? undefined,
-      page,
-      size: pageSize,
-    })
-      .then((response) => {
-        if (request !== findingsRequestRef.current) return;
-        if (response.code === 200 && response.data) {
-          setFindings(response.data.items ?? []);
-          setTotal(response.data.total ?? 0);
-          setHasLoadedFindings(true);
-        } else {
-          // Never wipe already loaded rows on a refresh error (§8).
-          setFindingsError(true);
-        }
-      })
-      .catch(() => {
-        if (request === findingsRequestRef.current) setFindingsError(true);
-      })
-      .finally(() => {
-        if (request === findingsRequestRef.current) setFindingsLoading(false);
-      });
-  }, [severity, disposition, host, keyword, scanFilterId, page, pageSize]);
-
-  useEffect(() => {
-    const requestRef = overviewRequestRef;
-    loadOverview();
-    return () => {
-      ++requestRef.current;
-    };
-  }, [loadOverview]);
-
-  useEffect(() => {
-    const requestRef = findingsRequestRef;
-    loadFindings();
-    return () => {
-      ++requestRef.current;
-    };
-  }, [loadFindings]);
+  const readFindings = useCallback(() => getSecurityFindings({
+    severity,
+    status: disposition,
+    host: host.trim() || undefined,
+    keyword: keyword.trim() || undefined,
+    scanId: scanFilterId ?? undefined,
+    page,
+    size: pageSize,
+  }), [severity, disposition, host, keyword, scanFilterId, page, pageSize]);
+  const { data: result, loading: findingsLoading, error: findingsError, reload: loadFindings } = useOpsResource(readFindings);
+  const findings = result?.items ?? [];
+  const total = result?.total ?? 0;
+  const hasLoadedFindings = result != null;
 
   const handleChanged = () => {
     loadFindings();

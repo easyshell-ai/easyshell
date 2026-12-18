@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
+import { getSessionEpoch } from '../../api/request';
 import { Alert, Button, Space, Spin, Tag, Typography } from 'antd';
 import { DownloadOutlined, FilePdfOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -49,7 +51,12 @@ export interface SecurityScanReportsProps {
  * Per-scan report history. Distinguishes unstarted investigations (disabled),
  * in-progress interim stage snapshots, and terminal reports with explicit scope limits.
  */
-export default function SecurityScanReports({
+export default function SecurityScanReports(props: SecurityScanReportsProps) {
+  const session = useVerifiedSession();
+  return <ReportHistory key={`${session?.epoch}:${session?.userId}:${props.scanId}`} {...props} />;
+}
+
+function ReportHistory({
   scanId,
   scanStatus,
   launchState,
@@ -65,42 +72,46 @@ export default function SecurityScanReports({
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const pending = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const generateRef = useRef(false);
   const downloadRef = useRef<number | null>(null);
 
-  const loadReports = useCallback(
-    async (quiet = false) => {
-      const request = ++requestRef.current;
-      if (!quiet) {
-        setLoading(true);
-        setLoadError(null);
-      }
-      try {
-        const response = await getSecurityScanReports(scanId);
-        if (request !== requestRef.current) return;
-        if (response.code === 200) {
-          setReports(response.data ?? []);
-          setLoadError(null);
-        } else {
-          setLoadError(response.message || t('security.reports.loadFailed'));
-        }
-      } catch (error) {
-        if (request !== requestRef.current) return;
-        setLoadError(securityRequestError(error, t('security.reports.loadFailed')));
-      } finally {
-        if (request === requestRef.current) setLoading(false);
-      }
-    },
-    [scanId, t],
-  );
+  const [revision, setRevision] = useState(0);
+  const loadReports = () => {
+    setLoading(true);
+    setLoadError(null);
+    setRevision(value => value + 1);
+  };
 
   useEffect(() => {
-    const reportsRef = requestRef;
-    void loadReports();
-    return () => {
-      ++reportsRef.current;
-    };
-  }, [loadReports]);
+    const reads = requestRef;
+    const request = ++reads.current;
+    pending.current = true;
+    const epoch = getSessionEpoch();
+    const current = () => request === requestRef.current && active.current && epoch === getSessionEpoch();
+    getSecurityScanReports(scanId).then(response => {
+      if (!current()) return;
+      if (response.code === 200 && (response.data ?? []).every(report => report.scanId === scanId)) {
+        setReports(response.data ?? []);
+        setLoadError(null);
+      } else {
+        setLoadError(response.message || t('security.reports.loadFailed'));
+      }
+    }).catch(error => {
+      if (current()) setLoadError(securityRequestError(error, t('security.reports.loadFailed')));
+    }).finally(() => {
+      if (current()) {
+        pending.current = false;
+        setLoading(false);
+      }
+    });
+    return () => { ++reads.current; };
+  }, [revision, scanId, t]);
 
   const sortedReports = useMemo(
     () =>
@@ -117,11 +128,11 @@ export default function SecurityScanReports({
 
   useEffect(() => {
     if (!latestPending) return;
-    const timer = window.setTimeout(() => {
-      void loadReports(true);
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !pending.current) setRevision(value => value + 1);
     }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [latestPending, reports, loadReports]);
+    return () => window.clearInterval(timer);
+  }, [latestPending, reports]);
 
   const notStartedWithoutMaterial =
     launchState === 'NOT_STARTED' && (observationCount ?? 0) === 0;
@@ -134,12 +145,15 @@ export default function SecurityScanReports({
     if (generateRef.current || latestPending || notStartedWithoutMaterial
         || generationBlockedByStatus) return;
     generateRef.current = true;
+    const epoch = getSessionEpoch();
     setGenerating(true);
     setGenerateError(null);
     try {
       const response = await createSecurityScanReport(scanId);
-      if (response.code === 200 && response.data) {
+      if (!active.current || epoch !== getSessionEpoch()) return;
+      if (response.code === 200 && response.data?.scanId === scanId) {
         ++requestRef.current;
+        pending.current = false;
         const report = response.data;
         setReports(previous => [report, ...previous.filter(item => item.id !== report.id)]);
         setLoading(false);
@@ -148,20 +162,22 @@ export default function SecurityScanReports({
         setGenerateError(response.message || t('security.reports.generateFailed'));
       }
     } catch (error) {
-      setGenerateError(securityRequestError(error, t('security.reports.generateFailed')));
+      if (active.current && epoch === getSessionEpoch()) setGenerateError(securityRequestError(error, t('security.reports.generateFailed')));
     } finally {
       generateRef.current = false;
-      setGenerating(false);
+      if (active.current && epoch === getSessionEpoch()) setGenerating(false);
     }
   };
 
   const download = async (report: SecurityReport) => {
     if (downloadRef.current != null || report.status !== 'READY') return;
     downloadRef.current = report.id;
+    const epoch = getSessionEpoch();
     setDownloadingId(report.id);
     setDownloadError(null);
     try {
       const blob = await downloadSecurityReport(report.id);
+      if (!active.current || epoch !== getSessionEpoch()) return;
       const url = URL.createObjectURL(blob);
       try {
         const anchor = document.createElement('a');
@@ -175,10 +191,10 @@ export default function SecurityScanReports({
         URL.revokeObjectURL(url);
       }
     } catch (error) {
-      setDownloadError(securityRequestError(error, t('security.reports.downloadFailed')));
+      if (active.current && epoch === getSessionEpoch()) setDownloadError(securityRequestError(error, t('security.reports.downloadFailed')));
     } finally {
       downloadRef.current = null;
-      setDownloadingId(null);
+      if (active.current && epoch === getSessionEpoch()) setDownloadingId(null);
     }
   };
 

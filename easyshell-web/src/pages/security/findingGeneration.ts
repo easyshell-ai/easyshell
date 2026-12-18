@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getSessionEpoch } from '../../api/request';
 import {
   getSecurityScriptGeneration, startSecurityScriptGeneration,
   type SecurityScriptGeneration, type SecurityScriptKind, type SecurityScriptReceipt,
@@ -103,57 +104,54 @@ function writePending(scope: string, { idempotencyKey, sessionId, runId }: Gener
 export function useFindingGeneration(findingId: number, kind: SecurityScriptKind) {
   const session = useVerifiedSession();
   const scope = session ? `easyshell:finding-generation:${session.userId}:${findingId}:${kind}` : null;
-  const [state, setState] = useState<{ scope: string | null; generation: Generation }>({ scope: null, generation: idle });
-  const generation = state.scope === scope ? state.generation : idle;
+  const epoch = session?.epoch;
+  const initial = useMemo(() => {
+    try {
+      return { epoch, scope, generation: scope ? readPending(scope) ?? idle : idle };
+    } catch {
+      return { epoch, scope, generation: { ...idle, phase: 'FAILED' as const } };
+    }
+  }, [epoch, scope]);
+  const [state, setState] = useState(initial);
+  if (state.scope !== scope || state.epoch !== epoch) setState(initial);
+  const generation = state.generation;
   const request = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (current: Generation) => {
-    if (!scope || !current.idempotencyKey || request.current) return;
+  const load = useCallback((current: Generation) => {
+    if (!scope || epoch !== getSessionEpoch() || !current.idempotencyKey || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     const send = current.phase === 'SUBMITTING' ? startSecurityScriptGeneration : getSecurityScriptGeneration;
-    let next: Generation;
-    try {
-      const response = await send(findingId, kind, current.idempotencyKey, controller.signal);
-      next = response?.code === 200 && !response.errorCode && response.data
-        ? applyGeneration(current, response.data, findingId, kind) : generationFailure(current, response);
-    } catch (error) {
-      next = generationFailure(current, error);
-    }
-    if (controller.signal.aborted) return;
-    request.current = null;
-    if (next === current) return;
-    try {
-      const stored = readPending(scope);
-      if (stored?.idempotencyKey !== current.idempotencyKey) return;
-      if (pending(next)) {
-        if (stored.sessionId !== next.sessionId || stored.runId !== next.runId) writePending(scope, next);
-      } else if (next.phase !== 'DENIED' || current.phase === 'SUBMITTING') {
-        sessionStorage.removeItem(scope);
-      }
-    } catch {
-      // The original key remains recoverable if updating its identity fails.
-    }
-    setState(previous => previous.generation === current ? { scope, generation: next } : previous);
-  }, [findingId, kind, scope]);
+    void send(findingId, kind, current.idempotencyKey, controller.signal)
+      .then(response => response?.code === 200 && !response.errorCode && response.data
+        ? applyGeneration(current, response.data, findingId, kind) : generationFailure(current, response))
+      .catch(error => generationFailure(current, error))
+      .then(next => {
+        if (controller.signal.aborted || epoch !== getSessionEpoch()) return;
+        request.current = null;
+        if (next === current) return;
+        try {
+          const stored = readPending(scope);
+          if (stored?.idempotencyKey !== current.idempotencyKey) return;
+          if (pending(next)) {
+            if (stored.sessionId !== next.sessionId || stored.runId !== next.runId) writePending(scope, next);
+          } else if (next.phase !== 'DENIED' || current.phase === 'SUBMITTING') {
+            sessionStorage.removeItem(scope);
+          }
+        } catch {
+          // The original key remains recoverable if updating its identity fails.
+        }
+        setState(previous => previous.generation === current ? { epoch, scope, generation: next } : previous);
+      });
+  }, [findingId, kind, scope, epoch]);
 
   useLayoutEffect(() => {
-    if (!scope) {
-      setState({ scope, generation: idle });
-      return;
-    }
-    try {
-      const restored = readPending(scope);
-      setState({ scope, generation: restored ?? idle });
-      if (restored) void load(restored);
-    } catch {
-      setState({ scope, generation: { ...idle, phase: 'FAILED' } });
-    }
+    if (initial.generation.phase === 'UNKNOWN') void load(initial.generation);
     return () => {
       request.current?.abort();
       request.current = null;
     };
-  }, [scope, load]);
+  }, [initial, load]);
 
   useEffect(() => {
     if (generation.phase !== 'RUNNING' && generation.phase !== 'WAITING_INPUT') return;
@@ -165,16 +163,16 @@ export function useFindingGeneration(findingId: number, kind: SecurityScriptKind
 
   const busy = !scope || state.scope !== scope || pending(generation) || generation.phase === 'DENIED';
   function start() {
-    if (!scope || busy || request.current) return;
+    if (!scope || busy || request.current || epoch !== getSessionEpoch()) return;
     try {
       const restored = readPending(scope);
       const current: Generation = restored ?? { ...idle, phase: 'SUBMITTING', idempotencyKey: newIdempotencyKey() };
       if (!restored) writePending(scope, current);
-      setState({ scope, generation: current });
+      setState({ scope, epoch, generation: current });
       void load(current);
     } catch {
       // Do not start work that cannot be recovered after leaving the finding.
-      setState({ scope, generation: { ...idle, phase: 'FAILED' } });
+      setState({ scope, epoch, generation: { ...idle, phase: 'FAILED' } });
     }
   }
   function check() {

@@ -1204,6 +1204,25 @@ describe('security scan reports', () => {
     expect(createSecurityScan).not.toHaveBeenCalled();
   });
 
+  it('does not download a PDF that arrives after the account epoch changes', async () => {
+    vi.mocked(getSecurityScanReports).mockResolvedValue(response([report({ id: 9 })]));
+    let finish!: () => void;
+    request.defaults.adapter = config => new Promise(resolve => {
+      finish = () => resolve({
+        data: new Blob(['%PDF-1.4 test'], { type: 'application/pdf' }),
+        status: 200, statusText: 'OK', headers: {}, config,
+      });
+    });
+    const createObjectURL = vi.fn(() => 'blob:previous-account');
+    URL.createObjectURL = createObjectURL;
+    await openScanReports();
+    fireEvent.click(await screen.findByRole('button', { name: /security\.reports\.download/ }));
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await act(async () => { clearSession(); });
+    await act(async () => { finish(); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
   it('downloads a READY PDF with Authorization and releases the object URL', async () => {
     vi.mocked(getSecurityScanReports).mockResolvedValue(
       response([report({ id: 9, reportVersion: 3 })]),

@@ -12,6 +12,7 @@ const evidence = `${workbench}?view=evidence`;
 const readScan = `GET /v1${workbench}`;
 const readApprovals = 'GET /v1/ai/chat/sessions/session-42/approvals';
 const approve = 'POST /v1/ai/auto-approve/confirm';
+const stop = `POST /v1${workbench}/stop`;
 const legacyKey = 'easyshell-chat-auto-approve:user:1';
 const pending = {
   id: 'pending-42', sessionId: 'session-42', name: 'Pending command',
@@ -212,6 +213,125 @@ describe('security scan evidence', () => {
     } finally {
       hidden.mockRestore();
     }
+  });
+
+  it.each(['poll-first', 'stop-first'])('keeps a stop request authoritative across a delayed read: %s', async order => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let finishStop!: (value: SecurityScan) => void;
+    let finishRead!: (value: SecurityScan) => void;
+    const { requests, replies, decisions } = mount(workbench, {
+      [readApprovals]: [],
+      [stop]: new Promise(resolve => { finishStop = resolve; }),
+    });
+    await screen.findByTestId('security-scan-auto-approve');
+    replies[readScan] = new Promise(resolve => { finishRead = resolve; });
+    replies[readApprovals] = [pending];
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await tick();
+    expect(requests.filter(key => key === readScan)).toHaveLength(2);
+    expect(decisions).toEqual([]);
+    fireEvent.click(screen.getByTestId('security-scan-stop-btn'));
+    fireEvent.click(await screen.findByText('Confirm stop'));
+    await waitFor(() => expect(requests).toContain(stop));
+    await tick();
+    expect(requests.filter(key => key === readScan)).toHaveLength(2);
+    const stale = { ...scan, aiSummary: 'Before cancellation' };
+    if (order === 'poll-first') await act(async () => { finishRead(stale); });
+    await act(async () => { finishStop({ ...scan, aiSummary: 'Stopping', version: 2 }); });
+    if (order === 'stop-first') await act(async () => { finishRead(stale); });
+    expect(screen.queryByText('Before cancellation')).toBeNull();
+    expect(screen.getByText(/Stop requested;/)).toBeTruthy();
+    replies[readScan] = { ...scan, version: 3 };
+    await tick();
+    expect(screen.getByText(/Stop requested;/)).toBeTruthy();
+    expect((screen.getByTestId('security-scan-stop-btn') as HTMLButtonElement).disabled).toBe(true);
+    replies[readScan] = { ...scan, status: 'CANCELLED', canStop: false, version: 4 };
+    await tick();
+    expect(screen.queryByText(/Stop requested;/)).toBeNull();
+    expect(screen.queryByTestId('security-scan-stop-btn')).toBeNull();
+    expect(decisions).toEqual([]);
+    expect(requests.filter(key => key.startsWith('POST'))).toEqual([stop]);
+  });
+
+  it('waits for an authoritative read and fresh approvals after a mismatched stop reply', async () => {
+    let finish!: (value: SecurityScan) => void;
+    const { requests, replies, decisions } = mount(workbench, {
+      [readApprovals]: [], [stop]: { ...scan, id: 43, aiSummary: 'Wrong investigation' },
+    });
+    await screen.findByTestId('security-scan-auto-approve');
+    replies[readScan] = new Promise(resolve => { finish = resolve; });
+    replies[readApprovals] = [pending];
+    fireEvent.click(screen.getByTestId('security-scan-stop-btn'));
+    fireEvent.click(await screen.findByText('Confirm stop'));
+    await waitFor(() => expect(requests.filter(key => key === readScan)).toHaveLength(2));
+    expect(screen.queryByText('Wrong investigation')).toBeNull();
+    expect(decisions).toEqual([]);
+    await act(async () => { finish({ ...scan, status: 'CANCELLED', canStop: false }); });
+    expect(requests.filter(key => key === readApprovals)).toHaveLength(2);
+    expect(decisions).toEqual([]);
+  });
+
+  it.each(['timeout', 'wrong-scan'])('keeps auto-approval suspended while an ambiguous stop drains: %s', async failure => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const running: SecurityScan = { ...scan, status: 'RUNNING', aiRunId: 'running-42' };
+    let settleStop!: () => void;
+    let reconcile!: (value: SecurityScan) => void;
+    const { requests, replies, decisions } = mount(workbench, {
+      [readScan]: running,
+      [readApprovals]: [],
+      [stop]: new Promise((resolve, reject) => {
+        settleStop = () => {
+          if (failure === 'timeout') reject(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }));
+          else resolve({ ...running, id: 43, status: 'CANCELLED' });
+        };
+      }),
+    });
+    await screen.findByTestId('security-scan-auto-approve');
+    replies[readApprovals] = [pending];
+    replies[readScan] = new Promise(resolve => { reconcile = resolve; });
+    fireEvent.click(screen.getByTestId('security-scan-stop-btn'));
+    fireEvent.click(await screen.findByText('Confirm stop'));
+    await waitFor(() => expect(requests).toContain(stop));
+    await act(async () => { settleStop(); });
+    expect(requests.filter(key => key === readScan)).toHaveLength(2);
+    await act(async () => { reconcile(running); });
+    expect(decisions).toEqual([]);
+    expect((screen.getByTestId('security-scan-stop-btn') as HTMLButtonElement).disabled).toBe(false);
+
+    // Neither a later version nor a visibility-triggered policy refresh proves cancellation is over.
+    replies[readScan] = { ...running, status: 'WAITING', version: 2, aiSummary: 'Draining' };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('Draining')).toBeTruthy();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(requests.filter(key => key === readApprovals)).toHaveLength(1);
+    expect(decisions).toEqual([]);
+
+    replies[readScan] = { ...running, status: 'CANCELLED', version: 3, canStop: false };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.queryByTestId('security-scan-stop-btn')).toBeNull();
+    expect(requests.filter(key => key === readApprovals)).toHaveLength(2);
+    expect(requests.filter(key => key.startsWith('POST'))).toEqual([stop]);
+  });
+
+  it.each(['route', 'epoch'])('ignores a late stop response after a change of %s', async change => {
+    let finish!: (value: SecurityScan) => void;
+    const { router, requests } = mount(workbench, {
+      [readApprovals]: [], [stop]: new Promise(resolve => { finish = resolve; }),
+      'GET /v1/security/scans/43': { ...scan, id: 43, actorUserId: 2, aiSummary: 'Another scan' },
+    });
+    fireEvent.click(await screen.findByTestId('security-scan-stop-btn'));
+    fireEvent.click(await screen.findByText('Confirm stop'));
+    await waitFor(() => expect(requests).toContain(stop));
+    await act(async () => {
+      if (change === 'epoch') clearSession();
+      else await router.navigate('/security/scans/43');
+    });
+    const before = requests.length;
+    await act(async () => { finish({ ...scan, aiSummary: 'Previous account response' }); });
+    expect(screen.queryByText('Previous account response')).toBeNull();
+    expect(screen.queryByText(/Stop requested;/)).toBeNull();
+    expect(screen.queryByTestId('security-scan-stop-btn')).toBeNull();
+    expect(requests).toHaveLength(before);
   });
 
   it.each([2, null])('keeps shared evidence passive for scan actor %s', async actorUserId => {

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
+import { getSessionEpoch } from '../../api/request';
 import {
   Alert,
   Button,
@@ -204,7 +206,13 @@ function StateEventItem({ event }: { event: SecurityStateEvent }) {
   );
 }
 
-export default function FindingDetail({
+export default function FindingDetail(props: FindingDetailProps) {
+  const session = useVerifiedSession();
+  if (!props.open || props.findingId == null) return null;
+  return <OpenFinding key={`${session?.epoch}:${session?.userId}:${props.findingId}`} {...props} />;
+}
+
+function OpenFinding({
   findingId,
   open,
   onClose,
@@ -214,7 +222,7 @@ export default function FindingDetail({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [detail, setDetail] = useState<SecurityFindingDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [disposeAction, setDisposeAction] = useState<SecurityDisposition | null>(null);
@@ -226,19 +234,19 @@ export default function FindingDetail({
   const [submitting, setSubmitting] = useState(false);
   const [addedToChat, setAddedToChat] = useState(false);
   const addedRef = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!open || findingId == null) return undefined;
     let disposed = false;
-    setLoading(true);
-    setLoadError(null);
-    setDetail(null);
-    addedRef.current = false;
-    setAddedToChat(false);
     getSecurityFinding(findingId)
       .then((response) => {
         if (disposed) return;
-        if (response.code === 200 && response.data) {
+        if (response.code === 200 && response.data?.id === findingId) {
           setDetail(response.data);
           setStale(false);
         } else {
@@ -302,6 +310,12 @@ export default function FindingDetail({
   }, [detail, stateEvents]);
 
   const refresh = () => {
+    if (submitting) return;
+    setLoading(true);
+    setLoadError(null);
+    setDetail(null);
+    addedRef.current = false;
+    setAddedToChat(false);
     setConflict(false);
     setStale(false);
     setDisposeAction(null);
@@ -325,6 +339,8 @@ export default function FindingDetail({
       return;
     }
     setSubmitting(true);
+    const epoch = getSessionEpoch();
+    const current = () => active.current && getSessionEpoch() === epoch;
     setActionError(null);
     setConflict(false);
     try {
@@ -337,7 +353,8 @@ export default function FindingDetail({
             ? acceptedUntil.toISOString()
             : undefined,
       });
-      if (response.code === 200 && response.data) {
+      if (!current()) return;
+      if (response.code === 200 && response.data?.id === detail.id) {
         setDetail(response.data);
         setDisposeAction(null);
         onChanged?.(response.data);
@@ -351,9 +368,9 @@ export default function FindingDetail({
       }
       setActionError(response.message || t('security.findingUx.dispose.failed'));
     } catch (error) {
-      setActionError(securityRequestError(error, t('security.findingUx.dispose.failed')));
+      if (current()) setActionError(securityRequestError(error, t('security.findingUx.dispose.failed')));
     } finally {
-      setSubmitting(false);
+      if (current()) setSubmitting(false);
     }
   };
 

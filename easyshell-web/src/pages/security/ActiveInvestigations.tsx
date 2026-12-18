@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { Button, Space, Tag, Typography } from 'antd';
 import { CloseOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -55,7 +56,12 @@ function feedbackKey(scan: Pick<SecurityScanSummary, 'id' | 'status'>): string {
   return `${scan.id}:${scan.status}`;
 }
 
-export default function ActiveInvestigations({
+export default function ActiveInvestigations(props: ActiveInvestigationsProps) {
+  const session = useVerifiedSession();
+  return <Activity key={`${session?.epoch}:${session?.userId}`} {...props} />;
+}
+
+function Activity({
   refreshToken = 0,
   onScansSnapshot,
 }: ActiveInvestigationsProps) {
@@ -65,21 +71,19 @@ export default function ActiveInvestigations({
   const [recentScans, setRecentScans] = useState<SecurityScanSummary[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [dismissed, setDismissed] = useState<Set<string>>(() => readDismissedKeys());
-  const requestRef = useRef(0);
   const snapshotCallbackRef = useRef(onScansSnapshot);
 
   useEffect(() => {
     snapshotCallbackRef.current = onScansSnapshot;
   }, [onScansSnapshot]);
 
-  const fetchActivity = useCallback(async () => {
-    const reqId = ++requestRef.current;
+  const readActivity = useCallback(async (signal: AbortSignal) => {
     try {
       const [activeRes, recentRes] = await Promise.all([
         Promise.resolve(getSecurityScans({ active: true, size: 10 })).catch(() => undefined),
         Promise.resolve(getSecurityScans({ page: 0, size: 8 })).catch(() => undefined),
       ]);
-      if (reqId !== requestRef.current) return;
+      if (signal.aborted) return;
 
       const nextActive =
         activeRes?.code === 200 && activeRes.data
@@ -118,42 +122,26 @@ export default function ActiveInvestigations({
   }, []);
 
   useEffect(() => {
-    void fetchActivity();
-  }, [fetchActivity, refreshToken]);
-
-  useEffect(() => {
-    const reqRef = requestRef;
-    let timer: number | null = null;
-
-    const scheduleNext = () => {
-      if (timer !== null) window.clearTimeout(timer);
-      if (document.hidden) return;
-      timer = window.setTimeout(() => {
-        void fetchActivity().finally(() => {
-          if (!document.hidden) scheduleNext();
-        });
-      }, POLL_INTERVAL_MS);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (timer !== null) {
-          window.clearTimeout(timer);
-          timer = null;
-        }
-      } else {
-        void fetchActivity().finally(scheduleNext);
+    const controller = new AbortController();
+    let pending = false;
+    const fetchActivity = async () => {
+      if (pending || document.hidden || controller.signal.aborted) return;
+      pending = true;
+      try {
+        await readActivity(controller.signal);
+      } finally {
+        pending = false;
       }
     };
-
-    scheduleNext();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    void fetchActivity();
+    const timer = window.setInterval(fetchActivity, POLL_INTERVAL_MS);
+    document.addEventListener('visibilitychange', fetchActivity);
     return () => {
-      if (timer !== null) window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      ++reqRef.current;
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', fetchActivity);
     };
-  }, [fetchActivity]);
+  }, [readActivity, refreshToken]);
 
   const unreadTerminalScans = useMemo(
     () =>
