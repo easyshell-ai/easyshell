@@ -488,9 +488,9 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
       <KnowledgeWorkspace section={section} bases={bases} basesLoading={loadingBases} basesError={error}
         onReloadBases={() => void catalog.reload()} onSavedEntry={onSavedEntry}
         onOpenLibrary={() => setSection('library')} onOpenSkills={() => setSection('skills')} />
-      {editor && <DocumentEditor target={editor} bases={bases} onClose={() => {
+      <DocumentEditor key={JSON.stringify([section, selectedId, articleRoute])} target={editor} bases={bases} onClose={() => {
         if (current()) setEditor(previous => previous === editor ? undefined : previous);
-      }} onSaved={onSavedEntry} />}
+      }} onSaved={onSavedEntry} />
       <BlockDialog target={linkedBlock ? {
         blockRef: linkedBlock, baseId: linkedBase ?? undefined, documentId: linkedEntry ?? undefined, revision: linkedRevision ?? undefined,
       } : undefined} onClose={() => setSection('library')} />

@@ -361,27 +361,28 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
 
 export default function DocumentEditor(props: Props) {
   const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
-  const { target } = props;
-  if (!target) return null;
-  const key = target.kind === 'experience' ? [epoch, target.kind, target.procedure]
-    : [epoch, target.kind, target.base.id, target.kind === 'edit' ? target.entryId : null];
-  return <EditorDialog key={JSON.stringify(key)} {...props} target={target} />;
+  return <EditorDialog key={epoch} {...props} />;
 }
 
-function EditorDialog(props: Props & { target: EditorTarget }) {
+function EditorDialog(props: Props) {
   const { target, onClose } = props;
   const { t } = useTranslation();
   const labels = useDocumentLabels();
-  const [busy, setBusy] = useState(false);
+  const [savingTarget, setSavingTarget] = useState<EditorTarget>();
+  const busy = !!target && savingTarget === target;
   const edit = target?.kind === 'edit' ? target : null;
   const { data, failed, retry, pending } = useDocument(edit?.base.id, edit?.entryId);
   const title = target?.kind === 'import' ? t('knowledge.importTitle') : target?.kind === 'experience'
     ? t(target.procedure ? 'knowledge.reviewProcedure' : 'knowledge.reviewSummary') : edit ? labels.edit : labels.create;
-  return <Modal open title={title} footer={null} onCancel={() => !busy && onClose()}
+  const key = !target ? null : target.kind === 'experience' ? [target.kind, target.procedure]
+    : [target.kind, target.base.id, edit?.entryId];
+  // Keep the dialog mounted through close so Ant Design can restore the opener's focus.
+  return <Modal open={!!target} title={title} footer={null} onCancel={() => !busy && onClose()}
     width="min(1080px, calc(100vw - 24px))" centered destroyOnHidden mask={{ closable: false }}
     className="knowledge-document-modal knowledge-page-modal">
     {pending && <Spin />}
     {failed && <Alert type="error" showIcon title={labels.unavailable} action={<Button onClick={retry}>{t('common.retry')}</Button>} />}
-    {(!edit || data) && <EditorForm {...props} initial={data} setBusy={setBusy} busy={busy} />}
+    {target && (!edit || data) && <EditorForm key={JSON.stringify(key)} {...props} target={target} initial={data}
+      setBusy={value => setSavingTarget(value ? target : undefined)} busy={busy} />}
   </Modal>;
 }

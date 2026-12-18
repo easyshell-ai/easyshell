@@ -4,6 +4,8 @@ import { message } from 'antd';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
+import { clearSession, getSessionEpoch } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
 import { loadLocale } from '../../i18n/localeResources';
 import type { AiScheduleOccurrence, AiScheduledTask } from '../../types';
 import AiScheduled from './scheduled';
@@ -49,7 +51,6 @@ beforeEach(() => {
   compact = false;
   http.get.mockImplementation(async (url: string) => {
     if (url === base) return ok(tasks);
-    if (url === '/v1/auth/me') return ok({ id: 7 });
     if (url.endsWith('/occurrences')) return ok(records);
     if (url === '/v1/ai/inspect/reports/37') return ok({ id: 37, status: 'running', taskName: script.name,
       taskType: 'disk', executionTaskId: 'exec/9', createdAt: '2026-11-01T06:30:03' });
@@ -57,6 +58,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   message.destroy();
   sessionStorage.clear();
@@ -64,7 +66,11 @@ afterEach(() => {
 });
 
 function visit() {
-  return render(<I18nextProvider i18n={i18n}><MemoryRouter><AiScheduled /></MemoryRouter></I18nextProvider>);
+  return render(<I18nextProvider i18n={i18n}><MemoryRouter>
+    <VerifiedSessionContext.Provider value={{ userId: 7, epoch: getSessionEpoch() }}>
+      <AiScheduled />
+    </VerifiedSessionContext.Provider>
+  </MemoryRouter></I18nextProvider>);
 }
 
 async function runAction(name = 'Run now') {
@@ -174,6 +180,27 @@ it('blocks duplicate clicks, persists one request through ambiguous retries and 
   expect(afterRemount).toEqual(first);
   expect(retry).toEqual(first);
   expect(next[2].headers['Idempotency-Key']).not.toEqual(first[2].headers['Idempotency-Key']);
+});
+
+it('retains the retry key when an old session acknowledges a run after the creator returns', async () => {
+  const submitted = vi.spyOn(message, 'info');
+  let acknowledge!: () => void;
+  http.post.mockReturnValueOnce(new Promise(resolve => { acknowledge = () => resolve(ok(null)); }))
+    .mockResolvedValue(ok(null));
+  const first = visit();
+  fireEvent.click(await runAction());
+  await act(async () => clearSession());
+  expect(screen.queryByText(script.name)).toBeNull();
+  first.unmount();
+  visit();
+  const retry = await runAction('Retry request');
+  await act(async () => acknowledge());
+  expect(submitted).not.toHaveBeenCalled();
+  expect(http.get.mock.calls.filter(([url]) => url === base)).toHaveLength(2);
+  await act(async () => { fireEvent.click(retry); });
+  expect(http.post.mock.calls[1]).toEqual(http.post.mock.calls[0]);
+  await runAction();
+  expect(submitted).toHaveBeenCalledTimes(1);
 });
 
 it('starts a separate intent after a definition change and keeps other creators blocked', async () => {

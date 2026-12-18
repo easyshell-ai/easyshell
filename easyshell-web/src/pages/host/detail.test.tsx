@@ -65,9 +65,11 @@ it('links direct, cluster and monitor-bound plans once per host, including pause
     { id: 17, targetType: 'agent', targetIds: ['b'], name: 'Unrelated', enabled: true },
   ] } as never);
   render(<HostDetail />);
-  expect((await screen.findByRole('link', { name: 'Capacity' })).getAttribute('href')).toBe('/ai/ops/plans/15');
-  expect(screen.getByRole('link', { name: 'Storage' }).getAttribute('href')).toBe('/ai/ops/plans/12');
-  expect(screen.getByRole('link', { name: 'Endpoint' }).getAttribute('href')).toBe('/ai/ops/plans/16');
+  await screen.findByText('Capacity', { selector: 'a' }, { timeout: 5000 });
+  const plans = screen.getAllByRole('link').filter(link => link.getAttribute('href')?.startsWith('/ai/ops/plans/'));
+  expect(plans.map(link => [link.textContent, link.getAttribute('href')]).sort()).toEqual([
+    ['Capacity', '/ai/ops/plans/15'], ['Endpoint', '/ai/ops/plans/16'], ['Storage', '/ai/ops/plans/12'],
+  ]);
   expect(screen.queryByText('Unrelated')).toBeNull();
 });
 

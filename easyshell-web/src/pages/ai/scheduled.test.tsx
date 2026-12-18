@@ -1,9 +1,15 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import AiScheduled from './scheduled';
+import { message } from 'antd';
+import { BrowserRouter } from 'react-router-dom';
+import { clearSession, getSessionEpoch } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
+import SchedulePage from './scheduled';
 import {
   createScheduledTask,
   deleteScheduledTask,
+  disableScheduledTask,
+  enableScheduledTask,
   getAiConfig,
   getInspectReport,
   getScheduledOccurrences,
@@ -17,8 +23,7 @@ import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { getScript, getScriptList } from '../../api/script';
 import { getUserDirectory, getUserList } from '../../api/system';
-import { getMe } from '../../api/auth';
-import type { AiScheduledTask } from '../../types';
+import type { AiScheduledTask, ApiResponse } from '../../types';
 
 vi.mock('../../api/ai', () => ({
   getScheduledTasks: vi.fn(),
@@ -42,11 +47,25 @@ vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../api/tag', () => ({ getTagList: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScriptList: vi.fn(), getScript: vi.fn() }));
 vi.mock('../../api/system', () => ({ getUserDirectory: vi.fn(), getUserList: vi.fn() }));
-vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) }));
+const locale = vi.hoisted(() => ({ prefix: '' }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => locale.prefix + key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) }));
 vi.mock('@uiw/react-codemirror', () => ({ default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
   <textarea aria-label="Manual script" value={value} onChange={event => onChange(event.target.value)} /> }));
 vi.mock('react-js-cron', () => ({ Cron: () => null }));
+
+function AiScheduled({ userId = 7, ...props }: React.ComponentProps<typeof SchedulePage> & { userId?: number }) {
+  return <VerifiedSessionContext.Provider value={{ userId, epoch: getSessionEpoch() }}>
+    <BrowserRouter><SchedulePage {...props} /></BrowserRouter>
+  </VerifiedSessionContext.Provider>;
+}
+
+function delayed<T>() {
+  let finish!: (data: T) => void;
+  const response = new Promise<ApiResponse<T>>(resolve => {
+    finish = data => resolve({ code: 200, message: '', data });
+  });
+  return { response, finish };
+}
 
 const securityPolicyJson = JSON.stringify({
   objective: 'Check SSH exposure',
@@ -106,6 +125,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  locale.prefix = '';
   window.history.pushState({}, '', '/');
   vi.mocked(getScheduledTasks).mockResolvedValue({ code: 200, data: [] } as never);
   vi.mocked(getTemplates).mockResolvedValue({ code: 200, data: [] } as never);
@@ -125,11 +145,6 @@ beforeEach(() => {
     message: '',
     data: [{ id: 7, username: 'scheduler-account', status: 1 }],
   } as never);
-  vi.mocked(getMe).mockResolvedValue({
-    code: 200,
-    message: '',
-    data: { id: 7 },
-  } as never);
   vi.mocked(getScheduledTask).mockResolvedValue({ code: 200, data: securityTask } as never);
   vi.mocked(createScheduledTask).mockResolvedValue({ code: 200, data: securityTask } as never);
   vi.mocked(updateScheduledTask).mockResolvedValue({ code: 200, data: securityTask } as never);
@@ -137,6 +152,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  message.destroy();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
 });
 
@@ -625,5 +642,143 @@ describe('security scan policy form', () => {
     render(<AiScheduled />);
 
     expect(await screen.findByTestId('security-policy-section')).toBeTruthy();
+  });
+});
+
+describe('schedule request ownership', () => {
+  const link = '/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&';
+
+  it.each(['edit=05', 'edit=5e0', 'edit=9007199254740993', 'edit=5&edit=6', 'create=1&edit=5',
+    'create=1&create=1', 'edit=5&history=5', 'taskType=SECURITY_SCAN&edit=5'])('ignores ambiguous or noncanonical links: %s', async query => {
+    window.history.pushState({}, '', link + query);
+    render(<AiScheduled />);
+    await screen.findByText('scheduled.noTasks');
+    expect(getScheduledTask).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([{ id: 8 }, { taskType: 'custom' }, { taskType: 'security_scan' }, { createdBy: 8 }])(
+    'rejects a linked detail for a different id, type or creator: %o', async mismatch => {
+      window.history.pushState({}, '', link + 'edit=5');
+      const detail = delayed<AiScheduledTask>();
+      vi.mocked(getScheduledTask).mockReturnValueOnce(detail.response);
+      render(<AiScheduled />);
+      expect(getScheduledTask).toHaveBeenCalledExactlyOnceWith(5);
+      await act(async () => detail.finish({ ...securityTask, ...mismatch }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(updateScheduledTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a manually opened draft when the linked task arrives late', async () => {
+    window.history.pushState({}, '', link + 'edit=5');
+    const detail = delayed<AiScheduledTask>();
+    vi.mocked(getScheduledTask).mockReturnValueOnce(detail.response);
+    await openCreate();
+    expect(getScheduledTask).toHaveBeenCalledExactlyOnceWith(5);
+    fireEvent.change(screen.getByLabelText('scheduled.field.name'), { target: { value: 'Manual draft' } });
+    await act(async () => detail.finish(securityTask));
+    expect(screen.getByLabelText('scheduled.field.name')).toHaveProperty('value', 'Manual draft');
+    expect(screen.queryByTestId('security-policy-section')).toBeNull();
+  });
+
+  it('keeps the newest routed edit and retranslates selected channels without reloading or replacing it', async () => {
+    window.history.pushState({}, '', link + 'edit=5');
+    const detail = delayed<AiScheduledTask>();
+    vi.mocked(getScheduledTask).mockReturnValueOnce(detail.response).mockResolvedValueOnce({
+      code: 200, message: '', data: { ...securityTask, id: 6, name: 'Newer scan' },
+    });
+    const page = render(<AiScheduled />);
+    await act(async () => {
+      window.history.pushState({}, '', link + 'edit=6');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByText('scheduled.channel.feishu');
+    expect(getScheduledTask).toHaveBeenLastCalledWith(6);
+    fireEvent.change(screen.getByLabelText('scheduled.field.name'), { target: { value: 'Edited scan' } });
+    await act(async () => detail.finish(securityTask));
+    locale.prefix = 'translated.';
+    page.rerender(<AiScheduled />);
+    expect(await screen.findByText('translated.scheduled.channel.feishu')).toBeTruthy();
+    expect(screen.getByLabelText('translated.scheduled.field.name')).toHaveProperty('value', 'Edited scan');
+    expect(getAiConfig).toHaveBeenCalledOnce();
+    expect(getScheduledTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops prior account lists and targets even when their responses complete last', async () => {
+    const list = delayed<AiScheduledTask[]>();
+    const hosts = delayed<Awaited<ReturnType<typeof getHostList>>['data']>();
+    vi.mocked(getScheduledTasks).mockReturnValueOnce(list.response);
+    vi.mocked(getHostList).mockReturnValueOnce(hosts.response);
+    vi.mocked(getClusterList).mockRejectedValue(new Error('offline'));
+    const page = render(<AiScheduled />);
+    page.rerender(<AiScheduled userId={8} />);
+    await screen.findByText('scheduled.noTasks');
+    await act(async () => {
+      list.finish([securityTask]);
+      hosts.finish([]);
+    });
+    expect(screen.queryByText(securityTask.name)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /scheduled\.createTask/ }));
+    await screen.findByLabelText('scheduled.field.name');
+    await fillCommonFields();
+  });
+
+  it('serializes changes per row and ignores a late completion for a replaced definition', async () => {
+    const second = { ...securityTask, id: 6, enabled: false, name: 'Second' };
+    const disable = delayed<null>();
+    const enable = delayed<null>();
+    vi.mocked(disableScheduledTask).mockReturnValueOnce(disable.response);
+    vi.mocked(enableScheduledTask).mockReturnValueOnce(enable.response);
+    vi.mocked(getScheduledTasks).mockResolvedValueOnce({ code: 200, message: '', data: [securityTask, second] })
+      .mockResolvedValue({ code: 200, message: '', data: [
+        { ...securityTask, definitionVersion: 7, name: 'Replaced' }, { ...second, enabled: true },
+      ] });
+    const success = vi.spyOn(message, 'success');
+    render(<AiScheduled />);
+    const toggle = await screen.findByRole('switch', { name: /Nightly security scan/ });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(disableScheduledTask).toHaveBeenCalledExactlyOnceWith(5);
+    expect(within(toggle.closest('tr')!).getByRole('button', { name: 'scheduled.runNow' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('switch', { name: /Second/ }));
+    expect(enableScheduledTask).toHaveBeenCalledExactlyOnceWith(6);
+    await act(async () => enable.finish(null));
+    await screen.findByText('Replaced');
+    await act(async () => disable.finish(null));
+    expect(success).toHaveBeenCalledExactlyOnceWith('scheduled.enableSuccess');
+    expect(getScheduledTasks).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('switch', { name: /Replaced/ })).toHaveProperty('disabled', false);
+  });
+
+  it('rechecks the confirmed row after a delayed list refresh before deleting', async () => {
+    const list = delayed<AiScheduledTask[]>();
+    vi.mocked(getScheduledTasks).mockResolvedValueOnce({ code: 200, message: '', data: [securityTask] }).mockReturnValueOnce(list.response);
+    render(<AiScheduled />);
+    const refresh = screen.getByRole('button', { name: 'common.refresh' });
+    fireEvent.click(await screen.findByRole('button', { name: /common\.actions/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /common\.delete/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(refresh);
+    await act(async () => list.finish([{ ...securityTask, definitionVersion: 7, name: 'Replacement' }]));
+    await screen.findByText('Replacement');
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'common.delete' })); });
+    expect(deleteScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it('locks before validation and suppresses a late save success after epoch replacement', async () => {
+    const save = delayed<AiScheduledTask>();
+    vi.mocked(updateScheduledTask).mockReturnValueOnce(save.response);
+    const success = vi.spyOn(message, 'success');
+    await editOriginalScript('uptime');
+    await screen.findByLabelText('Manual script');
+    const submit = await screen.findByRole('button', { name: 'common.save' });
+    await act(async () => { submit.click(); submit.click(); });
+    await waitFor(() => expect(updateScheduledTask).toHaveBeenCalledOnce());
+    await act(async () => clearSession());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => save.finish(securityTask));
+    expect(success).not.toHaveBeenCalled();
+    expect(getScheduledTasks).toHaveBeenCalledOnce();
   });
 });

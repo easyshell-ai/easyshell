@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Card,
   Button,
@@ -30,6 +31,8 @@ import { operationError } from '../../i18n/visibleError';
 import { useTheme } from '../../contexts/themeContext';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { useSessionOwner } from '../../hooks/useSessionOwner';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import type { ScheduleHistorySource } from '../../router/paths';
 import OpsListToolbar from './OpsListToolbar';
 import OpsStats from './OpsStats';
@@ -53,8 +56,7 @@ import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { getScript, getScriptList } from '../../api/script';
 import { getUserDirectory } from '../../api/system';
-import { getMe } from '../../api/auth';
-import type { AiScheduledTask, AiScheduledTaskRequest, ApiResponse, Agent, ClusterVO, TagVO, Script, UserDirectoryVO } from '../../types';
+import type { AiScheduledTask, AiScheduledTaskRequest, ApiResponse, Script } from '../../types';
 import {
   SECURITY_POLICY_EVENTS,
   buildSecurityPolicyJson,
@@ -82,11 +84,31 @@ const { TextArea } = Input;
 const SECURITY_TASK_TYPE = 'SECURITY_SCAN';
 const isSecurityType = (type: string) => type.toUpperCase() === SECURITY_TASK_TYPE;
 const IN_APP_CHANNEL = 'inapp';
+const SCRIPT_CHANNELS = ['telegram', 'discord', 'dingtalk', 'feishu', 'slack', 'wechat-work'];
 const SECURITY_SEVERITIES: SecurityPolicySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
 const DEFAULT_SECURITY_EVENTS: SecurityPolicyEvent[] = [...SECURITY_POLICY_EVENTS];
 const usesAiNotification = (strategy?: string) => strategy === 'on_alert' || strategy === 'ai_decide';
 
 type ScriptSource = 'library' | 'manual';
+
+async function loadChannelIds() {
+  const res = await getAiConfig();
+  if (res.code !== 200 || !res.data) throw new Error();
+  const data = Object.entries(res.data.channels ?? {}).filter(([, channel]) => channel.enabled).map(([id]) => id);
+  return { ...res, data };
+}
+
+function securityEditor(search: string) {
+  const params = new URLSearchParams(search);
+  if (params.getAll('taskType').length !== 1 || params.get('taskType') !== SECURITY_TASK_TYPE
+    || params.getAll('tab').length > 1 || (params.has('tab') && params.get('tab') !== 'schedules')
+    || ['history', 'scanId', 'reportId'].some(key => params.has(key))) return;
+  const create = params.getAll('create');
+  const edit = params.getAll('edit');
+  if (create.length + edit.length !== 1) return;
+  if (create[0] === '1') return 'create';
+  if (edit.length && /^[1-9]\d*$/.test(edit[0]) && Number.isSafeInteger(Number(edit[0]))) return Number(edit[0]);
+}
 
 // Only existing plans without a saved script resolve their original script at run time.
 function OriginalScript({ type, onReplace }: { type: string; onReplace: () => void }) {
@@ -240,8 +262,38 @@ function validVersion(version: number | null | undefined): version is number {
 // Scheduled scripts are snapshots. Only concrete values may reach unattended execution.
 const parameterSlot = /\{\{\s*\w+\s*}}/;
 
-function RunButton({ task, blocked, openHistory, refresh }: {
-  task: AiScheduledTask; blocked?: string; openHistory: () => void; refresh: () => void;
+function sameDefinition(row: AiScheduledTask, task: AiScheduledTask) {
+  return row.id === task.id && row.createdBy === task.createdBy && row.taskType === task.taskType
+    && row.definitionVersion === task.definitionVersion && row.enabled === task.enabled
+    && row.creatorReviewRequired === task.creatorReviewRequired && row.name === task.name;
+}
+
+function useRowActions(tasks: AiScheduledTask[], current: () => boolean) {
+  const latest = useRef(tasks);
+  useLayoutEffect(() => { latest.current = tasks; }, [tasks]);
+  const locks = useRef(new Set<number>());
+  const [busy, setBusy] = useState(() => new Set<number>());
+
+  const matches = (task: AiScheduledTask, allowUnlisted = false) => {
+    if (!current()) return false;
+    const row = latest.current.find(item => item.id === task.id);
+    return row ? sameDefinition(row, task) : allowUnlisted;
+  };
+  const acquire = (id: number) => {
+    if (!current() || locks.current.has(id)) return false;
+    locks.current.add(id);
+    setBusy(new Set(locks.current));
+    return true;
+  };
+  const release = (id: number) => {
+    locks.current.delete(id);
+    setBusy(new Set(locks.current));
+  };
+  return { matches, acquire, release, busy };
+}
+
+function RunButton({ task, blocked, rows, openHistory, refresh }: {
+  task: AiScheduledTask; blocked?: string; rows: ReturnType<typeof useRowActions>; openHistory: () => void; refresh: () => void;
 }) {
   const { t } = useTranslation();
   const definitionVersion = task.definitionVersion ?? 0;
@@ -249,11 +301,10 @@ function RunButton({ task, blocked, openHistory, refresh }: {
   const scope = `easyshell-schedule-run:${task.createdBy}:${task.id}:${definitionVersion}`;
   const [retry, setRetry] = useState(() => !disabledReason && !!sessionStorage.getItem(scope));
   const [running, setRunning] = useState(false);
-  const pending = useRef(false);
+  const current = useSessionOwner();
 
   const handleRun = async () => {
-    if (disabledReason || pending.current) return;
-    pending.current = true;
+    if (disabledReason || !current() || !rows.matches(task) || !rows.acquire(task.id)) return;
     setRunning(true);
     const history = <Button size="small" type="link" onClick={openHistory}>{t('scheduled.occurrence.title')}</Button>;
     const uncertain = () => {
@@ -267,12 +318,13 @@ function RunButton({ task, blocked, openHistory, refresh }: {
       sessionStorage.setItem(scope, intent);
       key = intent;
       const res = await runScheduledTask(task.id, { key, definitionVersion });
+      if (!current() || !rows.matches(task) || sessionStorage.getItem(scope) !== key) return;
       const rejected = res.code >= 400 && res.code < 500 && ![408, 425, 429].includes(res.code);
       if (res.code !== 200 && !rejected) {
         uncertain();
         return;
       }
-      if (sessionStorage.getItem(scope) === key) sessionStorage.removeItem(scope);
+      sessionStorage.removeItem(scope);
       setRetry(false);
       if (res.code === 200) {
         message.info(<>{t('scheduledRuns.submitted')} {history}</>);
@@ -281,17 +333,18 @@ function RunButton({ task, blocked, openHistory, refresh }: {
         message.error(operationError(t, res, 'scheduled.runError'));
       }
     } catch {
+      if (!current() || !rows.matches(task)) return;
       if (key) uncertain();
       else message.error(t('scheduled.runError'));
     } finally {
-      pending.current = false;
+      rows.release(task.id);
       setRunning(false);
     }
   };
   const label = retry ? t('scheduledRuns.retry') : t('scheduled.runNow');
   return <Tooltip title={disabledReason || (retry ? t('scheduledRuns.unconfirmed') : undefined)}>
     <Button type="text" size="small" icon={running ? <LoadingOutlined aria-hidden /> : undefined}
-      aria-label={label} aria-busy={running} disabled={!!disabledReason || running}
+      aria-label={label} aria-busy={running} disabled={!!disabledReason || rows.busy.has(task.id)}
       onClick={event => { if (event.detail < 2) void handleRun(); }}>
       {label}
     </Button>
@@ -307,14 +360,23 @@ interface ScheduleProps {
   clearHistory?: () => void;
 }
 
-const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, source, clearHistory }) => {
+function AiScheduled(props: ScheduleProps) {
+  const session = useVerifiedSession();
+  if (!session) return null;
+  return <SchedulePage key={`${session.epoch}:${session.userId}`} {...props} currentAccountId={session.userId} />;
+}
+
+function SchedulePage({ embedded = false, historyId, source, clearHistory, currentAccountId }: ScheduleProps & { currentAccountId: number }) {
+  const { key, search } = useLocation();
+  const routeKey = `${key}:${search}`;
+  const current = useSessionOwner();
   const { token } = theme.useToken();
   const { isDark } = useTheme();
   const { t, i18n } = useTranslation();
   const compact = useMediaQuery('(max-width: 1119px)');
   const [modal, contextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
+  const requestId = useRef(0);
   const [result, setResult] = useState<ApiResponse<AiScheduledTask[]> | null>();
   const tasks = result?.code === 200 && result.data ? result.data : [];
   const listError = result === null ? t('scheduled.fetchError')
@@ -326,6 +388,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
   const [modalVisible, setModalVisible] = useState(false);
   const [editingTask, setEditingTask] = useState<AiScheduledTask | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
   const [selectedTask, setOccurrenceTask] = useState<AiScheduledTask | null>(null);
   const occurrenceTask = historyId == null ? selectedTask : tasks.find(task => task.id === historyId);
   const closeHistory = () => {
@@ -333,26 +396,19 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
     if (historyId != null) clearHistory?.();
   };
   const [form] = Form.useForm();
-  const [accounts, setAccounts] = useState<UserDirectoryVO[]>([]);
-  const [currentAccountId, setCurrentAccountId] = useState<number>();
-  const [configuredChannels, setConfiguredChannels] = useState<{ key: string; label: string }[]>([]);
+  const accounts = useOpsResource(getUserDirectory).data ?? [];
+  const rows = useRowActions(tasks, current);
+  const configuredChannels = useOpsResource(loadChannelIds).data;
   const [policyBase, setPolicyBase] = useState<Record<string, unknown>>({});
   const [policyNotifyBase, setPolicyNotifyBase] = useState<Record<string, unknown>>({});
   const [policyProblem, setPolicyProblem] = useState<
     'missing' | 'invalid' | 'notificationMissing' | null
   >(null);
-  const autoOpenRef = useRef(false);
-  useEffect(() => {
-    let active = true;
-    getUserDirectory().then((res) => { if (active && res.code === 200) setAccounts(res.data || []); }).catch(() => {});
-    getMe().then((res) => { if (active && res.code === 200) setCurrentAccountId(res.data.id); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
-
-  const [hosts, setHosts] = useState<Agent[]>([]);
-  const [clusters, setClusters] = useState<ClusterVO[]>([]);
-  const [tags, setTags] = useState<TagVO[]>([]);
-  const [loadingTargets, setLoadingTargets] = useState(true);
+  const handledRoute = useRef<string | undefined>(undefined);
+  const unlistedEdit = useRef(false);
+  const hosts = useOpsResource(getHostList);
+  const clusters = useOpsResource(getClusterList);
+  const tags = useOpsResource(getTagList);
   const shellExtensions = useMemo(() => [StreamLanguage.define(shell)], []);
   const scriptSource = Form.useWatch('scriptSource', { form, preserve: true }) as ScriptSource;
   const watchedLibraryId = Form.useWatch('libraryId', { form, preserve: true });
@@ -398,84 +454,50 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
     : !securityEvents?.length ? t('security.policy.noEvents')
     : [t(securityNotifyMode === 'bySeverity' ? 'security.schedUx.routing.modeBySeverity' : 'security.schedUx.routing.modeThreshold'),
       t('security.policy.eventsSummary', { count: securityEvents.length })].join(' · ');
-  const [enabledChannels, setEnabledChannels] = useState<{ key: string; label: string }[]>([]);
+  const channelOption = (value: string) => ({
+    value,
+    label: value === IN_APP_CHANNEL || SCRIPT_CHANNELS.includes(value)
+      ? t(`scheduled.channel.${value === 'wechat-work' ? 'wechatWork' : value}`) : value,
+  });
+  // Scripts retain the legacy list; scans offer in-app delivery plus configured channels only.
+  const scriptChannelOptions = configuredChannels ? SCRIPT_CHANNELS.map(channelOption) : [];
+  const securityChannelOptions = [IN_APP_CHANNEL, ...(configuredChannels ?? []).filter(id => id !== IN_APP_CHANNEL)].map(channelOption);
 
-  const CHANNEL_LABELS: Record<string, string> = useMemo(() => ({
-    telegram: t('scheduled.channel.telegram'),
-    discord: t('scheduled.channel.discord'),
-    dingtalk: t('scheduled.channel.dingtalk'),
-    feishu: t('scheduled.channel.feishu'),
-    slack: t('scheduled.channel.slack'),
-    'wechat-work': t('scheduled.channel.wechatWork'),
-  }), [t]);
-
-  // In-app delivery is always available to SECURITY_SCAN plans; external channels are
-  // added only when the existing AI configuration reports them as enabled.
-  const securityChannelOptions = useMemo(() => [
-    { key: IN_APP_CHANNEL, label: t('scheduled.channel.inapp') },
-    ...configuredChannels.filter((channel) => channel.key !== IN_APP_CHANNEL),
-  ], [configuredChannels, t]);
-
+  const loadTasks = useCallback(async () => {
+    if (!current()) return;
+    const id = ++requestId.current;
+    const response = await getScheduledTasks().catch(() => null);
+    if (current() && id === requestId.current) {
+      setResult(response);
+      setLoading(false);
+    }
+  }, [current]);
   const fetchTasks = () => {
+    if (!current()) return;
     setLoading(true);
-    setRevision(value => value + 1);
+    return loadTasks();
   };
   useEffect(() => {
-    let active = true;
-    getScheduledTasks()
-      .then(response => { if (active) setResult(response); })
-      .catch(() => { if (active) setResult(null); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [revision]);
+    void loadTasks();
+  }, [loadTasks]);
 
-  const fetchTargets = useCallback(() => {
-    Promise.all([
-      getHostList().then(r => { if (r.code === 200) setHosts(r.data || []); }),
-      getClusterList().then(r => { if (r.code === 200) setClusters(r.data || []); }),
-      getTagList().then(r => { if (r.code === 200) setTags(r.data || []); }),
-    ]).catch(() => {}).finally(() => setLoadingTargets(false));
-  }, []);
-
+  const loadingTargets = targetType === 'cluster' ? clusters.loading : targetType === 'tag' ? tags.loading : hosts.loading;
   const targetOptions = useMemo(() => {
     switch (targetType) {
       case 'agent':
-        return hosts.map(h => ({ label: `${h.hostname} (${h.ip})`, value: h.id }));
+        return hosts.data?.map(h => ({ label: `${h.hostname} (${h.ip})`, value: h.id }));
       case 'cluster':
-        return clusters.map(c => ({ label: c.name, value: String(c.id) }));
+        return clusters.data?.map(c => ({ label: c.name, value: String(c.id) }));
       case 'tag':
-        return tags.map(t => ({ label: t.name, value: String(t.id) }));
+        return tags.data?.map(t => ({ label: t.name, value: String(t.id) }));
       default:
         return [];
     }
-  }, [targetType, hosts, clusters, tags]);
-
-  useEffect(() => {
-    fetchTargets();
-  }, [fetchTargets]);
-
-  useEffect(() => {
-    getAiConfig()
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          const channels = Object.entries(res.data.channels || {})
-            .filter(([, ch]) => ch.enabled)
-            .map(([key]) => ({ key, label: CHANNEL_LABELS[key] || key }));
-          // The legacy SCRIPT form keeps its historical option list unchanged. The typed
-          // SECURITY_SCAN form only offers channels that are actually enabled.
-          const allChannels = Object.keys(CHANNEL_LABELS).map((key) => ({
-            key,
-            label: CHANNEL_LABELS[key],
-          }));
-          setEnabledChannels(allChannels.length > 0 ? allChannels : channels);
-          setConfiguredChannels(channels);
-        }
-      })
-      .catch(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [targetType, hosts.data, clusters.data, tags.data]);
 
   const handleCreate = (initialTaskType = 'custom') => {
+    if (!current() || submitLock.current) return;
+    handledRoute.current = routeKey;
     setReplaceOriginal(false);
     setSaveError('');
     setEditingTask(null);
@@ -505,6 +527,9 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
   };
 
   const handleEdit = (task: AiScheduledTask) => {
+    if (!current() || submitLock.current || currentAccountId !== task.createdBy || rows.busy.has(task.id)) return;
+    handledRoute.current = routeKey;
+    unlistedEdit.current = !tasks.some(row => row.id === task.id);
     setReplaceOriginal(false);
     form.resetFields();
     setSaveError('');
@@ -559,13 +584,21 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
   };
 
   const handleSubmit = async () => {
+    if (!current() || !modalVisible || submitLock.current) return;
+    const validEdit = () => {
+      if (!current()) return false;
+      if (!editingTask || (currentAccountId === editingTask.createdBy && validVersion(editingTask.definitionVersion)
+        && rows.matches(editingTask, unlistedEdit.current))) return true;
+      setSaveError(t('errors.VERSION_CONFLICT'));
+      return false;
+    };
+    if (!validEdit() || (editingTask && !rows.acquire(editingTask.id))) return;
+    submitLock.current = true;
+    setSubmitting(true);
     setSaveError('');
     try {
       const values = await form.validateFields();
-      if (editingTask && !validVersion(editingTask.definitionVersion)) {
-        setSaveError(t('errors.VERSION_CONFLICT'));
-        return;
-      }
+      if (!validEdit()) return;
       const isSecurity = values.taskType === SECURITY_TASK_TYPE;
       const objective = (values.securityObjective ?? '').trim();
       if (isSecurity && !objective) {
@@ -641,9 +674,8 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
         data.notifyAiPrompt = data.notifyStrategy === 'ai_decide' ? values.notifyAiPrompt || '' : '';
       }
 
-      setSubmitting(true);
       const res = editingTask ? await updateScheduledTask(editingTask.id, data) : await createScheduledTask(data);
-
+      if (!validEdit()) return;
       if (res.code === 200) {
         message.success(editingTask ? t('scheduled.updateSuccess') : t('scheduled.createSuccess'));
         setModalVisible(false);
@@ -652,72 +684,65 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
         setSaveError(operationError(t, res, 'scheduled.saveError'));
       }
     } catch (error) {
+      if (!validEdit()) return;
       const first = (error as { errorFields?: { name: string[] }[] })?.errorFields?.[0];
       if (first) form.scrollToField(first.name, { focus: true });
       else setSaveError(t('scheduled.saveError'));
     } finally {
+      if (editingTask) rows.release(editingTask.id);
+      submitLock.current = false;
       setSubmitting(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
+  const changeTask = async (task: AiScheduledTask, action: 'enable' | 'disable' | 'delete') => {
+    if (!rows.matches(task) || (action === 'enable' && currentAccountId !== task.createdBy)
+      || (action !== 'delete' && task.creatorReviewRequired) || !rows.acquire(task.id)) return;
+    handledRoute.current = routeKey;
+    const request = action === 'delete' ? deleteScheduledTask : action === 'enable' ? enableScheduledTask : disableScheduledTask;
+    const errorKey = action === 'delete' ? 'scheduled.deleteError' : 'scheduled.toggleError';
     try {
-      const res = await deleteScheduledTask(id);
+      const res = await request(task.id);
+      if (!rows.matches(task)) return;
       if (res.code === 200) {
-        message.success(t('scheduled.deleteSuccess'));
-        fetchTasks();
+        message.success(t(`scheduled.${action}Success`));
+        await fetchTasks();
       } else {
-        message.error(operationError(t, res, 'scheduled.deleteError'));
+        message.error(operationError(t, res, errorKey));
       }
     } catch {
-      message.error(t('scheduled.deleteError'));
+      if (rows.matches(task)) message.error(t(errorKey));
+    } finally {
+      rows.release(task.id);
     }
   };
 
-  const handleToggleEnabled = async (task: AiScheduledTask, checked: boolean) => {
-    try {
-      const res = checked ? await enableScheduledTask(task.id) : await disableScheduledTask(task.id);
-      if (res.code === 200) {
-        message.success(checked ? t('scheduled.enableSuccess') : t('scheduled.disableSuccess'));
-        fetchTasks();
-      } else {
-        message.error(operationError(t, res, 'scheduled.toggleError'));
-      }
-    } catch {
-      message.error(t('scheduled.toggleError'));
+  // A deep link must yield to a manual editor opened while the detail request was pending.
+  const openLinkedTask = useEffectEvent((route: string, id: number | 'create', res?: ApiResponse<AiScheduledTask>) => {
+    if (!current() || route !== routeKey || handledRoute.current === route || historyId != null || modalVisible || submitLock.current) return;
+    handledRoute.current = route;
+    if (id === 'create') return handleCreate(SECURITY_TASK_TYPE);
+    if (!res || res.code !== 200 || !res.data) message.error(res ? operationError(t, res, 'scheduled.fetchError') : t('scheduled.fetchError'));
+    else if (res.data.id !== id || res.data.taskType !== SECURITY_TASK_TYPE) message.error(t('scheduled.fetchError'));
+    else if (res.data.createdBy !== currentAccountId) message.warning(t('scheduled.creatorOnly'));
+    else if (!rows.matches(res.data, true)) message.error(t('errors.VERSION_CONFLICT'));
+    else handleEdit(res.data);
+  });
+  useEffect(() => {
+    const id = securityEditor(search);
+    if (!current() || handledRoute.current === routeKey || !id || historyId != null) return;
+    if (modalVisible) {
+      handledRoute.current = routeKey;
+      return;
     }
-  };
-
-  // The security page links here with the existing task page query, so "new" and "edit"
-  // both stay in this single plan-management surface instead of creating a second one.
-  useEffect(() => {
-    if (currentAccountId == null) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('taskType') !== SECURITY_TASK_TYPE) return;
-    const rawId = params.get('edit');
-    if (!rawId) return;
-    const id = Number(rawId);
-    if (!Number.isInteger(id) || id <= 0) return;
-    if (autoOpenRef.current) return;
-    autoOpenRef.current = true;
-    getScheduledTask(id)
-      .then((res) => {
-        if (res.code !== 200 || !res.data) message.error(operationError(t, res, 'scheduled.fetchError'));
-        else if (res.data.createdBy !== currentAccountId) message.warning(t('scheduled.creatorOnly'));
-        else handleEdit(res.data);
-      })
-      .catch(() => message.error(t('scheduled.fetchError')));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentAccountId]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('taskType') !== SECURITY_TASK_TYPE || params.get('create') !== '1') return;
-    if (autoOpenRef.current) return;
-    autoOpenRef.current = true;
-    handleCreate(SECURITY_TASK_TYPE);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (id === 'create') return openLinkedTask(routeKey, id);
+    let active = true;
+    getScheduledTask(id).then(
+      res => { if (active) openLinkedTask(routeKey, id, res); },
+      () => { if (active) openLinkedTask(routeKey, id); },
+    );
+    return () => { active = false; };
+  }, [current, historyId, modalVisible, routeKey, search]);
 
   const scheduleLabel = (value: string) => {
     if (!value?.trim()) return '—';
@@ -735,7 +760,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
   const visibleTasks = groups[filter].filter(task => !term || [task.name, typeLabel(task.taskType)].some(text => text.toLowerCase().includes(term)));
   const taskInfo = (task: AiScheduledTask) => {
     const creator = accounts.find(account => account.id === task.createdBy)?.username;
-    const otherOwner = currentAccountId != null && task.createdBy != null && task.createdBy !== currentAccountId;
+    const otherOwner = task.createdBy != null && task.createdBy !== currentAccountId;
     return <div className="ops-cell">
       <strong>{task.name}</strong>
       <small>{typeLabel(task.taskType)} · {scopeLabel(task.targetType, task.targetIds?.split(',').filter(id => id.trim()).length ?? 0)}
@@ -759,24 +784,31 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
     ? <span className="ops-plan-state" data-tone="warning">{t('scheduled.creatorReview')}</span>
     : <Tooltip title={!task.enabled && currentAccountId !== task.createdBy ? t('scheduled.creatorOnly') : undefined}>
       <Switch checked={task.enabled} aria-label={`${t('scheduled.col.status')} · ${task.name}`}
-        disabled={!task.enabled && currentAccountId !== task.createdBy}
-        onChange={checked => handleToggleEnabled(task, checked)} />
+        disabled={rows.busy.has(task.id) || (!task.enabled && currentAccountId !== task.createdBy)}
+        onChange={checked => changeTask(task, checked ? 'enable' : 'disable')} />
     </Tooltip>;
   const actions = (task: AiScheduledTask) => {
-    const blocked = currentAccountId == null || currentAccountId !== task.createdBy ? t('scheduled.creatorOnly')
+    const openHistory = () => {
+      if (!rows.matches(task)) return;
+      handledRoute.current = routeKey;
+      setOccurrenceTask(task);
+    };
+    const blocked = currentAccountId !== task.createdBy ? t('scheduled.creatorOnly')
       : task.creatorReviewRequired ? t('scheduled.creatorReview') : undefined;
     return <div className="ops-row-actions">
-      <Button type="text" className="ops-row-action" size="small" onClick={() => setOccurrenceTask(task)}>{t('scheduled.occurrence.title')}</Button>
+      <Button type="text" className="ops-row-action" size="small" onClick={openHistory}>{t('scheduled.occurrence.title')}</Button>
       <RunButton key={`${task.createdBy}:${task.id}:${task.definitionVersion}:${!!blocked}`} task={task} blocked={blocked}
-        openHistory={() => setOccurrenceTask(task)} refresh={fetchTasks} />
-      <Dropdown trigger={['click']} menu={{ items: [
+        rows={rows} openHistory={openHistory} refresh={fetchTasks} />
+      <Dropdown disabled={rows.busy.has(task.id)} trigger={['click']} menu={{ items: [
         { key: 'edit', icon: <EditOutlined />, label: t('common.edit'),
-          disabled: currentAccountId !== task.createdBy, onClick: () => handleEdit(task) },
+          disabled: currentAccountId !== task.createdBy, onClick: () => { if (rows.matches(task)) handleEdit(task); } },
         { type: 'divider' },
         { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => {
+          if (!rows.matches(task)) return;
+          handledRoute.current = routeKey;
           modal.confirm({ title: t('scheduled.confirmDelete'), content: task.name, okText: t('common.delete'),
             cancelText: t('common.cancel'), okButtonProps: { danger: true }, focusable: { autoFocusButton: 'cancel' },
-            onOk: () => handleDelete(task.id) });
+            onOk: () => changeTask(task, 'delete') });
         } },
       ] }}>
         <Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={`${t('common.actions')} · ${task.name}`} />
@@ -828,7 +860,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
         className="ops-editor ops-schedule-editor"
         title={editingTask ? t('scheduled.editTask') : t('scheduled.createTask')}
         open={modalVisible}
-        onCancel={() => { if (!submitting) setModalVisible(false); }}
+        onCancel={() => { if (!submitLock.current) setModalVisible(false); }}
         cancelButtonProps={{ disabled: submitting }}
         closable={!submitting}
         onOk={handleSubmit}
@@ -1078,10 +1110,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
                       mode="multiple"
                       aria-label={t('security.schedUx.routing.highChannels')}
                       placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
-                      options={securityChannelOptions.map((channel) => ({
-                        value: channel.key,
-                        label: channel.label,
-                      }))}
+                      options={securityChannelOptions}
                     />
                   </Form.Item>
                   <Form.Item
@@ -1092,10 +1121,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
                       mode="multiple"
                       aria-label={t('security.schedUx.routing.mediumChannels')}
                       placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
-                      options={securityChannelOptions.map((channel) => ({
-                        value: channel.key,
-                        label: channel.label,
-                      }))}
+                      options={securityChannelOptions}
                     />
                   </Form.Item>
                   <Form.Item
@@ -1106,10 +1132,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
                       mode="multiple"
                       aria-label={t('security.schedUx.routing.lowChannels')}
                       placeholder={t('security.schedUx.routing.boardOnlyPlaceholder')}
-                      options={securityChannelOptions.map((channel) => ({
-                        value: channel.key,
-                        label: channel.label,
-                      }))}
+                      options={securityChannelOptions}
                     />
                   </Form.Item>
                 </>
@@ -1138,10 +1161,7 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
                       mode="multiple"
                       aria-label={t('security.policy.channels')}
                       placeholder={t('security.policy.channelsPlaceholder')}
-                      options={securityChannelOptions.map((channel) => ({
-                        value: channel.key,
-                        label: channel.label,
-                      }))}
+                      options={securityChannelOptions}
                     />
                   </Form.Item>
                 </>
@@ -1182,11 +1202,8 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
                   aria-label={t('scheduled.field.notifyChannels')}
                   mode="multiple"
                   placeholder={t('scheduled.field.notifyChannelsPlaceholder')}
-                >
-                  {enabledChannels.map((ch) => (
-                    <Select.Option key={ch.key} value={ch.key}>{ch.label}</Select.Option>
-                  ))}
-                </Select>
+                  options={scriptChannelOptions}
+                />
               </Form.Item>}
             </>
           )}
@@ -1200,6 +1217,6 @@ const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, sou
       </DetailDrawer>
     </div>
   );
-};
+}
 
 export default AiScheduled;

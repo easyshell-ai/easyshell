@@ -7,6 +7,7 @@ import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAge
 import type { WorkspaceAgentEdit, WorkspaceAgentKey, WorkspaceAgentSettings, WorkspaceAgentSlot } from '../../api/agent';
 import { getProviderCatalog } from '../../api/ai';
 import type { AiProviderCatalog } from '../../api/ai';
+import { useSessionOwner } from '../../hooks/useSessionOwner';
 
 const IDENTITIES = [
   { key: 'expert', icon: <RobotOutlined /> },
@@ -30,27 +31,25 @@ const AgentConfig: React.FC = () => {
   const editingProvider = Form.useWatch('modelProvider', form);
   const editingModel = Form.useWatch('modelName', form);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await getAgentDefaults();
-      if (res.code !== 200 || !res.data || IDENTITIES.some(({ key }) => !res.data.slots.some(slot => slot.key === key))) throw new Error('Invalid agent settings');
-      setSettings(res.data);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  // Loading only updates state after the settings request settles.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); }, [load]);
+  const current = useSessionOwner();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    getAgentDefaults().then(res => {
+      if (!active || !current()) return;
+      if (res.code !== 200 || !res.data || IDENTITIES.some(({ key }) => !res.data.slots.some(slot => slot.key === key))) {
+        setLoadError(true);
+      } else setSettings(res.data);
+    }).catch(() => { if (active && current()) setLoadError(true); })
+      .finally(() => { if (active && current()) setLoading(false); });
+    return () => { active = false; };
+  }, [attempt, current]);
 
   useEffect(() => {
     getProviderCatalog().then(response => {
-      if (response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
+      if (current() && response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
     }).catch(() => {});
-  }, []);
+  }, [current]);
 
   const providerLabel = useCallback((provider?: string | null) => {
     if (!provider) return '';
@@ -94,17 +93,17 @@ const AgentConfig: React.FC = () => {
   };
 
   const mutate = async (action: () => Promise<void>) => {
-    if (lock.current) return;
+    if (!current() || lock.current) return;
     lock.current = true;
     setBusy(true);
     try {
       await action();
-      message.success(text('saved'));
+      if (current()) message.success(text('saved'));
     } catch {
-      message.error(text('saveError'));
+      if (current()) message.error(text('saveError'));
     } finally {
       lock.current = false;
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -115,7 +114,8 @@ const AgentConfig: React.FC = () => {
         displayName: values.displayName.trim(), systemPrompt: values.systemPrompt,
         modelProvider: values.modelProvider?.trim() || null, modelName: values.modelName?.trim() || null,
       });
-      if (res.code !== 200 || !res.data) throw new Error('Save failed');
+      if (!current()) return;
+      if (res.code !== 200 || res.data?.key !== editing.key) throw new Error('Save failed');
       updateSlot(res.data);
       setEditing(null);
     });
@@ -125,7 +125,8 @@ const AgentConfig: React.FC = () => {
     if (!editing) return;
     void mutate(async () => {
       const res = await resetAgentDefault(editing.key);
-      if (res.code !== 200 || !res.data) throw new Error('Reset failed');
+      if (!current()) return;
+      if (res.code !== 200 || res.data?.key !== editing.key) throw new Error('Reset failed');
       updateSlot(res.data);
       setEditing(res.data);
       form.setFieldsValue(res.data);
@@ -135,6 +136,7 @@ const AgentConfig: React.FC = () => {
   const select = (key: WorkspaceAgentKey) => {
     void mutate(async () => {
       const res = await selectDefaultAgent(key);
+      if (!current()) return;
       if (res.code !== 200) throw new Error('Selection failed');
       setSettings(current => current && ({ ...current, defaultAgentKey: key }));
     });
@@ -151,7 +153,7 @@ const AgentConfig: React.FC = () => {
       <Typography.Title level={4} className="settings-page-title">{text('title')}
         <HelpTip text={text('intro')} />
       </Typography.Title>
-      {loadError ? <Alert type="error" showIcon title={text('loadError')} action={<Button onClick={() => { setLoading(true); setLoadError(false); void load(); }} disabled={loading}>{text('retry')}</Button>} /> : loading ? <Spin /> : settings && <>
+      {loadError ? <Alert type="error" showIcon title={text('loadError')} action={<Button onClick={() => { setLoading(true); setLoadError(false); setAttempt(value => value + 1); }} disabled={loading}>{text('retry')}</Button>} /> : loading ? <Spin /> : settings && <>
         {!settings.legacyExecutionIntegrated && <Alert style={{ marginBottom: 20 }} type="info" showIcon title={text('pendingIntegration')} />}
         <div className="agent-identity-grid">
           {IDENTITIES.map(identity => {
