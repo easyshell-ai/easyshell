@@ -78,6 +78,48 @@ class AiOpsNotificationsTest {
     }
 
     @Test
+    void disablingVerifiedNoticesKeepsWaitingFailedAndUnknownEventsInAppExactlyOnce() {
+        jdbc.update("""
+                INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled)
+                VALUES(17,19,1,'test','{"notifyCompleted":false,"notifyChannels":[]}',TRUE)
+                """);
+        jdbc.update("""
+                INSERT INTO ai_ops_incident(id,plan_id,probe_id,probe_version,binding_version,actor_id,target,status,
+                    agent_id,generation,session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
+                VALUES(53,17,1,1,1,19,'fixture','FIRING','host',1,'session','{}','{}','{}',NOW(),NOW())
+                """);
+        var expires = LocalDateTime.now(ZoneOffset.UTC).plusDays(2);
+        jdbc.update("""
+                INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,expires_at)
+                VALUES('question','session','ASK','test','{}','PENDING',?)
+                """, expires);
+        jdbc.update("""
+                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,wait_ref,
+                    pending_tool_call_id,pending_tool_name,state,context_fingerprint,expires_at)
+                VALUES('wait','session',19,'run','MAIN','RISK_CONFIRMATION','request','call','test','WAITING','test',?)
+                """, expires);
+        jdbc.update("""
+                INSERT INTO dispatch_confirmation(id,pending_task_id,submitted_by,submitted_username,source,script_type,
+                    final_script,targets_json,script_preview,timeout_seconds,intent_hmac,risk_level,status,created_at,expires_at)
+                VALUES('approval','request',19,'fixture','ai_ops','shell','','[]','',30,'test','HIGH','pending',NOW(),?)
+                """, expires);
+        var projection = new AiOpsNoticeProjection(jdbc, new ObjectMapper(), notices);
+        for (int i = 0; i < 2; i++) {
+            projection.projectWaiting();
+            projection.projectRepairOutcome(new AiOpsRepairOutcome(17, 53, 21, 19, "session", "t1",
+                    AiOpsRepairOutcome.State.UNKNOWN));
+            projection.projectRepairOutcome(new AiOpsRepairOutcome(17, 53, 22, 19, "session", "t2",
+                    AiOpsRepairOutcome.State.FAILED));
+            notices.deliverPending();
+        }
+        assertThat(jdbc.queryForList("SELECT notice_type FROM ai_ops_notice", String.class))
+                .containsExactlyInAnyOrder("APPROVAL", "QUESTION", "UNKNOWN", "FAILED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_notice WHERE channel='inapp' AND state='DELIVERED'",
+                Integer.class)).isEqualTo(4);
+        verifyNoInteractions(router);
+    }
+
+    @Test
     void verifiedRecoveryIsSilentByDefaultButCanBeEnabledPerPlan() {
         jdbc.update("""
                 INSERT INTO ai_ops_plan (id,actor_id,version,name,definition_json,enabled)
