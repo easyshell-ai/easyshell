@@ -1,11 +1,8 @@
 package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.model.entity.AgentTag;
-import com.easyshell.server.model.entity.Tag;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.repository.UserRepository;
@@ -16,13 +13,11 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Component
 public class HostTagTool {
 
     private final AgentRepository agentRepository;
-    private final TagRepository tagRepository;
     private final AgentTagRepository agentTagRepository;
 
     private final HostAclService hostAclService;
@@ -38,10 +33,9 @@ public class HostTagTool {
         transactions=new org.springframework.transaction.support.TransactionTemplate(manager);
     }
 
-    public HostTagTool(AgentRepository agentRepository, TagRepository tagRepository, AgentTagRepository agentTagRepository,
+    public HostTagTool(AgentRepository agentRepository, AgentTagRepository agentTagRepository,
                        HostAclService hostAclService, UserRepository users, HostTagMemberships memberships) {
         this.agentRepository = agentRepository;
-        this.tagRepository = tagRepository;
         this.agentTagRepository = agentTagRepository;
         this.hostAclService = hostAclService;
         this.users = users;
@@ -49,7 +43,7 @@ public class HostTagTool {
     }
 
     public HostTagTool forUser(Long userId, String sourceIp) {
-        HostTagTool bound = new HostTagTool(agentRepository, tagRepository, agentTagRepository, hostAclService, users, memberships);
+        HostTagTool bound = new HostTagTool(agentRepository, agentTagRepository, hostAclService, users, memberships);
         bound.currentUserId = userId;
         bound.transactions = transactions;
         bound.gate = gate;
@@ -68,22 +62,21 @@ public class HostTagTool {
 
     @Tool(description = "查看指定主机的标签")
     public String getHostTags(@ToolParam(description = "目标主机的 Agent ID。如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID") String agentId) {
-        if (!canView(agentId)) return "错误：无权查看该主机。";
+        var generation = hostAclService.activeGeneration(currentUserId, agentId);
+        if (generation.isEmpty()) return "错误：无权查看该主机。";
         Agent agent = agentRepository.findById(agentId).orElse(null);
         if (agent == null) {
             return "主机不存在: " + agentId;
         }
 
-        List<AgentTag> agentTags = agentTagRepository.findByAgentId(agentId);
+        if (!agentId.equals(agent.getId())) throw HostInventory.unavailable();
+        var agentTags = HostInventory.labels(agentTagRepository, List.of(agentId), false).getOrDefault(agentId, List.of());
+        if (!hostAclService.isActiveGeneration(currentUserId, agentId, generation.getAsLong())) throw HostInventory.unavailable();
         if (agentTags.isEmpty()) {
             return agent.getHostname() + " 没有任何标签";
         }
 
-        String tagNames = agentTags.stream()
-                .map(at -> tagRepository.findById(at.getTagId()).map(Tag::getName).orElse("unknown"))
-                .collect(Collectors.joining(", "));
-
-        return agent.getHostname() + " 的标签: " + tagNames;
+        return agent.getHostname() + " 的标签: " + String.join(", ", agentTags);
     }
 
     @Tool(description = "请求给主机添加标签，如果标签不存在会自动创建。先生成平台操作确认卡，确认后才会执行。")

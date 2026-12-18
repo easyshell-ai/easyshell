@@ -6,13 +6,10 @@ import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.model.entity.AgentTag;
 import com.easyshell.server.model.entity.Cluster;
-import com.easyshell.server.model.entity.Tag;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,10 +32,9 @@ class ScopedReadToolFactoryTest {
     private final ScopeRevalidator revalidator = mock(ScopeRevalidator.class);
     private final AgentRepository hosts = mock(AgentRepository.class);
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
-    private final TagRepository tags = mock(TagRepository.class);
     private final ClusterRepository clusters = mock(ClusterRepository.class);
     private final ScopedToolAccess access = new ScopedToolAccess(users, revalidator);
-    private final ScopedReadToolFactory factory = new ScopedReadToolFactory(access, hosts, hostTags, tags,
+    private final ScopedReadToolFactory factory = new ScopedReadToolFactory(access, hosts, hostTags,
             clusters, new ObjectMapper(), new SensitiveDataFilter());
 
     @BeforeEach
@@ -51,6 +47,7 @@ class ScopedReadToolFactoryTest {
         host.setStatus(1);
         host.setCpuUsage(25.0);
         when(hosts.findById("h1")).thenReturn(Optional.of(host));
+        when(hosts.findAllById(List.of("h1"))).thenReturn(List.of(host));
     }
 
     @Test
@@ -87,7 +84,7 @@ class ScopedReadToolFactoryTest {
         InOrder order = inOrder(users, resources, hosts);
         order.verify(users).requireActive(7L);
         order.verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
-        order.verify(hosts).findById("h1");
+        order.verify(hosts).findAllById(List.of("h1"));
         order.verify(users).requireActive(7L);
         order.verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
         verifyNoInteractions(revalidator);
@@ -105,7 +102,7 @@ class ScopedReadToolFactoryTest {
         var reader = factory.transactionalReader(users, resources);
         assertThrows(BusinessException.class, () -> reader.listHosts(context(scope)));
 
-        verifyNoInteractions(revalidator, hosts, hostTags, tags, clusters);
+        verifyNoInteractions(revalidator, hosts, hostTags, clusters);
         verify(resources, never()).revalidateReadScopes(any());
     }
 
@@ -119,7 +116,7 @@ class ScopedReadToolFactoryTest {
         var reader = factory.transactionalReader(users, resources);
         assertThrows(BusinessException.class, () -> reader.listHosts(context(scope)));
 
-        verify(hosts).findById("h1");
+        verify(hosts).findAllById(List.of("h1"));
         verify(resources, times(2)).requireExactReadScopesInCurrentTransaction(List.of(scope));
         verifyNoInteractions(revalidator);
         verify(resources, never()).revalidateReadScopes(any());
@@ -153,7 +150,7 @@ class ScopedReadToolFactoryTest {
         ToolCallback[] callbacks = factory.createBound(context(hostScope(7L)));
         doThrow(new BusinessException(401, "disabled")).when(users).requireActive(7L);
         assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
     }
 
     @Test
@@ -161,23 +158,19 @@ class ScopedReadToolFactoryTest {
         ToolCallback[] callbacks = factory.createBound(context(hostScope(7L)));
         assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "getHostTags").call("{\"agentId\":\"other\"}"));
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
     }
 
     @Test
     void scopedTagsAreMaskedAndMissingRelationsFailClosed() {
         ToolCallback[] callbacks = factory.createBound(context(hostScope(7L)));
-        AgentTag relation = new AgentTag();
-        relation.setAgentId("h1");
-        relation.setTagId(2L);
-        Tag tag = new Tag();
-        tag.setId(2L);
-        tag.setName("password=synthetic-tag-secret");
-        when(hostTags.findByAgentId("h1")).thenReturn(List.of(relation));
-        when(tags.findById(2L)).thenReturn(Optional.of(tag));
+        var label = mock(AgentTagRepository.Label.class);
+        when(label.getAgentId()).thenReturn("h1");
+        when(label.getName()).thenReturn("password=synthetic-tag-secret");
+        when(hostTags.labels(List.of("h1"))).thenReturn(List.of(label));
         String result = tool(callbacks, "getHostTags").call("{\"agentId\":\"h1\"}");
         assertFalse(result.contains("synthetic-tag-secret"));
-        when(tags.findById(2L)).thenReturn(Optional.empty());
+        when(label.getName()).thenReturn(null);
         assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "getHostTags").call("{\"agentId\":\"h1\"}"));
     }
@@ -193,7 +186,7 @@ class ScopedReadToolFactoryTest {
             when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(changed));
             assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
         }
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
     }
 
     @Test
@@ -204,7 +197,7 @@ class ScopedReadToolFactoryTest {
                 List.of(new ResourceScope.HostTarget("h1", 4)));
         when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(expected)).thenReturn(List.of(changed));
         assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
-        verify(hosts).findById("h1");
+        verify(hosts).findAllById(List.of("h1"));
     }
 
     @Test
@@ -218,7 +211,7 @@ class ScopedReadToolFactoryTest {
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "listHosts").call("{}"));
 
-        verify(hosts).findById("h1");
+        verify(hosts).findAllById(List.of("h1"));
         verify(revalidator, times(2)).revalidateReadScopes(List.of(expected));
         for (Throwable current = failure; current != null; current = current.getCause()) {
             assertFalse(String.valueOf(current.getMessage()).contains("synthetic-host-secret"));
@@ -231,7 +224,7 @@ class ScopedReadToolFactoryTest {
         ResourceScope empty = clusterScope(List.of());
         ToolCallback[] callbacks = factory.createBound(context(empty));
         assertEquals(0, callbacks.length);
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
     }
 
     @Test void selectedClusterCallbacksNeverExposeUnselectedMembersAndMaskOutput() throws Exception {
@@ -258,13 +251,15 @@ class ScopedReadToolFactoryTest {
                 () -> tool(callbacks, "getClusterDetail").call("{\"id\":13}"));
         verify(clusters, never()).findById(13L);
         verify(hosts, never()).findById("outside");
-        verifyNoInteractions(hostTags, tags);
+        verifyNoInteractions(hostTags);
     }
 
     @Test
     void missingScopedHostFailsInsteadOfReturningPartialInventory() {
         var scope = clusterScope(List.of(new ResourceScope.HostTarget("h1", 3), new ResourceScope.HostTarget("missing", 1)));
-        when(hosts.findById("missing")).thenReturn(Optional.empty());
+        var present = new Agent();
+        present.setId("h1");
+        when(hosts.findAllById(List.of("h1", "missing"))).thenReturn(List.of(present));
         ToolCallback[] callbacks = factory.createBound(context(scope));
         assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
         verify(hosts, never()).findAll();
@@ -285,7 +280,7 @@ class ScopedReadToolFactoryTest {
     @Test
     void repositoryErrorsDoNotLeakRawDiagnostics() {
         ToolCallback[] callbacks = factory.createBound(context(hostScope(7L)));
-        when(hosts.findById("h1")).thenThrow(new IllegalStateException("password=synthetic-diagnostic-secret"));
+        when(hosts.findAllById(List.of("h1"))).thenThrow(new IllegalStateException("password=synthetic-diagnostic-secret"));
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "listHosts").call("{}"));
         for (Throwable current = failure; current != null; current = current.getCause()) {
@@ -312,7 +307,7 @@ class ScopedReadToolFactoryTest {
         assertThrows(BusinessException.class, () -> factory.createBound(null));
         assertThrows(IllegalArgumentException.class, () -> factory.createBound(context(clusterScope(
                 List.of(new ResourceScope.HostTarget("h1", 3), new ResourceScope.HostTarget("h1", 4))))));
-        verifyNoInteractions(revalidator, hosts, hostTags, tags, clusters);
+        verifyNoInteractions(revalidator, hosts, hostTags, clusters);
     }
 
     private ResourceScope hostScope(Long actor) {

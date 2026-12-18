@@ -8,7 +8,6 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.model.entity.Agent;
 import org.junit.jupiter.api.Test;
 import java.util.List;
-import java.util.Optional;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -63,11 +62,12 @@ class HostSelectionTest {
         var access = new ScopedToolAccess(users, expected -> expected);
         var hosts = mock(AgentRepository.class); var tags = mock(AgentTagRepository.class);
         var clusters = mock(ClusterRepository.class);
-        var reader = new ScopedResourceReader(access, hosts, tags, mock(TagRepository.class), clusters);
-        for (String id : List.of("a", "b")) {
+        var reader = new ScopedResourceReader(access, hosts, tags, clusters);
+        var rows = List.of("b", "a").stream().map(id -> {
             var host = new Agent(); host.setId(id); host.setStatus(1);
-            when(hosts.findById(id)).thenReturn(Optional.of(host));
-        }
+            return host;
+        }).toList();
+        when(hosts.findAllById(List.of("a", "b"))).thenReturn(rows);
         var ctx = context(proof("b", 4), proof("a", 3));
         assertThat(reader.listHosts(ctx)).extracting(ScopedResourceReader.HostView::id).containsExactly("a", "b");
         assertThat(reader.getDashboardStats(ctx).total()).isEqualTo(2);
@@ -75,9 +75,9 @@ class HostSelectionTest {
         assertThatThrownBy(() -> reader.listClusters(ctx)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> reader.getClusterDetail(ctx, 1L)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(clusters, tags);
-        verify(hosts, never()).findAll();
-        verify(hosts, never()).findById("outside");
         assertThat(reader.listHosts(context())).isEmpty();
+        verify(hosts, times(2)).findAllById(List.of("a", "b"));
+        verifyNoMoreInteractions(hosts);
         assertThat(ResourceScopes.isBound(context().scope())).isTrue();
     }
 }

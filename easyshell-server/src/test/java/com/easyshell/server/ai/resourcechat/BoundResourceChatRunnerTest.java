@@ -27,7 +27,6 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,7 +41,6 @@ class BoundResourceChatRunnerTest {
     private final ChatModel model = mock(ChatModel.class);
     private final AgentRepository hosts = mock(AgentRepository.class);
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
-    private final TagRepository tags = mock(TagRepository.class);
     private final ClusterRepository clusters = mock(ClusterRepository.class);
     private final ScopeRevalidator revalidator = mock(ScopeRevalidator.class);
     private final ResourceScope scope = new ResourceScope("ra", ResourceType.HOST, "h1", 1, 7L, "ip",
@@ -55,7 +53,7 @@ class BoundResourceChatRunnerTest {
         when(revalidator.revalidateReadScopes(List.of(scope))).thenReturn(List.of(scope));
         var access = new ScopedToolAccess(mock(LiteUserAccess.class), revalidator);
         var filter = new SensitiveDataFilter();
-        var factory = new ScopedReadToolFactory(access, hosts, hostTags, tags, clusters,
+        var factory = new ScopedReadToolFactory(access, hosts, hostTags, clusters,
                 new com.fasterxml.jackson.databind.ObjectMapper(), filter);
         var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
         engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
@@ -70,7 +68,7 @@ class BoundResourceChatRunnerTest {
         Agent host = new Agent();
         host.setId("h1");
         host.setHostname("password=inventory-secret");
-        when(hosts.findById("h1")).thenReturn(Optional.of(host));
+        when(hosts.findAllById(List.of("h1"))).thenReturn(List.of(host));
     }
 
     @Test void actualFactoryIsOnlyHostReadSourceAndUnknownExecutionNeverFallsBack() {
@@ -88,7 +86,7 @@ class BoundResourceChatRunnerTest {
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
                 .hasSize(2).allSatisfy(event -> assertThat(event.getToolResult())
                         .contains("\"status\":\"NOT_BOUND\"", "\"executed\":false"));
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
         verify(models).resolveModel("fake", "model");
     }
 
@@ -99,7 +97,7 @@ class BoundResourceChatRunnerTest {
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
                 .singleElement().satisfies(event -> assertThat(event.getToolResult())
                         .contains("\"status\":\"REJECTED\"", "\"retryable\":false"));
-        verifyNoInteractions(hosts, hostTags, tags, clusters);
+        verifyNoInteractions(hosts, hostTags, clusters);
     }
 
     @Test void splitContentArgumentsResultsAndRunResponseAreMasked() {
@@ -120,7 +118,7 @@ class BoundResourceChatRunnerTest {
         assertThat(run.response()).isEqualTo("password=*** Complete");
         assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_CALL)
                 .singleElement().satisfies(event -> assertThat(event.getCallId()).startsWith("stream-"));
-        verify(hosts).findById("h1");
+        verify(hosts).findAllById(List.of("h1"));
         verify(hosts, never()).findAll();
     }
 
@@ -131,11 +129,11 @@ class BoundResourceChatRunnerTest {
         var prior = new Agent();
         prior.setId("h1");
         prior.setHostname("old-value");
-        when(hosts.findById("h1")).thenReturn(Optional.of(prior), Optional.of(next));
+        when(hosts.findAllById(List.of("h1"))).thenReturn(List.of(prior)).thenReturn(List.of(next));
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
                 call("1", "listHosts", "{}"), call("2", "listHosts", "{}"))), Flux.just(text("done")));
         var events = collect(true);
-        verify(hosts, times(2)).findById("h1");
+        verify(hosts, times(2)).findAllById(List.of("h1"));
         verify(model, times(2)).stream(any(Prompt.class));
         assertThat(run.isFailed()).isFalse();
         var displayCalls = events.stream().filter(event -> event.getType() == AgentEvent.Type.TOOL_CALL).toList();
@@ -217,12 +215,12 @@ class BoundResourceChatRunnerTest {
     @Test void cancellationKeepsRunAliveUntilAdmittedReadExitsAndSkipsNextCall() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(hosts.findById("h1")).thenAnswer(invocation -> {
+        when(hosts.findAllById(List.of("h1"))).thenAnswer(invocation -> {
             entered.countDown();
             if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Test read deadline");
             Agent host = new Agent();
             host.setId("h1");
-            return Optional.of(host);
+            return List.of(host);
         });
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
                 call("1", "listHosts", "{}"), call("2", "listHosts", "{}"))));
@@ -233,7 +231,7 @@ class BoundResourceChatRunnerTest {
             assertThat(run.quiescence()).isNotDone();
             release.countDown();
             run.quiescence().get(5, TimeUnit.SECONDS);
-            verify(hosts, times(1)).findById("h1");
+            verify(hosts, times(1)).findAllById(List.of("h1"));
             verify(model, times(1)).stream(any(Prompt.class));
         } finally { release.countDown(); subscription.dispose(); }
     }
@@ -259,7 +257,7 @@ class BoundResourceChatRunnerTest {
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(
                 call("1", "listHosts", "{}"), call("2", "executeScript", "{}"))), Flux.just(text("done")));
         collect(true);
-        verify(hosts).findById("h1");
+        verify(hosts).findAllById(List.of("h1"));
         verifyNoInteractions(dependency(AgentRepository.class), dependency(com.easyshell.server.ai.tool.HostListTool.class),
                 dependency(com.easyshell.server.ai.tool.ScriptExecuteTool.class));
     }
@@ -292,7 +290,7 @@ class BoundResourceChatRunnerTest {
         logs.start();
         logger.addAppender(logs);
         try {
-            when(hosts.findById("h1")).thenThrow(new RuntimeException("password=repository-secret"));
+            when(hosts.findAllById(List.of("h1"))).thenThrow(new RuntimeException("password=repository-secret"));
             when(model.stream(any(Prompt.class))).thenReturn(
                     Flux.just(calls(call("1", "listHosts", "{}"))), Flux.just(text("Done")));
             var events = collect(true);
@@ -328,12 +326,12 @@ class BoundResourceChatRunnerTest {
     }
 
     @Test void revocationDuringReadWithholdsDataAndPreventsNextModelRound() {
-        when(hosts.findById("h1")).thenAnswer(invocation -> {
+        when(hosts.findAllById(List.of("h1"))).thenAnswer(invocation -> {
             when(revalidator.revalidateReadScopes(List.of(scope))).thenThrow(new IllegalStateException("revoked"));
             var stale = new Agent();
             stale.setId("h1");
             stale.setHostname("stale-host");
-            return Optional.of(stale);
+            return List.of(stale);
         });
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(calls(call("1", "listHosts", "{}"))));
         var events = collect(true);

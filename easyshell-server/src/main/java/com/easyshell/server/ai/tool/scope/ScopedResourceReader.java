@@ -1,52 +1,54 @@
 package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.tool.HostInventory;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.ClusterCustomFieldService;
+import com.easyshell.server.service.ClusterCustomFieldService.HostCustomFieldValue;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Shared typed reads. Every call revalidates its bound context before and after querying.
  * Views are deliberately unencoded: model-facing consumers must use the existing output filter.
  */
 public final class ScopedResourceReader {
+
     private final ScopedToolAccess access;
     private final AgentRepository hosts;
     private final AgentTagRepository hostTags;
-    private final TagRepository tags;
     private final ClusterRepository clusters;
     private final ClusterCustomFieldService customFields;
 
     public ScopedResourceReader(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
-                                TagRepository tags, ClusterRepository clusters) {
-        this(access, hosts, hostTags, tags, clusters, null);
+                                ClusterRepository clusters) {
+        this(access, hosts, hostTags, clusters, null);
     }
 
     public ScopedResourceReader(ScopedToolAccess access, AgentRepository hosts, AgentTagRepository hostTags,
-                                TagRepository tags, ClusterRepository clusters,
+                                ClusterRepository clusters,
                                 ClusterCustomFieldService customFields) {
         this.access = Objects.requireNonNull(access);
         this.hosts = Objects.requireNonNull(hosts);
         this.hostTags = Objects.requireNonNull(hostTags);
-        this.tags = Objects.requireNonNull(tags);
         this.clusters = Objects.requireNonNull(clusters);
         this.customFields = customFields;
     }
 
     public List<HostView> listHosts(AiToolContext context) {
-        return access.readBound(context, () -> loadHosts(context));
+        return access.readBound(context, () -> loadHosts(context, null, true));
     }
 
     public List<HostView> listHostsByStatus(AiToolContext context, int status) {
         return access.readBound(context, () -> {
             if (status < 0 || status > 2) throw new BusinessException(400, "Invalid host status");
-            return loadHosts(context).stream().filter(host -> Integer.valueOf(status).equals(host.status())).toList();
+            return loadHosts(context, status, true);
         });
     }
 
@@ -54,20 +56,14 @@ public final class ScopedResourceReader {
         return access.readBound(context, () -> {
             ResourceScopes.requireHost(context.scope(), agentId);
             loadHost(agentId);
-            List<String> names = hostTags.findByAgentId(agentId).stream().map(relation -> {
-                if (!agentId.equals(relation.getAgentId()) || relation.getTagId() == null) {
-                    throw new BusinessException(409, "Invalid host tag relation");
-                }
-                return tags.findById(relation.getTagId())
-                        .orElseThrow(() -> new BusinessException(409, "Host tag unavailable")).getName();
-            }).toList();
+            var names = HostInventory.labels(hostTags, List.of(agentId), true).getOrDefault(agentId, List.of());
             return new HostTagsView(agentId, names);
         });
     }
 
     public StatsView getDashboardStats(AiToolContext context) {
         return access.readBound(context, () -> {
-            List<HostView> inventory = loadHosts(context);
+            List<HostView> inventory = loadHosts(context, null, false);
             return new StatsView(inventory.size(), count(inventory, 1), count(inventory, 0),
                     count(inventory, 2), average(inventory.stream().map(HostView::cpuUsage).toList()),
                     average(inventory.stream().map(HostView::memUsage).toList()),
@@ -83,14 +79,29 @@ public final class ScopedResourceReader {
         return access.read(context, scope -> loadCluster(context, scope, id));
     }
 
-    private List<HostView> loadHosts(AiToolContext context) {
-        // Exact lookups preserve completeness; an empty scope performs no host query.
-        return ResourceScopes.selectedHosts(context.scope()).stream().map(target -> {
-            Agent host = loadHost(target.hostId());
-            return new HostView(host.getId(), target.generation(), host.getHostname(), host.getIp(),
-                    host.getOs(), host.getArch(), host.getStatus(), finite(host.getCpuUsage()),
-                    finite(host.getMemUsage()), finite(host.getDiskUsage()), customFieldsFor(host.getId()));
-        }).toList();
+    private List<HostView> loadHosts(AiToolContext context, Integer status, boolean includeFields) {
+        var selected = ResourceScopes.selectedHosts(context.scope());
+        var result = new ArrayList<HostView>(selected.size());
+        for (int start = 0; start < selected.size(); start += HostInventory.BATCH_SIZE) {
+            var batch = selected.subList(start, Math.min(start + HostInventory.BATCH_SIZE, selected.size()));
+            var ids = batch.stream().map(ResourceScope.HostTarget::hostId).toList();
+            var byId = HostInventory.exactBatch(hosts, ids);
+            if (status != null) {
+                batch = batch.stream().filter(target -> status.equals(byId.get(target.hostId()).getStatus())).toList();
+                if (batch.isEmpty()) continue;
+                ids = batch.stream().map(ResourceScope.HostTarget::hostId).toList();
+            }
+            Map<String, List<HostCustomFieldValue>> fields = includeFields && customFields != null
+                    ? customFields.forAgents(ids) : Map.of();
+            for (var target : batch) {
+                Agent host = byId.get(target.hostId());
+                result.add(new HostView(target.hostId(), target.generation(), host.getHostname(), host.getIp(),
+                        host.getOs(), host.getArch(), host.getStatus(), finite(host.getCpuUsage()),
+                        finite(host.getMemUsage()), finite(host.getDiskUsage()),
+                        customFieldViews(fields.getOrDefault(target.hostId(), List.of()))));
+            }
+        }
+        return List.copyOf(result);
     }
 
     private Agent loadHost(String id) {
@@ -126,9 +137,9 @@ public final class ScopedResourceReader {
         return average.isPresent() ? average.getAsDouble() : null;
     }
 
-    private List<HostCustomFieldView> customFieldsFor(String hostId) {
-        if (customFields == null) return List.of();
-        return customFields.forAgent(hostId).stream()
+    private List<HostCustomFieldView> customFieldViews(List<HostCustomFieldValue> values) {
+        if (values.isEmpty()) return List.of();
+        return values.stream()
                 .map(value -> new HostCustomFieldView(value.clusterId(), value.clusterName(), value.fieldId(),
                         value.label(), value.type(), value.value()))
                 .toList();

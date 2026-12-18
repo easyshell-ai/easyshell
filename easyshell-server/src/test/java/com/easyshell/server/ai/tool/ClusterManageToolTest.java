@@ -1,37 +1,36 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.vo.ClusterCustomFieldVO;
-import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.ClusterCatalog;
+import com.easyshell.server.service.ClusterCatalog.ChatDetail;
+import com.easyshell.server.service.ClusterCatalog.ChatMember;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.classification.RuleRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class ClusterManageToolTest {
+    private static final ChatMember VISIBLE = new ChatMember("a", "visible", "1.1.1.1", 1, Map.of());
+
     @Test
     void springCreatesBeanAndUserBindingsRemainIsolated() {
         ClusterService service = mock(ClusterService.class);
         HostAclService acl = mock(HostAclService.class);
-        Agent agent = new Agent();
-        agent.setId("a");
-        agent.setHostname("visible");
-        agent.setIp("1.1.1.1");
-        agent.setStatus(1);
-        when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
+        var catalog = mock(ClusterCatalog.class);
+        when(catalog.chatDetail(1L, 1L)).thenReturn(new ChatDetail(1L, "cluster", null, List.of(), List.of(VISIBLE)));
+        when(catalog.chatDetail(2L, 1L)).thenReturn(new ChatDetail(1L, "cluster", null, List.of(), List.of()));
 
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(ClusterService.class, () -> service);
-            context.registerBean(ClusterCatalog.class, () -> mock(ClusterCatalog.class));
+            context.registerBean(ClusterCatalog.class, () -> catalog);
             context.registerBean(HostAclService.class, () -> acl);
             context.registerBean(RuleRepository.class, () -> mock(RuleRepository.class));
             context.registerBean(com.easyshell.server.security.LiteUserAccess.class,()->mock(com.easyshell.server.security.LiteUserAccess.class));
@@ -42,10 +41,11 @@ class ClusterManageToolTest {
             var first = bean.forUser(1L, "");
             var second = bean.forUser(2L, "");
             assertThat(first.getClusterDetail(1L)).contains("visible");
-            assertThat(second.getClusterDetail(1L)).doesNotContain("visible", "1.1.1.1");
+            assertThat(second.getClusterDetail(1L)).contains("cluster").doesNotContain("visible", "1.1.1.1");
             assertThat(first.getClusterDetail(1L)).contains("visible");
             assertThat(bean.getClusterDetail(1L)).contains("拒绝");
-            verify(acl).requireActiveAgentIds(2L);
+            verify(catalog).chatDetail(2L, 1L);
+            verifyNoInteractions(service, acl);
         }
     }
 
@@ -59,41 +59,36 @@ class ClusterManageToolTest {
         assertThat(tool.getClusterDetail(1L)).contains("拒绝");
         verifyNoInteractions(service, acl);
 
-        Agent visible = new Agent();
-        visible.setId("a"); visible.setHostname("visible"); visible.setIp("1.1.1.1"); visible.setStatus(1);
-        Agent hidden = new Agent();
-        hidden.setId("b"); hidden.setHostname("secret"); hidden.setIp("2.2.2.2"); hidden.setStatus(1);
         var catalog = mock(ClusterCatalog.class);
         org.springframework.test.util.ReflectionTestUtils.setField(tool, "catalog", catalog);
         when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").agentCount(1).build()));
-        when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("cluster").agents(List.of(visible, hidden)).build());
-        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
+        when(catalog.chatDetail(1L, 9L)).thenReturn(new ChatDetail(9L, "cluster", null, List.of(), List.of(VISIBLE)));
         var bound = tool.forUser(1L, "");
         assertThat(bound.listClusters()).contains("主机数: 1");
-        assertThat(bound.getClusterDetail(1L)).contains("visible").doesNotContain("secret", "2.2.2.2");
-        verify(acl).requireActiveAgentIds(1L);
+        assertThat(bound.getClusterDetail(9L)).contains("visible", "ID: 9", "1.1.1.1");
+        verifyNoInteractions(service, acl);
     }
 
     @Test
     void aclFailuresDoNotReturnPartialResults() {
         ClusterService service = mock(ClusterService.class);
         HostAclService acl = mock(HostAclService.class);
-        Agent agent = new Agent();
-        agent.setId("a");
-        when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).agents(List.of(agent)).build());
-        when(acl.requireActiveAgentIds(42L)).thenThrow(new IllegalStateException("secret"));
+        var catalog = mock(ClusterCatalog.class);
+        when(catalog.chatDetail(42L, 1L)).thenThrow(new IllegalStateException("secret"));
         var root=new ClusterManageTool(service,acl);
+        org.springframework.test.util.ReflectionTestUtils.setField(root, "catalog", catalog);
         org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
         var tool = root.forUser(42L, "");
         assertThat(tool.getClusterDetail(1L)).contains("失败").doesNotContain("secret");
+        verify(catalog).chatDetail(42L, 1L);
+        verifyNoInteractions(service, acl);
     }
 
     @Test
     void customFieldDefinitionsAndMemberValuesAreVisibleToTheModel() {
         ClusterService service = mock(ClusterService.class);
         HostAclService acl = mock(HostAclService.class);
-        Agent agent = new Agent();
-        agent.setId("a"); agent.setHostname("visible"); agent.setIp("1.1.1.1"); agent.setStatus(1);
+        var agent = new ChatMember("a", "visible", "1.1.1.1", 1, Map.of(10L, "production", 11L, "prod"));
         var environment = ClusterCustomFieldVO.builder().id(10L).label("Environment")
                 .type("text").options(List.of()).required(true).sortOrder(0).build();
         var tier = ClusterCustomFieldVO.builder().id(11L).label("Tier")
@@ -101,11 +96,8 @@ class ClusterManageToolTest {
         var catalog = mock(ClusterCatalog.class);
         when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(1L).name("prod")
                 .agentCount(1).customFields(List.of(environment)).build()));
-        when(service.getDetail(1L)).thenReturn(ClusterDetailVO.builder().id(1L).name("prod")
-                .agents(List.of(agent)).customFields(List.of(environment, tier))
-                .memberFieldValues(java.util.Map.of("a", java.util.Map.of("10", "production", "11", "prod")))
-                .build());
-        when(acl.requireActiveAgentIds(1L)).thenReturn(java.util.Set.of("a"));
+        when(catalog.chatDetail(1L, 1L)).thenReturn(new ChatDetail(1L, "prod", null,
+                List.of(environment, tier), List.of(agent)));
 
         var root = new ClusterManageTool(service, acl);
         org.springframework.test.util.ReflectionTestUtils.setField(root, "catalog", catalog);

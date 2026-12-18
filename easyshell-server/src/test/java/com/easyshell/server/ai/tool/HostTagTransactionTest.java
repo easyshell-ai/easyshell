@@ -13,7 +13,7 @@ import static org.mockito.Mockito.*;
 
 class HostTagTransactionTest {
     @Test void userBoundCopyRunsMembershipWriteInsideExplicitTransactionAndTagLock() {
-        var agents=mock(AgentRepository.class);var tags=mock(TagRepository.class);
+        var agents=mock(AgentRepository.class);
         var members=mock(AgentTagRepository.class);var acl=mock(HostAclService.class);var users=mock(UserRepository.class);
         var manager=mock(PlatformTransactionManager.class);var status=mock(TransactionStatus.class);
         when(manager.getTransaction(any())).thenReturn(status);
@@ -24,7 +24,7 @@ class HostTagTransactionTest {
         var writes = mock(HostTagMemberships.class);
         when(writes.currentGeneration("host")).thenReturn(OptionalLong.of(3));
         when(writes.addByName("host", 3, "tag", "#1890ff")).thenReturn(true);
-        var tool=new HostTagTool(agents,tags,members,acl,users,writes);tool.setTransactions(manager);
+        var tool=new HostTagTool(agents,members,acl,users,writes);tool.setTransactions(manager);
         assertTrue(tool.forUser(1L,null).addTagToHost("host","tag").contains("添加"));
         var order = inOrder(manager, writes);
         order.verify(writes).currentGeneration("host");

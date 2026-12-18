@@ -17,6 +17,17 @@ public interface AgentTagRepository extends JpaRepository<AgentTag, AgentTagId> 
 
     List<AgentTag> findByAgentIdInOrderByAgentIdAscTagIdAsc(Collection<String> agentIds);
 
+    interface Label {
+        String getAgentId();
+        String getName();
+    }
+
+    @Query("""
+            select m.agentId as agentId, t.name as name from AgentTag m left join Tag t on t.id=m.tagId
+            where m.agentId in :ids order by m.agentId, m.tagId
+            """)
+    List<Label> labels(@Param("ids") Collection<String> ids);
+
     List<AgentTag> findByTagId(Long tagId);
 
     @Query("""

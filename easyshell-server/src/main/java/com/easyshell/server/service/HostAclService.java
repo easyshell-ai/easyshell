@@ -38,6 +38,11 @@ public class HostAclService {
         return identities.activeAgentIds();
     }
 
+    public Map<String, Long> inventory(long userId, Integer status) {
+        requireActiveUser(userId);
+        return identities.liveInventory(status);
+    }
+
     /** Read-side proof for one complete set of generation-bound targets. */
     public boolean matchesGenerations(long userId, Map<String, Long> expected) {
         requireActiveUser(userId);

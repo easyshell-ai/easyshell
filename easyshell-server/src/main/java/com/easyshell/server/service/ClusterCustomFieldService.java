@@ -17,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +43,7 @@ public class ClusterCustomFieldService {
     private static final int MAX_OPTIONS = 50;
     private static final int MAX_OPTION_LENGTH = 128;
     private static final int MAX_TEXT_LENGTH = 2000;
+    private static final int HOST_BATCH_SIZE = 500;
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -253,18 +255,44 @@ public class ClusterCustomFieldService {
     public List<HostCustomFieldValue> forAgent(String agentId) {
         if (agentId == null || agentId.isBlank()) return List.of();
         try {
-            return jdbc.query("SELECT c.id,c.name,f.id,f.label,f.field_type,v.value_json "
-                            + "FROM cluster_agent ca "
-                            + "JOIN cluster c ON c.id=ca.cluster_id "
-                            + "JOIN cluster_custom_field f ON f.cluster_id=c.id "
-                            + "LEFT JOIN cluster_agent_field v ON v.cluster_id=c.id "
-                            + "AND v.agent_id=ca.agent_id AND v.field_id=f.id "
-                            + "WHERE ca.agent_id=? ORDER BY c.name,c.id,f.sort_order,f.id",
-                    (rs, row) -> new HostCustomFieldValue(rs.getLong(1), rs.getString(2), rs.getLong(3),
-                            rs.getString(4), rs.getString(5), parseValue(rs.getString(6))), agentId);
+            return forAgents(List.of(agentId)).getOrDefault(agentId, List.of());
         } catch (DataAccessException unavailable) {
             return List.of();
         }
+    }
+
+    /** Hosts with field definitions, in request order. A failed query aborts the entire read. */
+    @Transactional(readOnly = true)
+    public Map<String, List<HostCustomFieldValue>> forAgents(Collection<String> agentIds) {
+        if (agentIds == null || agentIds.isEmpty()) return Map.of();
+        List<String> ids = agentIds.stream().filter(id -> id != null && !id.isBlank()).distinct().toList();
+        var result = new LinkedHashMap<String, List<HostCustomFieldValue>>();
+        for (int start = 0; start < ids.size(); start += HOST_BATCH_SIZE) {
+            List<String> batch = ids.subList(start, Math.min(start + HOST_BATCH_SIZE, ids.size()));
+            var fields = new LinkedHashMap<String, List<HostCustomFieldValue>>();
+            for (String id : batch) fields.put(id, new ArrayList<>());
+            String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+            jdbc.query("""
+                    SELECT ca.agent_id,c.id,c.name,f.id,f.label,f.field_type,v.agent_id,v.value_json
+                    FROM cluster_agent ca
+                    JOIN cluster c ON c.id=ca.cluster_id
+                    JOIN cluster_custom_field f ON f.cluster_id=c.id
+                    LEFT JOIN cluster_agent_field v ON v.cluster_id=c.id
+                        AND v.agent_id=ca.agent_id AND v.field_id=f.id
+                    WHERE ca.agent_id IN (%s) ORDER BY c.name,c.id,f.sort_order,f.id
+                    """.formatted(placeholders), rs -> {
+                // Collation can admit aliases in both the batch predicate and the value join.
+                String memberId = rs.getString(1);
+                var values = fields.get(memberId);
+                if (values == null) return;
+                Object value = memberId.equals(rs.getString(7)) ? parseValue(rs.getString(8)) : null;
+                values.add(new HostCustomFieldValue(rs.getLong(2), rs.getString(3), rs.getLong(4),
+                        rs.getString(5), rs.getString(6), value));
+            }, batch.toArray());
+            fields.values().removeIf(List::isEmpty);
+            result.putAll(fields);
+        }
+        return result;
     }
 
     private List<FieldRow> loadFields(long clusterId) {

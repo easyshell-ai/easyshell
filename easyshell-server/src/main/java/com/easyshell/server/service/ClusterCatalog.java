@@ -3,13 +3,20 @@ package com.easyshell.server.service;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.InventoryAppearance;
 import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.vo.ClusterCustomFieldVO;
 import com.easyshell.server.model.vo.ClusterVO;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -23,6 +30,11 @@ import java.util.Set;
 @RequiredArgsConstructor
 @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
 public class ClusterCatalog {
+    private static final int DETAIL_BATCH = 500;
+    private static final ObjectReader FIELD_VALUE = new ObjectMapper().readerFor(Object.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String DETAIL_FILTER = " WHERE c.id=? AND EXISTS "
+            + "(SELECT 1 FROM sys_user u WHERE u.id=? AND u.status=1) ";
     private static final String MEMBER_FILTER = " WHERE EXISTS (SELECT 1 FROM cluster_agent selected "
             + "WHERE selected.cluster_id=c.id AND selected.agent_id=?) ";
     private final JdbcTemplate jdbc;
@@ -31,6 +43,9 @@ public class ClusterCatalog {
     private final AgentConnectionProbe connections;
 
     public record ChatTarget(long id, String name, String description, long membershipRevision, List<String> agentIds) {}
+    public record ChatDetail(long id, String name, String description, List<ClusterCustomFieldVO> fields,
+                             List<ChatMember> members) {}
+    public record ChatMember(String id, String hostname, String ip, int status, Map<Long, Object> values) {}
 
     private record Member(long cluster, long revision, String id, Long generation, boolean active) {}
     private record Metrics(Double cpu, Double memory, Double disk) {}
@@ -42,6 +57,90 @@ public class ClusterCatalog {
             var row = group.summary();
             return new ChatTarget(row.getId(), row.getName(), row.getDescription(), group.revision(), List.copyOf(group.ids()));
         }).toList();
+    }
+
+    /** Both identity reads must see committed changes, even when invoked from a snapshot transaction. */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW)
+    public ChatDetail chatDetail(long actor, long cluster) {
+        if (actor <= 0 || cluster <= 0) throw unavailable();
+        Object[] scope = {cluster, actor};
+        var before = membership(null, DETAIL_FILTER, scope);
+        if (before.isEmpty() || before.get(0).revision() <= 0) throw unavailable();
+        var generations = new LinkedHashMap<String, Long>();
+        for (var member : before) {
+            if (member.id() != null && member.generation() == null) throw unavailable();
+            if (member.active()) generations.put(member.id(), member.generation());
+        }
+        if (!generations.isEmpty() && !access.matchesGenerations(actor, generations)) throw unavailable();
+
+        var definitions = fields.listFields(cluster);
+        var members = detailMembers(actor, cluster, generations, definitions);
+        var rows = jdbc.query("SELECT name, description FROM cluster WHERE id=? AND membership_revision=?",
+                (rs, row) -> new ChatDetail(cluster, rs.getString(1), rs.getString(2), definitions, members),
+                cluster, before.get(0).revision());
+        // Recheck the account and the entire membership, including retired and newly added hosts, together.
+        if (rows.size() != 1 || !definitions.equals(fields.listFields(cluster))
+                || !before.equals(membership(null, DETAIL_FILTER, scope))) throw unavailable();
+        return rows.get(0);
+    }
+
+    private List<ChatMember> detailMembers(long actor, long cluster, Map<String, Long> generations,
+                                           List<ClusterCustomFieldVO> definitions) {
+        if (generations.isEmpty()) return List.of();
+        var named = new NamedParameterJdbcTemplate(jdbc);
+        var ids = List.copyOf(generations.keySet());
+        var fieldIds = definitions.stream().map(ClusterCustomFieldVO::getId).toList();
+        var members = new ArrayList<ChatMember>(ids.size());
+        String sql = """
+                SELECT m.agent_id, a.id, h.agent_id, h.generation, a.hostname, a.ip, a.status,
+                       v.agent_id, v.field_id, v.value_json
+                FROM cluster_agent m JOIN agent a ON a.id=m.agent_id
+                JOIN host_identity h ON h.agent_id=a.id AND h.active=1
+                LEFT JOIN cluster_agent_field v ON v.cluster_id=m.cluster_id AND v.agent_id=m.agent_id AND %s
+                WHERE m.cluster_id=:cluster AND (h.agent_id,h.generation) IN (:pairs)
+                  AND EXISTS (SELECT 1 FROM sys_user u WHERE u.id=:actor AND u.status=1)
+                ORDER BY m.agent_id, v.field_id
+                """.formatted(fieldIds.isEmpty() ? "1=0" : "v.field_id IN (:fields)");
+        for (int start = 0; start < ids.size(); start += DETAIL_BATCH) {
+            var batch = ids.subList(start, Math.min(start + DETAIL_BATCH, ids.size()));
+            var pairs = batch.stream().map(id -> new Object[]{id, generations.get(id)}).toList();
+            named.query(sql, Map.of("cluster", cluster, "actor", actor, "pairs", pairs, "fields", fieldIds), rs -> {
+                boolean more = rs.next();
+                for (String id : batch) {
+                    // SQL collation may match aliases on any join. Accept only the exact ordered batch.
+                    if (!more || !id.equals(rs.getString(1)) || !id.equals(rs.getString(2))
+                            || !id.equals(rs.getString(3)) || generations.get(id) != rs.getLong(4)) throw unavailable();
+                    String hostname = rs.getString(5);
+                    String ip = rs.getString(6);
+                    int status = rs.getInt(7);
+                    var values = new HashMap<Long, Object>();
+                    do {
+                        String owner = rs.getString(8);
+                        if (owner != null) {
+                            if (!id.equals(owner) || values.put(rs.getLong(9), fieldValue(rs.getString(10))) != null) {
+                                throw unavailable();
+                            }
+                        }
+                        more = rs.next();
+                    } while (more && id.equals(rs.getString(1)));
+                    members.add(new ChatMember(id, hostname, ip, status, Map.copyOf(values)));
+                }
+                if (more) throw unavailable();
+                return null;
+            });
+        }
+        return List.copyOf(members);
+    }
+
+    private static Object fieldValue(String raw) {
+        try {
+            Object value = FIELD_VALUE.readValue(raw);
+            if (value instanceof String) return value;
+            if (value instanceof List<?> items && items.stream().allMatch(String.class::isInstance)) return List.copyOf(items);
+        } catch (IOException invalid) {
+            throw unavailable();
+        }
+        throw unavailable();
     }
 
     public List<ClusterVO> list(long actor) {
@@ -118,7 +217,7 @@ public class ClusterCatalog {
     private List<Member> membership(Map<String, Metrics> samples, String scope, Object[] args) {
         String columns = samples == null ? "" : ", a.cpu_usage, a.mem_usage, a.disk_usage";
         return jdbc.query("""
-                SELECT c.id, c.membership_revision, m.agent_id, a.id, h.generation, h.active %s
+                SELECT c.id, c.membership_revision, m.agent_id, a.id, h.generation, h.active, h.agent_id %s
                 FROM cluster c LEFT JOIN cluster_agent m ON m.cluster_id=c.id
                 LEFT JOIN agent a ON a.id=m.agent_id LEFT JOIN host_identity h ON h.agent_id=a.id
                 %s ORDER BY c.id, m.agent_id
@@ -129,14 +228,16 @@ public class ClusterCatalog {
             while (rs.next()) {
                 long cluster = rs.getLong(1);
                 String id = rs.getString(3);
+                String identity = rs.getString(7);
                 if (id != null && (id.isBlank() || !id.equals(rs.getString(4))
+                        || identity != null && !id.equals(identity)
                         || cluster == previousCluster && id.equals(previousId))) throw unavailable();
                 Long generation = rs.getObject(5, Long.class);
-                boolean active = generation != null && generation > 0 && rs.getBoolean(6);
+                boolean active = generation != null && generation > 0 && rs.getInt(6) == 1;
                 result.add(new Member(cluster, rs.getLong(2), id, generation, active));
                 if (samples != null && active && !samples.containsKey(id)) {
-                    samples.put(id, new Metrics(rs.getObject(7, Double.class), rs.getObject(8, Double.class),
-                            rs.getObject(9, Double.class)));
+                    samples.put(id, new Metrics(rs.getObject(8, Double.class), rs.getObject(9, Double.class),
+                            rs.getObject(10, Double.class)));
                 }
                 previousCluster = cluster;
                 previousId = id;

@@ -108,9 +108,23 @@ public class HostIdentityService {
 
     /** All hosts with a live identity; one query instead of one per host. */
     public java.util.Set<String> activeAgentIds() {
-        return new java.util.HashSet<>(jdbc.query(
-                "SELECT i.agent_id" + LIVE_IDENTITY,
-                (rs, row) -> rs.getString(1)));
+        var ids = new java.util.HashSet<String>();
+        jdbc.query("SELECT i.agent_id,a.id" + LIVE_IDENTITY, rs -> {
+            String id = rs.getString(1);
+            if (id.equals(rs.getString(2))) ids.add(id);
+        });
+        return ids;
+    }
+
+    /** Capture the exact identity pair before loading a global inventory. */
+    public Map<String, Long> liveInventory(Integer status) {
+        var result = new java.util.LinkedHashMap<String, Long>();
+        jdbc.query("SELECT i.agent_id,a.id,i.generation" + LIVE_IDENTITY
+                + (status == null ? "" : " AND a.status=?") + " ORDER BY i.agent_id", rs -> {
+            String id = rs.getString(1);
+            if (id.equals(rs.getString(2))) result.put(id, rs.getLong(3));
+        }, status == null ? new Object[0] : new Object[]{status});
+        return Collections.unmodifiableMap(result);
     }
 
     /** Read projection only. Execution must independently revalidate the frozen identity. */
@@ -122,8 +136,12 @@ public class HostIdentityService {
         for (int start = 0; start < ids.size(); start += GENERATION_BATCH_SIZE) {
             List<String> batch = ids.subList(start, Math.min(start + GENERATION_BATCH_SIZE, ids.size()));
             String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
-            jdbc.query("SELECT i.agent_id, i.generation" + LIVE_IDENTITY + " AND i.agent_id IN (" + placeholders + ")",
-                    rs -> { generations.put(rs.getString(1), rs.getLong(2)); }, batch.toArray());
+            var requested = new java.util.HashSet<>(batch);
+            jdbc.query("SELECT i.agent_id, i.generation,a.id" + LIVE_IDENTITY + " AND i.agent_id IN (" + placeholders + ")",
+                    rs -> {
+                        String id = rs.getString(1);
+                        if (requested.contains(id) && id.equals(rs.getString(3))) generations.put(id, rs.getLong(2));
+                    }, batch.toArray());
         }
         return Map.copyOf(generations);
     }
@@ -131,9 +149,8 @@ public class HostIdentityService {
     /** Read-only identity check for live sessions; grants no account or dispatch authority. */
     public java.util.OptionalLong activeGeneration(String agentId) {
         if (agentId == null || agentId.isBlank()) return java.util.OptionalLong.empty();
-        var generations = jdbc.query("SELECT i.generation" + LIVE_IDENTITY + " AND i.agent_id = ?",
-                (rs, row) -> rs.getLong(1), agentId);
-        return generations.size() == 1 ? java.util.OptionalLong.of(generations.get(0))
-                : java.util.OptionalLong.empty();
+        return jdbc.query("SELECT i.agent_id,a.id,i.generation" + LIVE_IDENTITY + " AND i.agent_id = ?",
+                rs -> rs.next() && agentId.equals(rs.getString(1)) && agentId.equals(rs.getString(2))
+                        ? java.util.OptionalLong.of(rs.getLong(3)) : java.util.OptionalLong.empty(), agentId);
     }
 }

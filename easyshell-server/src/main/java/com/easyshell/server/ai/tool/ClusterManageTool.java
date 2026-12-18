@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.service.ClusterService;
@@ -63,12 +62,6 @@ public class ClusterManageTool {
         return bound;
     }
 
-    private List<Agent> visibleAgents(List<Agent> agents) {
-        if (agents == null) throw new IllegalStateException("Missing cluster members");
-        var visible = hostAclService.requireActiveAgentIds(currentUserId);
-        return agents.stream().filter(a -> visible.contains(a.getId())).toList();
-    }
-
     @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量和自定义字段定义")
     public String listClusters() {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
@@ -101,33 +94,28 @@ public class ClusterManageTool {
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝查询。";
         try {
             users.requireActive(currentUserId);
-            ClusterDetailVO detail = clusterService.getDetail(id);
-            List<Agent> agents = visibleAgents(detail.getAgents());
+            var detail = catalog.chatDetail(currentUserId, id);
             StringBuilder sb = new StringBuilder();
             sb.append(String.format("集群: %s\nID: %d\n描述: %s\n",
-                    detail.getName(), detail.getId(),
-                    detail.getDescription() != null ? detail.getDescription() : "无"));
-            if (detail.getCustomFields() != null && !detail.getCustomFields().isEmpty()) {
-                sb.append("自定义字段: ").append(formatDefinitions(detail.getCustomFields())).append("\n");
+                    detail.name(), detail.id(),
+                    detail.description() != null ? detail.description() : "无"));
+            if (!detail.fields().isEmpty()) {
+                sb.append("自定义字段: ").append(formatDefinitions(detail.fields())).append("\n");
             }
             sb.append("\n");
 
-            if (!agents.isEmpty()) {
+            if (!detail.members().isEmpty()) {
                 sb.append("包含主机:\n");
-                var values = detail.getMemberFieldValues() == null ? java.util.Map.<String, java.util.Map<String,Object>>of()
-                        : detail.getMemberFieldValues();
-                for (var agent : agents) {
-                    sb.append(String.format("  - %s (%s) ID: %s | 状态: %s\n",
-                            agent.getHostname(), agent.getIp(), agent.getId(),
-                            agent.getStatus() == 1 ? "在线" : "离线"));
-                    var memberValues = values.get(agent.getId());
-                    if (detail.getCustomFields() != null && !detail.getCustomFields().isEmpty()) {
+                for (var agent : detail.members()) {
+                    sb.append("  - ").append(agent.hostname()).append(" (").append(agent.ip()).append(") ID: ")
+                            .append(agent.id()).append(" | 状态: ").append(agent.status() == 1 ? "在线" : "离线").append('\n');
+                    if (!detail.fields().isEmpty()) {
                         sb.append("    自定义字段: ");
-                        if (memberValues == null || memberValues.isEmpty()) {
+                        if (agent.values().isEmpty()) {
                             sb.append("未填写");
                         } else {
-                            sb.append(detail.getCustomFields().stream()
-                                    .map(field -> field.getLabel() + "=" + formatValue(memberValues.get(String.valueOf(field.getId()))))
+                            sb.append(detail.fields().stream()
+                                    .map(field -> field.getLabel() + "=" + formatValue(agent.values().get(field.getId())))
                                     .collect(java.util.stream.Collectors.joining("; ")));
                         }
                         sb.append("\n");

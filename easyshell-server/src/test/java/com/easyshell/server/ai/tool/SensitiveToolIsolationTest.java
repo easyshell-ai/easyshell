@@ -87,21 +87,22 @@ class SensitiveToolIsolationTest {
     @Test void hostReadsFilterAclAndTagWritesRequireAdmin() {
         AgentRepository agents = mock(AgentRepository.class);
         AgentTagRepository agentTags = mock(AgentTagRepository.class);
-        TagRepository tags = mock(TagRepository.class);
         HostAclService acl = mock(HostAclService.class);
         UserRepository users = mock(UserRepository.class);
         Agent visible = new Agent(); visible.setId("visible"); visible.setHostname("visible-host"); visible.setStatus(1);
         Agent hidden = new Agent(); hidden.setId("hidden"); hidden.setHostname("hidden-host");
-        when(acl.activeAgentIds(1L)).thenReturn(java.util.Set.of("visible"));
-        when(agents.findAllById(java.util.Set.of("visible"))).thenReturn(List.of(visible));
-        HostListTool list = new HostListTool(agents, agentTags, tags, acl, users);
+        var inventory = java.util.Map.of("visible", 3L);
+        when(acl.inventory(1L, null)).thenReturn(inventory);
+        when(acl.matchesGenerations(1L, inventory)).thenReturn(true);
+        when(agents.findAllById(List.of("visible"))).thenReturn(List.of(visible));
+        HostListTool list = new HostListTool(agents, agentTags, acl, mock(com.easyshell.server.service.ClusterCustomFieldService.class));
         assertThat(list.listHosts()).contains("拒绝");
         assertThat(list.forUser(1L, null).listHosts()).contains("visible-host").doesNotContain("hidden-host");
-        HostTagTool tag = new HostTagTool(agents, tags, agentTags, acl, users,
+        HostTagTool tag = new HostTagTool(agents, agentTags, acl, users,
                 mock(com.easyshell.server.service.HostTagMemberships.class)).forUser(1L, null);
         assertThat(tag.getHostTags("hidden")).contains("无权");
         assertThat(tag.addTagToHost("visible", "test")).contains("无权");
-        verifyNoInteractions(tags);
+        verify(agentTags, times(1)).labels(List.of("visible"));
     }
 
     @Test void resultToolNeverQueriesWithoutPrincipalAndPassesBoundIdentity() {

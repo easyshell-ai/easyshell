@@ -65,7 +65,7 @@ class CapabilityCatalogTest {
     private final ProviderConnectionService connections = mock(ProviderConnectionService.class);
     private final OrchestratorEngine engine = mock(OrchestratorEngine.class);
     private final McpChatTools mcp = mock(McpChatTools.class);
-    private final HostListTool hosts = new HostListTool(null, null, null, null, null);
+    private final HostListTool hosts = new HostListTool(null, null, null, null);
     private final UsernamePasswordAuthenticationToken actor = new UsernamePasswordAuthenticationToken(9L, null, List.of());
     private final AiChatSession session = new AiChatSession();
     private final DefaultListableBeanFactory beans = new DefaultListableBeanFactory();

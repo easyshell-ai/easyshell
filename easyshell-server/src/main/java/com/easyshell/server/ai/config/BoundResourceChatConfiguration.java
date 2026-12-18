@@ -7,7 +7,6 @@ import com.easyshell.server.ai.tool.scope.ScopedToolAccess;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.ClusterCustomFieldService;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,10 +24,10 @@ public class BoundResourceChatConfiguration {
 
     @Bean
     ScopedReadToolFactory scopedReadToolFactory(ScopedToolAccess access, AgentRepository hosts,
-                                               AgentTagRepository hostTags, TagRepository tags,
+                                               AgentTagRepository hostTags,
                                                ClusterRepository clusters, ObjectMapper mapper,
                                                SensitiveDataFilter filter, ClusterCustomFieldService customFields) {
-        return new ScopedReadToolFactory(access, hosts, hostTags, tags, clusters, mapper, filter, customFields);
+        return new ScopedReadToolFactory(access, hosts, hostTags, clusters, mapper, filter, customFields);
     }
 
 }
