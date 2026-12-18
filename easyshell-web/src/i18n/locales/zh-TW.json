@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "預計保留",
       "ruleVisibleMembers": "可見的成員關係：{{count}}",
       "rulePreviewExpired": "這項確認已逾期。請讓助理重新產生預覽。",
+      "removedFields": "將刪除 {{fields}} 個自訂欄位定義和 {{values}} 筆已儲存的欄位值。",
       "rulePreviewUnavailable": "這項確認不完整。請讓助理重新準備。",
       "noLongerPending": "這項操作已不再等待確認。"
     },

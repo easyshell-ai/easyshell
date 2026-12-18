@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "Voraussichtlich beibehalten",
       "ruleVisibleMembers": "Sichtbare Mitgliedschaften: {{count}}",
       "rulePreviewExpired": "Diese Bestätigung ist abgelaufen. Bitten Sie den Assistenten um eine neue Vorschau.",
+      "removedFields": "Zu löschende Felddefinitionen: {{fields}}. Zu löschende gespeicherte Werte: {{values}}.",
       "rulePreviewUnavailable": "Diese Bestätigung ist unvollständig. Bitten Sie den Assistenten, sie erneut vorzubereiten.",
       "noLongerPending": "Dieser Vorgang wartet nicht mehr auf eine Bestätigung."
     },

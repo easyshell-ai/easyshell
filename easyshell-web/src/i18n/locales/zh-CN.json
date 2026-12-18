@@ -1436,6 +1436,7 @@
       "ruleExpectedRetains": "预计保留",
       "ruleVisibleMembers": "当前可见成员关系：{{count}} 条",
       "rulePreviewExpired": "确认已过期，请让 AI 重新生成预览。",
+      "removedFields": "将删除 {{fields}} 个自定义字段定义和 {{values}} 条已保存的字段值。",
       "rulePreviewUnavailable": "这次确认缺少必要信息，请让 AI 重新准备。",
       "noLongerPending": "此操作已不在待确认状态。",
       "riskAddHost": "将通过 SSH 连接目标主机并安装 Agent。请核对地址和认证方式。",

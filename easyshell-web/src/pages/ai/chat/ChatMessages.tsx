@@ -66,6 +66,28 @@ function ruleApprovalDeadline(operation: PlatformOperationRequest) {
 
 const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
+const positiveId = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0;
+const validCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
+
+function incompleteClusterReview(op: PlatformOperationRequest): boolean {
+  const validCluster = positiveId(op.clusterId) && hasText(op.target);
+  const roster = validCluster && op.target === op.clusterName && positiveId(op.membershipRevision);
+  const deletion = roster && validCount(op.fieldCount) && validCount(op.valueCount);
+  const members = (ids: string[] | undefined) => Array.isArray(ids) && ids.length <= 500
+    && op.generations && Object.keys(op.generations).length === ids.length
+    && new Set(ids).size === ids.length && ids.every(id => hasText(id) && positiveId(op.generations?.[id]));
+  switch (op.action) {
+    case 'CREATE_CLUSTER': return !hasText(op.name) || op.target !== op.name || typeof op.description !== 'string';
+    case 'UPDATE_CLUSTER': return !validCluster || !hasText(op.name) || !hasText(op.currentName)
+      || typeof op.description !== 'string';
+    case 'ADD_CLUSTER_MEMBERS': return !roster || !Array.isArray(op.agentIds) || !op.agentIds.length
+      || !Array.isArray(op.existingAgentIds) || !members([...op.agentIds, ...op.existingAgentIds]);
+    case 'REMOVE_CLUSTER_MEMBER': return !deletion || !hasText(op.hostname) || !hasText(op.agentId) || !positiveId(op.generation);
+    case 'DELETE_CLUSTER': return !deletion || !members(op.memberIds);
+    default: return false;
+  }
+}
+
 /** Keeps an always-stable callback that still invokes the latest prop value. */
 function useLatestRef<T>(value: T) {
   const ref = useRef(value);
@@ -530,6 +552,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const rulePublish = operation.action === 'CREATE_RULE_CLUSTER' || operation.action === 'UPDATE_RULE_CLUSTER';
     const ruleDelete = operation.action === 'DELETE_RULE_CLUSTER';
     const ruleChange = rulePublish || ruleDelete;
+    const incompleteCluster = incompleteClusterReview(operation);
+    const displayTarget = operation.action === 'UPDATE_CLUSTER' && !incompleteCluster
+      ? `${operation.currentName} → ${operation.name}` : operation.target;
     const deadline = ruleApprovalDeadline(operation);
     const conditions = Array.isArray(operation.ruleConditions) ? operation.ruleConditions.filter(hasText) : [];
     const visibleMemberCount = operation.visibleMemberCount ?? -1;
@@ -552,7 +577,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
         <div>{inventoryAction
           ? t(`aiInventoryCapabilities.${inventoryAction}`)
-          : t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+          : t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {displayTarget}</div>
         {inventoryAction === 'updateEntry' && operation.description && <div>{operation.description}</div>}
         {inventoryAction && !incompleteInventory && <div>
           {t('aiInventoryCapabilities.entryRevision', { id: operation.entryId, revision: operation.revision })}
@@ -570,7 +595,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           && typeof operation.description === 'string' && <div>
             {t('cluster.field.description')}: {operation.description || t('workspace.platformOperation.ruleEmptyDescription')}
           </div>}
-        {operation.action === 'DELETE_CLUSTER' && Array.isArray(operation.memberIds) && <div>
+        {operation.action === 'DELETE_CLUSTER' && !incompleteCluster && Array.isArray(operation.memberIds) && <div>
           {t('workspace.platformOperation.ruleVisibleMembers', { count: operation.memberIds.length })}
           {operation.memberIds.length > 0 && <div>{operation.memberIds.join(', ')}</div>}
         </div>}
@@ -600,7 +625,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           {(expired || incompleteRule) && <div role="status">{t(expired
             ? 'workspace.platformOperation.rulePreviewExpired' : 'workspace.platformOperation.rulePreviewUnavailable')}</div>}
         </div>}
-        {(operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
+        {incompleteCluster && <div role="status">{t('workspace.platformOperation.rulePreviewUnavailable')}</div>}
+        {!incompleteCluster && (operation.action === 'REMOVE_CLUSTER_MEMBER' || operation.action === 'DELETE_CLUSTER')
+          && <div>{t('workspace.platformOperation.removedFields', { fields: operation.fieldCount, values: operation.valueCount })}</div>}
+        {!incompleteCluster && (operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
           {operation.agentIds?.join(', ') || (operation.hostname && operation.agentId
             ? `${operation.hostname} (${operation.agentId})` : operation.hostname || operation.agentId)}
         </div> : null}
@@ -612,7 +640,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           : operation.action === 'TAKEOVER_HOST' ? 'workspace.platformOperation.riskTakeoverHost'
           : 'workspace.platformOperation.risk')}</div>
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Button type="primary" disabled={incompleteRule || expired || incompleteInventory}
+          <Button type="primary" disabled={incompleteRule || expired || incompleteInventory || incompleteCluster}
             onClick={() => {
               if (ruleChange && deadline <= Date.now()) {
                 setApprovalClock(Date.now());

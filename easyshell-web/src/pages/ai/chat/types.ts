@@ -55,6 +55,13 @@ export interface PlatformOperationRequest {
   name?: string;
   agentIds?: string[];
   memberIds?: string[];
+  currentName?: string;
+  existingAgentIds?: string[];
+  generation?: number;
+  generations?: Record<string, number>;
+  membershipRevision?: number;
+  fieldCount?: number;
+  valueCount?: number;
   agentId?: string;
   hostname?: string;
   ip?: string;

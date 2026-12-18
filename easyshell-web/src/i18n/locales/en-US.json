@@ -1436,6 +1436,7 @@
       "ruleExpectedRetains": "Expected to retain",
       "ruleVisibleMembers": "Visible membership links: {{count}}",
       "rulePreviewExpired": "This confirmation expired. Ask the assistant for a fresh preview.",
+      "removedFields": "Custom field definitions to delete: {{fields}}. Saved values to delete: {{values}}.",
       "rulePreviewUnavailable": "This confirmation is incomplete. Ask the assistant to prepare it again.",
       "noLongerPending": "This operation is no longer awaiting confirmation.",
       "riskAddHost": "This connects over SSH and installs the agent. Verify the address and authentication method.",

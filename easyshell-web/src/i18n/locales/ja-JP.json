@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "維持予定",
       "ruleVisibleMembers": "表示可能なメンバー関係：{{count}}",
       "rulePreviewExpired": "確認の有効期限が切れました。アシスタントに新しいプレビューを依頼してください。",
+      "removedFields": "削除されるカスタムフィールド定義：{{fields}} 件。削除される保存済みの値：{{values}} 件。",
       "rulePreviewUnavailable": "確認内容が不完全です。アシスタントに再作成を依頼してください。",
       "noLongerPending": "この操作は確認待ちではありません。"
     },

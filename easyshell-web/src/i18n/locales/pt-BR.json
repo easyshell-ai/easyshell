@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "Membros que devem permanecer",
       "ruleVisibleMembers": "Vínculos de associação visíveis: {{count}}",
       "rulePreviewExpired": "Esta confirmação expirou. Peça ao assistente uma nova prévia.",
+      "removedFields": "Definições de campos que serão excluídas: {{fields}}. Valores salvos que serão excluídos: {{values}}.",
       "rulePreviewUnavailable": "Esta confirmação está incompleta. Peça ao assistente para prepará-la novamente.",
       "noLongerPending": "Esta operação não está mais aguardando confirmação."
     },

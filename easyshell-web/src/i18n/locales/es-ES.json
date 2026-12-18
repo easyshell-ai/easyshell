@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "Miembros que se prevé conservar",
       "ruleVisibleMembers": "Relaciones de pertenencia visibles: {{count}}",
       "rulePreviewExpired": "Esta confirmación ha caducado. Pide al asistente una nueva vista previa.",
+      "removedFields": "Definiciones de campos que se eliminarán: {{fields}}. Valores guardados que se eliminarán: {{values}}.",
       "rulePreviewUnavailable": "Esta confirmación está incompleta. Pide al asistente que la prepare otra vez.",
       "noLongerPending": "Esta operación ya no está pendiente de confirmación."
     },

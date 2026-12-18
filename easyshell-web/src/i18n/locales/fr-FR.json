@@ -1366,6 +1366,7 @@
       "ruleExpectedRetains": "Membres qui devraient rester",
       "ruleVisibleMembers": "Appartenances visibles : {{count}}",
       "rulePreviewExpired": "Cette confirmation a expiré. Demandez un nouvel aperçu à l’assistant.",
+      "removedFields": "Définitions de champs à supprimer : {{fields}}. Valeurs enregistrées à supprimer : {{values}}.",
       "rulePreviewUnavailable": "Cette confirmation est incomplète. Demandez à l’assistant de la préparer de nouveau.",
       "noLongerPending": "Cette opération n’est plus en attente de confirmation."
     },

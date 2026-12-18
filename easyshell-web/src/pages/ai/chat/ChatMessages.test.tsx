@@ -617,7 +617,7 @@ it('renders a platform operation card with exact targets and forwards both decis
   const onPlatformOperation = vi.fn();
   callbacks.pendingPlatformOperations = [{
     operationId: 'op-1', title: '加入集群', action: 'ADD_CLUSTER_MEMBERS', target: 'prod', clusterId: 3,
-    clusterName: 'prod', agentIds: ['b', 'c'], risk: 'membership changes',
+    clusterName: 'prod', agentIds: ['b', 'c'], existingAgentIds: ['a'], generations: { a: 3, b: 1, c: 4 }, membershipRevision: 2,
   }];
   callbacks.onPlatformOperation = onPlatformOperation;
   render(<ChatMessages {...callbacks} loading streamingSegments={[
@@ -634,11 +634,11 @@ it('renders a platform operation card with exact targets and forwards both decis
   expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'reject');
 });
 
-it('renders cluster creation and update cards without a cluster id', () => {
+it('renders the new descriptions including an explicit clear on manual cluster approval', () => {
   const callbacks = props();
   callbacks.pendingPlatformOperations = [
     { operationId: 'op-c', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge', description: 'new description' },
-    { operationId: 'op-u', action: 'UPDATE_CLUSTER', target: 'prod → prod2', name: 'prod2', description: '' },
+    { operationId: 'op-u', action: 'UPDATE_CLUSTER', clusterId: 7, target: 'prod → prod2', currentName: 'prod', name: 'prod2', description: '' },
   ];
   callbacks.onPlatformOperation = vi.fn();
   render(<ChatMessages {...callbacks} />);
@@ -647,6 +647,24 @@ it('renders cluster creation and update cards without a cluster id', () => {
   expect(screen.getByText(/prod → prod2/)).toBeTruthy();
   expect(screen.getByText(/new description/)).toBeTruthy();
   expect(screen.getByText(/workspace.platformOperation.ruleEmptyDescription/)).toBeTruthy();
+});
+
+it('keeps rejection available when a manual deletion lacks its exact reviewed generation', () => {
+  const op = { operationId: 'del', action: 'DELETE_CLUSTER', target: 'edge', clusterName: 'edge', clusterId: 7,
+    membershipRevision: 2, fieldCount: 1, valueCount: 2, memberIds: ['a', 'b'] };
+  const callbacks = props();
+  const decide = vi.fn();
+  const { rerender } = render(<ChatMessages {...callbacks} pendingPlatformOperations={[{ ...op, generations: { a: 1 } }]}
+    onPlatformOperation={decide} />);
+  const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' });
+  expect(confirm().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.cancel' }));
+  expect(decide).toHaveBeenCalledExactlyOnceWith('del', 'reject');
+  rerender(<ChatMessages {...callbacks} pendingPlatformOperations={[{ ...op, generations: { a: 1, b: 2 } }]}
+    onPlatformOperation={decide} />);
+  expect(confirm().disabled).toBe(false);
+  expect(screen.getByText('a, b')).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.removedFields')).toBeTruthy();
 });
 
 it('shows the server preview on the rule-cluster approval card before sending a decision', () => {
