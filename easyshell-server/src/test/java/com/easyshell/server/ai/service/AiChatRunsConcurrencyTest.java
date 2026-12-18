@@ -121,17 +121,48 @@ class AiChatRunsConcurrencyTest {
         assertThat(runs.snapshot(id).status()).isEqualTo("COMPLETED");
         verify(store, never()).find(id);
 
-        for (int i = 0; i < 256; i++) {
-            String session = "other-" + i;
-            String other = runs.start(session, Flux.empty(), done, () -> null).runId();
-            assertThat(runs.activeRunId(session)).isEqualTo(other);
-        }
+        fillRegistryWithActiveRuns();
         assertThat(runs.snapshot(id).runId()).isEqualTo(id);
         verify(store).find(id);
         release.countDown();
         var delayed = reading.get(3, TimeUnit.SECONDS);
         assertThat(runs.latest("A").runId()).isEqualTo(id);
         assertThat(delayed.runId()).as("latest after eviction during the read").isEqualTo(id);
+    }
+
+    private void fillRegistryWithActiveRuns() {
+        for (int i = 0; i < 256; i++) {
+            String session = "other-" + i;
+            String other = runs.start(session, Flux.empty(), done, () -> null).runId();
+            assertThat(runs.activeRunId(session)).isEqualTo(other);
+        }
+    }
+
+    @Test void projectionSeesFailedButNotSuccessfulRunsPublishedAndEvictedDuringItsRead() throws Exception {
+        var page = List.of("A", "B", "durable", "idle");
+        when(store.nonIdleSessions(page)).thenAnswer(call -> { stall(); return Set.of("durable"); });
+        var reading = requests.submit(() -> runs.nonIdleSessions(List.of("A", "B", "A", "durable", "idle")));
+        assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+
+        var failed = new CompletableFuture<Void>();
+        String a = runs.start("A", Flux.empty(), failed, () -> null).runId();
+        failed.completeExceptionally(new IllegalStateException("failed"));
+        assertThat(runs.snapshot(a).status()).isEqualTo("FAILED");
+        var completed = new CompletableFuture<Void>();
+        String b = runs.start("B", Flux.empty(), completed, () -> null).runId();
+        completed.complete(null);
+        assertThat(runs.snapshot(b).status()).isEqualTo("COMPLETED");
+        fillRegistryWithActiveRuns();
+        var registry = (Map<?, ?>) ReflectionTestUtils.getField(runs, "runs");
+        assertThat(registry.containsKey(a)).as("failed run evicted").isFalse();
+        assertThat(registry.containsKey(b)).as("completed run evicted").isFalse();
+
+        release.countDown();
+        assertThat(reading.get(3, TimeUnit.SECONDS)).containsExactlyInAnyOrder("A", "durable");
+        verify(store).nonIdleSessions(anyList());
+        verify(store, never()).latest(anyString());
+        verify(store, never()).find(anyString());
+        assertThat((Map<?, ?>) ReflectionTestUtils.getField(runs, "latestWatches")).isEmpty();
     }
 
     @Test void overlappingLatestReadsRespectTheirOwnPublicationWindowAndReleaseFailedReads() throws Exception {
@@ -148,6 +179,10 @@ class AiChatRunsConcurrencyTest {
         assertThat(runs.snapshot(first).finalized()).isTrue();
         assertThatThrownBy(() -> runs.latest("A")).isSameAs(failure);
         assertThat(runs.latest("A").runId()).isEqualTo(current.runId());
+
+        var page = List.of("A", "B");
+        when(store.nonIdleSessions(page)).thenThrow(failure);
+        assertThatThrownBy(() -> runs.nonIdleSessions(page)).isSameAs(failure);
 
         String last = runs.start("A", Flux.empty(), done, () -> null).runId();
         done.complete(null);

@@ -55,6 +55,9 @@ public class AiChatRuns {
         int readers;
         Run published;
     }
+    private record LatestRead(String sessionId, LatestWatch watch, Run before) {
+        Run publication() { return watch.published == before ? null : watch.published; }
+    }
     private final Map<String, LatestWatch> latestWatches = new HashMap<>();
     // If even orphan fencing fails, retain the existing reservation and only the
     // identifiers needed to retry it. No source, runtime or registration is retained.
@@ -665,34 +668,37 @@ public class AiChatRuns {
         return records == null ? List.of() : records.stream().map(ChatRunRecord::snapshot).toList();
     }
 
+    // Under the registry monitor. Overlapping readers share publications but not their starting point.
+    private LatestRead watchLatest(String sessionId) {
+        LatestWatch watch = latestWatches.computeIfAbsent(sessionId, ignored -> new LatestWatch());
+        watch.readers++;
+        return new LatestRead(sessionId, watch, watch.published);
+    }
+
+    private void releaseLatest(LatestRead read) {
+        if (--read.watch().readers == 0) latestWatches.remove(read.sessionId());
+    }
+
     public Snapshot latest(String sessionId) {
         Run local;
-        LatestWatch watch = null;
-        Run before = null;
+        LatestRead read;
         synchronized (this) {
             local = activeRun(sessionId);
             if (local == null && store == null) local = lastRegistered(sessionId);
-            if (local == null && store != null) {
-                watch = latestWatches.computeIfAbsent(sessionId, ignored -> new LatestWatch());
-                watch.readers++;
-                // A publication seen by an earlier reader may already predate our durable result.
-                before = watch.published;
-            }
+            read = local == null && store != null ? watchLatest(sessionId) : null;
         }
-        if (watch == null) return local == null ? null : local.snapshot();
+        if (read == null) return local == null ? null : local.snapshot();
 
         ChatRunRecord persisted;
         try {
             persisted = store.latest(sessionId).orElse(null);
             synchronized (this) {
                 local = activeRun(sessionId);
-                if (local == null && watch.published != before) local = watch.published;
+                if (local == null) local = read.publication();
                 if (local == null && persisted != null) local = registered(persisted.snapshot().runId());
             }
         } finally {
-            synchronized (this) {
-                if (--watch.readers == 0) latestWatches.remove(sessionId);
-            }
+            synchronized (this) { releaseLatest(read); }
         }
         if (local != null) {
             if (local.waitingForInput()) {
@@ -711,23 +717,35 @@ public class AiChatRuns {
         if (sessionIds.isEmpty()) return Set.of();
         var requested = new LinkedHashSet<>(sessionIds);
         var excluded = new HashSet<String>();
-        excludeLocal(requested, excluded);
-        requested.removeAll(excluded);
-        if (store != null && !requested.isEmpty()) {
+        var reads = new ArrayList<LatestRead>(requested.size());
+        synchronized (this) {
+            excludeLocal(requested, excluded, List.of());
+            if (store == null) return excluded;
+            requested.removeAll(excluded);
+            if (requested.isEmpty()) return excluded;
+            for (String id : requested) reads.add(watchLatest(id));
+        }
+        try {
             excluded.addAll(store.nonIdleSessions(List.copyOf(requested)));
-            // A reservation can appear while the projection is being read.
-            excludeLocal(requested, excluded);
+            synchronized (this) { excludeLocal(requested, excluded, reads); }
+        } finally {
+            synchronized (this) { reads.forEach(this::releaseLatest); }
         }
         return excluded;
     }
 
-    private synchronized void excludeLocal(Set<String> requested, Set<String> excluded) {
+    private void excludeLocal(Set<String> requested, Set<String> excluded, List<LatestRead> reads) {
         var latest = new HashMap<String, Run>();
         for (String id : requested) if (admissions.containsKey(id)) excluded.add(id);
         for (Run run : runs.values()) {
             if (!requested.contains(run.sessionId)) continue;
             if (!run.finished) excluded.add(run.sessionId);
             latest.put(run.sessionId, run);
+        }
+        // Preserve the newest publication even if capacity pressure already evicted it.
+        for (LatestRead read : reads) {
+            Run published = read.publication();
+            if (published != null) latest.put(read.sessionId(), published);
         }
         latest.forEach((id, run) -> {
             if (!"COMPLETED".equals(run.status)) excluded.add(id);
