@@ -535,6 +535,7 @@ public final class FinalSchemaContract {
         checkIndex(c, failures, "ai_inspect_report", "idx_air_analysis_deadline", "postprocess_state", "analysis_deadline", "id");
         checkIndex(c, failures, "ai_chat_session", "idx_chat_session_owner_parent", "user_id", "parent_session_id", "id");
         ChatHistoryIndexesMigration.verify(c, failures);
+        if ("MySQL".equals(c.getMetaData().getDatabaseProductName())) SessionApprovalIndexMigration.verify(c, failures);
         checkIndex(c, failures, "ai_chat_business_draft", "idx_business_draft_run", "run_id", "session_id", "id");
         for (var slot : List.of(
                 Map.entry("ai_chat_business_draft", List.of("id")),
@@ -784,6 +785,11 @@ public final class FinalSchemaContract {
                 if (expected.contains(table)) checkedColumns.put(table, names);
             });
             if (expected.contains("ai_schedule_wave")) checkedColumns.putAll(SCHEDULED_SCRIPT_COLUMNS);
+            if (expected.contains("ai_chat_evidence_ref") && "MySQL".equals(c.getMetaData().getDatabaseProductName())) {
+                var taskColumns = new HashSet<>(checkedColumns.get("task"));
+                taskColumns.add("approval_session");
+                checkedColumns.put("task", taskColumns);
+            }
             if (expected.contains("storage_clock")) checkedColumns.put("storage_clock", Set.of("id", "storage_offset"));
             if (expected.contains(CHAT_SHELL_INVOCATION)) {
                checkedColumns.put(CHAT_SHELL_INVOCATION, Set.of("invocation_id", "session_id", "actor_user_id",

@@ -143,10 +143,11 @@ class LiteDispatchMySqlTest {
             // official fresh-install migrations run, without recreating business tables.
             var flyway = Flyway.configure().dataSource(source).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("0").cleanDisabled(true).load();
-            assertEquals(127, flyway.migrate().migrationsExecuted);
-            assertEquals("1.2.128", flyway.info().current().getVersion().getVersion());
+            assertEquals(128, flyway.migrate().migrationsExecuted);
+            assertEquals("1.2.129", flyway.info().current().getVersion().getVersion());
             assertEquals(0, flyway.migrate().migrationsExecuted);
             flyway.validate();
+            verifySessionApprovalIndex(guard);
             var jdbc = new JdbcTemplate(source); fixture(jdbc);
             try (var context = new AnnotationConfigApplicationContext()) {
                 context.getBeanFactory().registerSingleton("dataSource", source); context.register(Config.class); context.refresh();
@@ -291,6 +292,43 @@ class LiteDispatchMySqlTest {
         assertEquals(expected, sends.get(), "post-commit dispatch count");
     }
     private static long count(JdbcTemplate jdbc, String table) { return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class); }
+
+    private static void verifySessionApprovalIndex(java.sql.Connection connection) throws Exception {
+        var db = new JdbcTemplate(new org.springframework.jdbc.datasource.SingleConnectionDataSource(connection, true));
+        var context = mock(org.flywaydb.core.api.migration.Context.class);
+        when(context.getConnection()).thenReturn(connection);
+        var migration = new db.migration.V1_2_129__session_approval_index();
+        migration.migrate(context);
+        String drop = "ALTER TABLE task DROP INDEX idx_task_session_approval";
+        db.execute(drop);
+        migration.migrate(context);
+        db.execute(drop);
+        db.execute("CREATE INDEX idx_task_session_approval ON task(approval_session(12),approval_status,created_at)");
+        assertThrows(java.sql.SQLException.class, () -> migration.migrate(context));
+        db.execute(drop);
+        db.execute("ALTER TABLE task DROP COLUMN approval_session");
+        db.execute("""
+                ALTER TABLE task ADD COLUMN approval_session VARBINARY(256) GENERATED ALWAYS AS
+                (JSON_EXTRACT(IF(JSON_VALID(provenance_json),provenance_json,'{}'),'$.sessionID')) VIRTUAL INVISIBLE
+                """);
+        assertThrows(java.sql.SQLException.class, () -> migration.migrate(context));
+        db.execute("ALTER TABLE task DROP COLUMN approval_session");
+        String boundary = "🌊".repeat(64);
+        var values = List.of("{", "{}", "{\"sessionId\":7}", "{\"sessionId\":\"" + boundary + "x\"}",
+                "{\"sessionId\":\"" + boundary + "\"}", "{\"sessionId\":\"Root \"}", "{\"sessionId\":\"root\"}");
+        for (int i = 0; i < values.size(); i++) {
+            db.update("INSERT INTO task(id,name,status,timeout_seconds,provenance_json) VALUES(?, 'proof',6,60,?)",
+                    "index-proof-" + i, values.get(i));
+        }
+        migration.migrate(context);
+        assertEquals("YES", db.queryForObject("SELECT is_nullable FROM information_schema.columns WHERE "
+                + "table_schema=SCHEMA() AND table_name='task' AND column_name='approval_session'", String.class));
+        assertEquals(values, db.queryForList("SELECT provenance_json FROM task WHERE id LIKE 'index-proof-%' ORDER BY id", String.class));
+        assertEquals(List.of(boundary, "Root ", "root"), db.queryForList("""
+                SELECT CONVERT(approval_session USING utf8mb4) FROM task
+                WHERE id LIKE 'index-proof-%' AND approval_session IS NOT NULL ORDER BY id
+                """, String.class));
+    }
 
     private static void fixture(JdbcTemplate jdbc) {
         jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(101,'alice','synthetic-hash','viewer',1),(102,'bob','synthetic-hash','admin',1)");

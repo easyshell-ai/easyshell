@@ -50,9 +50,9 @@ class AgentIdentityConcurrencyMySqlTest {
         try (var connection = source.getConnection()) { source.requireGuardOnly(connection); }
         var flyway = Flyway.configure().dataSource(source).baselineOnMigrate(true).baselineVersion("0")
                 .cleanDisabled(true).load();
-        assertEquals(127, flyway.migrate().migrationsExecuted);
+        assertEquals(128, flyway.migrate().migrationsExecuted);
         flyway.validate();
-        assertEquals("1.2.128", flyway.info().current().getVersion().getVersion());
+        assertEquals("1.2.129", flyway.info().current().getVersion().getVersion());
         assertEquals(0, flyway.info().pending().length);
         var jdbc = new JdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
