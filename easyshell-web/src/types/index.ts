@@ -282,6 +282,7 @@ export interface TaskDetail {
 
 export interface AgentBriefVO {
   id: string;
+  generation?: number | null;
   hostname: string;
   ip: string;
   cpuUsage: number | null;

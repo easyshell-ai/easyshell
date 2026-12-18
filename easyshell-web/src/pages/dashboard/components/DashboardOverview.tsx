@@ -86,7 +86,9 @@ export default function DashboardOverview({
     }
   }
   const fleetHosts = filteredHosts.map(host => {
-    const sample = host.status === 1 ? samples.get(host.id) : undefined;
+    const detail = samples.get(host.id);
+    const sample = host.status === 1 && host.generation != null && host.generation > 0
+      && detail?.generation === host.generation ? detail : undefined;
     const cpu = withMetric(sample?.cpuUsage);
     const mem = withMetric(sample?.memUsage);
     const disk = withMetric(sample?.diskUsage);

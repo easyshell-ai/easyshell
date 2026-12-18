@@ -199,6 +199,17 @@ describe('office dashboard', () => {
     expect(await screen.findByText('office.error')).toBeTruthy();
     expect(screen.getByTestId('office-host-h1')).toBeTruthy();
   });
+  it('withdraws old measurements when refreshing the inventory fails', async () => {
+    window.localStorage.removeItem('easyshell.studio.view');
+    vi.mocked(getDashboardStats).mockResolvedValue(response({ avgCpuUsage: 91, highCpuAgents: 1 }) as never);
+    mount();
+    expect(await screen.findByText('91%')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('button', { name: /office.refresh/ }).className).not.toContain('loading'));
+    vi.mocked(getHostList).mockRejectedValue(new Error('Unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: /office.refresh/ }));
+    await waitFor(() => expect(screen.queryByText('91%')).toBeNull());
+    expect(screen.getByText('dashboard.charts.statsUnavailable')).toBeTruthy();
+  });
   it('starts its polling delay after completion and never overlaps a pending request', async () => {
     vi.useFakeTimers();
     let resolve!: (value: ReturnType<typeof response<Agent[]>>) => void;

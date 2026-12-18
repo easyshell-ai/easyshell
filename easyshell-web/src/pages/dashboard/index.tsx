@@ -514,7 +514,7 @@ export default function Dashboard() {
       {view === 'charts' ? (
         <DashboardOverview
           stats={snapshot?.stats ?? null}
-          statsError={Boolean(snapshot?.statsError)}
+          statsError={error || Boolean(snapshot?.statsError)}
           hosts={office.hosts}
           filteredHosts={matches}
           clusters={snapshot?.clusters ?? []}

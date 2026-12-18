@@ -7,7 +7,7 @@ import DashboardOverview from './DashboardOverview';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const host = {
-  id: 'slow', hostname: 'Slow heartbeat', ip: '192.0.2.1', status: 1,
+  id: 'slow', generation: 4, hostname: 'Slow heartbeat', ip: '192.0.2.1', status: 1,
   lastHeartbeat: '2026-03-04T11:28:20Z', cpuUsage: 99, memUsage: 98, diskUsage: 97,
 } as Agent;
 
@@ -31,6 +31,11 @@ function show(snapshot: DashboardStats | null, hosts = [host], statsError = fals
 afterEach(cleanup);
 
 describe('DashboardOverview measurements', () => {
+  it('never applies earlier generation measurements to the new host card', () => {
+    show({ ...stats, onlineAgentDetails: [host] }, [{ ...host, generation: 5 }]);
+    expect(within(screen.getByTestId('dash-host-card-slow')).getAllByText('—')).toHaveLength(3);
+  });
+
   it('keeps an online host visible without substituting host-list values for expired metrics', () => {
     show(stats);
     const card = screen.getByTestId('dash-host-card-slow');
