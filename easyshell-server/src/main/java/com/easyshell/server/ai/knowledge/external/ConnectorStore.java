@@ -130,7 +130,7 @@ class ConnectorStore {
     }
 
     private static void changed(int count) {
-        if (count != 1) throw new BusinessException(409, "EXTERNAL_VERSION_CONFLICT");
+        if (count != 1) throw BusinessException.coded(409, "EXTERNAL_VERSION_CONFLICT");
     }
 
     private Row row(ResultSet rs, int n) throws SQLException {
@@ -154,7 +154,7 @@ class ConnectorStore {
         try {
             return mapping == null ? null : json.writeValueAsString(mapping);
         } catch (JsonProcessingException invalid) {
-            throw new BusinessException(400, "EXTERNAL_INVALID_MAPPING");
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_MAPPING");
         }
     }
 
@@ -162,7 +162,7 @@ class ConnectorStore {
         try {
             return mapping == null ? null : json.readValue(mapping, Mapping.class);
         } catch (JsonProcessingException invalid) {
-            throw new BusinessException(500, "EXTERNAL_INVALID_MAPPING");
+            throw BusinessException.coded(500, "EXTERNAL_INVALID_MAPPING");
         }
     }
 }

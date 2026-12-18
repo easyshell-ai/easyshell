@@ -63,7 +63,7 @@ public class ExternalKnowledge implements KnowledgeSource {
 
     @Override
     public List<Map<String, Object>> search(Long actor, String query, int limit, String connectorId) {
-        throw new BusinessException(403, "EXTERNAL_DIRECT_TURN_REQUIRED");
+        throw BusinessException.coded(403, "EXTERNAL_DIRECT_TURN_REQUIRED");
     }
 
     @Override
@@ -74,10 +74,10 @@ public class ExternalKnowledge implements KnowledgeSource {
     @Override
     public Map<String, Object> read(Long actor, String ref, String direction, String cursor, String connectorId) {
         if (cursor != null || direction != null && !"CURRENT".equals(direction)) {
-            throw new BusinessException(400, "EXTERNAL_INVALID_CURSOR");
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_CURSOR");
         }
         var hit = find(actor, ref, connectorId);
-        if (hit == null) throw new BusinessException(410, "EXTERNAL_REFERENCE_UNAVAILABLE");
+        if (hit == null) throw BusinessException.coded(410, "EXTERNAL_REFERENCE_UNAVAILABLE");
         var data = new HashMap<>(hit.item().display(hit.selection(), false));
         data.put("status", "HIT");
         data.put("coverage", hit.item().complete() ? "COMPLETE" : "PARTIAL");
@@ -274,7 +274,7 @@ public class ExternalKnowledge implements KnowledgeSource {
 
     private static String reason(RuntimeException failure) {
         if (failure instanceof BusinessException ex) {
-            String code = ex.getErrorCode() == null ? ex.getMessage() : ex.getErrorCode();
+            String code = ex.getErrorCode();
             if (code != null && code.length() <= 64 && FAILURES.contains(code)) return code;
         }
         return "EXTERNAL_UNAVAILABLE";

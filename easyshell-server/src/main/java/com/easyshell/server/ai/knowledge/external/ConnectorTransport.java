@@ -121,7 +121,7 @@ public class ConnectorTransport implements AutoCloseable {
             scope.checkLive();
             return result;
         } catch (RejectedExecutionException busy) {
-            throw new BusinessException(503, "EXTERNAL_BUSY");
+            throw BusinessException.coded(503, "EXTERNAL_BUSY");
         } catch (TimeoutException expired) {
             throw timeout();
         } catch (InterruptedException stopped) {
@@ -134,14 +134,14 @@ public class ConnectorTransport implements AutoCloseable {
             Throwable cause = failed.getCause();
             if (cause instanceof BusinessException stable) throw stable;
             if (cause instanceof SocketTimeoutException) throw timeout();
-            if (cause instanceof UnknownHostException) throw new BusinessException(502, "EXTERNAL_DNS_FAILED");
-            if (cause instanceof SSLException) throw new BusinessException(502, "EXTERNAL_TLS_FAILED");
+            if (cause instanceof UnknownHostException) throw BusinessException.coded(502, "EXTERNAL_DNS_FAILED");
+            if (cause instanceof SSLException) throw BusinessException.coded(502, "EXTERNAL_TLS_FAILED");
             if (cause instanceof HttpException) throw invalidResponse();
-            throw new BusinessException(502, "EXTERNAL_NETWORK_ERROR");
+            throw BusinessException.coded(502, "EXTERNAL_NETWORK_ERROR");
         } catch (BusinessException stable) {
             throw stable;
         } catch (Exception unavailable) {
-            throw new BusinessException(502, "EXTERNAL_NETWORK_ERROR");
+            throw BusinessException.coded(502, "EXTERNAL_NETWORK_ERROR");
         } finally {
             abort.run();
         }
@@ -149,7 +149,7 @@ public class ConnectorTransport implements AutoCloseable {
 
     private static BasicClassicHttpRequest request(URI target, Map<String, String> headers, byte[] json) {
         if (json == null || json.length == 0 || json.length > 64 * 1024) {
-            throw new BusinessException(400, "EXTERNAL_INVALID_REQUEST");
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_REQUEST");
         }
         var request = new BasicClassicHttpRequest("POST", target.getRawPath());
         request.setHeader("Host", target.getHost());
@@ -181,7 +181,7 @@ public class ConnectorTransport implements AutoCloseable {
         for (InetAddress address : answers) {
             if (!ADDRESSES.isAllowed(address) || address.getAddress().length == 16
                     && (!GLOBAL_IPV6.contains(address) || RESERVED_IPV6.stream().anyMatch(range -> range.contains(address)))) {
-                throw new BusinessException(403, "EXTERNAL_ADDRESS_DENIED");
+                throw BusinessException.coded(403, "EXTERNAL_ADDRESS_DENIED");
             }
         }
         // Strip aliases and scope IDs; the socket never resolves again or tries another answer.
@@ -227,18 +227,18 @@ public class ConnectorTransport implements AutoCloseable {
         int status = response.getCode();
         if (status != 200) {
             throw switch (status) {
-                case 401 -> new BusinessException(502, "EXTERNAL_AUTH_FAILED");
-                case 403 -> new BusinessException(502, "EXTERNAL_FORBIDDEN");
+                case 401 -> BusinessException.coded(502, "EXTERNAL_AUTH_FAILED");
+                case 403 -> BusinessException.coded(502, "EXTERNAL_FORBIDDEN");
                 case 408, 504 -> timeout();
-                case 429 -> new BusinessException(429, "EXTERNAL_RATE_LIMITED");
-                case 503 -> new BusinessException(503, "EXTERNAL_UNAVAILABLE");
-                default -> new BusinessException(502, status >= 300 && status < 400
+                case 429 -> BusinessException.coded(429, "EXTERNAL_RATE_LIMITED");
+                case 503 -> BusinessException.coded(503, "EXTERNAL_UNAVAILABLE");
+                default -> BusinessException.coded(502, status >= 300 && status < 400
                         ? "EXTERNAL_REDIRECT" : "EXTERNAL_HTTP_ERROR");
             };
         }
         if (response.containsHeader("Content-Encoding") && (response.countHeaders("Content-Encoding") != 1
                 || !"identity".equalsIgnoreCase(response.getFirstHeader("Content-Encoding").getValue()))) {
-            throw new BusinessException(502, "EXTERNAL_UNSUPPORTED_ENCODING");
+            throw BusinessException.coded(502, "EXTERNAL_UNSUPPORTED_ENCODING");
         }
         if (response.countHeaders("Content-Type") != 1
                 || !JSON_TYPE.matcher(response.getFirstHeader("Content-Type").getValue()).matches()
@@ -277,16 +277,16 @@ public class ConnectorTransport implements AutoCloseable {
                 allowed = false;
             }
             checkLive();
-            if (!allowed) throw new BusinessException(409, "EXTERNAL_NOT_APPROVED");
+            if (!allowed) throw BusinessException.coded(409, "EXTERNAL_NOT_APPROVED");
         }
     }
 
-    private static BusinessException invalidEndpoint() { return new BusinessException(400, "EXTERNAL_INVALID_ENDPOINT"); }
-    private static BusinessException invalidHeaders() { return new BusinessException(400, "EXTERNAL_INVALID_HEADERS"); }
-    private static BusinessException invalidResponse() { return new BusinessException(502, "EXTERNAL_INVALID_RESPONSE"); }
-    private static BusinessException tooLarge() { return new BusinessException(502, "EXTERNAL_RESPONSE_TOO_LARGE"); }
-    private static BusinessException timeout() { return new BusinessException(504, "EXTERNAL_TIMEOUT"); }
-    private static BusinessException cancelled() { return new BusinessException(409, "EXTERNAL_CANCELLED"); }
+    private static BusinessException invalidEndpoint() { return BusinessException.coded(400, "EXTERNAL_INVALID_ENDPOINT"); }
+    private static BusinessException invalidHeaders() { return BusinessException.coded(400, "EXTERNAL_INVALID_HEADERS"); }
+    private static BusinessException invalidResponse() { return BusinessException.coded(502, "EXTERNAL_INVALID_RESPONSE"); }
+    private static BusinessException tooLarge() { return BusinessException.coded(502, "EXTERNAL_RESPONSE_TOO_LARGE"); }
+    private static BusinessException timeout() { return BusinessException.coded(504, "EXTERNAL_TIMEOUT"); }
+    private static BusinessException cancelled() { return BusinessException.coded(409, "EXTERNAL_CANCELLED"); }
 
     @Override
     @PreDestroy

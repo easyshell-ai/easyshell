@@ -146,7 +146,7 @@ public final class ConnectorFormat {
         Mapping m = checked(type, mapping);
         boolean dify = dify(type);
         if (query == null) throw invalid("QUERY");
-        if (query.length() > (dify ? 250 : 256)) throw new BusinessException(400, "EXTERNAL_QUERY_TOO_LONG");
+        if (query.length() > (dify ? 250 : 256)) throw BusinessException.coded(400, "EXTERNAL_QUERY_TOO_LONG");
         if (query.isBlank() || !text(query)) throw invalid("QUERY");
         if (cursor != null && (dify || !validCursor(cursor))) throw invalid("CURSOR");
         int count = count(limit);
@@ -186,7 +186,7 @@ public final class ConnectorFormat {
         boolean dify = dify(type);
         int count = count(limit);
         if (bytes == null || bytes.length == 0) throw malformed();
-        if (bytes.length > MAX_BYTES) throw new BusinessException(502, "EXTERNAL_RESPONSE_TOO_LARGE");
+        if (bytes.length > MAX_BYTES) throw BusinessException.coded(502, "EXTERNAL_RESPONSE_TOO_LARGE");
         JsonNode root;
         try {
             // Reading byte[] directly would also accept UTF-16 and UTF-32 via Jackson auto-detection.
@@ -297,10 +297,10 @@ public final class ConnectorFormat {
     }
 
     private static BusinessException invalid(String field) {
-        return new BusinessException(400, "EXTERNAL_INVALID_" + field);
+        return BusinessException.coded(400, "EXTERNAL_INVALID_" + field);
     }
 
     private static BusinessException malformed() {
-        return new BusinessException(502, "EXTERNAL_INVALID_RESPONSE");
+        return BusinessException.coded(502, "EXTERNAL_INVALID_RESPONSE");
     }
 }

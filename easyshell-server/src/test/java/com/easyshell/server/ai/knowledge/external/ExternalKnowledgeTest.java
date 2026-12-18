@@ -341,8 +341,8 @@ class ExternalKnowledgeTest {
         var next = reasons.iterator();
         when(connectors.search(anyLong(), anyString(), anyString(), anyInt(), any(), any())).thenAnswer(call -> {
             String code = next.next();
-            if (code.equals("EXTERNAL_UNAVAILABLE")) throw new BusinessException(502, "EXTERNAL_HIDDEN_SECRET");
-            throw new BusinessException(502, code);
+            if (code.equals("EXTERNAL_UNAVAILABLE")) throw new BusinessException(502, "EXTERNAL_TIMEOUT");
+            throw new BusinessException(502, code, "HIDDEN");
         });
         for (String reason : reasons) {
             var request = request(ACTOR, QUESTION, ID);

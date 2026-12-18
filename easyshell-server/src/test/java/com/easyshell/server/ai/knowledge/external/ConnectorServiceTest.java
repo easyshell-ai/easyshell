@@ -320,7 +320,7 @@ class ConnectorServiceTest {
     void supersededTrialsCannotPublishOrOverrideTheLatestFailure() {
         var draft = create();
         response = () -> {
-            response = () -> { throw new BusinessException(502, "EXTERNAL_AUTH_FAILED"); };
+            response = () -> { throw BusinessException.coded(502, "EXTERNAL_AUTH_FAILED"); };
             reject("EXTERNAL_AUTH_FAILED", () -> trial(draft));
             return RESPONSE;
         };
@@ -329,7 +329,7 @@ class ConnectorServiceTest {
         reject("EXTERNAL_TRIAL_REQUIRED", () -> enable(draft));
         response = () -> {
             connectors.update(OWNER, draft.id(), save(ENDPOINT, KEY, 1L));
-            throw new BusinessException(429, "EXTERNAL_RATE_LIMITED");
+            throw BusinessException.coded(429, "EXTERNAL_RATE_LIMITED");
         };
         reject("EXTERNAL_RATE_LIMITED", () -> trial(draft));
         var edited = connectors.list(OWNER).get(0);
@@ -394,7 +394,7 @@ class ConnectorServiceTest {
     @Test
     void rateLimitAndSustainedErrorsStopFurtherCallsWithoutRevokingCachedExcerpts() {
         var shared = published();
-        response = () -> { throw new BusinessException(429, "EXTERNAL_RATE_LIMITED"); };
+        response = () -> { throw BusinessException.coded(429, "EXTERNAL_RATE_LIMITED"); };
         reject("EXTERNAL_RATE_LIMITED", () -> search(shared));
         assertThat(connectors.current(READER, selection(shared))).isTrue();
         reject("EXTERNAL_RATE_LIMITED", () -> trial(shared));
@@ -403,7 +403,7 @@ class ConnectorServiceTest {
         db.update("UPDATE ai_knowledge_connector SET retry_after_ms=0");
         response = () -> RESPONSE;
         search(shared);
-        response = () -> { throw new BusinessException(504, "EXTERNAL_TIMEOUT"); };
+        response = () -> { throw BusinessException.coded(504, "EXTERNAL_TIMEOUT"); };
         for (int i = 0; i < 3; i++) reject("EXTERNAL_TIMEOUT", () -> search(shared));
         reject("EXTERNAL_UNAVAILABLE", () -> search(shared));
         assertThat(calls).isEqualTo(6);

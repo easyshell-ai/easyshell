@@ -125,7 +125,7 @@ public class ConnectorService {
             String secret = body.secret();
             if (!"NONE".equals(config.auth()) && !rotate) {
                 if (!audience(previous.config()).equals(audience(config))) {
-                    throw new BusinessException(400, "EXTERNAL_REBIND_REQUIRED");
+                    throw BusinessException.coded(400, "EXTERNAL_REBIND_REQUIRED");
                 }
                 secret = open(previous);
             }
@@ -136,7 +136,7 @@ public class ConnectorService {
     public View enabled(long actor, String id, long version, boolean enabled) {
         return change(new Event(actor, enabled ? "ENABLE" : "DISABLE", id, version), previous -> {
             if (enabled && (previous.enabled() || !previous.attested() || !fresh(previous))) {
-                throw new BusinessException(409, "EXTERNAL_TRIAL_REQUIRED");
+                throw BusinessException.coded(409, "EXTERNAL_TRIAL_REQUIRED");
             }
             String sealed;
             try {
@@ -173,12 +173,12 @@ public class ConnectorService {
     }
 
     private void requireActive(long actor) {
-        if (!store.active(actor)) throw new BusinessException(403, "EXTERNAL_INACTIVE");
+        if (!store.active(actor)) throw BusinessException.coded(403, "EXTERNAL_INACTIVE");
     }
 
     private Row owned(Event event) {
         Row row = event.id() == null ? null : store.find(event.id(), true);
-        if (row == null || event.actor() != row.owner()) throw new BusinessException(404, "EXTERNAL_NOT_FOUND");
+        if (row == null || event.actor() != row.owner()) throw BusinessException.coded(404, "EXTERNAL_NOT_FOUND");
         if (row.version() != event.version()) throw conflict();
         return row;
     }
@@ -198,18 +198,18 @@ public class ConnectorService {
 
     private Config config(Save body) {
         if (body == null || !body.sharedDataset() || !body.modelUse()) {
-            throw new BusinessException(400, "EXTERNAL_ATTESTATION_REQUIRED");
+            throw BusinessException.coded(400, "EXTERNAL_ATTESTATION_REQUIRED");
         }
         String name = body.name() == null ? "" : body.name().strip();
         String description = body.description() == null ? "" : body.description().strip();
         if (name.isEmpty() || name.length() > 80 || description.length() > 500
                 || name.codePoints().anyMatch(Character::isISOControl)
                 || !name.equals(sensitive.filter(name)) || !description.equals(sensitive.filter(description))) {
-            throw new BusinessException(400, "EXTERNAL_INVALID_DESCRIPTION");
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_DESCRIPTION");
         }
         if (!("NONE".equals(body.auth()) || "BEARER".equals(body.auth()) || "API_KEY".equals(body.auth()))
                 || "DIFY".equals(body.type()) && !"BEARER".equals(body.auth())) {
-            throw new BusinessException(400, "EXTERNAL_INVALID_AUTH");
+            throw BusinessException.coded(400, "EXTERNAL_INVALID_AUTH");
         }
         String dataset = body.datasetId() == null || body.datasetId().isBlank() ? null : body.datasetId();
         Config config = new Config(name, description, body.type(), body.endpoint(), dataset, body.auth(), body.mapping());
@@ -321,12 +321,12 @@ public class ConnectorService {
     private Result execute(Event event, String query, int limit, OrchestrationRun run, BooleanSupplier approved) {
         return audited(event, () -> {
             if (TransactionSynchronizationManager.isActualTransactionActive()) {
-                throw new BusinessException(409, "EXTERNAL_TRANSACTION_ACTIVE");
+                throw BusinessException.coded(409, "EXTERNAL_TRANSACTION_ACTIVE");
             }
             if (event.search() && run == null) throw denied();
             check(run, approved);
             if (!event.search() && (query == null || query.isBlank() || query.length() > 250)) {
-                throw new BusinessException(400, "EXTERNAL_INVALID_QUERY");
+                throw BusinessException.coded(400, "EXTERNAL_INVALID_QUERY");
             }
             Row row = tx.execute(status -> admit(event));
             Long probe = event.search() ? null : row.probe() + 1;
@@ -337,8 +337,8 @@ public class ConnectorService {
                 page = exchange(row, query, limit, run, live);
             } catch (RuntimeException failure) {
                 BusinessException error = safe(failure);
-                if (!"EXTERNAL_CANCELLED".equals(error.getMessage()) && !"EXTERNAL_NOT_APPROVED".equals(error.getMessage())) {
-                    tx.executeWithoutResult(status -> finish(event, probe, error.getMessage(), 0));
+                if (!"EXTERNAL_CANCELLED".equals(error.getErrorCode()) && !"EXTERNAL_NOT_APPROVED".equals(error.getErrorCode())) {
+                    tx.executeWithoutResult(status -> finish(event, probe, error.getErrorCode(), 0));
                 }
                 throw error;
             }
@@ -355,8 +355,8 @@ public class ConnectorService {
         if (row == null || !row.attested() || row.version() != event.version()
                 || event.search() && (!row.enabled() || !store.active(row.owner()))) throw disabled();
         if (row.retryAfterMs() > System.currentTimeMillis()) {
-            if ("EXTERNAL_RATE_LIMITED".equals(row.failure())) throw new BusinessException(429, "EXTERNAL_RATE_LIMITED");
-            throw new BusinessException(503, "EXTERNAL_UNAVAILABLE");
+            if ("EXTERNAL_RATE_LIMITED".equals(row.failure())) throw BusinessException.coded(429, "EXTERNAL_RATE_LIMITED");
+            throw BusinessException.coded(503, "EXTERNAL_UNAVAILABLE");
         }
         if (!event.search()) store.beginProbe(row, event.trial());
         log(event, row.version(), "ADMITTED", 0, "pending");
@@ -381,7 +381,7 @@ public class ConnectorService {
         // A misconfigured provider may reflect its request headers in any mapped result field.
         if (key != null && (echo(page.nextCursor(), key) || page.items().stream().anyMatch(hit ->
                 echo(hit.id(), key) || echo(hit.revision(), key) || echo(hit.title(), key) || echo(hit.content(), key)))) {
-            throw new BusinessException(502, "EXTERNAL_INVALID_RESPONSE");
+            throw BusinessException.coded(502, "EXTERNAL_INVALID_RESPONSE");
         }
         return page;
     }
@@ -413,9 +413,9 @@ public class ConnectorService {
     }
 
     private static void check(OrchestrationRun run, BooleanSupplier approved) {
-        if (cancelled(run)) throw new BusinessException(409, "EXTERNAL_CANCELLED");
+        if (cancelled(run)) throw BusinessException.coded(409, "EXTERNAL_CANCELLED");
         if (approved == null || !approved.getAsBoolean()) throw denied();
-        if (cancelled(run)) throw new BusinessException(409, "EXTERNAL_CANCELLED");
+        if (cancelled(run)) throw BusinessException.coded(409, "EXTERNAL_CANCELLED");
     }
 
     private static boolean cancelled(OrchestrationRun run) {
@@ -458,9 +458,9 @@ public class ConnectorService {
         } catch (RuntimeException failure) {
             BusinessException error = safe(failure);
             try {
-                tx.executeWithoutResult(status -> log(event, event.version(), error.getMessage(), 0, "failed"));
+                tx.executeWithoutResult(status -> log(event, event.version(), error.getErrorCode(), 0, "failed"));
             } catch (RuntimeException unavailable) {
-                throw new BusinessException(503, "EXTERNAL_UNAVAILABLE");
+                throw BusinessException.coded(503, "EXTERNAL_UNAVAILABLE");
             }
             throw error;
         }
@@ -474,19 +474,19 @@ public class ConnectorService {
     }
 
     private static BusinessException safe(RuntimeException failure) {
-        if (failure instanceof CancellationException) return new BusinessException(409, "EXTERNAL_CANCELLED");
+        if (failure instanceof CancellationException) return BusinessException.coded(409, "EXTERNAL_CANCELLED");
         if (failure instanceof BusinessException error) {
-            if (error.getCode() == 429) return new BusinessException(429, "EXTERNAL_RATE_LIMITED");
-            if (error.getMessage() != null && ERRORS.contains(error.getMessage())) {
-                return new BusinessException(error.getCode(), error.getMessage());
+            if (error.getCode() == 429) return BusinessException.coded(429, "EXTERNAL_RATE_LIMITED");
+            if (error.getErrorCode() != null && ERRORS.contains(error.getErrorCode())) {
+                return BusinessException.coded(error.getCode(), error.getErrorCode());
             }
         }
-        return new BusinessException(503, "EXTERNAL_UNAVAILABLE");
+        return BusinessException.coded(503, "EXTERNAL_UNAVAILABLE");
     }
 
-    private static BusinessException disabled() { return new BusinessException(409, "EXTERNAL_DISABLED"); }
-    private static BusinessException denied() { return new BusinessException(409, "EXTERNAL_NOT_APPROVED"); }
-    private static BusinessException conflict() { return new BusinessException(409, "EXTERNAL_VERSION_CONFLICT"); }
-    private static BusinessException invalidSecret() { return new BusinessException(400, "EXTERNAL_INVALID_SECRET"); }
-    private static BusinessException invalidTerms() { return new BusinessException(400, "EXTERNAL_INVALID_TERMS"); }
+    private static BusinessException disabled() { return BusinessException.coded(409, "EXTERNAL_DISABLED"); }
+    private static BusinessException denied() { return BusinessException.coded(409, "EXTERNAL_NOT_APPROVED"); }
+    private static BusinessException conflict() { return BusinessException.coded(409, "EXTERNAL_VERSION_CONFLICT"); }
+    private static BusinessException invalidSecret() { return BusinessException.coded(400, "EXTERNAL_INVALID_SECRET"); }
+    private static BusinessException invalidTerms() { return BusinessException.coded(400, "EXTERNAL_INVALID_TERMS"); }
 }
