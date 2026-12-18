@@ -37,11 +37,25 @@ func (s *Service) Start(ctx context.Context) {
 	s.run(ctx, s.sendHeartbeat)
 }
 
-func (s *Service) run(ctx context.Context, send func(remoteconfig.Snapshot)) {
+func (s *Service) run(ctx context.Context, send func(remoteconfig.Snapshot) error) {
 	current := s.settings.Snapshot()
 	slog.Info("heartbeat service starting", "interval", current.Interval)
-	send(current)
-	timer := time.NewTimer(current.Interval)
+	confirmed := remoteconfig.StartupInterval
+	retrying := false
+	report := func(applied remoteconfig.Snapshot) time.Duration {
+		// Retry with a fresh sample of the latest version. The retry deadline
+		// is separate from the applied interval advertised in the report.
+		current = applied
+		if err := send(current); err != nil {
+			slog.Error("heartbeat failed", "error", err)
+			retrying = true
+			return min(current.Interval, confirmed, remoteconfig.StartupInterval)
+		}
+		retrying = false
+		confirmed = current.Interval
+		return current.Interval
+	}
+	timer := time.NewTimer(report(current))
 	defer timer.Stop()
 
 	for {
@@ -51,19 +65,20 @@ func (s *Service) run(ctx context.Context, send func(remoteconfig.Snapshot)) {
 			return
 		case <-s.settings.IntervalChanged():
 			next := s.settings.Snapshot()
-			if next.Interval == current.Interval {
+			// While retrying, read the latest version at the existing deadline.
+			// Repeated changes must neither trigger bursts nor postpone a retry.
+			if retrying || next.Interval == current.Interval {
 				continue
 			}
-			// Advertise a longer cadence before the server's old deadline.
 			if next.Interval > current.Interval {
-				send(next)
+				timer.Reset(report(next))
+			} else {
+				current = next
+				timer.Reset(current.Interval)
 			}
-			current = next
 		case <-timer.C:
-			current = s.settings.Snapshot()
-			send(current)
+			timer.Reset(report(s.settings.Snapshot()))
 		}
-		timer.Reset(current.Interval)
 	}
 }
 
@@ -83,7 +98,7 @@ func heartbeatRequest(agentID string, sample collector.Metrics) *client.Heartbea
 	}
 }
 
-func (s *Service) sendHeartbeat(applied remoteconfig.Snapshot) {
+func (s *Service) sendHeartbeat(applied remoteconfig.Snapshot) error {
 	req := heartbeatRequest(s.agentID, collector.CollectMetrics())
 	req.Runtime = s.runtimeProvider()
 	req.Runtime.HeartbeatInterval = int(applied.Interval / time.Second)
@@ -91,8 +106,5 @@ func (s *Service) sendHeartbeat(applied remoteconfig.Snapshot) {
 	req.Runtime.LogLevel = strings.ToLower(applied.LogLevel.String())
 	req.Runtime.ConfigHash = applied.Hash
 	req.Runtime.ConfigAppliedAt = applied.AppliedAt
-
-	if err := s.client.SendHeartbeat(req); err != nil {
-		slog.Error("heartbeat failed", "error", err)
-	}
+	return s.client.SendHeartbeat(req)
 }

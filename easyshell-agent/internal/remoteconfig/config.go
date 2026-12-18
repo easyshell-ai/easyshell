@@ -18,6 +18,9 @@ import (
 
 const pollInterval = 10 * time.Second
 
+// StartupInterval is the longest safe period before the first configuration poll succeeds.
+const StartupInterval = 30 * time.Second
+
 // Snapshot is one applied version. Metrics are collected once per heartbeat.
 type Snapshot struct {
 	Interval  time.Duration
@@ -37,7 +40,10 @@ type Applier struct {
 func New(intervalSeconds int, initialLogLevel string) *Applier {
 	a := &Applier{changed: make(chan struct{}, 1)}
 	level, _ := parseLogLevel(initialLogLevel)
-	a.current.Store(&Snapshot{Interval: time.Duration(intervalSeconds) * time.Second, LogLevel: level})
+	// An unversioned local setting cannot establish a longer server deadline. A
+	// successful poll will publish the configured interval, even if it matches YAML.
+	interval := min(time.Duration(intervalSeconds)*time.Second, StartupInterval)
+	a.current.Store(&Snapshot{Interval: interval, LogLevel: level})
 	return a
 }
 
