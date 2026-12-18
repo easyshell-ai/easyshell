@@ -20,14 +20,17 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     List<HostSecurityObservation> findByFindingIdOrderByReceivedAtDescIdDesc(Long findingId);
 
-    List<HostSecurityObservation> findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(
-            Long scanId, Long findingId);
+    @Query("""
+            select o from HostSecurityObservation o
+            where o.scanId = :scanId and o.findingId in :findingIds
+            order by o.findingId, o.receivedAt desc, o.id desc
+            """)
+    List<HostSecurityObservation> findReportObservations(@Param("scanId") Long scanId,
+                                                         @Param("findingIds") Collection<Long> findingIds);
 
     List<HostSecurityObservation> findTop5ByFindingIdOrderByReceivedAtDescIdDesc(Long findingId);
 
     Optional<HostSecurityObservation> findTopByFindingIdOrderByIdDesc(Long findingId);
-
-    Optional<HostSecurityObservation> findTopByScanIdOrderByReceivedAtDescIdDesc(Long scanId);
 
     List<HostSecurityObservation> findTop2ByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdIsNotNullOrderByIdAsc(
             Long findingId, Long scanId, String sessionId, String taskId,

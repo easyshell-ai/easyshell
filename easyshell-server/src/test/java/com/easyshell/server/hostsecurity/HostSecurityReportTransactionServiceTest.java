@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("H-4 report version allocation — one row per content state, supplement increments")
@@ -97,8 +98,6 @@ class HostSecurityReportTransactionServiceTest {
         when(targets.findByScanId(42L)).thenReturn(List.of());
         when(observations.findFindingIdsByScanId(42L)).thenReturn(List.of(100L));
         when(findings.findAllById(List.of(100L))).thenReturn(List.of(new HostSecurityFinding()));
-        when(observations.findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(42L, 100L)).thenReturn(List.of());
-        when(stateEvents.findByFindingIdOrderByCreatedAtAscIdAsc(100L)).thenReturn(List.of());
         when(reports.findFirstByScanIdOrderByReportVersionDesc(42L)).thenReturn(Optional.of(ready));
         when(snapshots.sourceSha256(ready.getSnapshotJson())).thenReturn("source-old");
         when(snapshots.build(any(), any(), any(), any(), any(), any(), anyInt()))
@@ -113,7 +112,8 @@ class HostSecurityReportTransactionServiceTest {
 
         assertThat(result.getReportVersion()).isEqualTo(2);
         assertThat(result.getSnapshotSha256()).isEqualTo("full-2");
-        verify(observations).findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(42L, 100L);
+        verify(observations).findReportObservations(42L, List.of(100L));
+        verify(stateEvents).findReportEvents(List.of(100L));
         verify(observations, never()).findByFindingIdOrderByReceivedAtDescIdDesc(any());
         ArgumentCaptor<HostSecurityReport> inserted = ArgumentCaptor.forClass(HostSecurityReport.class);
         verify(reports).saveAndFlush(inserted.capture());
@@ -196,13 +196,15 @@ class HostSecurityReportTransactionServiceTest {
         scan.setStartedAt(LocalDateTime.now());
         scan.setAiRunId("run-42");
         when(scans.lockById(42L)).thenReturn(Optional.of(scan));
+        when(observations.findFindingIdsByScanId(42L)).thenReturn(List.of(100L));
 
         assertThatThrownBy(() -> service.prepare(42L, 7L))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> {
                     assertThat(failure.getCode()).isEqualTo(409);
                     assertThat(failure.getMessage()).contains("SCAN_NOT_TERMINAL");
                 });
-        verify(reports, never()).saveAndFlush(any());
+        verify(observations, never()).findReportObservations(any(), any());
+        verifyNoInteractions(findings, stateEvents, snapshots, reports);
     }
 
     @Test

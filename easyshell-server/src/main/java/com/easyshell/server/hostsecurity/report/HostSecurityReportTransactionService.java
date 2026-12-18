@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,8 @@ import java.util.Optional;
  */
 @Service
 public class HostSecurityReportTransactionService {
+    private static final int FINDING_BATCH = 500;
+
     private final HostSecurityScanRepository scans;
     private final HostSecurityScanTargetRepository targets;
     private final HostSecurityFindingRepository findings;
@@ -86,16 +89,20 @@ public class HostSecurityReportTransactionService {
         if (scan.getStatus() == null || !scan.getStatus().terminal()) {
             throw new BusinessException(409, "SCAN_NOT_TERMINAL: 调查尚未结束，结束调查后才能生成正式报告");
         }
-        List<HostSecurityFinding> findingList = findingIds.isEmpty()
-                ? List.of() : findings.findAllById(findingIds);
+        List<HostSecurityFinding> findingList = new ArrayList<>(findingIds.size());
         Map<Long, List<HostSecurityObservation>> observationMap = new LinkedHashMap<>();
         Map<Long, List<HostSecurityStateEvent>> eventMap = new LinkedHashMap<>();
-        for (Long findingId : findingIds) {
-            observationMap.put(findingId,
-                    observations.findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(scanId, findingId));
+        // Only the snapshot builder truncates history, after computing the full counts.
+        for (int start = 0; start < findingIds.size(); start += FINDING_BATCH) {
+            var batch = findingIds.subList(start, Math.min(start + FINDING_BATCH, findingIds.size()));
+            findingList.addAll(findings.findAllById(batch));
+            for (var observation : observations.findReportObservations(scanId, batch)) {
+                observationMap.computeIfAbsent(observation.getFindingId(), id -> new ArrayList<>()).add(observation);
+            }
             // Dispositions are finding-wide; unlike observations they have no scan ownership.
-            eventMap.put(findingId,
-                    stateEvents.findByFindingIdOrderByCreatedAtAscIdAsc(findingId));
+            for (var event : stateEvents.findReportEvents(batch)) {
+                eventMap.computeIfAbsent(event.getFindingId(), id -> new ArrayList<>()).add(event);
+            }
         }
 
         LocalDateTime generatedAt = LocalDateTime.now();
