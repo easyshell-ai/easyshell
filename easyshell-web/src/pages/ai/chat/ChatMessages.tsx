@@ -125,6 +125,7 @@ interface ChatMessagesProps {
   questionHistory?: ChatQuestion[];
   answeringQuestionId?: string | null;
   onDecideQuestion?: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
+  onQuestionMounted?: (question: ChatQuestion) => (() => void) | undefined;
   runEnded?: boolean;
   runState?: ChatRunState;
   /** Optimistic user turns that the server has not persisted yet. */
@@ -184,7 +185,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
   shellInvocations = EMPTY_SHELL_INVOCATIONS, currentSessionId, opsIncident = false,
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
-  answeringQuestionId = null, onDecideQuestion, runEnded = false, runState, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
+  answeringQuestionId = null, onDecideQuestion, onQuestionMounted, runEnded = false, runState, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
   onCopyMessage, onSuggestedPrompt,
   onViewProcess, onApprove, onAlwaysApprove, onReject,
 }) => {
@@ -315,8 +316,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const question = questionsById.get(id);
     return question && <ChatQuestionTimelineCard key={id} question={question}
       currentSessionId={currentSessionId || null} busy={answeringQuestionId === id}
-      onDecide={onDecideQuestion || (async () => false)} />;
-  }, [answeringQuestionId, currentSessionId, onDecideQuestion, questionsById]);
+      onDecide={onDecideQuestion || (async () => false)} onMounted={onQuestionMounted} />;
+  }, [answeringQuestionId, currentSessionId, onDecideQuestion, onQuestionMounted, questionsById]);
   const renderLiveQuestion = useCallback((id: string) => liveQuestionIds.has(id) ? renderQuestion(id) : null,
     [liveQuestionIds, renderQuestion]);
   const { historyEntries, approvalDock, liveApprovalsByCallId, historicalApprovalsByMessage } = useMemo(() => {
@@ -494,7 +495,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const failed = settled?.status === 'FAILED';
   const interrupted = settled?.status === 'INTERRUPTED' || settled?.status === 'UNKNOWN';
   // Never flash the New Chat welcome view while switching/hydrating an existing session.
-  const showWelcome = showSuggestions && timelineEntries.length === 0 && afterLivePending.length === 0
+  const showWelcome = showSuggestions && !hasOlderMessages && timelineEntries.length === 0 && afterLivePending.length === 0
     && !loading && !loadingMessages && !failed && !interrupted;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.

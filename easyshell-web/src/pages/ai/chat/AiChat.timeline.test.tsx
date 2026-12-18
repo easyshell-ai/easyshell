@@ -1200,6 +1200,51 @@ it('confirms leaving an expired submission and keeps the original draft without 
   expect(sendChatRunStream).not.toHaveBeenCalled();
 });
 
+it('times the stable restored history, live question and committed decision through the real timeline', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const measure = vi.fn();
+  const clearMeasures = vi.fn();
+  vi.stubGlobal('performance', { now: performance.now.bind(performance), measure, clearMeasures });
+  const path = `${sessionPath}/snapshot`;
+  const ask = { id: 'private-question', sessionId, runId: 'private-run', version: 1, state: 'PENDING',
+    question: 'Choose a destination', options: ['private-option'], createdAt: '2026-11-23 10:00:04' };
+  const history = [{ ...ask, id: 'previous', runId: 'earlier', state: 'ANSWERED', question: 'Earlier choice' }];
+  reads[path] = { approvals: [], questions: [], history };
+  vi.spyOn(request, 'get').mockImplementation(async url => ({ code: 200, data: reads[url] }));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  expect(screen.getByText('Earlier choice')).toBeTruthy();
+  expect(measure).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(48));
+  expect(measure.mock.calls).toEqual([['easyshell.chat.question.restore.history', { start: 0 }]]);
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Ask me' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  const [, onEvent, , , , onRun] = send.mock.calls[0];
+  reads[path] = { approvals: [], questions: [ask], history };
+  await act(async () => {
+    onEvent({ type: 'SESSION', sessionId });
+    onRun?.({ sessionId, runId: ask.runId, status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] });
+    onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call', toolName: 'askQuestion', toolArgs: '{}' });
+    onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'QUESTION', waitRef: ask.id, callId: 'call' });
+  });
+  await act(() => vi.advanceTimersByTimeAsync(48));
+  await act(() => vi.advanceTimersByTimeAsync(48));
+  expect(screen.getByText(ask.question)).toBeTruthy();
+  expect(measure.mock.calls[1]).toEqual(['easyshell.chat.question.stream.pending', { start: 48 }]);
+  const question = { ...ask, state: 'ANSWERED', version: 2, answerValues: ask.options };
+  vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { question } });
+  reads[path] = { approvals: [], questions: [], history: [...history, { ...question }] };
+  fireEvent.click(screen.getByRole('button', { name: 'private-option' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'questions.submit' })); });
+  expect(screen.getByText('private-option').closest('.workspace-question-history-card')).toBeTruthy();
+  expect(measure).toHaveBeenCalledTimes(2);
+  await act(() => vi.advanceTimersByTimeAsync(3500));
+  expect(measure.mock.calls.slice(2)).toEqual([['easyshell.chat.question.decision.ready', { start: 144 }]]);
+  expect(clearMeasures.mock.calls).toEqual(measure.mock.calls.map(([name]) => [name]));
+});
+
 it('projects AWAITING_INPUT risk confirmation onto the dock and matching tool row, and never sends a synthetic prompt on snapshot approval', async () => {
   const { reads, sessionId, sessionPath } = setupTimeline();
   reads[`${sessionPath}/snapshot`] = {

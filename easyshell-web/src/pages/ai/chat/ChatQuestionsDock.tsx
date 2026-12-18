@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Input, Tag } from 'antd';
 import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, QuestionCircleOutlined, StopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -111,12 +111,12 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
 }
 
 /** One timeline slot: interactive while pending, compact history after a decision. */
-export function ChatQuestionTimelineCard({ question, currentSessionId, busy, onDecide }: {
-  question: ChatQuestion;
-  currentSessionId: string | null;
-  busy: boolean;
-  onDecide: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
+export function ChatQuestionTimelineCard({ question, currentSessionId, busy, onDecide, onMounted }: PendingQuestionProps & {
+  onMounted?: (question: ChatQuestion) => (() => void) | undefined;
 }) {
+  useEffect(() => {
+    if (!busy && question.sessionId === currentSessionId) return onMounted?.(question);
+  }, [busy, currentSessionId, onMounted, question]);
   return <div className="workspace-timeline-card" data-question-id={question.id}>
     {question.state === 'PENDING'
       ? <PendingQuestionCard question={question} currentSessionId={currentSessionId}

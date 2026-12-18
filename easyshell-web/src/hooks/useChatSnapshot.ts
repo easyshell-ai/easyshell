@@ -4,10 +4,11 @@ import { confirmAutoApproval } from '../api/autoApprove';
 import { getChatSnapshot } from '../api/chatSnapshot';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sessionApprovals';
 import { getShellInvocations, type ShellInvocation } from '../api/shellInvocations';
-import { decideChatQuestion, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
+import { decideChatQuestion, earlierQuestions, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
 import type { ChatWorkAction } from '../api/work';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { useChatRead, useVisibleChatPoll, type ChatReadReason } from './chatRead';
+import { createQuestionTiming, questionClock } from './chatQuestionTiming';
 import { useAccountChatWork } from './useAccountChatWork';
 import {
   EMPTY_SHELL_INVOCATIONS, mergeApprovalHistoryItem, mergeShellInvocations, projectShellApprovalHistory, shellApprovalStatus,
@@ -29,6 +30,14 @@ const EMPTY_APPROVALS: SessionApproval[] = [];
 const EMPTY_QUESTIONS: ChatQuestion[] = [];
 const EMPTY_APPROVAL_HISTORY: ApprovalHistoryItem[] = [];
 const MAX_SHELL_SESSIONS = 30;
+const QUESTION_PAGE_SIZE = 200;
+type HistoryCursor = Pick<ChatQuestion, 'id' | 'createdAt'>;
+
+function olderCursor(page: ChatQuestion[]): HistoryCursor | null {
+  const first = page[0];
+  return page.length === QUESTION_PAGE_SIZE && first?.id && first.createdAt
+    ? { id: first.id, createdAt: first.createdAt } : null;
+}
 type ApprovalDecisionOwner = { epoch: number; taskId: string; viewSessionId: string | null };
 
 function sameSnapshotValue<T>(previous: T, next: T): boolean {
@@ -69,6 +78,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   const [approvals, setApprovals] = useState<SessionApproval[]>([]);
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
+  const [before, setBefore] = useState<HistoryCursor | null>();
+  const [paging, setPaging] = useState(false);
+  const pageOwner = useRef<object | null>(null);
   const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
   const [shellCache, setShellCache] = useState(() => new Map<string, ShellInvocation[]>());
   const shellCacheRef = useRef(shellCache);
@@ -94,6 +106,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setInvestigation(null);
     setQuestions([]);
     setHistory([]);
+    setBefore(undefined);
+    setPaging(false);
     setApprovalHistory([]);
     setAnswering(null);
     setRunEnded(false);
@@ -107,6 +121,37 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     return () => { viewRef.current = null; };
   }, [view]);
   const isCurrentView = useCallback(() => viewRef.current === view && view.epoch === getSessionEpoch(), [view]);
+
+  const loadOlderQuestions = useCallback(async () => {
+    if (!sessionId || !before || pageOwner.current === view || !isCurrentView() || document.hidden) return;
+    pageOwner.current = view;
+    setPaging(true);
+    try {
+      const { code, data } = await earlierQuestions(sessionId, before);
+      if (!isCurrentView() || document.hidden) return;
+      if (code !== 200 || !Array.isArray(data)) return false;
+      const cursor = olderCursor(data);
+      if (cursor && cursor.id === before.id) return false;
+      setBefore(cursor);
+      setHistory(previous => {
+        // A more recent decision or snapshot wins over a delayed page.
+        const byId = new Map(data.map(item => [item.id, item]));
+        for (const item of previous) byId.set(item.id, item);
+        return [...byId.values()];
+      });
+    } catch {
+      if (isCurrentView() && !document.hidden) return false;
+    } finally {
+      if (pageOwner.current === view) pageOwner.current = null;
+      if (isCurrentView()) setPaging(false);
+    }
+  }, [before, isCurrentView, sessionId, view]);
+  const timing = useMemo(() => createQuestionTiming(view.sessionId), [view]);
+  const activeRun = running ? streamingRunId : null;
+  const activeRunRef = useRef(activeRun);
+  useLayoutEffect(() => { activeRunRef.current = activeRun; }, [activeRun]);
+  const questionMounted = useCallback((item: ChatQuestion) => timing.mounted(item, isCurrentView, activeRun),
+    [activeRun, isCurrentView, timing]);
 
   const loaded = projectionCurrent && investigation?.sessionId === sessionId && investigation.epoch === renderEpoch
     ? investigation : undefined;
@@ -168,11 +213,14 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     }
     const snapshotRead = readSnapshot(async current => {
       const seq = ++requestSeqRef.current;
+      const requestRun = activeRunRef.current;
+      const start = questionClock();
       try {
         const response = await getChatSnapshot(sessionId);
         if (!current()) return;
         const snapshot = response.code === 200 ? response.data : null;
         if (!snapshot || !Array.isArray(snapshot.approvals)) {
+          timing.failed('snapshot', start);
           setInvestigation(previous => previous && { ...previous, approvals: undefined });
           return;
         }
@@ -202,18 +250,24 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
           : serverApprovals);
         setApprovals(previous => sameSnapshotValue(previous, nextApprovals) ? previous : nextApprovals);
         const nextQuestions = (snapshot.questions || []).filter(item => item.state === 'PENDING');
+        timing.snapshot(start, nextQuestions, snapshot.history || [], requestRun);
         setQuestions(previous => sameSnapshotValue(previous, nextQuestions) ? previous : nextQuestions);
         // Merge instead of replace: a decided card must not disappear between the
         // decision response and the next authoritative history projection.
+        // The cursor belongs to the original unfiltered tree page, not the displayed timeline.
+        setBefore(previous => previous === undefined ? olderCursor(snapshot.history || []) : previous);
         setHistory(previous => {
           const byId = new Map(previous.map(item => [item.id, item]));
           for (const item of snapshot.history || []) byId.set(item.id, item);
           const merged = [...byId.values()];
           return sameSnapshotValue(previous, merged) ? previous : merged;
         });
-      } catch {
+      } catch (error) {
         // A failed snapshot cannot authorize a decision or clear the visible cards.
-        if (current()) setInvestigation(previous => previous && { ...previous, approvals: undefined });
+        if (current()) {
+          timing.failed('snapshot', start, error);
+          setInvestigation(previous => previous && { ...previous, approvals: undefined });
+        }
       }
     }, reason);
 
@@ -270,7 +324,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       }
     }, reason);
     return snapshotRead;
-  }, [isCurrentView, readApprovalHistory, readShell, readSnapshot, sessionId, view]);
+  }, [isCurrentView, readApprovalHistory, readShell, readSnapshot, sessionId, timing, view]);
 
   const refresh = useCallback(() => {
     if (!isCurrentView()) return Promise.resolve();
@@ -338,6 +392,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setInvestigation(null);
     setQuestions([]);
     setHistory([]);
+    setBefore(undefined);
+    setPaging(false);
     setApprovalHistory([]);
     setAnswering(null);
     setRunEnded(false);
@@ -423,10 +479,12 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     answerOwner.current = owner;
     const visible = () => isCurrentView() && answerOwner.current === owner;
     setAnswering(questionId);
+    const start = questionClock();
     try {
       const response = await decideChatQuestion(questionId, decision);
       if (!visible()) return false;
       if (response.code !== 200) {
+        timing.failed('decision', start);
         if (response.code === 409 && (response.errorCode ?? response.message) === 'QUESTION_RUN_ENDED') setRunEnded(true);
         return false;
       }
@@ -434,6 +492,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       setQuestions(previous => previous.filter(item => item.id !== questionId));
       const decided = response.data?.question;
       if (decided) {
+        if (decided.id === questionId) timing.decided(start, decided);
         // Keep the card in its timeline slot immediately, before the poll round-trip.
         setHistory(previous => [...previous.filter(item => item.id !== decided.id), decided]);
       }
@@ -443,7 +502,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       }));
       void refreshView('invalidate');
       return true;
-    } catch {
+    } catch (error) {
+      if (visible()) timing.failed('decision', start, error);
       return false;
     } finally {
       if (visible()) {
@@ -451,7 +511,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
         setAnswering(null);
       }
     }
-  }, [isCurrentView, refreshView, sessionId]);
+  }, [isCurrentView, refreshView, sessionId, timing]);
 
   const act = useCallback(async (targetSessionId: string, action: ChatWorkAction) => {
     if (!isCurrentView()) return false;
@@ -467,6 +527,10 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     approvals: projectionCurrent ? approvals : EMPTY_APPROVALS,
     questions: projectionCurrent ? questions : EMPTY_QUESTIONS,
     history: projectionCurrent ? history : EMPTY_QUESTIONS,
+    hasOlderQuestions: projectionCurrent && !!before,
+    loadingOlderQuestions: projectionCurrent && paging,
+    loadOlderQuestions,
+    questionMounted,
     approvalHistory: projectionCurrent ? projectedApprovalHistory : EMPTY_APPROVAL_HISTORY,
     shellInvocations, workStates, answering: projectionCurrent ? answering : null, runEnded: projectionCurrent && runEnded,
     loading, decidingTaskIds, markApprovalDecided, refresh, approve, autoApprove, reject, decide, act,

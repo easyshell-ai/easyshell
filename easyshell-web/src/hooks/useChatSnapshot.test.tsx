@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { ChatQuestionTimelineCard } from '../pages/ai/chat/ChatQuestionsDock';
 import { CHAT_SNAPSHOT_REFRESH_EVENT, useChatSnapshot } from './useChatSnapshot';
 
 const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
   snapshot: vi.fn(),
+  earlier: vi.fn(),
   approvalHistory: vi.fn(),
   shellInvocations: vi.fn(),
   approve: vi.fn(),
@@ -28,8 +31,9 @@ vi.mock('../api/autoApprove', () => ({ confirmAutoApproval: mocks.automatic }));
 vi.mock('../api/chatSnapshot', () => ({ getChatSnapshot: mocks.snapshot }));
 vi.mock('../api/sessionApprovals', () => ({ getSessionApprovalHistory: mocks.approvalHistory }));
 vi.mock('../api/shellInvocations', () => ({ getShellInvocations: mocks.shellInvocations }));
-vi.mock('../api/questions', () => ({ decideChatQuestion: mocks.decide }));
+vi.mock('../api/questions', () => ({ decideChatQuestion: mocks.decide, earlierQuestions: mocks.earlier }));
 vi.mock('../api/work', () => ({ getChatWork: mocks.work, actOnChatWork: mocks.act }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const pendingQuestion = {
   id: 'q_1', sessionId: 'chat', question: 'Need input?', options: [], multiple: false,
@@ -57,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -72,7 +77,138 @@ function setHidden(hidden: boolean) {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
+describe('local question timing', () => {
+  function clock() {
+    vi.useFakeTimers();
+    const measure = vi.fn();
+    const clearMeasures = vi.fn();
+    vi.stubGlobal('performance', { now: performance.now.bind(performance), measure, clearMeasures });
+    return { measure, clearMeasures };
+  }
+
+  it('only counts a stable mounted restore once across StrictMode, polling and slot changes', async () => {
+    const { measure } = clock();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    function Timeline({ show }: { show: boolean }) {
+      const { questions, questionMounted, decide } = useChatSnapshot('chat', false);
+      return show && questions[0] ? <ChatQuestionTimelineCard question={questions[0]} currentSessionId="chat"
+        busy={false} onDecide={decide} onMounted={questionMounted} /> : null;
+    }
+    const view = render(<StrictMode><Timeline show={false} /></StrictMode>);
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    view.rerender(<StrictMode><Timeline show /></StrictMode>);
+    await act(() => vi.advanceTimersByTimeAsync(16));
+    view.rerender(<StrictMode><Timeline show={false} /></StrictMode>);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(measure).not.toHaveBeenCalled();
+    view.rerender(<StrictMode><Timeline show /></StrictMode>);
+    await act(() => vi.advanceTimersByTimeAsync(8100));
+    view.rerender(<StrictMode><Timeline show={false} /></StrictMode>);
+    view.rerender(<StrictMode><Timeline show /></StrictMode>);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(measure.mock.calls).toEqual([['easyshell.chat.question.restore.pending', { start: 0 }]]);
+  });
+
+  it('drops scheduled samples after A-B-A, account change or a hidden page', async () => {
+    const { measure } = clock();
+    const hook = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {});
+    hook.result.current.questionMounted(pendingQuestion);
+    hook.rerender('other');
+    hook.rerender('chat');
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(40));
+    hook.result.current.questionMounted(pendingQuestion);
+    act(() => setHidden(true));
+    await act(() => vi.advanceTimersByTimeAsync(40));
+    await act(async () => setHidden(false));
+    hook.result.current.questionMounted(pendingQuestion);
+    mocks.epoch++;
+    await act(() => vi.advanceTimersByTimeAsync(40));
+    expect(measure).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original stream read through teardown and ignores unrelated run cards', async () => {
+    const { measure } = clock();
+    const request = deferred();
+    const live = { ...pendingQuestion, runId: 'live' };
+    const other = { ...pendingQuestion, id: 'old', runId: 'earlier' };
+    const snapshot = { code: 200, data: { approvals: [], questions: [live, other], history: [] } };
+    mocks.snapshot.mockResolvedValueOnce({ code: 200, data: { approvals: [], questions: [] } })
+      .mockReturnValueOnce(request.promise).mockResolvedValueOnce(snapshot);
+    const hook = renderHook((running: boolean) => useChatSnapshot('chat', running, running ? 'live' : null),
+      { initialProps: false });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    hook.rerender(true);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    hook.rerender(false);
+    await act(async () => { request.resolve(snapshot); });
+    for (const card of hook.result.current.questions) hook.result.current.questionMounted(card);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(measure.mock.calls).toEqual([['easyshell.chat.question.stream.pending', { start: 100 }]]);
+  });
+
+  it('coalesces repeated snapshot failures, redacts errors and tolerates blocked User Timing', async () => {
+    const { measure, clearMeasures } = clock();
+    const privateError = { isAxiosError: true, code: 'ERR_NETWORK', message: 'private-value' };
+    mocks.snapshot.mockRejectedValueOnce(privateError).mockRejectedValueOnce(privateError);
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(16000));
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    mocks.decide.mockRejectedValueOnce({ ...privateError, code: 'ETIMEDOUT' });
+    await act(async () => { expect(await hook.result.current.decide('q_1', { action: 'SKIP', expectedVersion: 1 })).toBe(false); });
+    expect(measure.mock.calls).toEqual([
+      ['easyshell.chat.question.snapshot.failure.network', { start: 0 }],
+      ['easyshell.chat.question.decision.failure.timeout', { start: 16000 }],
+    ]);
+    clearMeasures.mockImplementation(() => { throw new Error('blocked'); });
+    mocks.snapshot.mockResolvedValueOnce({ code: 503, message: 'private-value' });
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(clearMeasures).toHaveBeenLastCalledWith('easyshell.chat.question.snapshot.failure.response');
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+  });
+});
+
 describe('session reads and account work', () => {
+  it('uses the original tree cursor once, preserving timestamp precision and exhaustion across polls', async () => {
+    const history = Array.from({ length: 200 }, (_, i) => ({ ...pendingQuestion, state: 'ANSWERED',
+      id: `child-${i}`, sessionId: 'child', createdAt: '2026-11-18T10:00:00.123456+08:00' }));
+    mocks.snapshot.mockResolvedValue({ code: 200, data: { approvals: [], questions: [], history } });
+    const page = deferred();
+    mocks.earlier.mockReturnValueOnce(page.promise);
+    const { result } = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    expect(result.current.hasOlderQuestions).toBe(true);
+    act(() => { void result.current.loadOlderQuestions(); void result.current.loadOlderQuestions(); });
+    expect(mocks.earlier).toHaveBeenCalledOnce();
+    expect(mocks.earlier).toHaveBeenCalledWith('chat', { id: history[0].id, createdAt: history[0].createdAt });
+    await act(async () => page.resolve({ code: 200, data: [{ ...pendingQuestion, state: 'ANSWERED' }] }));
+    await act(async () => result.current.refresh());
+    expect(result.current.history).toHaveLength(201);
+    expect(result.current.history[0].sessionId).toBe('chat');
+    expect(result.current.hasOlderQuestions).toBe(false);
+  });
+
+  it('keeps a failed page retryable and discards a late page after navigation', async () => {
+    const history = Array.from({ length: 200 }, (_, i) => ({ ...pendingQuestion, id: `q-${i}`, state: 'EXPIRED' }));
+    mocks.snapshot.mockResolvedValueOnce({ code: 200, data: { approvals: [], questions: [], history } });
+    const page = deferred();
+    mocks.earlier.mockRejectedValueOnce(new Error()).mockReturnValueOnce(page.promise);
+    const { result, rerender } = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {});
+    await act(async () => { expect(await result.current.loadOlderQuestions()).toBe(false); });
+    expect(result.current.hasOlderQuestions).toBe(true);
+    act(() => { void result.current.loadOlderQuestions(); });
+    rerender('different');
+    await act(async () => page.resolve({ code: 200, data: [history[0]] }));
+    expect(result.current.history).toEqual([]);
+    expect(result.current.loadingOlderQuestions).toBe(false);
+    expect(result.current.hasOlderQuestions).toBe(false);
+  });
+
   it('delivers questions and history without waiting for either auxiliary read or account work', async () => {
     const shell = deferred();
     const approvals = deferred();

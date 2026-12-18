@@ -1603,9 +1603,14 @@ const AiChat: React.FC = () => {
           childAnchorAt={childAnchorAt}
           loading={chat.loading}
           loadingMessages={chat.loadingMessages || (!!routeSessionId && routeSessionId !== chat.currentSessionId)}
-          hasOlderMessages={chat.hasOlderMessages}
-          loadingOlderMessages={chat.loadingOlderMessages}
-          onLoadOlderMessages={() => { void chat.loadOlderMessages(); }}
+          hasOlderMessages={chat.hasOlderMessages || chatSnapshot.hasOlderQuestions}
+          loadingOlderMessages={chat.loadingOlderMessages || chatSnapshot.loadingOlderQuestions}
+          onLoadOlderMessages={() => {
+            if (chat.hasOlderMessages) void chat.loadOlderMessages();
+            if (chatSnapshot.hasOlderQuestions) void chatSnapshot.loadOlderQuestions().then(result => {
+              if (result === false) message.error(t('workspace.history.loadFailed'));
+            });
+          }}
           compaction={chat.compaction}
           liveReplySelected={!chat.runUnavailable && !routeMismatch}
           processDataMap={chat.processDataMap}
@@ -1636,6 +1641,7 @@ const AiChat: React.FC = () => {
           shellInvocations={chatSnapshot.shellInvocations}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}
+          onQuestionMounted={chatSnapshot.questionMounted}
           runEnded={chatSnapshot.runEnded}
           pendingMessages={chat.pendingMessages}
           chatView={chat.chatView}

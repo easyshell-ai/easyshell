@@ -34,6 +34,12 @@ export interface ChatQuestionDecision {
   expectedVersion: number;
 }
 
+export function earlierQuestions(sessionId: string, before: Pick<ChatQuestion, 'id' | 'createdAt'>): Promise<ApiResponse<ChatQuestion[]>> {
+  return request.get('/v1/ai/chat/questions/history', {
+    params: { sessionId, includeDescendants: true, beforeCreatedAt: before.createdAt, beforeId: before.id },
+  });
+}
+
 export function decideChatQuestion(questionId: string, decision: ChatQuestionDecision): Promise<ApiResponse<ChatQuestionAnswer>> {
   return request.post(`/v1/ai/chat/questions/${encodeURIComponent(questionId)}/answer`, decision);
 }
