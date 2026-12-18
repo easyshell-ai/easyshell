@@ -24,7 +24,7 @@ class ScriptExecuteToolTimeoutTest {
     void defaultsToSixHundredSecondsWhenNoConfigExists() {
         AiExecutionService execution = mock(AiExecutionService.class);
         AgentRepository agents = mock(AgentRepository.class);
-        when(agents.existsById("ag_1")).thenReturn(true);
+        when(agents.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(execution.execute(any())).thenReturn(AiExecutionResult.executed("task_1"));
 
         var tool = new ScriptExecuteTool(execution, agents).forUser(1L, "127.0.0.1");
@@ -40,7 +40,7 @@ class ScriptExecuteToolTimeoutTest {
         AiExecutionService execution = mock(AiExecutionService.class);
         AgentRepository agents = mock(AgentRepository.class);
         SystemConfigRepository configs = mock(SystemConfigRepository.class);
-        when(agents.existsById("ag_1")).thenReturn(true);
+        when(agents.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(execution.execute(any())).thenReturn(AiExecutionResult.executed("task_2"));
         SystemConfig cfg = new SystemConfig();
         cfg.setConfigKey("task.default.timeout");

@@ -67,20 +67,18 @@ public class ScriptExecuteTool {
             @ToolParam(description = "脚本参数键值对。如果脚本内容中包含 {{variable_name}} 格式的占位符，必须提供对应的参数值。例如：{\"server_ip\": \"192.168.1.1\", \"port\": \"8080\"}。如果脚本不含参数占位符，传 null 即可", required = false) Map<String, String> parameters) {
 
         if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝执行。";
-        // Validate all agentIds exist before executing
         if (agentIds == null || agentIds.isEmpty()) {
             return "错误：未指定目标主机。请先调用 listHosts 工具获取可用主机列表。";
         }
-        List<String> invalidIds = agentIds.stream()
-                .filter(id -> !agentRepository.existsById(id.trim()))
-                .toList();
+        var targets = ToolAgentTargets.check(agentIds, agentRepository);
+        List<String> invalidIds = targets.invalidIds();
         if (!invalidIds.isEmpty()) {
             return "错误：以下主机 ID 不存在: " + String.join(", ", invalidIds) + "。请调用 listHosts 工具获取正确的主机 ID。";
         }
 
         AiExecutionRequest request = new AiExecutionRequest();
         request.setScriptContent(scriptContent);
-        request.setAgentIds(agentIds);
+        request.setAgentIds(targets.ids());
         request.setDescription(description);
         request.setTimeoutSeconds(resolveDefaultTimeoutSeconds());
         request.setUserId(currentUserId);

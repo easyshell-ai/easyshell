@@ -14,6 +14,14 @@ public interface AgentRepository extends JpaRepository<Agent, String> {
 
     List<Agent> findByStatus(Integer status);
 
+    @Query(value = """
+            SELECT a.id FROM agent a JOIN host_identity i ON i.agent_id=a.id
+            WHERE a.id IN (:ids) AND i.active=1 AND i.generation>0
+              AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
+              AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+            """, nativeQuery = true)
+    List<String> findActiveAgentIds(@Param("ids") List<String> ids);
+
     @Query("select a.id from Agent a where "
             + "a.status = 2 or (a.status = 1 and (a.lastHeartbeatEpochMs < :epochThreshold "
             + "or (a.lastHeartbeatEpochMs is null and (a.lastHeartbeat is null or a.lastHeartbeat < :legacyThreshold))))")

@@ -240,14 +240,13 @@ public class TaskManageTool {
                 return "错误：无法确定当前用户身份，已拒绝创建任务。";
             }
             users.requireActive(currentUserId);
-            List<String> agentIdList = List.of(agentIds.split(",")).stream()
+            List<String> agentIdList = agentIds == null ? List.of() : java.util.Arrays.stream(agentIds.split(","))
                     .map(String::trim).filter(s -> !s.isEmpty()).toList();
             if (agentIdList.isEmpty()) {
                 return "错误：未指定目标主机。请先调用 listHosts 工具获取可用主机列表。";
             }
-            List<String> invalidIds = agentIdList.stream()
-                    .filter(id -> !agentRepository.existsById(id))
-                    .toList();
+            var targets = ToolAgentTargets.check(agentIdList, agentRepository);
+            List<String> invalidIds = targets.invalidIds();
             if (!invalidIds.isEmpty()) {
                 return "错误：以下主机 ID 不存在: " + String.join(", ", invalidIds) + "。请调用 listHosts 工具获取正确的主机 ID。";
             }
@@ -255,7 +254,7 @@ public class TaskManageTool {
             TaskCreateRequest request = new TaskCreateRequest();
             request.setName(name);
             request.setScriptContent(scriptContent);
-            request.setAgentIds(agentIdList);
+            request.setAgentIds(targets.ids());
             request.setTimeoutSeconds(timeoutSeconds > 0 ? timeoutSeconds : 3600);
 
             return dispatch(request);

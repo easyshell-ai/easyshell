@@ -18,7 +18,7 @@ class ScriptExecuteToolScopeChangedTest {
     void staleResourceScopeProducesAStopAndRestartMessageInsteadOfAnUnknownFailure() {
         AiExecutionService execution = mock(AiExecutionService.class);
         AgentRepository agents = mock(AgentRepository.class);
-        when(agents.existsById("h")).thenReturn(true);
+        when(agents.findActiveAgentIds(List.of("h"))).thenReturn(List.of("h"));
         when(execution.execute(any()))
                 .thenThrow(new BusinessException(409, DispatchProvenanceService.SCOPE_CHANGED, "Dispatch source retired"))
                 .thenThrow(new BusinessException(409, "Dispatch source or resource scope changed or unavailable"));

@@ -78,7 +78,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("createTask 使用上下文中的真实 userId，而不是硬编码 1L")
     void createTask_usesRealUserIdFromContext() {
-        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(agentRepository.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         Task created = task("task_new", 42L);
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L))).thenReturn(created);
 
@@ -102,7 +102,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("咽喉要道门禁拦下的高危脚本：转为同一确认对象，不静默成功")
     void createTask_blockedByRiskGate_convertsToConfirmation() {
-        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(agentRepository.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
                 .thenThrow(new BusinessException(449, TaskService.CONFIRMATION_REQUIRED, "Dispatch blocked pending review"));
         when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"), eq("10.0.0.1")))
@@ -118,7 +118,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("带聊天会话上下文时，449 使用同一 chat provenance 确认")
     void createTask_blockedInChatContext_usesChatConfirmation() {
-        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(agentRepository.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
                 .thenThrow(new BusinessException(449, TaskService.CONFIRMATION_REQUIRED, "需人工确认"));
         when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"),
@@ -135,7 +135,7 @@ class TaskManageToolTest {
 
     @Test
     void bannedAndUnclassifiedRejectionsCannotCreateAConfirmation() {
-        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(agentRepository.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
                 .thenThrow(new BusinessException(449, TaskService.SCRIPT_BLOCKED, "需人工确认"))
                 .thenThrow(new BusinessException(449, "Confirmation required"));
@@ -230,7 +230,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("目标主机不存在时不会创建任务（既有防护不回退）")
     void createTask_unknownAgent_isRejectedBeforeDispatch() {
-        when(agentRepository.existsById("ag_missing")).thenReturn(false);
+        when(agentRepository.findActiveAgentIds(List.of("ag_missing"))).thenReturn(List.of());
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.createTask("df -h", "ag_missing", "x", 60);
@@ -242,7 +242,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("timeoutSeconds 非法值回退默认值（既有行为不变）")
     void createTask_invalidTimeout_fallsBackToDefault() {
-        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(agentRepository.findActiveAgentIds(List.of("ag_1"))).thenReturn(List.of("ag_1"));
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), anyLong()))
                 .thenReturn(task("task_t", 42L));
 
