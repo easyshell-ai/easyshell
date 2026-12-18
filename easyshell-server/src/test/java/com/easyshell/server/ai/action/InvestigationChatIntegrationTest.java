@@ -1013,6 +1013,41 @@ class InvestigationChatIntegrationTest {
         assertThat(prompts).hasSize(initial + 3);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"COMPLETED", "PARTIAL", "UNKNOWN"})
+    void terminalProjectionSendsOnePrivateUpdateAndStopsWatching(String outcome) throws Exception {
+        var scan = startedInvestigation();
+        var draft = scan.draft();
+        int before = prompts.size();
+        receipts.dispatch(draft.session());
+        await().atMost(TIMEOUT).until(() -> get(draft.path() + "/reply"),
+                reply -> "COMPLETED".equals(reply.path("status").asText()));
+        checkAgain(draft);
+        assertThat(get(draft.path() + "/reply").required("updates")).isEmpty();
+        assertThat(prompts).hasSize(before + 1);
+
+        // Drain the real turn, then inject the domain projection before the next observation.
+        scanProvider.release.tryEmitEmpty();
+        completed(scan.run());
+        await().atMost(TIMEOUT).untilAsserted(() -> assertReceipt(scan, "FAILED", false));
+        if ("UNKNOWN".equals(outcome)) {
+            assertThat(jdbc.update("UPDATE ai_chat_turn SET last_error='INTERRUPTED' WHERE active_run_id IS NULL AND session_id=?",
+                    scan.session())).isOne();
+        } else {
+            assertThat(jdbc.update("UPDATE host_security_scan SET status=? WHERE id=? AND status='FAILED'",
+                    outcome, scan.id())).isOne();
+        }
+        var delivered = deliverUpdate(draft, 0, outcome);
+        assertThat(delivered.required("watching").asBoolean()).isFalse();
+        checkAgain(draft);
+        checkAgain(draft);
+        assertThat(get(draft.path() + "/reply")).isEqualTo(delivered);
+        assertThat(prompts).hasSize(before + 2);
+        assertThat(jdbc.queryForList("SELECT kind FROM ai_chat_draft_event WHERE draft_id=? AND run_id IS NOT NULL",
+                String.class, draft.id())).containsExactly(outcome);
+        assertThat(exchange(reader.token(), draft.path() + "/reply", HttpRequest.newBuilder()).path("code").asInt()).isEqualTo(404);
+    }
+
     private void checkAgain(Draft draft) {
         jdbc.update("""
                 UPDATE ai_chat_draft_receipt SET watch_at=CURRENT_TIMESTAMP(6)
