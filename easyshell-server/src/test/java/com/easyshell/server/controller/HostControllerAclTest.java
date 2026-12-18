@@ -2,7 +2,6 @@ package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -32,7 +31,6 @@ import static org.mockito.Mockito.*;
 class HostControllerAclTest {
     @Mock AgentService agents;
     @Mock AgentRuntimeService runtimeService;
-    @Mock AgentRepository agentRepository;
     @Mock HostAclService acl;
     @Mock TagService tags;
     @Mock MetricSnapshotRepository metrics;
@@ -47,14 +45,14 @@ class HostControllerAclTest {
     @Test
     void listReturnsOnlyVisibleHostsAndDashboardUsesTheResolvedActor() throws Exception {
         Agent visible = agent("visible", 1, 50.0);
-        Agent hidden = agent("hidden", 1, 100.0);
-        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of("visible"));
-        when(agentRepository.findAllById(any())).thenReturn(List.of(visible, hidden));
+        when(runtimeService.inventory(7L)).thenReturn(List.of(visible));
+        when(agentSockets.isAgentConnected("visible", 3L)).thenReturn(true);
         var stats = new com.easyshell.server.model.vo.DashboardStatsVO();
         stats.setTotalAgents(1);
         when(dashboardStatistics.dashboard(7L)).thenReturn(stats);
 
         assertEquals(List.of(visible), controller.list(user).getData());
+        assertTrue(visible.getConnected());
         assertSame(stats, controller.dashboardStats(user).getData());
         verify(dashboardStatistics).dashboard(7L);
         verifyNoInteractions(tasks, scripts);
@@ -86,8 +84,7 @@ class HostControllerAclTest {
         Agent missing = agent("missing", 0, 0.0);
         Agent future = agent("future", 1, 0.0);
         future.setLastHeartbeat(LocalDateTime.now().plusMinutes(5));
-        when(acl.activeAgentIds(7L)).thenReturn(java.util.Set.of("recent", "missing", "future"));
-        when(agentRepository.findAllById(any())).thenReturn(List.of(recent, missing, future));
+        when(runtimeService.inventory(7L)).thenReturn(List.of(recent, missing, future));
 
         var json = new ObjectMapper().findAndRegisterModules()
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL)
@@ -109,6 +106,7 @@ class HostControllerAclTest {
     private static Agent agent(String id, int status, double cpu) {
         Agent agent = new Agent();
         agent.setId(id);
+        agent.setGeneration(3L);
         agent.setStatus(status);
         agent.setCpuUsage(cpu);
         return agent;

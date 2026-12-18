@@ -70,6 +70,7 @@ class DashboardStatisticsServiceTest {
         assertThat(stats.getOfflineAgents()).isOne();
         assertThat(stats.getUnstableAgents()).isOne();
         assertThat(stats.getOnlineAgentDetails()).extracting(AgentBriefVO::getId).containsExactly("visible");
+        assertThat(stats.getOnlineAgentDetails().get(0).getGeneration()).isEqualTo(3L);
         assertThat(stats.getAvgCpuUsage()).isEqualTo(50.);
         assertThat(stats.getHighCpuAgents()).isZero();
         assertThat(stats.getAvgMemUsage()).isNull();

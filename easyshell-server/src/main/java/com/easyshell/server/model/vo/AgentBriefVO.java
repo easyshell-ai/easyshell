@@ -14,6 +14,7 @@ import java.time.LocalDateTime;
 public class AgentBriefVO {
 
     private String id;
+    private Long generation;
     private String hostname;
     private String ip;
     private String reportedIp;

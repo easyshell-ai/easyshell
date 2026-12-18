@@ -34,6 +34,66 @@ public class AgentRuntimeService {
     private final ObjectMapper json;
     private final JdbcTemplate jdbc;
 
+    /** One Lite inventory snapshot: no ID round trip, managed entities or per-host database reads. */
+    public List<Agent> inventory(long actor) {
+        if (actor <= 0) return List.of();
+        var now = com.easyshell.server.common.time.StorageTime.now();
+        return jdbc.query("""
+                SELECT a.id,a.hostname,a.ip,a.reported_ip,a.connection_ip,a.ip_source,a.os,a.arch,a.kernel,
+                       a.cpu_model,a.cpu_cores,a.mem_total,a.agent_version,a.status,a.last_heartbeat,
+                       a.last_heartbeat_epoch_ms,a.registered_at,a.registered_epoch_ms,a.lifecycle_state,
+                       a.created_at,a.updated_at,a.runtime_json,a.runtime_updated_at,a.runtime_generation,
+                       a.cpu_usage,a.mem_usage,a.disk_usage,a.metric_sample_id,a.metric_generation,
+                       a.metric_sampled_at,a.metric_received_at,i.generation,
+                       EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id=i.agent_id
+                            AND OCTET_LENGTH(k.agent_id)=OCTET_LENGTH(i.agent_id)
+                            AND CAST(k.agent_id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))) AS bound,
+                       (SELECT s.mode FROM agent_bootstrap_session s WHERE s.agent_id=a.id
+                            AND OCTET_LENGTH(s.agent_id)=OCTET_LENGTH(a.id)
+                            AND CAST(s.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+                            AND s.status='WAITING' AND s.expires_at>? ORDER BY s.created_at DESC,s.id DESC LIMIT 1) AS pending
+                FROM agent a JOIN host_identity i ON i.agent_id=a.id AND i.active=1 AND i.generation>0
+                  AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
+                  AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+                JOIN sys_user u ON u.id=? AND u.status=1 ORDER BY a.id
+                """, (row, index) -> {
+            var agent = new Agent();
+            agent.setId(row.getString("id"));
+            agent.setHostname(row.getString("hostname"));
+            agent.setIp(row.getString("ip"));
+            agent.setReportedIp(row.getString("reported_ip"));
+            agent.setConnectionIp(row.getString("connection_ip"));
+            agent.setIpSource(row.getString("ip_source"));
+            agent.setOs(row.getString("os"));
+            agent.setArch(row.getString("arch"));
+            agent.setKernel(row.getString("kernel"));
+            agent.setCpuModel(row.getString("cpu_model"));
+            agent.setCpuCores(row.getObject("cpu_cores", Integer.class));
+            agent.setMemTotal(row.getObject("mem_total", Long.class));
+            agent.setAgentVersion(row.getString("agent_version"));
+            agent.setStatus(row.getInt("status"));
+            agent.setLastHeartbeat(row.getObject("last_heartbeat", LocalDateTime.class));
+            agent.setLastHeartbeatEpochMs(row.getObject("last_heartbeat_epoch_ms", Long.class));
+            agent.setRegisteredAt(row.getObject("registered_at", LocalDateTime.class));
+            agent.setRegisteredEpochMs(row.getObject("registered_epoch_ms", Long.class));
+            agent.setLifecycleState(row.getString("lifecycle_state"));
+            agent.setCreatedAt(row.getObject("created_at", LocalDateTime.class));
+            agent.setUpdatedAt(row.getObject("updated_at", LocalDateTime.class));
+            long generation = row.getLong("generation");
+            if (row.getLong("runtime_generation") == generation) {
+                agent.setRuntimeJson(row.getString("runtime_json"));
+                agent.setRuntimeUpdatedAt(row.getObject("runtime_updated_at", LocalDateTime.class));
+            }
+            if (CurrentHostMetrics.fresh(row, now)) {
+                agent.setCpuUsage(CurrentHostMetrics.percent(row, "cpu_usage"));
+                agent.setMemUsage(CurrentHostMetrics.percent(row, "mem_usage"));
+                agent.setDiskUsage(CurrentHostMetrics.percent(row, "disk_usage"));
+            }
+            apply(agent, new Identity(row.getBoolean("bound") ? "bound" : "legacy", generation), row.getString("pending"));
+            return agent;
+        }, Timestamp.from(Instant.now()), actor);
+    }
+
     @Transactional
     public void record(Agent agent, AgentRuntimeReport report, Long generation) {
         if (agent == null || report == null) return;
@@ -65,7 +125,7 @@ public class AgentRuntimeService {
     @Transactional(readOnly = true)
     public void enrich(Agent agent) {
         if (agent == null) return;
-        apply(agent, identity(agent.getId()), waitingLifecycleMode(agent.getId()));
+        enrich(List.of(agent));
     }
 
     private void apply(Agent agent, Identity identity, String pending) {
@@ -100,7 +160,9 @@ public class AgentRuntimeService {
             try {
                 named.query("""
                         SELECT i.agent_id,i.generation,
-                               EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id=i.agent_id) AS bound
+                               EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id=i.agent_id
+                                    AND OCTET_LENGTH(k.agent_id)=OCTET_LENGTH(i.agent_id)
+                                    AND CAST(k.agent_id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))) AS bound
                         FROM host_identity i WHERE i.agent_id IN (:ids) AND i.active=1 AND i.generation>0
                         """, Map.of("ids", batch), rs -> {
                     identities.put(rs.getString(1), new Identity(rs.getBoolean(3) ? "bound" : "legacy", rs.getLong(2)));
@@ -125,33 +187,6 @@ public class AgentRuntimeService {
         }
         for (Agent agent : agents) {
             if (agent != null) apply(agent, identities.getOrDefault(agent.getId(), LEGACY), waiting.get(agent.getId()));
-        }
-    }
-
-    private String waitingLifecycleMode(String agentId) {
-        try {
-            var rows = jdbc.query(
-                    "SELECT mode FROM agent_bootstrap_session WHERE agent_id = ? AND status = 'WAITING' "
-                            + "AND expires_at > ? ORDER BY created_at DESC,id DESC LIMIT 1",
-                    (rs, row) -> rs.getString(1), agentId, Timestamp.from(Instant.now()));
-            return rows.size() == 1 ? rows.get(0) : null;
-        } catch (RuntimeException unavailable) {
-            return null;
-        }
-    }
-
-    private Identity identity(String agentId) {
-        if (agentId == null || agentId.isBlank()) return LEGACY;
-        try {
-            var rows = jdbc.query(
-                    "SELECT i.generation, "
-                            + "EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id = i.agent_id) AS bound "
-                            + "FROM host_identity i WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
-                    (rs, row) -> new Identity(rs.getBoolean(2) ? "bound" : "legacy",
-                            rs.getLong(1)), agentId);
-            return rows.size() == 1 ? rows.get(0) : LEGACY;
-        } catch (RuntimeException unavailable) {
-            return LEGACY;
         }
     }
 

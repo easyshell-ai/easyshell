@@ -88,30 +88,20 @@ public class DashboardStatisticsService {
             String reported = row.getString("reported_ip");
             var detail = AgentBriefVO.builder()
                     .id(row.getString("id"))
+                    .generation(row.getLong("generation"))
                     .hostname(row.getString("hostname"))
                     .ip(reported == null || reported.isBlank() ? row.getString("ip") : reported)
                     .reportedIp(reported)
                     .connectionIp(row.getString("connection_ip"))
                     .ipSource(row.getString("ip_source"))
                     .lastHeartbeat(row.getObject("last_heartbeat", LocalDateTime.class));
-            if (freshSample(row, now)) {
-                detail.cpuUsage(cpu.add(row.getObject("cpu_usage", Double.class)))
-                        .memUsage(mem.add(row.getObject("mem_usage", Double.class)))
-                        .diskUsage(disk.add(row.getObject("disk_usage", Double.class)));
+            if (CurrentHostMetrics.fresh(row, now)) {
+                detail.cpuUsage(cpu.add(CurrentHostMetrics.percent(row, "cpu_usage")))
+                        .memUsage(mem.add(CurrentHostMetrics.percent(row, "mem_usage")))
+                        .diskUsage(disk.add(CurrentHostMetrics.percent(row, "disk_usage")));
             }
             online.add(detail.build());
         }
-    }
-
-    // Like HostRecords, a longer heartbeat interval never extends the measurement window.
-    private static boolean freshSample(ResultSet row, LocalDateTime now) throws SQLException {
-        String id = row.getString("metric_sample_id");
-        if (id == null || id.isBlank() || row.getLong("metric_generation") != row.getLong("generation")) return false;
-        var sampled = row.getObject("metric_sampled_at", LocalDateTime.class);
-        var received = row.getObject("metric_received_at", LocalDateTime.class);
-        var cutoff = now.minusSeconds(90);
-        return sampled != null && received != null && sampled.isAfter(cutoff) && received.isAfter(cutoff)
-                && !received.isAfter(now) && !sampled.isAfter(received.plusSeconds(5));
     }
 
     @RequiredArgsConstructor
@@ -122,7 +112,7 @@ public class DashboardStatisticsService {
         private long high;
 
         Double add(Double value) {
-            if (value == null || !Double.isFinite(value) || value < 0 || value > 100) return null;
+            if (value == null) return null;
             sum += value;
             count++;
             if (value > threshold) high++;

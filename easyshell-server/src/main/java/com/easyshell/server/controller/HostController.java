@@ -6,7 +6,6 @@ import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.model.vo.DashboardStatsVO;
 import com.easyshell.server.model.vo.TagVO;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
@@ -33,7 +32,6 @@ public class HostController {
 
     private final AgentService agentService;
     private final AgentRuntimeService runtimeService;
-    private final AgentRepository agentRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
 
@@ -49,7 +47,9 @@ public class HostController {
 
     @GetMapping("/list")
     public R<List<Agent>> list(@CurrentUser ActiveUser actor) {
-        return R.ok(visibleAgents(actor.id()));
+        var agents = runtimeService.inventory(actor.id());
+        agents.forEach(agent -> agent.setConnected(agentSockets.isAgentConnected(agent.getId(), agent.getGeneration())));
+        return R.ok(agents);
     }
 
     @GetMapping("/{agentId}")
@@ -142,14 +142,4 @@ public class HostController {
         }
     }
 
-    private List<Agent> visibleAgents(Long userId) {
-        var ids = hostAclService.activeAgentIds(userId);
-        if (ids.isEmpty()) return List.of();
-        var agents = agentRepository.findAllById(ids).stream()
-                .filter(agent -> ids.contains(agent.getId()))
-                .toList();
-        runtimeService.enrich(agents);
-        agents.forEach(agent -> agent.setConnected(agentSockets.isAgentConnected(agent.getId())));
-        return agents;
-    }
 }

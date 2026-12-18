@@ -22,6 +22,40 @@ class AgentRuntimeBatchTest {
     private final AgentRuntimeService runtime = new AgentRuntimeService(new ObjectMapper(), jdbc);
 
     @Test
+    void inventoryJoinsCurrentAccountAndGenerationInOneReadWithoutReturningStaleSamples() {
+        jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(7,'operator','hash','USER',1)");
+        var now = com.easyshell.server.common.time.StorageTime.now().minusSeconds(1);
+        jdbc.update("""
+                INSERT INTO agent(id,hostname,ip,status,metric_generation,metric_sample_id,metric_sampled_at,
+                        metric_received_at,cpu_usage,mem_usage,runtime_generation,runtime_json)
+                SELECT CONCAT('h',n),'fixture','192.0.2.1',1,3,'sample',?,?,0,43,3,'{"agentVersion":"test"}'
+                FROM SYSTEM_RANGE(1,1003) AS ids(n)
+                """, now, now);
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) SELECT id,3,1 FROM agent");
+        jdbc.update("UPDATE host_identity SET generation=4 WHERE agent_id='h2'");
+        jdbc.update("UPDATE host_identity SET active=0 WHERE agent_id='h1001'");
+        jdbc.update("UPDATE host_identity SET agent_id='H1002' WHERE agent_id='h1002'");
+        jdbc.update("DELETE FROM host_identity WHERE agent_id='h1003'");
+        jdbc.update("UPDATE agent SET metric_sampled_at=? WHERE id='h3'", now.minusSeconds(100));
+        jdbc.update("INSERT INTO agent_bound_key(agent_id,generation,public_key) VALUES('h1',3,'fixture')");
+        var count = new HostBatchReadCount(jdbc);
+        var rows = runtime.inventory(7L);
+        assertThat(count.reads()).isOne();
+        assertThat(rows).hasSize(1000).extracting(Agent::getId).doesNotContain("h1001", "h1002", "h1003");
+        assertThat(rows.get(0).getAuthMode()).isEqualTo("bound");
+        assertThat(rows.get(0).getCpuUsage()).isZero();
+        assertThat(rows.get(0).getRuntime().getAgentVersion()).isEqualTo("test");
+        var replaced = rows.stream().filter(a -> a.getId().equals("h2")).findFirst().orElseThrow();
+        assertThat(replaced.getGeneration()).isEqualTo(4L);
+        assertThat(replaced.getRuntime()).isNull();
+        assertThat(replaced.getMemUsage()).isNull();
+        assertThat(rows.stream().filter(a -> a.getId().equals("h3")).findFirst().orElseThrow().getCpuUsage()).isNull();
+        jdbc.update("UPDATE sys_user SET status=0 WHERE id=7");
+        assertThat(runtime.inventory(7L)).isEmpty();
+        assertThat(runtime.inventory(8L)).isEmpty();
+    }
+
+    @Test
     void readsOnlyTwoSetsPerThousandDistinctHosts() {
         var agents = IntStream.rangeClosed(1, 1001).mapToObj(n -> agent("host-" + n)).toList();
         jdbc.batchUpdate("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,?,1)",
