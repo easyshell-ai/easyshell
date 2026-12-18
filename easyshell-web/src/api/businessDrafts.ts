@@ -1,4 +1,5 @@
 import request from './request';
+import { readFailure } from './readFailure';
 import { businessErrorCode } from '../i18n/visibleError';
 import type { AiModelSettings, ApiResponse } from '../types';
 
@@ -145,6 +146,8 @@ export async function getBusinessDraft(expected: BusinessDraft, signal: AbortSig
   const result = await request.get<never, ApiResponse<BusinessDraft>>(path(expected.id), {
     signal, reject4xxEnvelope: true, headers: { 'Cache-Control': 'no-store' },
   });
+  const conflict = (result?.code === 409 || result?.code === 412) && readFailure(result) === 'invalid';
+  if (!conflict && (result?.code !== 200 || result.errorCode)) throw { code: result?.code, errorCode: result?.errorCode };
   return checked(result, expected, false);
 }
 

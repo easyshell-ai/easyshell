@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getResourceChatSessionDetail } from '../../../api/resourceAgent';
+import { readFailure, type ReadFailure } from '../../../api/readFailure';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import type { ApiResponse } from '../../../types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
@@ -9,35 +10,14 @@ export interface ResourceSessionAdmission {
   status: 'loading' | 'legacy' | 'bound' | 'blocked';
   conversationAvailable: boolean;
   detail: ResourceChatSessionDetailVO | null;
-  reason?: 'temporary' | 'denied' | 'missing' | 'invalid';
+  reason?: ReadFailure;
   retry?: () => void;
 }
 
-type Reason = NonNullable<ResourceSessionAdmission['reason']>;
-type Failure = { code?: unknown; errorCode?: unknown };
 const RETRY_DELAYS = [500, 1000, 2000];
 
-function blocked(sessionId: string, reason: Reason): ResourceSessionAdmission {
+function blocked(sessionId: string, reason: ReadFailure): ResourceSessionAdmission {
   return { sessionId, status: 'blocked', conversationAvailable: false, detail: null, reason };
-}
-
-function failureReason(body: Failure | null | undefined, status?: number): Reason {
-  const codes = [status, body?.code];
-  const error = body?.errorCode;
-  if (codes.includes(401) || codes.includes(403) || error === 'ACCESS_DENIED'
-      || error === 'FORBIDDEN' || error === 'UNAUTHORIZED') return 'denied';
-  if (codes.includes(404) || codes.includes(410) || error === 'NOT_FOUND' || error === 'SESSION_NOT_FOUND') return 'missing';
-  if (codes.some(code => typeof code === 'number' && (code === 408 || code === 425 || code === 429
-      || (code >= 500 && code <= 599)))) return 'temporary';
-  return 'invalid';
-}
-
-function rejectionReason(error: unknown): Reason {
-  const failure = error as (Failure & { status?: number; response?: { status?: number; data?: Failure } }) | null;
-  const status = failure?.response?.status ?? failure?.status;
-  const body = failure?.response?.data ?? failure;
-  if (!status && typeof body?.code !== 'number' && !body?.errorCode) return 'temporary';
-  return failureReason(body, status);
 }
 
 function validId(id: unknown): id is string {
@@ -45,7 +25,7 @@ function validId(id: unknown): id is string {
 }
 
 function admissionFor(sessionId: string, response: ApiResponse<ResourceChatSessionDetailVO>): ResourceSessionAdmission {
-  if (response?.code !== 200 || response.errorCode) return blocked(sessionId, failureReason(response));
+  if (response?.code !== 200 || response.errorCode) return blocked(sessionId, readFailure(response));
   const detail = response.data;
   if (detail?.session?.id !== sessionId) return blocked(sessionId, 'invalid');
   const binding = detail.session.resourceAgentId;
@@ -125,7 +105,10 @@ export function useResourceSessionAdmission(sessionId: string | null, routeKey: 
       try {
         admission = admissionFor(target, await getResourceChatSessionDetail(target, controller.signal));
       } catch (error) {
-        admission = blocked(target, rejectionReason(error));
+        // An unclassified transport rejection may retry admission, but never preserves a grant.
+        const unclassified = error instanceof Error && !('code' in error || 'response' in error
+          || 'status' in error || 'errorCode' in error);
+        admission = blocked(target, unclassified ? 'temporary' : readFailure(error));
       }
       if (!current() || sequence !== request) return;
       controller = undefined;

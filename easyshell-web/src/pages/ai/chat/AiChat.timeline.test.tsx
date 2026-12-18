@@ -19,6 +19,8 @@ import { CHAT_QUEUE_REFRESH_EVENT } from './queueSendNow';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { classificationGuideFor } from '../../../i18n/classificationGuide';
 import { chatConnectorLabels } from '../../../i18n/chatConnectors';
+import cardReads from '../../../i18n/chatCardReads.json';
+import draftCopy from '../../../i18n/businessDrafts.json';
 import { clearChatDrafts, readChatDraft, writeChatDraft } from '../../../utils/chatDraft';
 
 vi.mock('../../../api/ai', async importOriginal => ({
@@ -436,6 +438,212 @@ it('accepts a persisted older answer, but not inherited or synthetic rows on the
   await act(async () => { transcript.onViewProcess(2); });
   expect(get.mock.calls.filter(([url]) => url.endsWith('/requests')).map(([url]) => url))
     .toEqual([`${sessionPath}/messages/2/requests`]);
+});
+
+it.each(['owner', 'inherited', 'read-only', 'reverted'] as const)('recovers only active %s cards with an inline context GET', async scope => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const context = `/v1/ai/chat/context/${sessionId}`;
+  const evidence = `${sessionPath}/evidence`;
+  const copy = cardReads['en-US'];
+  const source = scope === 'inherited' ? { ...messages[1], sourceSessionId: 'original' } : messages[1];
+  const reverted = scope === 'reverted';
+  reads[context] = { sessionId, revision: 8, canRestore: reverted, activeMessages: reverted ? [] : [messages[0], source],
+    revertedMessages: reverted ? messages : [] };
+  reads[evidence] = { items: [{ kind: 'FORM', value: { id: 'm', version: 1, type: 'MANUAL_PLAN', fields: {} } }] };
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let retry = false;
+  const read = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === context) {
+      if (!retry) throw { code: 'ERR_NETWORK' };
+      await wait;
+    }
+    return { code: 200, data: reads[path] };
+  });
+  const post = vi.spyOn(request, 'post');
+  const put = vi.spyOn(request, 'put');
+  await act(async () => { render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+    <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}${scope === 'read-only' ? '&view=evidence' : ''}`]}>
+      <AiChat />
+    </MemoryRouter></VerifiedSessionContext.Provider>); });
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'Unsent question' } });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(read.mock.calls.some(([url]) => url === evidence)).toBe(false);
+  const alert = screen.getByText(copy.contextFailed).closest<HTMLElement>('[role="alert"]')!;
+  read.mockClear();
+  retry = true;
+  await act(async () => { fireEvent.click(within(alert).getByRole('button', { name: 'common.retry' })); });
+  expect(screen.getByText(copy.contextLoading)).toBeTruthy();
+  expect(read.mock.calls.map(([url]) => url)).toEqual([context]);
+  await act(async () => { release(); });
+  expect(screen.queryByText(copy.contextFailed)).toBeNull();
+  expect(screen.queryByText(copy.contextLoading)).toBeNull();
+  expect(!!screen.queryByRole('link', { name: draftCopy['en-US'].manual })).toBe(scope === 'owner');
+  expect(read.mock.calls.filter(([url]) => url === evidence).map(([, config]) => config?.params))
+    .toEqual(reverted ? [] : [{ messageId: 2 }]);
+  expect(input.value).toBe('Unsent question');
+  expect(post).not.toHaveBeenCalled();
+  expect(put).not.toHaveBeenCalled();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
+async function openSubmittedReceipt(type: 'OPS_PLAN' | 'SECURITY_SCAN') {
+  const { reads, sessionId, sessionPath, sessionsPath, session } = setupTimeline();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const draft = { id: 'submitted', type, version: 2, businessId: 45, fields: {} };
+  const draftPath = `/v1/ai/chat/drafts/${draft.id}`;
+  const domain = type === 'OPS_PLAN' ? `/v1/ai/ops/plans/submission/${draft.id}` : '/v1/security/scans/45';
+  const snapshot = (version: number, linked = 'linked-45') => type === 'OPS_PLAN'
+    ? { id: 45, actorId: 1, version, submittedVersion: 1, enabled: true, initializationSessionId: linked,
+      configuration: { sessionId: linked, status: 'WAITING' } }
+    : { id: 45, actorUserId: 1, version, scanType: 'MANUAL', status: 'WAITING', aiSessionId: linked };
+  reads[sessionsPath] = [session, { ...session, id: 'linked-45', title: 'Linked conversation' }];
+  reads[`${sessionPath}/evidence`] = { items: [{ kind: 'FORM', value: draft }] };
+  reads[draftPath] = draft;
+  reads[`${draftPath}/reply`] = { status: 'COMPLETED', content: 'Private receipt reply' };
+  reads[domain] = snapshot(4);
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === domain && reads[path] == null) return { code: 503 };
+    return { code: 200, data: reads[path] };
+  });
+  const calls = (path: string) => get.mock.calls.filter(([url]) => url === path).length;
+  const post = vi.spyOn(request, 'post');
+  await act(async () => { render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+    <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+  </VerifiedSessionContext.Provider>); });
+  const card = () => document.querySelector<HTMLElement>('.business-receipt')!;
+  const refresh = async () => {
+    await act(async () => { fireEvent.click(within(card()).getByRole('button', { name: 'common.refresh' })); });
+  };
+  const cycle = async (pause: 'hide' | 'offline') => {
+    const admissionReads = calls(sessionPath);
+    const draftReads = calls(draftPath);
+    const transition = async (away: boolean) => {
+      await act(async () => {
+        if (pause === 'hide') {
+          hidden.mockReturnValue(away);
+          document.dispatchEvent(new Event('visibilitychange'));
+        } else window.dispatchEvent(new Event(away ? 'offline' : 'online'));
+      });
+    };
+    await transition(true);
+    expect(card()).toBeNull();
+    expect(screen.queryByText('Private receipt reply')).toBeNull();
+    await transition(false);
+    expect(calls(sessionPath)).toBeGreaterThan(admissionReads);
+    expect(calls(draftPath)).toBeGreaterThan(draftReads);
+    expect(card()).toBeTruthy();
+  };
+  expect(within(card()).getAllByRole('link')).toHaveLength(2);
+  expect(screen.getByText('Private receipt reply')).toBeTruthy();
+  return {
+    cycle, refresh, card, post,
+    respond: (version: number | null, linked?: string) => { reads[domain] = version == null ? null : snapshot(version, linked); },
+    checks: () => calls(domain), replies: () => calls(`${draftPath}/reply`),
+  };
+}
+
+it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('rejects older %s snapshots after hide and offline admission withdrawal', async type => {
+  const { cycle, refresh, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
+  for (const pause of ['hide', 'offline'] as const) {
+    const before = checks();
+    const privateReads = replies();
+    respond(3);
+    await cycle(pause);
+    expect(checks()).toBe(before + 1);
+    expect(screen.getByText(draftCopy['en-US'].receiptFailed)).toBeTruthy();
+    expect(within(card()).queryByRole('link')).toBeNull();
+    expect(screen.queryByText('Private receipt reply')).toBeNull();
+    expect(replies()).toBe(privateReads);
+    if (type === 'OPS_PLAN') {
+      respond(5, 'different-setup');
+      await refresh();
+      expect(within(card()).queryByRole('link')).toBeNull();
+      expect(replies()).toBe(privateReads);
+    }
+    respond(4);
+    await refresh();
+    expect(within(card()).getAllByRole('link')).toHaveLength(2);
+    expect(screen.getByText('Private receipt reply')).toBeTruthy();
+  }
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('keeps %s retry exhaustion across admission remounts', async type => {
+  const { cycle, refresh, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
+  const before = checks();
+  respond(null);
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(screen.getByText(draftCopy['en-US'].receiptTemporary)).toBeTruthy();
+  expect(within(card()).getAllByRole('link')).toHaveLength(2);
+  await cycle('offline');
+  expect(checks()).toBe(before + 2);
+  expect(within(card()).queryByRole('link')).toBeNull();
+  expect(card().querySelector('time')).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(65000));
+  expect(checks()).toBe(before + 6);
+  respond(3);
+  await cycle('hide');
+  expect(checks()).toBe(before + 6);
+  expect(within(card()).queryByRole('link')).toBeNull();
+  await refresh();
+  expect(checks()).toBe(before + 7);
+  expect(screen.getByText(draftCopy['en-US'].receiptFailed)).toBeTruthy();
+  expect(replies()).toBe(1);
+  respond(5);
+  await refresh();
+  expect(screen.getByText('Private receipt reply')).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('withdraws the transcript instead of recovering from a context denial inside a server error', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const read = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `/v1/ai/chat/context/${sessionId}`) throw { response: { status: 503, data: { errorCode: 'FORBIDDEN' } } };
+    return { code: 200, data: reads[path] };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  expect(screen.getByText(cardReads['en-US'].contextDenied)).toBeTruthy();
+  expect(screen.queryByText('Earlier answer')).toBeNull();
+  expect(screen.queryByText('common.retry')).toBeNull();
+  expect(read.mock.calls.some(([url]) => url === `${sessionPath}/evidence`)).toBe(false);
+});
+
+it('cancels the focused retry when navigating away and ignores a late denial after going back', async () => {
+  const { reads, sessionId, sessionsPath } = setupTimeline();
+  const context = `/v1/ai/chat/context/${sessionId}`;
+  reads[`${sessionsPath}/other`] = { session: { id: 'other' } };
+  reads[`${sessionsPath}/other/recovery`] = { sessionId: 'other', messages: [], run: null };
+  reads['/v1/ai/chat/context/other'] = { sessionId: 'other', activeMessages: [], revision: 1 };
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let phase = 'failed';
+  const read = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === context && phase === 'failed') return { code: 503 };
+    if (path === context && phase === 'pending') {
+      await wait;
+      return { code: 403 };
+    }
+    return { code: 200, data: reads[path] };
+  });
+  function Switch() {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate('/ai/chat?session=other')}>Other</button>
+      <button onClick={() => navigate(-1)}>Back to chat</button></>;
+  }
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /><Switch /></MemoryRouter>); });
+  phase = 'pending';
+  await act(async () => { fireEvent.click(screen.getByText('common.retry')); });
+  const signal = read.mock.calls.filter(([path]) => path === context).at(-1)?.[1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  await act(async () => { fireEvent.click(screen.getByText('Other')); });
+  expect(signal?.aborted).toBe(true);
+  phase = 'ready';
+  await act(async () => { fireEvent.click(screen.getByText('Back to chat')); });
+  await act(async () => { release(); });
+  expect(screen.queryByText(cardReads['en-US'].contextDenied)).toBeNull();
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
 });
 
 it('can read an original answer from legacy recovery while the active context is still loading', async () => {

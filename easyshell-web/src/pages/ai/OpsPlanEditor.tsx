@@ -15,6 +15,8 @@ import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useWorkspaceModels } from '../../hooks/useWorkspaceModels';
 import type { AiModelSettings } from '../../types';
+import { normalizeLanguage } from '../../i18n/localeResources';
+import monitoringCopy from '../../i18n/planMonitoring.json';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
@@ -27,6 +29,7 @@ import { OpsApprovalField } from './OpsAutoApproval';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
 import { planModel, useSimilarPlans } from './opsPlanSuggestions';
+import { isTcpEndpoint } from './planTriggers';
 
 const defaults: OpsPlanInput = {
   name: '',
@@ -66,6 +69,49 @@ function draftForScope(plan: OpsPlan | null, scope: Scope): ScopeDraft {
 
 function addresses(targets?: string[]): string[] {
   return [...new Set(targets?.map(value => value.trim()).filter(Boolean))];
+}
+
+// Preview only explicit network selections. The server validates and authorizes endpoints on save.
+function tcpPort(address: string) {
+  if (!isTcpEndpoint(address)) return;
+  const separator = address.lastIndexOf(':');
+  const host = address.slice(0, separator);
+  const suffix = address.slice(separator + 1);
+  const port = Number(suffix);
+  if (suffix.length > 5 || port < 1 || port > 65535) return;
+  if (host.startsWith('[')) {
+    if (!/^\[[a-f\d:.]+\]$/i.test(host)) return;
+    try { return new URL(`http://${host}`).hostname ? port : undefined; } catch { return; }
+  }
+  if (host.length <= 253 && host.replace(/\.$/, '').split('.').every(part =>
+    /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(part))) return port;
+}
+
+function ProposedScope({ scope, targets, options, hintId }: {
+  scope: Scope; targets: string[]; options: { value: string; label: string }[]; hintId: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const copy = monitoringCopy[normalizeLanguage(i18n?.resolvedLanguage || i18n?.language)];
+  const network = scope === 'network';
+  const labels = new Map(network ? [] : options.map(({ value, label }) => [value, label] as const));
+  const ports = network ? targets.map(tcpPort) : [];
+  const hasTcp = ports.some(port => port != null);
+  return <section className="ops-plan-hint" aria-label={copy.scope}>
+    <strong>{copy.scope}</strong> · {copy.frequency}: {copy.unset}
+    <div>{network ? copy.network : scope === 'cluster' ? copy.cluster : copy.local}</div>
+    <div>{t(network ? 'monitor.target' : scope === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts')}:{' '}
+      {targets.length ? targets.map((target, index) => {
+        const label = labels.get(target);
+        const value = network ? target.replace(/^(\w+:\/\/)[^/?#]*@/, '$1***@').replace(/[?#].*$/, '…')
+          : label && label !== target ? `${label} (${target})` : target;
+        return <span key={target}>{index > 0 && '; '}<bdi>{maskChatSecrets(value)}</bdi>
+          {ports[index] != null && <> (TCP · {t('monitor.port')}: {ports[index]})</>}
+        </span>;
+      }) : copy.unset}
+      {!hasTcp && <> · {network && 'TCP '}{t('monitor.port')}: {copy.unset}</>}
+    </div>
+    <div id={hintId}>{hasTcp ? copy.tcpOnly : copy.noTcp}</div>
+  </section>;
 }
 
 function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDraft): PlanFields {
@@ -655,6 +701,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
     </Form>;
   if (card) return <div className="ops-editor ops-plan-card">
     {fields}
+    <ProposedScope scope={type} targets={targets} options={targetOptions} hintId={fieldId('tcpScope')} />
     {similar.loading && <div className="ops-plan-hint" role="status">{t('opsPlanForm.checking')}</div>}
     {similar.error && <Alert type="warning" showIcon title={t('aiOps.plansUnavailable')}
       action={<Button size="small" onClick={similar.reload}>{t('common.retry')}</Button>} />}
@@ -668,7 +715,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
     {recovery}
     <div className="ops-plan-card-actions">
       <Button disabled={saving || checkingSave} onClick={close}>{t('common.cancel')}</Button>
-      <Button type="primary" loading={saving} disabled={saveBlocked} onClick={() => form.submit()}>{t(saveLabel)}</Button>
+      <Button type="primary" loading={saving} disabled={saveBlocked} aria-describedby={fieldId('tcpScope')}
+        onClick={() => form.submit()}>{t(saveLabel)}</Button>
     </div>
   </div>;
   return <><Modal open className="ops-editor ops-plan-modal" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={close} onOk={() => form.submit()}

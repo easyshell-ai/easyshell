@@ -1,0 +1,122 @@
+{
+  "en-US": {
+    "contextLoading": "Loading conversation context…",
+    "contextFailed": "Couldn’t load the conversation context. Message cards may be missing.",
+    "contextMissing": "This conversation context is no longer available.",
+    "contextDenied": "You no longer have access to this conversation.",
+    "evidenceLoading": "Loading sources and cards…",
+    "evidenceFailed": "Couldn’t load sources and cards for this reply.",
+    "evidenceDenied": "You don’t have access to the sources and cards for this reply.",
+    "empty": "No sources or cards for this reply.",
+    "draftDenied": "You don’t have access to this draft.",
+    "draftMissing": "This draft is no longer available."
+  },
+  "zh-CN": {
+    "contextLoading": "正在读取对话上下文…",
+    "contextFailed": "未能读取对话上下文，部分消息卡片可能未显示。",
+    "contextMissing": "此对话上下文已不可用。",
+    "contextDenied": "你已无权查看此对话。",
+    "evidenceLoading": "正在读取依据和卡片…",
+    "evidenceFailed": "未能读取这条回复的依据和卡片。",
+    "evidenceDenied": "你无权查看这条回复的依据和卡片。",
+    "empty": "这条回复没有依据或卡片。",
+    "draftDenied": "你无权查看此草稿。",
+    "draftMissing": "此草稿已不可用。"
+  },
+  "zh-TW": {
+    "contextLoading": "正在讀取對話上下文…",
+    "contextFailed": "無法讀取對話上下文，部分訊息卡片可能未顯示。",
+    "contextMissing": "此對話上下文已無法使用。",
+    "contextDenied": "你已無權查看此對話。",
+    "evidenceLoading": "正在讀取依據和卡片…",
+    "evidenceFailed": "無法讀取這則回覆的依據和卡片。",
+    "evidenceDenied": "你無權查看這則回覆的依據和卡片。",
+    "empty": "這則回覆沒有依據或卡片。",
+    "draftDenied": "你無權查看此草稿。",
+    "draftMissing": "此草稿已無法使用。"
+  },
+  "ja-JP": {
+    "contextLoading": "会話のコンテキストを読み込んでいます…",
+    "contextFailed": "会話のコンテキストを読み込めませんでした。一部のカードが表示されていない可能性があります。",
+    "contextMissing": "この会話のコンテキストは利用できなくなりました。",
+    "contextDenied": "この会話を閲覧する権限がありません。",
+    "evidenceLoading": "情報源とカードを読み込んでいます…",
+    "evidenceFailed": "この回答の情報源とカードを読み込めませんでした。",
+    "evidenceDenied": "この回答の情報源とカードを閲覧する権限がありません。",
+    "empty": "この回答には情報源もカードもありません。",
+    "draftDenied": "この下書きを閲覧する権限がありません。",
+    "draftMissing": "この下書きは利用できなくなりました。"
+  },
+  "ko-KR": {
+    "contextLoading": "대화 맥락을 불러오는 중…",
+    "contextFailed": "대화 맥락을 불러오지 못했습니다. 일부 메시지 카드가 표시되지 않을 수 있습니다.",
+    "contextMissing": "이 대화의 맥락은 더 이상 사용할 수 없습니다.",
+    "contextDenied": "이 대화를 볼 권한이 없습니다.",
+    "evidenceLoading": "출처와 카드를 불러오는 중…",
+    "evidenceFailed": "이 답변의 출처와 카드를 불러오지 못했습니다.",
+    "evidenceDenied": "이 답변의 출처와 카드를 볼 권한이 없습니다.",
+    "empty": "이 답변에는 출처나 카드가 없습니다.",
+    "draftDenied": "이 초안을 볼 권한이 없습니다.",
+    "draftMissing": "이 초안은 더 이상 사용할 수 없습니다."
+  },
+  "de-DE": {
+    "contextLoading": "Gesprächskontext wird geladen…",
+    "contextFailed": "Der Gesprächskontext konnte nicht geladen werden. Einige Karten fehlen möglicherweise.",
+    "contextMissing": "Dieser Gesprächskontext ist nicht mehr verfügbar.",
+    "contextDenied": "Sie haben keinen Zugriff mehr auf dieses Gespräch.",
+    "evidenceLoading": "Quellen und Karten werden geladen…",
+    "evidenceFailed": "Die Quellen und Karten für diese Antwort konnten nicht geladen werden.",
+    "evidenceDenied": "Sie haben keinen Zugriff auf die Quellen und Karten dieser Antwort.",
+    "empty": "Keine Quellen oder Karten für diese Antwort.",
+    "draftDenied": "Sie haben keinen Zugriff auf diesen Entwurf.",
+    "draftMissing": "Dieser Entwurf ist nicht mehr verfügbar."
+  },
+  "fr-FR": {
+    "contextLoading": "Chargement du contexte de la conversation…",
+    "contextFailed": "Impossible de charger le contexte de la conversation. Certaines cartes peuvent manquer.",
+    "contextMissing": "Le contexte de cette conversation n’est plus disponible.",
+    "contextDenied": "Vous n’avez plus accès à cette conversation.",
+    "evidenceLoading": "Chargement des sources et des cartes…",
+    "evidenceFailed": "Impossible de charger les sources et les cartes de cette réponse.",
+    "evidenceDenied": "Vous n’avez pas accès aux sources et aux cartes de cette réponse.",
+    "empty": "Aucune source ni carte pour cette réponse.",
+    "draftDenied": "Vous n’avez pas accès à ce brouillon.",
+    "draftMissing": "Ce brouillon n’est plus disponible."
+  },
+  "es-ES": {
+    "contextLoading": "Cargando el contexto de la conversación…",
+    "contextFailed": "No se pudo cargar el contexto de la conversación. Es posible que falten algunas tarjetas.",
+    "contextMissing": "El contexto de esta conversación ya no está disponible.",
+    "contextDenied": "Ya no tienes acceso a esta conversación.",
+    "evidenceLoading": "Cargando fuentes y tarjetas…",
+    "evidenceFailed": "No se pudieron cargar las fuentes y tarjetas de esta respuesta.",
+    "evidenceDenied": "No tienes acceso a las fuentes y tarjetas de esta respuesta.",
+    "empty": "Esta respuesta no tiene fuentes ni tarjetas.",
+    "draftDenied": "No tienes acceso a este borrador.",
+    "draftMissing": "Este borrador ya no está disponible."
+  },
+  "pt-BR": {
+    "contextLoading": "Carregando o contexto da conversa…",
+    "contextFailed": "Não foi possível carregar o contexto da conversa. Alguns cartões podem não aparecer.",
+    "contextMissing": "O contexto desta conversa não está mais disponível.",
+    "contextDenied": "Você não tem mais acesso a esta conversa.",
+    "evidenceLoading": "Carregando fontes e cartões…",
+    "evidenceFailed": "Não foi possível carregar as fontes e os cartões desta resposta.",
+    "evidenceDenied": "Você não tem acesso às fontes e aos cartões desta resposta.",
+    "empty": "Esta resposta não tem fontes nem cartões.",
+    "draftDenied": "Você não tem acesso a este rascunho.",
+    "draftMissing": "Este rascunho não está mais disponível."
+  },
+  "ru-RU": {
+    "contextLoading": "Загрузка контекста беседы…",
+    "contextFailed": "Не удалось загрузить контекст беседы. Некоторые карточки могут не отображаться.",
+    "contextMissing": "Контекст этой беседы больше недоступен.",
+    "contextDenied": "У вас больше нет доступа к этой беседе.",
+    "evidenceLoading": "Загрузка источников и карточек…",
+    "evidenceFailed": "Не удалось загрузить источники и карточки этого ответа.",
+    "evidenceDenied": "У вас нет доступа к источникам и карточкам этого ответа.",
+    "empty": "У этого ответа нет источников или карточек.",
+    "draftDenied": "У вас нет доступа к этому черновику.",
+    "draftMissing": "Этот черновик больше недоступен."
+  }
+}

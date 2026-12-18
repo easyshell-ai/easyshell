@@ -64,6 +64,154 @@ beforeEach(() => {
   for (const mock of [mocks.approve, mocks.reject, mocks.decidePlatformOperation]) mock.mockReset().mockResolvedValue({ code: 200 });
 });
 
+describe('submitted setup discovery', () => {
+  const origin = { id: 'origin', title: 'Source', workspaceClusterId: 7 };
+  const setup = { id: 'setup_opaque-1', title: 'Server setup', workspaceClusterId: 12 };
+  const list = (...data: unknown[]) => ({ code: 200, data });
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.sessions.mockResolvedValue(list(origin));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('adds only the confirmed setup once, retaining the selected project, transcript and draft', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => { hook.result.current.handleSelectSession(origin.id); });
+    act(() => { hook.result.current.setInputValue('unsent'); });
+    const view = hook.result.current.chatView;
+    const signal = hook.result.current.discoverSetup;
+    mocks.sessions.mockResolvedValue(list({ id: 'later-setup' }, setup, setup));
+    await act(async () => {
+      signal(setup.id, mocks.epoch);
+      signal(setup.id, mocks.epoch);
+    });
+    expect(hook.result.current.sessions).toEqual([setup, origin]);
+    expect(hook.result.current).toMatchObject({ currentSessionId: origin.id, activeWorkspaceClusterId: 7,
+      inputValue: 'unsent', chatView: view, loadingSessions: false });
+    expect(mocks.messages).toHaveBeenCalledTimes(1);
+    act(() => signal(setup.id, mocks.epoch));
+    await advance(60_000);
+    expect(mocks.sessions).toHaveBeenCalledTimes(2);
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('waits through the first 404 and 20 seconds of list lag without substituting a later setup', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    mocks.sessions.mockResolvedValueOnce({ code: 404 }).mockResolvedValue(list({ id: 'later-setup' }));
+    await act(async () => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    await advance(19_999);
+    expect(hook.result.current.sessions).toEqual([origin]);
+    mocks.sessions.mockResolvedValue(list(setup));
+    await advance(1);
+    expect(hook.result.current.sessions).toEqual([setup, origin]);
+    const reads = mocks.sessions.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.sessions).toHaveBeenCalledTimes(reads);
+    expect(hook.result.current.currentSessionId).toBeNull();
+  });
+
+  it('bounds reads even with repeated receipt notifications and rediscovers after re-entry', async () => {
+    const first = renderHook(() => useAiChat());
+    await act(async () => {});
+    mocks.sessions.mockRejectedValueOnce({ response: { status: 404 } });
+    for (let i = 0; i < 16; i++) {
+      await act(async () => first.result.current.discoverSetup(setup.id, mocks.epoch));
+      await advance(5000);
+    }
+    expect(mocks.sessions).toHaveBeenCalledTimes(7);
+    expect(first.result.current.sessions).toEqual([origin]);
+    first.unmount();
+    mocks.sessions.mockResolvedValue(list(setup, setup, origin));
+    const second = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => second.result.current.discoverSetup(setup.id, mocks.epoch));
+    expect(second.result.current.sessions).toEqual([setup, origin]);
+    expect(mocks.sessions).toHaveBeenCalledTimes(8);
+  });
+
+  it('keeps the newest list when the initial response arrives after discovery', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.sessions.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(list(setup, origin));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    await act(async () => finish(list({ id: 'stale' })));
+    expect(hook.result.current.sessions).toEqual([setup, origin]);
+    expect(hook.result.current.loadingSessions).toBe(false);
+  });
+
+  it('coalesces concurrent setups and lets a newer ordinary list settle both retries', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    const other = { id: 'other-setup' };
+    let finish!: (value: unknown) => void;
+    mocks.sessions.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(list(setup, other, origin));
+    act(() => {
+      hook.result.current.discoverSetup(setup.id, mocks.epoch);
+      hook.result.current.discoverSetup(other.id, mocks.epoch);
+    });
+    expect(mocks.sessions).toHaveBeenCalledTimes(2);
+    await act(async () => hook.result.current.handleDeleteSession('unrelated'));
+    await act(async () => finish(list({ ...setup, title: 'stale' })));
+    await advance(60_000);
+    expect(hook.result.current.sessions).toEqual([setup, other, origin]);
+    expect(mocks.sessions).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores deleted targets even in a stale discovery and a later server list', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    let finish!: (value: unknown) => void;
+    mocks.sessions.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(list(setup, origin));
+    act(() => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    await act(async () => hook.result.current.handleDeleteSession(setup.id));
+    await act(async () => finish(list(setup)));
+    act(() => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    await advance(60_000);
+    expect(hook.result.current.sessions).toEqual([origin]);
+    expect(mocks.sessions).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects invalid IDs, old actors and old responses, and cancels unmounted retries', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    const old = hook.result.current.discoverSetup;
+    const epoch = mocks.epoch;
+    let finish!: (value: unknown) => void;
+    mocks.sessions.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    act(() => {
+      old('../bad', epoch);
+      old(setup.id, epoch);
+      changeEpoch();
+    });
+    await act(async () => finish(list(setup)));
+    act(() => {
+      old(setup.id, epoch);
+      hook.result.current.discoverSetup(setup.id, epoch);
+    });
+    expect(hook.result.current.sessions).toEqual([origin]);
+    expect(mocks.sessions).toHaveBeenCalledTimes(3);
+    await act(async () => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    hook.unmount();
+    await advance(60_000);
+    expect(mocks.sessions).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops discovery on explicit refusal even when the transport status looks temporary', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    mocks.sessions.mockRejectedValueOnce({ response: { status: 503, data: { code: 403 } } });
+    await act(async () => hook.result.current.discoverSetup(setup.id, mocks.epoch));
+    await advance(60_000);
+    expect(mocks.sessions).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.sessions).toEqual([origin]);
+  });
+});
+
 describe('workspace membership', () => {
   it('sends the selected workspace on a new root and clears it across accounts', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'h' }] } as never);

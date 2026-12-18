@@ -1,72 +1,18 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { ReloadOutlined, RightOutlined, WarningOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getOpsPlanSubmission } from '../../../api/aiOps';
-import { getBusinessDraftReply, type BusinessDraft, type DraftReply } from '../../../api/businessDrafts';
-import { getSessionEpoch } from '../../../api/request';
-import { getSecurityScan } from '../../../api/security';
-import type { VerifiedSession } from '../../../contexts/verifiedSession';
+import { getBusinessDraftReply, type DraftReply } from '../../../api/businessDrafts';
+import { readFailure, type ReadFailure } from '../../../api/readFailure';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import translations from '../../../i18n/businessDrafts.json';
 import investigations from '../../../i18n/investigationReceipt.json';
 import { normalizeLanguage } from '../../../i18n/localeResources';
 import { opsPlanPath, opsSetupChatPath, scanEvidencePath } from '../../../router/paths';
-import { resolveScanStatusPresentation } from '../../security/scanStatus';
 import { securityScanChatPath } from '../../security/securityNavigation';
-
-type Receipt = {
-  status?: string;
-  enabled?: boolean;
-  version?: number | null;
-  live: boolean;
-  waiting: boolean;
-  uncertain?: boolean;
-  session?: string;
-  runId?: string | null;
-  cancelled?: boolean;
-};
-type Props = { id: number; draftId: string; type: BusinessDraft['type']; actor: VerifiedSession };
-const setupStates = new Set(['PENDING', 'QUEUED', 'INITIALIZING', 'STARTING', 'RUNNING', 'WAITING']);
-const scanStates = new Set(['PENDING', 'RUNNING', 'WAITING', 'COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED']);
-
-/** Project only status and the exact domain-owned session. No chat, policy, approval or launch hooks here. */
-async function readReceipt(type: Props['type'], id: number, draftId: string, userId: number): Promise<Receipt> {
-  if (type === 'OPS_PLAN') {
-    const { code, data } = await getOpsPlanSubmission(draftId);
-    if (code !== 200 || data?.id !== id || data.actorId !== userId || typeof data.enabled !== 'boolean') {
-      throw new Error('Plan unavailable');
-    }
-    // Older responses could contain a later setup, even for the same plan version.
-    if (data.submittedVersion == null) return { enabled: data.enabled, version: data.version, live: false, waiting: false };
-    const session = data.configuration?.sessionId;
-    if (!Number.isSafeInteger(data.submittedVersion) || data.submittedVersion < 1
-      || data.version == null || data.submittedVersion > data.version
-      || (data.initializationSessionId != null && data.initializationSessionId !== session)) {
-      throw new Error('Plan receipt mismatch');
-    }
-    const state = data.configuration?.status;
-    const status = state && (setupStates.has(state) || ['COMPLETED', 'CANCELLED', 'FAILED', 'INTERRUPTED', 'UNKNOWN'].includes(state))
-      ? `aiOps.status.${state}` : undefined;
-    return {
-      status, version: data.version, enabled: data.enabled, runId: data.configuration?.runId,
-      live: data.enabled && setupStates.has(state ?? ''), waiting: state === 'WAITING',
-      session: typeof session === 'string' && /^[\w-]{1,64}$/.test(session)
-        ? opsSetupChatPath(session, id) : undefined,
-    };
-  }
-  if (type !== 'SECURITY_SCAN') throw new Error('Invalid receipt type');
-  const { code, data } = await getSecurityScan(id);
-  if (code !== 200 || data?.id !== id || data.actorUserId !== userId || data.scanType !== 'MANUAL'
-    || !scanStates.has(data.status)) throw new Error('Investigation unavailable');
-  const state = resolveScanStatusPresentation(data);
-  if (state.key === 'UNKNOWN') {
-    return { status: state.labelKey, version: data.version, live: true, waiting: false, uncertain: true };
-  }
-  return {
-    status: state.labelKey, version: data.version, live: !state.isTerminal, waiting: data.status === 'WAITING', runId: data.aiRunId,
-    session: data.status !== 'PENDING' && typeof data.aiSessionId === 'string' && /^[\w-]{1,64}$/.test(data.aiSessionId)
-      ? securityScanChatPath(data.aiSessionId) : undefined,
-  };
-}
+import { readReceipt, type Receipt, type ReceiptIdentity as Props } from './businessReceiptRead';
+import { PlanMonitoring } from './PlanMonitoring';
+import { ReceiptGuards, receiptGuards, retryDelays } from './receiptGuards';
+import { SetupDiscovery } from './setupDiscovery';
 
 function watchVisibility(listener: () => void) {
   document.addEventListener('visibilitychange', listener);
@@ -76,8 +22,6 @@ function watchVisibility(listener: () => void) {
 function pageVisible() {
   return !document.hidden && document.visibilityState !== 'hidden';
 }
-
-const retryDelays = [2000, 4000, 8000, 15000, 30000];
 
 function pending({ status }: Pick<DraftReply, 'status'>) {
   return status === 'PENDING' || status === 'RUNNING';
@@ -190,72 +134,131 @@ export function CancelledReceipt({ draftId, actor, refresh }: Pick<Props, 'draft
   </div>;
 }
 
-export default function BusinessReceipt({ id, draftId, type, actor: { epoch, userId } }: Props) {
+type Result = {
+  revision: number;
+  data?: Receipt;
+  failure?: ReadFailure;
+  links?: { session?: string; verifiedAt: Date };
+};
+
+type BoundProps = Props & { identity: string; visit: ReturnType<typeof receiptGuards> | null };
+
+function useReceipt({ id, draftId, type, actor: { epoch, userId }, identity, visit }: BoundProps, visible: boolean) {
+  const [guards] = useState(() => visit ?? receiptGuards(''));
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<Result | undefined>(() => {
+    const stopped = guards.stopped(identity);
+    return stopped && { revision: 0, failure: stopped === 'sampleLimit' ? undefined : stopped };
+  });
+  const [reading, setReading] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    const guard = guards.forReceipt(identity);
+    if (guard.stopped) return;
+    let active: AbortController | undefined;
+    let timer: number | undefined;
+    const check = async () => {
+      if (!pageVisible() || getSessionEpoch() !== epoch || active) return;
+      const request = new AbortController();
+      active = request;
+      setReading(true);
+      const current = () => !request.signal.aborted && getSessionEpoch() === epoch && pageVisible();
+      try {
+        const next = await readReceipt({ id, draftId, type, actor: { epoch, userId } }, guard.newest, request.signal);
+        if (!current()) return;
+        const delay = guard.accept(next);
+        setResult({ revision, data: next, links: { session: next.session, verifiedAt: new Date() } });
+        if (delay != null) timer = window.setTimeout(check, delay);
+      } catch (error) {
+        if (!current()) return;
+        const failure = readFailure(error);
+        const temporary = failure === 'temporary';
+        setResult(previous => ({ revision, failure, links: temporary ? previous?.links : undefined }));
+        const delay = guard.fail(failure);
+        if (delay != null) timer = window.setTimeout(check, delay);
+      } finally {
+        active = undefined;
+        if (current()) setReading(false);
+      }
+    };
+    void check();
+    return () => {
+      active?.abort();
+      window.clearTimeout(timer);
+    };
+  }, [id, draftId, type, userId, epoch, revision, visible, guards, identity]);
+
+  const loading = result?.revision !== revision;
+  const refresh = () => {
+    guards.forReceipt(identity).refresh();
+    setRevision(previous => previous + 1);
+  };
+  return { result, loading, busy: loading || reading, refresh };
+}
+
+export default function BusinessReceipt(props: Props) {
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const visit = useContext(ReceiptGuards);
+  const { actor, type, draftId, id } = props;
+  if (epoch !== actor.epoch) return null;
+  const identity = JSON.stringify([epoch, actor.userId, type, draftId, id]);
+  return <BoundReceipt key={`${visit?.scope}:${identity}`} {...props} identity={identity} visit={visit} />;
+}
+
+function BoundReceipt(props: BoundProps) {
+  const { id, draftId, type, actor: { epoch } } = props;
   const { t, i18n } = useTranslation();
   const locale = normalizeLanguage(i18n.resolvedLanguage || i18n.language);
   const copy = translations[locale];
   const scan = type === 'SECURITY_SCAN';
   const hintId = useId();
   const { root, visible } = useReceiptVisibility();
-  const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ revision: number; data?: Receipt }>();
-  const newest = useRef<number | null>(null);
+  const { result, loading, busy, refresh } = useReceipt(props, visible);
   const data = result?.data;
-  const loading = result?.revision !== revision;
-
+  const links = result?.links;
+  const session = links?.session;
+  const setup = !scan && !loading && data?.session;
+  const discover = useContext(SetupDiscovery);
+  const discovered = useRef(false);
   useEffect(() => {
-    if (!visible) return;
-    let disposed = false;
-    let timer: number | undefined;
-    const current = () => !disposed && pageVisible() && getSessionEpoch() === epoch;
-    const check = async () => {
-      if (!current()) return;
-      try {
-        const next = await readReceipt(type, id, draftId, userId);
-        if (!current()) return;
-        if ((next.version != null && (!Number.isSafeInteger(next.version) || next.version < 0))
-          || (newest.current != null && (next.version == null || next.version < newest.current))) {
-          throw new Error('Stale receipt');
-        }
-        newest.current = next.version ?? null;
-        setResult({ revision, data: next });
-        if (next.live) timer = window.setTimeout(check, 5000);
-      } catch {
-        if (current()) setResult({ revision });
-      }
-    };
-    void check();
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-    };
-  }, [id, draftId, type, userId, epoch, revision, visible]);
+    if (!setup || !discover || discovered.current || getSessionEpoch() !== epoch) return;
+    discovered.current = true;
+    discover(setup, epoch);
+  }, [setup, discover, epoch]);
 
   return <div className="business-receipt" ref={root}>
     <div role="status" aria-atomic="true">
       <strong>#{id}</strong>
-      {data && !scan && <> · {t(data.enabled ? 'common.enabled' : 'aiOps.paused')}</>}
-      {data?.status && <> · {!scan && `${t('aiOps.setupProgress')}: `}{t(data.status)}</>}
-      {!data && (loading ? ` · ${copy.checking}` : <span className="chat-evidence-warning">
-        <WarningOutlined aria-hidden /> {copy.receiptFailed}
-      </span>)}
+      {data && !scan && <> · {copy.planCreated} · {t(data.enabled ? 'common.enabled' : 'aiOps.paused')}</>}
+      {data?.status && <> · {!scan && `${copy.originalSetup}: `}{t(data.status)}</>}
+      {!data && (result?.failure === 'temporary' ? <div className="chat-evidence-warning">
+        <WarningOutlined aria-hidden /> {copy.receiptTemporary}
+        {links && <div>{copy.lastVerified} <time dateTime={links.verifiedAt.toISOString()}>
+          {links.verifiedAt.toLocaleString(locale)}
+        </time></div>}
+      </div> : loading ? ` · ${copy.checking}` : <div className="chat-evidence-warning">
+        <WarningOutlined aria-hidden /> {result?.failure === 'denied' ? copy.receiptDenied
+          : result?.failure === 'missing' ? copy.receiptMissing : copy.receiptFailed}
+      </div>)}
     </div>
+    {data && !scan && <PlanMonitoring monitoring={data.monitoring} />}
     {scan && data?.live && !data.uncertain && <span className="chat-evidence-meta">{investigations[locale].independent}</span>}
     <div className="business-draft-actions">
-      {data && <a href={scan ? scanEvidencePath(id) : opsPlanPath(id)}>
+      {links && <a href={scan ? scanEvidencePath(id) : opsPlanPath(id)}>
         {scan ? investigations[locale].view : t('aiOps.openPlan')}<RightOutlined aria-hidden />
       </a>}
-      {data?.session && <a href={data.session} aria-describedby={hintId}>
-        {scan ? t(data.waiting ? 'security.invest.detail.handleWaitingCta' : 'security.invest.detail.openChat')
-          : t(data.waiting ? 'aiOps.continueSetup' : 'aiOps.initializationSession')}<RightOutlined aria-hidden />
+      {session && <a href={scan ? securityScanChatPath(session) : opsSetupChatPath(session, id)}
+        aria-describedby={data ? hintId : undefined}>
+        {scan ? t(data?.waiting ? 'security.invest.detail.handleWaitingCta' : 'security.invest.detail.openChat')
+          : t(data?.waiting ? 'aiOps.continueSetup' : 'aiOps.initializationSession')}<RightOutlined aria-hidden />
       </a>}
-      <button type="button" aria-busy={loading} aria-disabled={loading}
-        onClick={() => { if (!loading) setRevision(previous => previous + 1); }}>
-        <ReloadOutlined aria-hidden /> {t(loading ? 'common.loading' : 'common.refresh')}
+      <button type="button" aria-busy={busy} aria-disabled={busy} onClick={() => { if (!busy) refresh(); }}>
+        <ReloadOutlined aria-hidden /> {t(busy ? 'common.loading' : 'common.refresh')}
       </button>
     </div>
     {data?.session && <span className="chat-evidence-meta" id={hintId}>{copy.sessionHint}</span>}
-    {data && !loading && <PrivateReplies key={revision} receipt={data} draftId={draftId} epoch={epoch}
+    {data && !loading && <PrivateReplies key={result?.revision} receipt={data} draftId={draftId} epoch={epoch}
       visible={visible} label={copy.privateReply} />}
   </div>;
 }

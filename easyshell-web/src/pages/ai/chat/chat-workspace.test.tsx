@@ -178,6 +178,34 @@ it('searches titles and message content without changing or deleting the active 
   expect(onSelectSession).toHaveBeenCalledWith('1');
 });
 
+it('retains the open search, folded projects, selection and sidebar scroll on setup discovery', () => {
+  const props = { currentSessionId: 'original', loadingSessions: false, onSelectSession: vi.fn(),
+    onDeleteSession: vi.fn(), onNewChat: vi.fn() };
+  const row = { provider: '', messageCount: 1, createdAt: '', updatedAt: 'today' };
+  const original = { ...row, id: 'original', title: 'Source' };
+  const project = { ...row, id: 'project', title: 'Project session', workspaceClusterId: 7 };
+  const setup = { ...row, id: 'setup', title: 'Setup session' };
+  const sidebar = (global: typeof original[]) => <ChatSidebar {...props} sessions={[...global, project]} groups={[
+    { key: 'global', title: 'Global', sessions: global },
+    { key: 'cluster_7', title: 'Project', sessions: [project], onSelect: vi.fn() },
+  ]} />;
+  const view = render(sidebar([original]));
+  const list = view.container.querySelector<HTMLElement>('.ai-chat-sidebar-list')!;
+  const toggle = list.querySelector<HTMLButtonElement>('.workspace-project-heading [aria-expanded]')!;
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: '搜索会话' }));
+  const input = screen.getByRole('textbox', { name: '搜索会话' });
+  fireEvent.change(input, { target: { value: 'release' } });
+  list.scrollTop = 73;
+  view.rerender(sidebar([setup, original]));
+  expect(screen.getByDisplayValue('release')).toBe(input);
+  expect(list.querySelector('.workspace-project-heading [aria-expanded]')?.getAttribute('aria-expanded')).toBe('false');
+  expect(list.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe('Source');
+  expect(within(list).getAllByText('Setup session')).toHaveLength(1);
+  expect(view.container.querySelector('.ai-chat-sidebar-list')?.scrollTop).toBe(73);
+  expect(props.onSelectSession).not.toHaveBeenCalled();
+});
+
 it('hides resource scope controls while retaining model selection and message composition', () => {
   render(<ChatInput resourceScopeLocked provider="default" model="default" enableTools inputValue="Inspect" loading={false} isStreaming={false} targetTreeData={[]} selectedTargetIds={['stale-host']} loadingTargets={false} inputRef={React.createRef()} onProviderChange={vi.fn()} onModelChange={vi.fn()} onEnableToolsChange={vi.fn()} onInputChange={vi.fn()} onSelectedTargetIdsChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onKeyDown={vi.fn()} />);
   expect(screen.queryByRole('switch', { name: 'chat.tools' })).toBeNull();

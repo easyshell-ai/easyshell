@@ -37,6 +37,7 @@ export interface OpsPlan extends OpsPlanInput {
   firingIncidents?: number;
   version?: number;
   submittedVersion?: number | null;
+  monitoring?: { activeRules: number; sampledRules: number } | null;
   initializationSessionId?: string | null;
   status?: string | null;
   lastError?: string | null;
@@ -128,8 +129,10 @@ export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {
   return request.get(planPath(id));
 }
 
-export function getOpsPlanSubmission(key: string): Promise<ApiResponse<OpsPlan>> {
-  return request.get(`${root}/plans/submission/${encodeURIComponent(key)}`);
+export function getOpsPlanSubmission(key: string, signal?: AbortSignal): Promise<ApiResponse<OpsPlan>> {
+  const path = `${root}/plans/submission/${encodeURIComponent(key)}`;
+  return signal ? request.get(path, { signal, reject4xxEnvelope: true, headers: { 'Cache-Control': 'no-store' } })
+    : request.get(path);
 }
 
 export function getOpsConfigurationSession(sessionId: string): Promise<ApiResponse<OpsConfigurationSession>> {

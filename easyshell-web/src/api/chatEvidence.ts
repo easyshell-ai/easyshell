@@ -1,4 +1,5 @@
 import request from './request';
+import { readFailure } from './readFailure';
 import { readBusinessDraft, type BusinessDraft } from './businessDrafts';
 import type { ChatSubmissionResult } from './ai';
 import type { OpsIncidentPage } from './aiOps';
@@ -239,11 +240,19 @@ export function matchesSubmissionTarget(requested: string | null | undefined, re
 }
 
 export async function getChatEvidence(sessionId: string, locator: EvidenceLocator, signal: AbortSignal, actionsOnly = false) {
-  const result = await request.get<never, ApiResponse<{ items: EvidenceItem[] }>>(
-    `/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/evidence`, { params: locator, signal });
-  // A surviving user message without an admitted action has no evidence resource.
-  if (actionsOnly && result.code === 404) return [];
-  if (result.code !== 200 || !Array.isArray(result.data?.items)) throw new Error('Evidence unavailable');
+  let result: ApiResponse<{ items: EvidenceItem[] }>;
+  try {
+    result = await request.get<never, typeof result>(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/evidence`,
+      { params: locator, signal, reject4xxEnvelope: true });
+    if (result?.code !== 200 || result.errorCode) throw { code: result?.code, errorCode: result?.errorCode };
+  } catch (error) {
+    // Only the unanswered-question fallback treats a missing admission as normal.
+    const failure = error as { code?: unknown; status?: unknown; response?: { status?: unknown } } | null;
+    const status = failure?.response?.status ?? failure?.status ?? failure?.code;
+    if (actionsOnly && status === 404 && readFailure(error) === 'missing') return [];
+    throw error;
+  }
+  if (!Array.isArray(result.data?.items)) throw new Error('Invalid evidence');
   const items: (EvidenceItem | null)[] = [];
   const drafts = new Set<string>();
   for (const item of result.data.items) {

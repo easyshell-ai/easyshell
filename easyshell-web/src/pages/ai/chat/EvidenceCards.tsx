@@ -9,15 +9,18 @@ import {
   type OperationBinding, type SiteQueryResult, type SiteRecord, type ToolTrace,
 } from '../../../api/chatEvidence';
 import { getSessionEpoch } from '../../../api/request';
+import { readFailure } from '../../../api/readFailure';
 import DetailDrawer from '../../../components/common/DetailDrawer';
 import { useVerifiedSession } from '../../../contexts/verifiedSession';
 import { evidenceLabels, useEvidenceLabels } from '../../../i18n/chatEvidence';
+import cardReads from '../../../i18n/chatCardReads.json';
 import { normalizeLanguage } from '../../../i18n/localeResources';
 import { queryLabels, siteBasisLabel, siteDomainLabel } from '../../../locales/siteDomains';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { occurrenceInstant, viewerZone, zoneTime } from '../../../utils/timeZone';
 import { explain as explainConnectorFailure, useConnectorLabels } from '../../knowledge/connectors/labels';
 import { OpenEvidence, useEvidenceRead } from './evidenceSource';
+import { ReadOnlyEvidence } from './evidenceAccess';
 import InvestigationReceipt, { type InvestigationProgress } from './InvestigationReceipt';
 import BusinessDraftCard from './BusinessDraftCard';
 import './chat-evidence.css';
@@ -567,18 +570,26 @@ type EvidenceProps = EvidenceLocator & {
 export default function EvidenceCards({ sessionId, messageId, runId, latest, actionsOnly, readOnly, onExpand }: EvidenceProps) {
   const { t, i18n } = useTranslation();
   const labels = useEvidenceLabels();
+  const copy = cardReads[normalizeLanguage(i18n?.resolvedLanguage || i18n?.language)];
   const scanStatus = useActivityStatus('SECURITY_SCAN');
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const actor = useVerifiedSession();
-  const viewer = useRef(actor);
-  useLayoutEffect(() => { viewer.current = actor; }, [actor]);
-  const owner = !readOnly && !actionsOnly && sessionId && (positive(messageId) || runId) ? actor?.userId : undefined;
-  const sameOwner = useCallback(() => !!owner && viewer.current?.userId === owner, [owner]);
+  const [epoch] = useState(getSessionEpoch);
+  const sameEpoch = epoch === getSessionEpoch();
+  const passive = useContext(ReadOnlyEvidence) || !!readOnly;
+  const owner = !passive && !actionsOnly && sessionId && (positive(messageId) || runId) ? actor?.userId : undefined;
+  const viewer = useRef(owner);
+  useLayoutEffect(() => { viewer.current = owner; }, [owner]);
+  const sameOwner = useCallback(() => !!owner && viewer.current === owner, [owner]);
   const load = useCallback(async (signal: AbortSignal) => {
     const items = await getChatEvidence(sessionId, messageId != null ? { messageId } : { runId: runId! }, signal, actionsOnly);
-    return owner ? items : items.filter(item => item?.kind !== 'FORM');
-  }, [messageId, runId, sessionId, actionsOnly, owner]);
+    if (items.length && items.every(item => item == null)) throw new Error('Invalid evidence cards');
+    const visible = owner ? items : items.filter(item => item?.kind !== 'FORM');
+    const cards: (EvidenceItem | null)[] = passive ? visible.map(item => item?.kind === 'ACTION'
+      ? { ...item, value: { ...item.value, canStop: false } } : item) : visible;
+    return { cards, empty: items.length === 0 };
+  }, [messageId, runId, sessionId, actionsOnly, owner, passive]);
   // Check older replies as they enter the viewport instead of probing the whole transcript.
   const row = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(() => !!owner && !!latest);
@@ -596,8 +607,9 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
   }>();
   const current = receipts?.load === load && receipts.epoch === getSessionEpoch() ? receipts.byAction : undefined;
   // Keep the same evidence response on reopen. The live reader still unmounts on collapse.
-  const { data, loading, error, reload } = useEvidenceRead(load, expanded || !!latest || !!actionsOnly || !!current || (!!owner && seen),
-    items => items.some(item => item?.kind === 'FORM'));
+  const enabled = sameEpoch && (expanded || !!latest || !!actionsOnly || !!current || (!!owner && seen));
+  const { data, loading, error, cause, reload } = useEvidenceRead(load, enabled,
+    result => result.cards.some(item => item?.kind === 'FORM'));
   const update = (action: ActionEvidence, progress: InvestigationProgress) => {
     if (progress.ref !== action.ref || progress.epoch !== getSessionEpoch()) return;
     setReceipts(previous => {
@@ -605,8 +617,8 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
       return { load, epoch: progress.epoch, byAction: new Map(entries).set(action, progress) };
     });
   };
-  if (actionsOnly && !data?.length && !error) return null;
-  const summaries = data?.flatMap(item => {
+  if (!sameEpoch || (actionsOnly && !data?.cards.length && !error)) return null;
+  const summaries = data?.cards.flatMap(item => {
     if (item?.kind === 'ACTION') {
       const { domain, ref } = item.value;
       const { status, coverage } = current?.get(item.value) ?? item.value;
@@ -633,8 +645,9 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
     }
     return [];
   });
-  const sources = data?.filter(item => item?.kind !== 'FORM');
-  const forms = data?.filter(item => item?.kind === 'FORM');
+  const sources = data?.cards.filter(item => item?.kind !== 'FORM');
+  const forms = data?.cards.filter(item => item?.kind === 'FORM');
+  const failure = enabled && error && readFailure(cause);
   return <div className="chat-evidence" ref={row}>
     {owner && actor && forms?.map(({ value }) =>
       <BusinessDraftCard key={`${actor.epoch}:${owner}:${value.id}`} draft={value} actor={actor}
@@ -646,12 +659,17 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
       <span>{labels.sources}{!!summaries?.length && ` · ${summaries.join(' · ')}`}</span>
       {expanded ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
     </button>
-    <div id={id} hidden={!expanded}>
-      {expanded && <div className="chat-evidence-body" aria-busy={loading}>
-        {loading ? <span role="status">{t('common.loading')}</span>
-          : error ? <EvidenceError retry={reload} />
-            : !sources?.length ? <span role="status">{labels.empty}</span>
-              : <ExpandedEvidence items={sources} receipts={{ current, update }} />}
+    {loading && <span className="chat-evidence-meta" role="status">{copy.evidenceLoading}</span>}
+    {failure && <div className="chat-evidence-warning" role="alert">
+      <WarningOutlined aria-hidden />
+      <span>{failure === 'denied' ? copy.evidenceDenied : failure === 'missing' ? labels.unavailable : copy.evidenceFailed}</span>
+      {(failure === 'temporary' || failure === 'invalid') && <Button size="small" onClick={reload}>{t('common.retry')}</Button>}
+    </div>}
+    {!expanded && latest && data?.empty && <span className="chat-evidence-meta" role="status">{copy.empty}</span>}
+    <div id={id} hidden={!expanded} aria-busy={loading}>
+      {expanded && sources && <div className="chat-evidence-body">
+        {sources.length ? <ExpandedEvidence items={sources} receipts={{ current, update }} />
+          : <span role="status">{labels.empty}</span>}
       </div>}
     </div>
     </>}

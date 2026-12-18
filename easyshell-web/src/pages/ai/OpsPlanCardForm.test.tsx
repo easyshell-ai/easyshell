@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { BusinessFormProps, DraftFields } from '../../api/businessDrafts';
 import type { OpsPlan } from '../../api/aiOps';
 import { VerifiedSessionContext } from '../../contexts/verifiedSession';
+import monitoring from '../../i18n/planMonitoring.json';
 import OpsPlanEditor, { OpsPlanCardForm } from './OpsPlanEditor';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), epoch: 1 }));
@@ -34,6 +35,8 @@ vi.mock('../../api/ai', () => ({ getAiConfig: async () => ({
 vi.mock('../monitor/MonitorProbeEditor', () => ({ default: () => null }));
 
 const key = 'ops-plan-evidence-step';
+const scopeCopy = monitoring['en-US'];
+const scopePreview = () => screen.getByRole('region', { name: scopeCopy.scope });
 const path = '/v1/ai/ops/plans';
 const plan: OpsPlan = {
   id: 18, actorId: 12, version: 8, approvalRevision: 3, name: 'CPU alarms', objective: 'Monitor CPU usage',
@@ -128,10 +131,69 @@ it('offers a same-target plan without claiming it, then flushes edits and submit
   expect(http.put).not.toHaveBeenCalled();
 });
 
+it('explains local checks without deriving TCP authority, port or frequency from the objective', async () => {
+  const card = props({ objective: 'Check TCP db.example:5432 every 17 seconds from remote.example' });
+  mount(card);
+  await ready();
+  const preview = scopePreview();
+  expect(preview.closest('details')).toBeNull();
+  expect(preview.textContent).toContain(scopeCopy.local);
+  expect(preview.textContent).toContain('Alpha (h1)');
+  expect(preview.textContent).toContain(scopeCopy.noTcp);
+  expect(document.getElementById(submitButton().getAttribute('aria-describedby')!)?.textContent).toBe(scopeCopy.noTcp);
+  expect(preview.textContent).toContain('Frequency: Not set');
+  expect(preview.textContent).toContain('monitor.port: Not set');
+  expect(preview.textContent).not.toMatch(/db\.example|5432|17|remote\.example/);
+  expect(card.onEdit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  expect(preview.textContent).toContain(scopeCopy.noTcp);
+  await choose('aiOps.targetType', 'aiOps.clusters');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: [] });
+  await waitFor(() => expect(scopePreview().textContent).toContain('aiOps.clusters: Not set'));
+  expect(scopePreview().textContent).not.toContain('Alpha');
+  await choose('aiOps.clusters', 'Production');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: ['7'] });
+  await waitFor(() => expect(scopePreview().textContent).toContain('Production (7)'));
+  expect(scopePreview().textContent).toContain(scopeCopy.cluster);
+  expect(scopePreview().textContent).toContain(scopeCopy.noTcp);
+  expect(http.post).not.toHaveBeenCalled();
+});
+
+it('shows only explicit TCP selections and their ports, keeping the request unchanged', async () => {
+  const networkTargets = ['DB.example:05432', '[2001:db8::1]:80', 'https://db.example:8443/path?token=hidden', '2001:db8::2'];
+  const card = props({ networkTargets, targetType: null, targetIds: [], objective: 'Check TCP on port 8888' });
+  mount(card);
+  await ready();
+  const preview = scopePreview();
+  expect(preview.textContent).toContain(scopeCopy.network);
+  expect(preview.textContent).toContain(scopeCopy.tcpOnly);
+  expect(preview.textContent).toContain('DB.example:05432 (TCP · monitor.port: 5432)');
+  expect(preview.textContent).toContain('[2001:db8::1]:80 (TCP · monitor.port: 80)');
+  expect(preview.textContent).not.toMatch(/hidden|8888|monitor.port: 8443|monitor.port: 2/);
+  expect(preview.querySelector('button, a, input')).toBeNull();
+  expect(card.onEdit).not.toHaveBeenCalled();
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
+  expect(http.post).toHaveBeenCalledOnce();
+  expect(http.post.mock.calls[0][1]).toMatchObject({ networkTargets, targetType: null, targetIds: [], probeIds: [] });
+});
+
+it('distinguishes URL ports, bare addresses and invalid TCP selections from independent endpoints', async () => {
+  mount(props({ targetType: null, targetIds: [], networkTargets: [
+    'https://db.example:5432', 'db.example', '2001:db8::10', '[2001:db8::1]', 'db:0', 'db:65536', 'db:000080',
+    'user@db.example:80', '[abc]:80', 'db..example:80', 'db?port:80',
+  ] }));
+  await ready();
+  expect(scopePreview().textContent).toContain('TCP monitor.port: Not set');
+  expect(scopePreview().textContent).toContain(scopeCopy.noTcp);
+  expect(http.post).not.toHaveBeenCalled();
+});
+
 it('requires stale targets and an unavailable model to be reselected and keeps a paused plan paused', async () => {
   const card = props({ enabled: false, model: 'missing', provider: 'primary' });
   mount({ ...card, draft: { ...card.draft, staleTargets: true } });
   expect(screen.getByText('opsPlanForm.staleTargets')).toBeTruthy();
+  expect(scopePreview().textContent).toContain('aiOps.hosts: Not set');
   expect(screen.getByText('opsPlanForm.modelUnavailable')).toBeTruthy();
   expect(submitButton().disabled).toBe(true);
   await choose('aiOps.hosts', 'Beta');
@@ -139,6 +201,7 @@ it('requires stale targets and an unavailable model to be reselected and keeps a
   await choose('workspaceModels.formLabel', 'Alternate model');
   fireEvent.click(screen.getByText('workspace.reasoningEffort.low'));
   await ready();
+  expect(scopePreview().textContent).toContain('Beta (h2)');
   fireEvent.click(submitButton());
   await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
   expect(http.post.mock.calls[0][1]).toMatchObject({

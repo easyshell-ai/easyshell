@@ -493,8 +493,10 @@ export function getSecurityScanBySubmission(key: string): Promise<ApiResponse<Se
   return request.get(`/v1/security/scans/submission/${encodeURIComponent(key)}`);
 }
 
-export function getSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
-  return request.get(`/v1/security/scans/${id}`);
+export function getSecurityScan(id: number, signal?: AbortSignal): Promise<ApiResponse<SecurityScan>> {
+  const path = `/v1/security/scans/${id}`;
+  return signal ? request.get(path, { signal, reject4xxEnvelope: true, headers: { 'Cache-Control': 'no-store' } })
+    : request.get(path);
 }
 
 export interface SecurityInvestigationEdit {

@@ -2,7 +2,8 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } fr
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../i18n/visibleError';
-import { getChatSessions, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, decidePlatformOperation } from '../api/ai';
+import { deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, decidePlatformOperation } from '../api/ai';
+import { createChatSessionList } from './chatSessionList';
 import type { ChatContextView } from '../api/chatContext';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
@@ -813,7 +814,12 @@ export function useAiChat(options?: {
     };
   }, []);
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
-  const sessionsRequestRef = useRef(0);
+  const [sessionList] = useState(() => createChatSessionList(deletedSessions, setSessions, () => setLoadingSessions(false)));
+  const { loadSessions } = sessionList;
+  useLayoutEffect(() => sessionList.reset, [sessionList]);
+  const discoverSetup = useCallback((sessionId: string, epoch: number) => {
+    if (mountedRef.current && epoch === sessionEpoch) sessionList.discoverSetup(sessionId, epoch);
+  }, [sessionList, sessionEpoch]);
   const recoverRunRef = useRef<(run: ChatRunSnapshot, messages: AiChatMessage[], persistedAssistantId?: number) => void>(() => {});
   const detachStream = useCallback(() => {
     unsubscribeStreamRef.current?.();
@@ -1034,7 +1040,7 @@ export function useAiChat(options?: {
       setReviewSessions(new Set());
       setRecoveryLinks(undefined);
       detachStream();
-      sessionsRequestRef.current++;
+      sessionList.reset();
       setLoadingSessions(true);
       setSessionEpoch(getSessionEpoch());
       contextRefreshBlocked.current.clear();
@@ -1081,7 +1087,7 @@ export function useAiChat(options?: {
       setApprovalLoading(false);
     });
   }, [clearAttachments, clearModelRun, clearPendingOutgoing, clearTitleRefresh, detachStream, setMessages,
-    setMessagePagination, setTerminalReply]);
+    sessionList, setMessagePagination, setTerminalReply]);
 
   const releaseView = useCallback(() => {
     clearTitleRefresh();
@@ -1112,19 +1118,6 @@ export function useAiChat(options?: {
     });
     return releaseView;
   }, [attachToActiveStream, releaseView, setMessagePagination, setMessages, setTerminalReply]);
-
-  const loadSessions = useCallback(() => {
-    const epoch = getSessionEpoch();
-    const request = ++sessionsRequestRef.current;
-    const valid = () => mountedRef.current && epoch === getSessionEpoch() && request === sessionsRequestRef.current;
-    return getChatSessions().then(res => {
-      if (valid() && res.code === 200) {
-        setSessions((res.data || []).filter(session => !deletedSessions.has(session.id)));
-      }
-    }).catch(() => { /* Preserve the previous list on a failed refresh. */ }).finally(() => {
-      if (valid()) setLoadingSessions(false);
-    });
-  }, []);
 
   useEffect(() => {
     if (sessionEpoch === getSessionEpoch()) void loadSessions();
@@ -1572,7 +1565,6 @@ export function useAiChat(options?: {
       sessionMessageCache.delete(sessionId);
       targetSelections.delete(sessionId);
       notifyTargets();
-      sessionsRequestRef.current++;
       setSessions(prev => prev.filter(session => session.id !== sessionId));
       void loadSessions();
       if (currentSessionIdRef.current === sessionId) {
@@ -1637,7 +1629,7 @@ export function useAiChat(options?: {
       if (res.code !== 200 || !res.data) throw new Error('update failed');
       // A list request started before this mutation may still carry the old archivedAt/title.
       // Invalidate it before publishing the authoritative response.
-      sessionsRequestRef.current++;
+      sessionList.invalidate();
       setSessions(prev => prev.map(item => {
         if (item.id !== sessionId) return item;
         const next = { ...item, ...res.data };
@@ -1650,7 +1642,7 @@ export function useAiChat(options?: {
     } catch {
       if (mountedRef.current && epoch === getSessionEpoch()) message.error(t('workspace.updateFailed'));
     }
-  }, [t]);
+  }, [sessionList, t]);
 
   const handleCopyMessage = useCallback((content: string) => {
     const fallbackCopy = (text: string) => {
@@ -3222,7 +3214,7 @@ export function useAiChat(options?: {
 
   return {
     token,
-    accountId, sessions, currentSessionId, loadingSessions,
+    accountId, sessions, currentSessionId, loadingSessions, discoverSetup,
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
     messages, loading, loadingMessages, pendingMessages,
     runState, recovering, runIssue, runUnavailable, verifyingRun, retryRun, withdrawTranscript, readingHistory, stopPending: !!stopReceipt,

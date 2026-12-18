@@ -288,7 +288,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           <span>{t('workspace.searchTitle')}</span>
         </button>
       </div>
-      <div className="ai-chat-sidebar-list">
+      <div className="ai-chat-sidebar-list" style={{ overflowAnchor: 'none' }}>
         {runningSessions.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.runningSessions')}>
           <div className="workspace-sidebar-label workspace-running-label">
             {(!unavailable || runningSessions.some(session => localRuns.has(session.id))) && <span className="workspace-running-dot" aria-hidden="true" />}

@@ -4,8 +4,10 @@ import { RightOutlined, WarningOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { cancelBusinessDraft, type BusinessDraft } from '../../../api/businessDrafts';
 import { getSessionEpoch } from '../../../api/request';
+import { readFailure } from '../../../api/readFailure';
 import type { VerifiedSession } from '../../../contexts/verifiedSession';
 import translations from '../../../i18n/businessDrafts.json';
+import cardReads from '../../../i18n/chatCardReads.json';
 import { normalizeLanguage } from '../../../i18n/localeResources';
 import { OPS_PLANS_PATH } from '../../../router/paths';
 import BusinessReceipt, { CancelledReceipt } from './BusinessReceipt';
@@ -96,21 +98,27 @@ function ClosedDraft({ draft, actor, sameOwner, reopen }: CardProps & { reopen: 
 
 function VerifiedCard({ draft, actor, sameOwner }: CardProps) {
   const { t, i18n } = useTranslation();
-  const copy = translations[normalizeLanguage(i18n.resolvedLanguage || i18n.language)];
+  const locale = normalizeLanguage(i18n.resolvedLanguage || i18n.language);
+  const copy = translations[locale];
   const [closed, setClosed] = useState(false);
   const [expected, setExpected] = useState(draft);
   // A domain response retires this editor immediately. Only the authoritative draft can link to a receipt.
   const { epoch, userId } = actor;
   const load = useCallback((signal: AbortSignal) => readAfterEdits(expected, { epoch, userId }, signal),
     [expected, epoch, userId]);
-  const { data, loading, reload } = useEvidenceRead(load, !closed);
+  const { data, loading, cause, reload } = useEvidenceRead(load, !closed);
   if (closed) return <ClosedDraft draft={expected} actor={actor} sameOwner={sameOwner}
     reopen={next => { setExpected(next); reload(); setClosed(false); }} />;
   if (loading) return <span role="status">{copy.checking}</span>;
-  if (!data) return <div className="chat-evidence-warning" role="status">
-    <WarningOutlined aria-hidden /> {expected.businessId != null || expected.cancelled ? copy.receiptFailed : copy.unavailable}
-    <Button size="small" onClick={reload}>{t('common.retry')}</Button>
-  </div>;
+  if (!data) {
+    const failure = readFailure(cause);
+    const unavailable = expected.businessId != null || expected.cancelled ? copy.receiptFailed : copy.unavailable;
+    return <div className="chat-evidence-warning" role="status">
+      <WarningOutlined aria-hidden /> {failure === 'denied' ? cardReads[locale].draftDenied
+        : failure === 'missing' ? cardReads[locale].draftMissing : unavailable}
+      {(failure === 'temporary' || failure === 'invalid') && <Button size="small" onClick={reload}>{t('common.retry')}</Button>}
+    </div>;
+  }
   return <CheckedDraft draft={data} actor={actor} sameOwner={sameOwner} recheck={next => { setExpected(next); reload(); }}
     close={saved => { setExpected(saved); setClosed(true); }} />;
 }

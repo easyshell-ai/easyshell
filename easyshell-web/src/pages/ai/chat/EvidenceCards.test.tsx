@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getEvidenceBlock, scanEvidencePath, type ActionEvidence, type OperationBinding } from '../../../api/chatEvidence';
-import request from '../../../api/request';
+import request, { clearSession, getSessionEpoch } from '../../../api/request';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
+import cardReads from '../../../i18n/chatCardReads.json';
+import draftCopy from '../../../i18n/businessDrafts.json';
 import { evidenceLabels } from '../../../i18n/chatEvidence';
 import { SUPPORTED_LANGUAGES } from '../../../i18n/localeResources';
 import { siteDomainLabel } from '../../../locales/siteDomains';
@@ -18,6 +21,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({
 vi.mock('./InvestigationReceipt', () => ({
   default: ({ value }: { value: ActionEvidence }) => <section data-testid="receipt">{JSON.stringify(value)}</section>,
 }));
+vi.mock('../OpsPlanEditor', () => ({ OpsPlanCardForm: () => <input aria-label="Verified plan" /> }));
 
 const ok = <T,>(data: T) => ({ code: 200, data });
 const get = () => vi.spyOn(request, 'get');
@@ -528,13 +532,110 @@ it.each([
   expect(screen.queryByText(/private/)).toBeNull();
 });
 
+const copy = cardReads['en-US'];
+const plan = { id: 'draft-1', type: 'OPS_PLAN', fields: { objective: 'private suggestion' }, version: 1 };
+const withForm = ok({ items: [{ kind: 'FORM', value: plan }] });
+const asOwner = (readOnly = false) => <VerifiedSessionContext.Provider value={{ userId: 7, epoch: getSessionEpoch() }}>
+  <EvidenceCards sessionId="s" messageId={91} latest readOnly={readOnly} />
+</VerifiedSessionContext.Provider>;
+
+it('distinguishes card loading, errors, loss of access and empty evidence in every locale', () => {
+  for (const { code } of SUPPORTED_LANGUAGES) {
+    const values = cardReads[code];
+    expect(Object.keys(values).sort()).toEqual(Object.keys(copy).sort());
+    expect(Object.values(values).every(value => value.trim())).toBe(true);
+    expect(new Set(Object.values(values)).size).toBe(Object.keys(copy).length);
+  }
+});
+
+it('recovers the latest form without opening sources, retrying only the failed layer by GET', async () => {
+  let release!: (response: unknown) => void;
+  const read = get().mockRejectedValueOnce({ code: 'ERR_NETWORK' })
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValueOnce({ code: 503, data: plan }).mockResolvedValueOnce(ok(plan));
+  const write = vi.spyOn(request, 'put');
+  const send = post();
+  render(asOwner());
+  const toggle = screen.getByRole('button', { name: 'Sources and tools', expanded: false });
+  expect((await screen.findByRole('alert')).textContent).toContain(copy.evidenceFailed);
+  fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+  expect(screen.getByRole('status').textContent).toBe(copy.evidenceLoading);
+  expect(screen.queryByText('common.retry')).toBeNull();
+  await act(async () => release(withForm));
+  expect(toggle.isConnected).toBe(false);
+  expect(screen.getByText(draftCopy['en-US'].unavailable)).toBeTruthy();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+  await screen.findByRole('textbox', { name: 'Verified plan' });
+  expect(read.mock.calls.map(([url, config]) => [url, config?.params])).toEqual([
+    ['/v1/ai/chat/sessions/s/evidence', { messageId: 91 }], ['/v1/ai/chat/sessions/s/evidence', { messageId: 91 }],
+    ['/v1/ai/chat/drafts/draft-1', undefined], ['/v1/ai/chat/drafts/draft-1', undefined],
+  ]);
+  expect(write).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(['evidence', 'draft'] as const)('withdraws %s access on denial even when the response contains a form', async layer => {
+  const read = get();
+  if (layer === 'draft') read.mockResolvedValueOnce(withForm).mockResolvedValueOnce({ code: 200, errorCode: 'FORBIDDEN', data: plan });
+  else read.mockRejectedValueOnce({ response: { status: 503, data: { code: 403, data: withForm.data } } });
+  render(asOwner());
+  await screen.findByText(layer === 'draft' ? copy.draftDenied : copy.evidenceDenied);
+  expect(screen.queryByText('common.retry')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(document.body.textContent).not.toContain('private suggestion');
+  expect(read).toHaveBeenCalledTimes(layer === 'draft' ? 2 : 1);
+});
+
+it('does not recover editing or scan controls through a read-only review retry', async () => {
+  const read = get().mockResolvedValueOnce({ code: 503 }).mockResolvedValueOnce(ok({ items: [
+    ...withForm.data.items, { kind: 'ACTION', value: action },
+  ] }));
+  render(asOwner(true));
+  fireEvent.click(await screen.findByText('common.retry'));
+  fireEvent.click(await screen.findByRole('button', { name: /Security scans #83/ }));
+  expect(JSON.parse(screen.getByTestId('receipt').textContent!)).toEqual({ ...action, canStop: false });
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it.each(['view', 'epoch'] as const)('drops a collapsed evidence retry after loss of the editable %s', async change => {
+  let release!: (response: unknown) => void;
+  const read = get().mockResolvedValueOnce({ code: 502 })
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValue(withForm);
+  const view = render(asOwner());
+  fireEvent.click(await screen.findByText('common.retry'));
+  const signal = read.mock.calls[1][1]?.signal;
+  if (change === 'view') view.rerender(asOwner(true));
+  else act(() => clearSession());
+  expect(signal?.aborted).toBe(true);
+  await act(async () => release(withForm));
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(read.mock.calls.every(([url]) => url.endsWith('/evidence'))).toBe(true);
+  if (change === 'epoch') expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a transport 404 silent only for actionsOnly, and distinguishes an empty successful read', async () => {
+  const read = get().mockRejectedValueOnce({ response: { status: 404, data: { code: 404 } } })
+    .mockRejectedValueOnce({ response: { status: 404, data: { code: 403 } } }).mockResolvedValueOnce(ok({ items: [] }));
+  const view = render(<EvidenceCards sessionId="s" messageId={1} actionsOnly />);
+  await act(async () => {});
+  expect(view.container.childElementCount).toBe(0);
+  view.rerender(<EvidenceCards sessionId="s" messageId={2} actionsOnly />);
+  await screen.findByText(copy.evidenceDenied);
+  view.rerender(<EvidenceCards sessionId="s" messageId={3} latest />);
+  await screen.findByText(copy.empty);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('detaches obsolete reads, retries errors by GET, and never attributes old evidence to a new run', async () => {
   let resolve!: (value: unknown) => void;
   const read = get().mockImplementationOnce(() => new Promise(done => { resolve = done; }))
-    .mockResolvedValueOnce({ code: 403 }).mockResolvedValueOnce(ok({ items: [] }));
+    .mockResolvedValueOnce({ code: 503 }).mockResolvedValueOnce(ok({ items: [] }));
   const { rerender } = render(<EvidenceCards sessionId="s" messageId={20} />);
   fireEvent.click(screen.getByRole('button'));
-  expect(screen.getByRole('status').textContent).toBe('common.loading');
+  expect(screen.getByRole('status').textContent).toBe(copy.evidenceLoading);
   rerender(<EvidenceCards sessionId="s" runId="new" />);
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true);

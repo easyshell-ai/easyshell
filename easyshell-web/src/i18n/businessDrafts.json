@@ -16,6 +16,12 @@
     "discarded": "Draft discarded · Not submitted",
     "unavailable": "Couldn’t open this draft.",
     "receiptFailed": "Couldn’t verify the result. Check again without resubmitting.",
+    "planCreated": "Plan created",
+    "originalSetup": "Initial setup",
+    "receiptTemporary": "Submitted. Status temporarily unavailable. Refresh to check again without resubmitting.",
+    "lastVerified": "Last verified:",
+    "receiptDenied": "You don’t have access to this result.",
+    "receiptMissing": "This result could not be found.",
     "sessionHint": "Handle questions and approvals in the task conversation. Its own approval settings apply."
   },
   "zh-CN": {
@@ -35,6 +41,12 @@
     "discarded": "草稿已丢弃 · 未提交",
     "unavailable": "无法打开此草稿。",
     "receiptFailed": "暂时无法核实结果，请再次核对，无需重复提交。",
+    "planCreated": "计划已创建",
+    "originalSetup": "初始配置",
+    "receiptTemporary": "已提交，状态暂未更新。请刷新查看，无需重复提交。",
+    "lastVerified": "上次核验：",
+    "receiptDenied": "你无权查看此结果。",
+    "receiptMissing": "未找到此结果。",
     "sessionHint": "请在任务会话中答复问题或处理审批。该会话使用任务自己的审批设置。"
   },
   "zh-TW": {
@@ -54,6 +66,12 @@
     "discarded": "草稿已捨棄 · 未提交",
     "unavailable": "無法開啟此草稿。",
     "receiptFailed": "暫時無法核實結果，請再次核對，無需重複提交。",
+    "planCreated": "計畫已建立",
+    "originalSetup": "初始設定",
+    "receiptTemporary": "已提交，狀態暫未更新。請重新整理以查看，無需重複提交。",
+    "lastVerified": "上次驗證：",
+    "receiptDenied": "你沒有權限查看此結果。",
+    "receiptMissing": "找不到此結果。",
     "sessionHint": "請在任務對話中回答問題或處理審批。該對話使用任務本身的審批設定。"
   },
   "ja-JP": {
@@ -73,6 +91,12 @@
     "discarded": "下書きを破棄しました · 未送信",
     "unavailable": "この下書きを開けませんでした。",
     "receiptFailed": "結果を確認できませんでした。再送信せずにもう一度確認してください。",
+    "planCreated": "プラン作成済み",
+    "originalSetup": "初期設定",
+    "receiptTemporary": "送信済みです。現在、最新の状態を取得できません。再送信せずに更新してください。",
+    "lastVerified": "最終確認：",
+    "receiptDenied": "この結果を表示する権限がありません。",
+    "receiptMissing": "この結果が見つかりません。",
     "sessionHint": "質問への回答や承認はタスクの会話で行います。タスク固有の承認設定が適用されます。"
   },
   "ko-KR": {
@@ -92,6 +116,12 @@
     "discarded": "초안 삭제됨 · 제출하지 않음",
     "unavailable": "이 초안을 열 수 없습니다.",
     "receiptFailed": "결과를 확인하지 못했습니다. 다시 제출하지 말고 결과를 다시 확인하세요.",
+    "planCreated": "계획 생성 완료",
+    "originalSetup": "초기 설정",
+    "receiptTemporary": "제출되었습니다. 일시적으로 상태를 확인할 수 없습니다. 다시 제출하지 말고 새로고침하세요.",
+    "lastVerified": "마지막 확인:",
+    "receiptDenied": "이 결과를 볼 권한이 없습니다.",
+    "receiptMissing": "이 결과를 찾을 수 없습니다.",
     "sessionHint": "질문과 승인은 작업 대화에서 처리하세요. 해당 작업의 승인 설정이 적용됩니다."
   },
   "de-DE": {
@@ -111,6 +141,12 @@
     "discarded": "Entwurf verworfen · Nicht gesendet",
     "unavailable": "Der Entwurf konnte nicht geöffnet werden.",
     "receiptFailed": "Ergebnis nicht bestätigt. Prüfen Sie es erneut, ohne die Anfrage noch einmal zu senden.",
+    "planCreated": "Plan erstellt",
+    "originalSetup": "Ersteinrichtung",
+    "receiptTemporary": "Anfrage gesendet. Der Status ist vorübergehend nicht verfügbar. Aktualisieren Sie die Ansicht, ohne die Anfrage erneut zu senden.",
+    "lastVerified": "Zuletzt geprüft:",
+    "receiptDenied": "Sie haben keinen Zugriff auf dieses Ergebnis.",
+    "receiptMissing": "Dieses Ergebnis wurde nicht gefunden.",
     "sessionHint": "Bearbeiten Sie Fragen und Freigaben im Chat der Aufgabe. Dort gelten die Freigabeeinstellungen dieser Aufgabe."
   },
   "fr-FR": {
@@ -130,6 +166,12 @@
     "discarded": "Brouillon supprimé · Non envoyé",
     "unavailable": "Impossible d’ouvrir ce brouillon.",
     "receiptFailed": "Résultat non confirmé. Vérifiez à nouveau sans renvoyer la demande.",
+    "planCreated": "Plan créé",
+    "originalSetup": "Configuration initiale",
+    "receiptTemporary": "Demande envoyée. État temporairement indisponible. Actualisez sans renvoyer la demande.",
+    "lastVerified": "Dernière vérification :",
+    "receiptDenied": "Vous n’avez pas accès à ce résultat.",
+    "receiptMissing": "Ce résultat est introuvable.",
     "sessionHint": "Répondez aux questions et traitez les approbations dans la conversation de la tâche. Ses propres paramètres d’approbation s’appliquent."
   },
   "es-ES": {
@@ -149,6 +191,12 @@
     "discarded": "Borrador descartado · Sin enviar",
     "unavailable": "No se pudo abrir el borrador.",
     "receiptFailed": "No se pudo confirmar el resultado. Compruébalo de nuevo sin reenviar la solicitud.",
+    "planCreated": "Plan creado",
+    "originalSetup": "Configuración inicial",
+    "receiptTemporary": "Solicitud enviada. El estado no está disponible temporalmente. Actualiza sin volver a enviar la solicitud.",
+    "lastVerified": "Última verificación:",
+    "receiptDenied": "No tienes acceso a este resultado.",
+    "receiptMissing": "No se encontró este resultado.",
     "sessionHint": "Gestiona las preguntas y aprobaciones en el chat de la tarea. Allí se aplican los ajustes de aprobación de esa tarea."
   },
   "pt-BR": {
@@ -168,6 +216,12 @@
     "discarded": "Rascunho descartado · Não enviado",
     "unavailable": "Não foi possível abrir este rascunho.",
     "receiptFailed": "Não foi possível confirmar o resultado. Verifique de novo sem reenviar a solicitação.",
+    "planCreated": "Plano criado",
+    "originalSetup": "Configuração inicial",
+    "receiptTemporary": "Solicitação enviada. Status temporariamente indisponível. Atualize sem reenviar a solicitação.",
+    "lastVerified": "Última verificação:",
+    "receiptDenied": "Você não tem acesso a este resultado.",
+    "receiptMissing": "Este resultado não foi encontrado.",
     "sessionHint": "Responda às perguntas e gerencie as aprovações no chat da tarefa. As configurações de aprovação da própria tarefa se aplicam lá."
   },
   "ru-RU": {
@@ -187,6 +241,12 @@
     "discarded": "Черновик удалён · Не отправлен",
     "unavailable": "Не удалось открыть черновик.",
     "receiptFailed": "Результат не подтверждён. Проверьте ещё раз, не отправляя запрос повторно.",
+    "planCreated": "План создан",
+    "originalSetup": "Первичная настройка",
+    "receiptTemporary": "Запрос отправлен. Статус временно недоступен. Обновите данные, не отправляя запрос повторно.",
+    "lastVerified": "Последняя проверка:",
+    "receiptDenied": "У вас нет доступа к этому результату.",
+    "receiptMissing": "Результат не найден.",
     "sessionHint": "Отвечайте на вопросы и рассматривайте запросы на одобрение в чате задачи. Там действуют настройки одобрения этой задачи."
   }
 }
