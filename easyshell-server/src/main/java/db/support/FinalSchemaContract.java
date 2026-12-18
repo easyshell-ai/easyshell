@@ -27,8 +27,136 @@ public final class FinalSchemaContract {
                     "deleted", "observation_source", "observation_task_id", "evidence_session_id", "evidence_task_id", "updated_at"),
             "host_inventory_entry_audit", Set.of("agent_id", "generation", "entry_id", "revision", "action",
                     "actor_id", "origin", "chat_approved", "changed_at", "before_json", "after_json"));
+    private static final Map<String, Set<String>> MONITOR_TRIGGER_COLUMNS = Map.of(
+            "monitor_trigger", Set.of("id", "probe_id", "probe_version", "collection_revision", "owner_id",
+                    "version", "name", "metric", "unit", "comparator", "threshold", "consecutive",
+                    "recovery_threshold", "recovery_consecutive", "enabled", "retired", "after_run_id",
+                    "last_run_id", "hit_count", "clear_count", "firing", "episode", "last_fired_at",
+                    "last_recovered_at", "created_at", "updated_at", "member_state_json", "measure_after",
+                    "window_seconds", "window_state_json", "window_run_id"),
+            "monitor_subscription", Set.of("id", "trigger_id", "version", "destination", "scope_key",
+                    "authorized_metric", "binding_revision", "plan_id", "agent_id", "generation", "enabled",
+                    "retired", "after_run_id", "measure_after", "last_episode", "incident_id", "created_at", "updated_at"),
+            "monitor_trigger_change", Set.of("id", "trigger_id", "version", "actor_id", "action",
+                    "snapshot_json", "created_at"),
+            "monitor_subscription_change", Set.of("id", "subscription_id", "version", "actor_id", "action",
+                    "snapshot_json", "created_at"),
+            "monitor_trigger_request", Set.of("actor_id", "request_key", "fingerprint", "trigger_id"),
+            "monitor_delivery", Set.of("id", "subscription_id", "subscription_version", "binding_revision",
+                    "trigger_version", "episode", "run_id", "edge", "payload_json", "status", "available_at",
+                    "created_at", "attempts", "error"),
+            "ai_ops_signal_state", Set.of("plan_id", "probe_id", "plan_version", "binding_version", "probe_version",
+                    "last_run_id", "last_observed_at", "latest_json", "incident_id", "after_run_id"),
+            "ai_ops_incident", Set.of("id", "plan_id", "rule_id", "probe_id", "probe_version", "binding_version",
+                    "actor_id", "target", "agent_id", "generation", "observation_agent_id", "observation_generation",
+                    "status", "session_id", "previous_session_id", "trigger_json", "latest_json", "recovery_json",
+                    "trend_json", "started_at", "updated_at", "recovered_at", "subscription_id", "subscription_version",
+                    "binding_revision", "trigger_id", "trigger_version", "trigger_episode", "wake_version"));
+    private static final Set<String> GENERATION_COLUMNS = Set.of("session_id", "actor_id", "finding_id", "agent_id",
+            "generation", "kind", "first_run_id", "saved_run_id", "invocation_id", "version_id", "version_number", "sha256");
+    private static final Set<String> INITIAL_CHAT_INPUT_COLUMNS = Set.of("id", "session_id", "run_id", "execution_user_id",
+            "requested_by", "input_kind", "delivery", "source_ref", "message_id", "queue_item_id", "continuation_id",
+            "offered_as", "send_now", "decision", "created_at");
+    private static final Set<String> CHAT_INPUT_COLUMNS;
+    static {
+        var columns = new HashSet<>(INITIAL_CHAT_INPUT_COLUMNS);
+        columns.add("delivered_digest");
+        CHAT_INPUT_COLUMNS = Set.copyOf(columns);
+    }
+    private static final String DRAFT_RECEIPT = "ai_chat_draft_receipt";
+    private static final String DRAFT_EVENT = "ai_chat_draft_event";
+    private static final String NOTIFICATION_DELIVERY = "ai_notification_delivery";
+    private static final String NOTIFICATION_CHANNEL = "ai_notification_channel";
+    private static final String INQUIRY_REQUEST = "ai_ops_inquiry_request";
+    private static final Map<String, Set<String>> BUSINESS_ACTION_COLUMNS = Map.ofEntries(
+            Map.entry("job_send_attempt", Set.of("job_id", "attempt_id", "task_id", "agent_id", "generation",
+                    "connection_id", "auth_kind", "state", "started_at", "lease_until", "finished_at", "result_status",
+                    "result_exit_code", "result_output", "result_payload", "result_coverage")),
+            Map.entry("ai_inspect_report", Set.of("id", "created_at", "created_by", "scheduled_task_id", "updated_at",
+                    "status", "task_type", "task_name", "target_summary", "ai_analysis", "script_output", "pending_task_id",
+                    "execution_task_id", "postprocess_state", "postprocess_config_json", "inspection_verdict",
+                    "notification_receipts", "analysis_deadline", "output_coverage")),
+            Map.entry(NOTIFICATION_DELIVERY, Set.of("actor_id", "key_digest", "request_digest", "channels", "created_at")),
+            Map.entry(NOTIFICATION_CHANNEL, Set.of("actor_id", "key_digest", "channel_key", "state", "receipt_json")),
+            Map.entry(INQUIRY_REQUEST, Set.of("actor_id", "key_digest", "binding_digest", "request_digest",
+                    "run_id", "active_binding", "state", "deadline", "reply_id")),
+            Map.entry("ai_ops_plan", Set.of("id", "actor_id", "version", "name", "definition_json", "enabled", "deleted",
+                    "reconciliation_error", "reconciled_at", "created_at", "updated_at", "wake_enabled", "wake_version",
+                    "approval_revision")),
+            Map.entry("ai_chat_business_draft", Set.of("id", "draft_id", "actor_id", "submission_digest", "step_key",
+                    "session_id", "turn_id", "run_id", "user_message_id", "assistant_message_id", "version",
+                    "fields_json", "targets_json", "stale_targets", "business_id", "business_digest", "chat_provider",
+                    "chat_model", "cancelled_at")),
+            Map.entry(DRAFT_RECEIPT, Set.of("draft_id", "actor_id", "session_id", "turn_id", "producer_run_id",
+                    "assistant_message_id", "step_key", "draft_version", "business_id", "business_digest", "receipt_json",
+                    "state", "created_at", "next_attempt_at", "watch_at", "run_id")),
+            Map.entry(DRAFT_EVENT, Set.of("id", "draft_id", "event_key", "kind", "state", "created_at", "next_attempt_at", "run_id")),
+            Map.entry("ai_ops_plan_submission", Set.of("actor_id", "key_digest", "request_digest", "plan_id", "created_at",
+                    "submitted_version", "configuration_session_id", "receipt_digest")),
+            Map.entry("ai_ops_start", Set.of("session_id", "start_order", "plan_id", "plan_version", "incident_id", "actor_id",
+                    "run_id", "status", "error", "claim_token", "lease_until", "created_at",
+                    "trigger_kind", "requested_by", "wake_version")),
+            Map.entry("ai_chat_delivery_receipt", Set.of("key_digest", "actor_id", "session_generation", "session_id",
+                    "request_digest", "queue_item_id", "delivery", "created_epoch_us")),
+            Map.entry("ai_chat_queued_message", Set.of("id", "session_id", "user_id", "source_ip", "request_json", "state",
+                    "attempts", "next_attempt_at", "last_error", "created_at", "updated_at", "delivery", "claim_token",
+                    "offered_as", "send_now")),
+            Map.entry("ai_chat_submission", Set.of("user_id", "key_digest", "request_digest", "state", "run_id",
+                    "session_id", "created_at", "queue_binding", "review_from_session_id", "review_incident_ref")),
+            Map.entry("ai_session_approval", Set.of("session_id", "actor_id", "scan_id", "approval_mode", "allow_low",
+                    "allow_medium", "allow_high", "version", "updated_at")),
+            Map.entry("ai_mcp_session_consent", Set.of("session_id", "actor_id", "version", "consent_id", "updated_at")),
+            Map.entry("ai_ops_repair_consent_cutover", Set.of("id", "last_legacy_id")));
+    private static final Map<String, Set<String>> SCHEDULED_SCRIPT_COLUMNS = Map.of(
+            "tag", Set.of("id", "name", "color", "created_at", "updated_at", "membership_revision"),
+            "ai_scheduled_task", Set.of("id", "name", "description", "task_type", "cron_expression", "time_zone",
+                    "target_type", "target_ids", "script_template", "ai_prompt", "enabled", "last_run_at",
+                    "next_run_at", "created_by", "execution_user_id", "notify_strategy", "notify_ai_prompt",
+                    "notify_channels", "created_at", "updated_at", "security_policy_json", "definition_version",
+                    "script_due_epoch", "overlap_policy", "ai_provider", "ai_model", "reasoning_effort"),
+            "ai_schedule_occurrence", Set.of("id", "scheduled_task_id", "slot_key", "state", "report_id",
+                    "task_id", "error", "created_at", "updated_at", "scheduled_for", "definition_version",
+                    "definition_snapshot_json", "target_snapshot_json", "scan_id", "run_id", "skip_reason",
+                    "planned_epoch", "active_schedule_id", "next_check_at", "pending_task_id", "current_wave", "halted",
+                    "trigger_kind", "requested_by"),
+            "host_security_scan", Set.of("id", "actor_user_id", "scan_type", "ai_session_id", "active_session_id",
+                    "first_ai_run_id", "first_ai_turn_id", "ai_run_id", "ai_turn_id", "scheduled_task_id", "occurrence_id",
+                    "submission_key_digest", "request_digest", "status", "coverage", "request_snapshot_json",
+                    "definition_snapshot_json", "report_state", "notification_state", "created_at", "updated_at",
+                    "started_at", "finished_at", "version", "active_schedule_key", "ai_summary"),
+            "ai_schedule_reservation", Set.of("resource_key", "occurrence_id"),
+            "ai_schedule_wave", Set.of("job_id", "occurrence_id", "task_id", "wave_no", "released", "deadline"),
+            "task", Set.of("id", "name", "script_id", "script_content", "script_type", "timeout_seconds",
+                    "status", "total_count", "success_count", "failed_count", "created_by", "source",
+                    "provenance_json", "risk_level", "approval_status", "target_agent_ids", "started_at",
+                    "finished_at", "created_at", "updated_at"));
     private static final String CHAT_SHELL_INVOCATION = "ai_chat_shell_invocation";
     private static final String WORKFLOW_RUN_ADMISSION = "workflow_run_admission";
+    private static final Map<String, Set<String>> ASSISTANT_COLUMNS = Map.of(
+            "ai_chat_evidence_ref", Set.of("id", "session_id", "run_id", "turn_id", "user_id", "message_id",
+                    "kind", "card_json", "answer_final", "created_at"),
+            "ai_chat_human_turn", Set.of("run_id", "run_order", "turn_id", "session_id", "actor_id",
+                    "submission_digest", "request_digest", "message_id", "message_digest", "context_revision", "ops_plan_id",
+                    "resource_agent_id", "workspace_cluster_id"),
+            "ai_chat_attachment", Set.of("id", "source_id", "original_name", "media_type", "size_bytes",
+                    "uploader_user_id", "session_id", "message_id", "extracted_text", "created_at"),
+            "ai_chat_scan_action", Set.of("action_id", "actor_id", "submission_digest", "step_key",
+                    "session_id", "turn_id", "message_id", "input_digest", "targets_json", "investigation_session_id",
+                    "scan_id", "start_claimed", "created_at"),
+            "ai_knowledge_document", Set.of("entry_id", "entry_version", "split_mode", "heading_level",
+                    "split_delimiter", "parser_version", "rule_hash", "block_count", "operated_by", "index_error",
+                    "retry_after_ms"),
+            "ai_knowledge_block", Set.of("entry_id", "entry_version", "rule_hash", "block_no", "heading",
+                    "document_heading", "first_line", "last_line", "block_hash", "search_body"),
+            "ai_experience_source", Set.of("session_id", "requested_digest", "state", "claim_id", "claimed_at",
+                    "source_digest", "summary_id", "summary_digest", "context_revision", "compaction_id",
+                    "last_message_id", "generated_at"),
+            "ai_experience_lesson", Set.of("summary_id", "source_digest", "ordinal", "fields_json"),
+            "ai_knowledge_connector", Set.of("id", "owner_user_id", "version", "name", "description",
+                    "connector_type", "endpoint", "dataset_id", "auth_mode", "sealed_secret", "mapping_json",
+                    "shared_dataset", "model_use", "enabled", "automatic", "allowed_terms", "probe_sequence",
+                    "trial_passed", "last_trial_at", "latency_ms", "failure", "consecutive_failures", "retry_after_ms",
+                    "created_at", "updated_at"));
 
     private FinalSchemaContract() {}
     public static Set<String> tables() {
@@ -52,17 +180,27 @@ public final class FinalSchemaContract {
         tables.addAll(Set.of("cluster_rule_template", "cluster_rule_shell_run"));
         tables.addAll(HOST_BATCH_COLUMNS.keySet());
         tables.addAll(HOST_INVENTORY_COLUMNS.keySet());
+        tables.addAll(MONITOR_TRIGGER_COLUMNS.keySet());
+        tables.addAll(BUSINESS_ACTION_COLUMNS.keySet());
+        tables.add("ai_chat_input");
+        tables.add("ai_chat_session_tool_binding");
+        tables.add("host_security_script_generation");
+        tables.addAll(SCHEDULED_SCRIPT_COLUMNS.keySet());
+        tables.addAll(ASSISTANT_COLUMNS.keySet());
+        tables.add("storage_clock");
         tables.add(CHAT_SHELL_INVOCATION);
         tables.add(WORKFLOW_RUN_ADMISSION);
         tables.addAll(Set.of("monitor_probe_observation", "monitor_probe_trend", "monitor_retention_settings",
-                "monitor_probe_dispatch",
-                "ai_ops_plan", "ai_ops_network_probe", "ai_ops_rule", "ai_ops_rule_change", "ai_ops_rule_instance",
-                "ai_ops_signal_state", "ai_ops_incident", "ai_ops_start", "ai_ops_repair_attempt",
+                "monitor_probe_dispatch", "monitor_shell_window", "monitor_passive_slot",
+                "ai_ops_network_probe", "ai_ops_rule", "ai_ops_rule_change", "ai_ops_rule_instance",
+                "ai_ops_start", "ai_ops_repair_attempt",
                 "ai_ops_repair_asset", "ai_ops_repair_authorization", "ai_ops_repair_experience",
                  "ai_ops_notice", "ai_ops_inquiry", "ai_ops_fault_group", "ai_ops_fault_signal",
                   "ai_ops_native_monitor", "ai_ops_native_monitor_change", "ai_ops_network_reuse",
                   "ai_ops_collector_consent"));
         var failures = new ArrayList<>(verify(c, tables));
+        checkAssistantIndexes(c, failures);
+        checkBusinessActions(c, failures);
         if (!failures.contains("MISSING_TABLE:" + WORKFLOW_RUN_ADMISSION)) {
             try (var statement = c.createStatement();
                  var rows = statement.executeQuery("SELECT id FROM workflow_run_admission")) {
@@ -112,7 +250,8 @@ public final class FinalSchemaContract {
                 if (!JdbcSchemaSupport.columnExists(c, table, column)) failures.add("MISSING_COLUMN:" + table + "." + column);
             }
         }
-        for (String column : List.of("appearance_initialized", "runtime_generation")) {
+        for (String column : List.of("appearance_initialized", "runtime_generation", "metric_generation",
+                "metric_sample_id", "metric_sampled_at", "metric_received_at")) {
             if (!JdbcSchemaSupport.columnExists(c, "agent", column)) failures.add("MISSING_COLUMN:agent." + column);
         }
         for (String column : List.of("pinned_at", "origin_session_id")) {
@@ -131,44 +270,434 @@ public final class FinalSchemaContract {
         if (!hasUniqueIndex(c, "cluster_rule_batch", List.of("cluster_id", "scheduled_for"))) {
             failures.add("MISSING_UNIQUE_SLOT:cluster_rule_batch.cluster_id,scheduled_for");
         }
+        failures.addAll(verifyScheduledScripts(c));
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_probe_id", "probe_id", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_evaluation_due",
+                "evaluation_state", "evaluate_after", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_evaluation_order",
+                "probe_id", "evaluation_state", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_due",
+                "dispatch_state", "next_check_at", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_target",
+                "dispatch_agent_id", "dispatch_state");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_probe", "probe_id", "dispatch_state");
+        checkIndex(c, failures, "monitor_probe", "idx_monitor_passive_due",
+                "kind", "enabled", "retired_at", "next_run_at", "id");
+        if (!hasUniqueIndex(c, "monitor_passive_slot", List.of("probe_id"))) {
+            failures.add("MISSING_UNIQUE_SLOT:monitor_passive_slot.probe_id");
+        }
+        for (var slot : List.of(List.of("probe_id", "scheduled_for"), List.of("probe_id", "intent_key"),
+                List.of("run_id"), List.of("job_id"))) {
+            String table = slot.size() == 1 ? "monitor_probe_dispatch" : "monitor_probe_run";
+            if (!hasUniqueIndex(c, table, slot)) {
+                failures.add("MISSING_UNIQUE_SLOT:" + table + "." + String.join(",", slot));
+            }
+        }
+        checkIndex(c, failures, "monitor_trigger", "idx_monitor_trigger_probe", "probe_id", "retired", "id");
+        checkIndex(c, failures, "monitor_subscription", "idx_monitor_subscription_plan", "plan_id", "retired", "trigger_id");
+        checkIndex(c, failures, "monitor_trigger_change", "idx_monitor_trigger_change", "trigger_id", "version");
+        checkIndex(c, failures, "monitor_subscription_change", "idx_monitor_subscription_change", "subscription_id", "version");
+        checkIndex(c, failures, "monitor_delivery", "idx_monitor_delivery_due", "status", "available_at", "id");
+        var monitorSlots = Map.of(
+                "monitor_passive_slot", List.of("owner_id", "fingerprint"),
+                "monitor_trigger_request", List.of("actor_id", "request_key"),
+                "monitor_subscription", List.of("trigger_id", "destination", "scope_key"),
+                "monitor_delivery", List.of("subscription_id", "binding_revision", "episode", "edge"),
+                "ai_ops_incident", List.of("subscription_id", "binding_revision", "trigger_episode"),
+                "ai_ops_signal_state", List.of("plan_id", "probe_id"),
+                "ai_ops_rule_instance", List.of("probe_id"),
+                "ai_ops_start", List.of("incident_id"));
+        for (var slot : new TreeMap<>(monitorSlots).entrySet()) {
+            if (!hasUniqueIndex(c, slot.getKey(), slot.getValue())) {
+                failures.add("MISSING_UNIQUE_SLOT:" + slot.getKey() + "." + String.join(",", slot.getValue()));
+            }
+        }
         return List.copyOf(failures);
+    }
+
+    /** The legacy profile shares these JDBC tables but has a different overall inventory. */
+    public static List<String> verifyBusinessActions(Connection c) throws SQLException {
+        var failures = new ArrayList<String>();
+        var columns = readColumns(c);
+        for (var entry : new TreeMap<>(BUSINESS_ACTION_COLUMNS).entrySet()) {
+            String table = entry.getKey();
+            if (!columns.containsKey(table)) failures.add("MISSING_TABLE:" + table);
+            checkColumns(table, entry.getValue(), columns.getOrDefault(table, Set.of()), failures);
+        }
+        checkColumns("ai_chat_input", CHAT_INPUT_COLUMNS, columns.getOrDefault("ai_chat_input", Set.of()), failures);
+        if (!columns.getOrDefault("ai_chat_session", Set.of()).contains("title_pending")) {
+            failures.add("MISSING_COLUMN:ai_chat_session.title_pending");
+        }
+        checkColumns("ai_chat_human_turn", ASSISTANT_COLUMNS.get("ai_chat_human_turn"),
+                columns.getOrDefault("ai_chat_human_turn", Set.of()), failures);
+        checkColumns("host_security_script_generation", GENERATION_COLUMNS,
+                columns.getOrDefault("host_security_script_generation", Set.of()), failures);
+        checkBusinessActions(c, failures);
+        return List.copyOf(failures);
+    }
+
+    /** Called by the original input migration, before Phase B acknowledgements exist. */
+    static List<String> verifyChatInputs(Connection c) throws SQLException {
+        var failures = new ArrayList<String>();
+        checkColumns("ai_chat_input", INITIAL_CHAT_INPUT_COLUMNS, readColumns(c).getOrDefault("ai_chat_input", Set.of()), failures);
+        checkInputIndexes(c, failures);
+        return failures;
+    }
+
+    private static void checkInputIndexes(Connection c, List<String> failures) throws SQLException {
+        checkIndex(c, failures, "ai_chat_input", "idx_chat_input_session", "session_id", "id");
+        checkIndex(c, failures, "ai_chat_input", "idx_chat_input_run", "run_id", "id");
+        for (String key : List.of("id", "message_id", "queue_item_id", "continuation_id")) {
+            if (!hasUniqueIndex(c, "ai_chat_input", List.of(key))) failures.add("MISSING_UNIQUE_SLOT:ai_chat_input." + key);
+        }
+    }
+
+    static boolean hasCollectorReceipt(Connection c) throws SQLException {
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT data_type, is_nullable, column_default FROM information_schema.columns
+                WHERE table_schema=SCHEMA() AND LOWER(table_name)='dispatch_confirmation'
+                    AND LOWER(column_name)='approved_collector_rule_id'
+                """)) {
+            return rows.next() && "BIGINT".equalsIgnoreCase(rows.getString(1))
+                    && "YES".equals(rows.getString(2)) && rows.getString(3) == null;
+        }
+    }
+
+    private static void checkPrimaryKey(Connection c, List<String> failures, String name, String... columns)
+            throws SQLException {
+        var meta = c.getMetaData();
+        String table = meta.storesUpperCaseIdentifiers() ? name.toUpperCase(Locale.ROOT) : name;
+        var key = new TreeMap<Short, String>();
+        try (var rows = meta.getPrimaryKeys(c.getCatalog(), c.getSchema(), table)) {
+            while (rows.next()) {
+                key.put(rows.getShort("KEY_SEQ"), rows.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
+            }
+        }
+        if (!List.copyOf(key.values()).equals(List.of(columns))) {
+            failures.add("MISSING_PRIMARY_KEY:" + name + "." + String.join(",", columns));
+        }
+    }
+
+    private static void checkForeignKey(Connection c, List<String> failures, String child, String parent,
+                                        boolean cascade, String... columns) throws SQLException {
+        var meta = c.getMetaData();
+        String table = meta.storesUpperCaseIdentifiers() ? child.toUpperCase(Locale.ROOT) : child;
+        String failure = "INVALID_FOREIGN_KEY:" + child + "." + String.join(",", columns);
+        try (var rows = meta.getImportedKeys(c.getCatalog(), c.getSchema(), table)) {
+            for (int i = 0; i < columns.length; i++) {
+                if (!rows.next()) {
+                    failures.add(failure);
+                    return;
+                }
+                int rule = rows.getShort("DELETE_RULE");
+                boolean validDelete = cascade ? rule == DatabaseMetaData.importedKeyCascade
+                        : rule == DatabaseMetaData.importedKeyRestrict || rule == DatabaseMetaData.importedKeyNoAction;
+                if (rows.getShort("KEY_SEQ") != i + 1 || !validDelete
+                        || !parent.equalsIgnoreCase(rows.getString("PKTABLE_NAME"))
+                        || !columns[i].equalsIgnoreCase(rows.getString("FKCOLUMN_NAME"))
+                        || !columns[i].equalsIgnoreCase(rows.getString("PKCOLUMN_NAME"))) {
+                    failures.add(failure);
+                    return;
+                }
+            }
+            if (rows.next()) failures.add(failure);
+        }
+    }
+
+    private static void checkDraftReceipt(Connection c, List<String> failures) throws SQLException {
+        checkPrimaryKey(c, failures, DRAFT_RECEIPT, "draft_id");
+        checkPrimaryKey(c, failures, DRAFT_EVENT, "id");
+        checkForeignKey(c, failures, DRAFT_RECEIPT, "ai_chat_business_draft", true, "draft_id");
+        checkForeignKey(c, failures, DRAFT_EVENT, DRAFT_RECEIPT, true, "draft_id");
+        checkIndex(c, failures, DRAFT_RECEIPT, "idx_draft_receipt_due", "state", "next_attempt_at", "draft_id");
+        checkIndex(c, failures, DRAFT_RECEIPT, "idx_draft_receipt_session", "session_id", "state", "created_at", "draft_id");
+        checkIndex(c, failures, DRAFT_RECEIPT, "idx_draft_receipt_watch", "watch_at", "draft_id");
+        checkIndex(c, failures, DRAFT_EVENT, "idx_draft_event_draft", "draft_id", "id");
+        checkIndex(c, failures, DRAFT_EVENT, "idx_draft_event_due", "state", "next_attempt_at", "id");
+        var meta = c.getMetaData();
+        boolean upper = meta.storesUpperCaseIdentifiers();
+        try (var rows = meta.getColumns(c.getCatalog(), c.getSchema(),
+                upper ? DRAFT_EVENT.toUpperCase(Locale.ROOT) : DRAFT_EVENT, upper ? "ID" : "id")) {
+            if (rows.next() && !"YES".equals(rows.getString("IS_AUTOINCREMENT"))) {
+                failures.add("INVALID_COLUMN:" + DRAFT_EVENT + ".id");
+            }
+        }
+    }
+
+    private static void checkBusinessColumns(Connection c, List<String> failures) throws SQLException {
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT LOWER(table_name), LOWER(column_name), is_nullable, column_default, LOWER(data_type),
+                       character_maximum_length, datetime_precision
+                FROM information_schema.columns WHERE table_schema=SCHEMA() AND (
+                    LOWER(table_name) IN ('ai_chat_draft_receipt','ai_chat_draft_event','ai_notification_delivery',
+                        'ai_notification_channel','ai_ops_inquiry_request')
+                    OR (LOWER(table_name)='job_send_attempt' AND LOWER(column_name)='result_coverage')
+                    OR (LOWER(table_name)='ai_inspect_report'
+                        AND LOWER(column_name) IN ('inspection_verdict','notification_receipts','analysis_deadline','output_coverage'))
+                    OR (LOWER(table_name)='ai_chat_session' AND LOWER(column_name)='title_pending')
+                    OR (LOWER(table_name)='ai_chat_submission' AND LOWER(column_name)='review_incident_ref')
+                    OR (LOWER(table_name)='ai_ops_plan' AND LOWER(column_name)='approval_revision')
+                    OR (LOWER(table_name)='ai_chat_business_draft'
+                        AND LOWER(column_name) IN ('chat_provider','chat_model','cancelled_at'))
+                    OR (LOWER(table_name)='ai_ops_plan_submission' AND LOWER(column_name)='receipt_digest'))
+                """)) {
+            while (rows.next()) {
+                String name = rows.getString(2);
+                String value = rows.getString(4);
+                String type = rows.getString(5);
+                long size = rows.getLong(6);
+                boolean varchar = "varchar".equals(type) || "character varying".equals(type);
+                boolean inquiry = INQUIRY_REQUEST.equals(rows.getString(1));
+                boolean nullable = switch (name) {
+                    case "receipt_json" -> NOTIFICATION_CHANNEL.equals(rows.getString(1));
+                    case "run_id" -> !inquiry;
+                    case "active_binding", "reply_id", "review_incident_ref" -> true;
+                    case "inspection_verdict", "notification_receipts", "analysis_deadline", "output_coverage", "result_coverage" -> true;
+                    case "watch_at", "chat_provider", "chat_model", "receipt_digest", "cancelled_at", "business_id" -> true;
+                    default -> false;
+                };
+                boolean valid = switch (name) {
+                    case "title_pending" -> ("boolean".equals(type) && "FALSE".equalsIgnoreCase(value))
+                            || ("tinyint".equals(type) && "0".equals(value));
+                    case "approval_revision" -> "bigint".equals(type) && "0".equals(value);
+                    case "chat_provider", "channels" -> varchar && size == 128 && value == null;
+                    case "chat_model" -> varchar && size == 256 && value == null;
+                    case "draft_id" -> varchar && size == 36 && value == null;
+                    case "session_id", "turn_id", "producer_run_id", "run_id" -> varchar && size == 64 && value == null;
+                    case "step_key", "channel_key" -> varchar && size == 24 && value == null;
+                    case "kind", "review_incident_ref" -> varchar && size == 32 && value == null;
+                    case "business_digest", "event_key", "receipt_digest", "key_digest", "request_digest",
+                            "binding_digest", "active_binding" ->
+                            ("char".equals(type) || "character".equals(type)) && size == 64 && value == null;
+                    case "output_coverage", "result_coverage" -> varchar && size == 16 && value == null;
+                    case "inspection_verdict" -> ("text".equals(type) || varchar && size >= 65_535) && value == null;
+                    case "receipt_json", "notification_receipts" ->
+                            ("mediumtext".equals(type) || varchar && size >= 16_777_215) && value == null;
+                    case "id", "actor_id", "assistant_message_id", "draft_version", "business_id", "reply_id" ->
+                            "bigint".equals(type) && value == null;
+                    case "state" -> varchar && size == 16
+                            && (inquiry ? value == null : "PENDING".equals(value) || "'PENDING'".equals(value));
+                    case "created_at", "next_attempt_at", "watch_at", "cancelled_at", "analysis_deadline", "deadline" ->
+                            ("datetime".equals(type) || "timestamp".equals(type)) && rows.getInt(7) == 6
+                                    && (nullable || inquiry ? value == null : "CURRENT_TIMESTAMP(6)".equalsIgnoreCase(value));
+                    default -> false;
+                };
+                if (!valid || nullable != "YES".equals(rows.getString(3))) {
+                    failures.add("INVALID_COLUMN:" + rows.getString(1) + "." + name);
+                }
+            }
+        }
+    }
+
+    private static void checkSendGuards(Connection c, List<String> failures) throws SQLException {
+        var installed = new HashSet<String>();
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT LOWER(trigger_name), LOWER(event_manipulation) FROM information_schema.triggers
+                WHERE trigger_schema=SCHEMA() AND LOWER(event_object_table)='job_send_attempt'
+                    AND action_timing='BEFORE' AND action_orientation='ROW'
+                """)) {
+            while (rows.next()) installed.add(rows.getString(1) + ":" + rows.getString(2));
+        }
+        boolean h2 = "H2".equals(c.getMetaData().getDatabaseProductName());
+        for (String event : List.of("insert", "update", "delete")) {
+            String suffix = (h2 ? "" : "_" + event) + ":" + event;
+            if (!installed.contains("trg_send_job_send_attempt" + suffix)) {
+                failures.add("MISSING_TRIGGER:job_send_attempt.trg_send_job_send_attempt" + suffix);
+            }
+            if (!event.equals("delete") && !installed.contains("trg_send_evidence" + suffix)) {
+                failures.add("MISSING_TRIGGER:job_send_attempt.trg_send_evidence" + suffix);
+            }
+        }
+    }
+
+    private static void checkBusinessActions(Connection c, List<String> failures) throws SQLException {
+        for (var key : List.of("session_id", "first_run_id", "version_id")) {
+            if (!hasUniqueIndex(c, "host_security_script_generation", List.of(key))) {
+                failures.add("MISSING_UNIQUE_SLOT:host_security_script_generation." + key);
+            }
+        }
+        if (!hasCollectorReceipt(c)) failures.add("INVALID_COLUMN:dispatch_confirmation.approved_collector_rule_id");
+        checkInputIndexes(c, failures);
+        checkPrimaryKey(c, failures, NOTIFICATION_DELIVERY, "actor_id", "key_digest");
+        checkPrimaryKey(c, failures, NOTIFICATION_CHANNEL, "actor_id", "key_digest", "channel_key");
+        checkForeignKey(c, failures, NOTIFICATION_CHANNEL, NOTIFICATION_DELIVERY, false, "actor_id", "key_digest");
+        checkPrimaryKey(c, failures, INQUIRY_REQUEST, "actor_id", "key_digest");
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT 1 FROM information_schema.table_constraints
+                WHERE table_schema=SCHEMA() AND LOWER(table_name)='ai_ops_inquiry_request'
+                    AND LOWER(constraint_name)='ck_ops_inquiry_request_state' AND constraint_type='CHECK' AND enforced='YES'
+                """)) {
+            if (!rows.next()) failures.add("MISSING_CHECK:" + INQUIRY_REQUEST + ".ck_ops_inquiry_request_state");
+        }
+        checkDraftReceipt(c, failures);
+        checkBusinessColumns(c, failures);
+        checkSendGuards(c, failures);
+        checkIndex(c, failures, "ai_inspect_report", "idx_air_analysis_deadline", "postprocess_state", "analysis_deadline", "id");
+        checkIndex(c, failures, "ai_chat_session", "idx_chat_session_owner_parent", "user_id", "parent_session_id", "id");
+        checkIndex(c, failures, "ai_chat_business_draft", "idx_business_draft_run", "run_id", "session_id", "id");
+        for (var slot : List.of(
+                Map.entry("ai_chat_business_draft", List.of("id")),
+                Map.entry("ai_chat_business_draft", List.of("draft_id")),
+                Map.entry("ai_chat_business_draft", List.of("actor_id", "submission_digest", "step_key")),
+                Map.entry("ai_chat_business_draft", List.of("step_key", "business_id")),
+                Map.entry(DRAFT_RECEIPT, List.of("run_id")),
+                Map.entry(DRAFT_EVENT, List.of("run_id")),
+                Map.entry(DRAFT_EVENT, List.of("draft_id", "event_key")),
+                Map.entry(INQUIRY_REQUEST, List.of("active_binding")),
+                Map.entry(INQUIRY_REQUEST, List.of("run_id")),
+                Map.entry(INQUIRY_REQUEST, List.of("reply_id")),
+                Map.entry("ai_ops_plan_submission", List.of("actor_id", "key_digest")),
+                Map.entry("ai_ops_plan_submission", List.of("plan_id")),
+                Map.entry("ai_chat_delivery_receipt", List.of("key_digest")),
+                Map.entry("ai_chat_delivery_receipt", List.of("queue_item_id")),
+                Map.entry("ai_session_approval", List.of("session_id", "actor_id")),
+                Map.entry("ai_mcp_session_consent", List.of("session_id", "actor_id")),
+                Map.entry("ai_mcp_session_consent", List.of("consent_id")),
+                Map.entry("ai_ops_repair_consent_cutover", List.of("id")))) {
+            if (!hasUniqueIndex(c, slot.getKey(), slot.getValue())) {
+                failures.add("MISSING_UNIQUE_SLOT:" + slot.getKey() + "." + String.join(",", slot.getValue()));
+            }
+        }
+        if (failures.stream().noneMatch(item -> item.startsWith("MISSING_COLUMN:ai_ops_repair_consent_cutover."))) {
+            try (var statement = c.createStatement();
+                 var rows = statement.executeQuery("SELECT id,last_legacy_id FROM ai_ops_repair_consent_cutover")) {
+                if (!rows.next() || rows.getInt(1) != 1 || rows.getLong(2) < 0 || rows.wasNull() || rows.next()) {
+                    failures.add("INVALID_SINGLETON:ai_ops_repair_consent_cutover");
+                }
+            }
+        }
+    }
+
+    private static void checkAssistantIndexes(Connection c, List<String> failures) throws SQLException {
+        checkIndex(c, failures, "ai_chat_evidence_ref", "idx_chat_evidence_run", "run_id", "session_id", "id");
+        checkIndex(c, failures, "ai_chat_evidence_ref", "idx_chat_evidence_message", "message_id", "kind", "id");
+        checkIndex(c, failures, "ai_chat_subagent_notification", "idx_subagent_notif_queue_item", "queue_item_id");
+        checkIndex(c, failures, "ai_ops_inquiry", "idx_ops_inquiry_proposal", "proposal_id", "proposal_version", "user_id", "id");
+        checkIndex(c, failures, "ai_chat_submission", "idx_chat_submission_run", "run_id");
+        checkIndex(c, failures, "ai_chat_attachment", "idx_attachment_library", "uploader_user_id", "source_id", "created_at", "id");
+        checkIndex(c, failures, "ai_chat_scan_action", "idx_chat_scan_turn", "session_id", "turn_id");
+        checkIndex(c, failures, "ai_knowledge_connector", "idx_knowledge_connector_owner", "owner_user_id", "id");
+        checkIndex(c, failures, "ai_knowledge_connector", "idx_knowledge_connector_enabled", "enabled", "id");
+        for (var slot : List.of(
+                Map.entry("ai_chat_human_turn", List.of("run_id")),
+                Map.entry("ai_chat_human_turn", List.of("actor_id", "submission_digest")),
+                Map.entry("ai_chat_human_turn", List.of("turn_id")),
+                Map.entry("ai_chat_human_turn", List.of("message_id")),
+                Map.entry("ai_chat_human_turn", List.of("ops_plan_id")),
+                Map.entry("ai_chat_attachment", List.of("source_id", "message_id")),
+                Map.entry("ai_chat_scan_action", List.of("action_id")),
+                Map.entry("ai_chat_scan_action", List.of("actor_id", "submission_digest", "step_key")),
+                Map.entry("ai_chat_scan_action", List.of("investigation_session_id")),
+                Map.entry("ai_chat_scan_action", List.of("scan_id")),
+                Map.entry("ai_knowledge_block", List.of("entry_id", "entry_version", "rule_hash", "block_no")),
+                Map.entry("ai_experience_lesson", List.of("summary_id", "source_digest", "ordinal")))) {
+            if (!hasUniqueIndex(c, slot.getKey(), slot.getValue())) {
+                failures.add("MISSING_UNIQUE_SLOT:" + slot.getKey() + "." + String.join(",", slot.getValue()));
+            }
+        }
     }
 
     static List<String> verifyHostFacts(Connection c) throws SQLException {
         return verify(c, HOST_FACTS_TABLES);
     }
 
+    static List<String> verifyScheduledScripts(Connection c) throws SQLException {
+        var failures = new ArrayList<String>();
+        checkIndex(c, failures, "dispatch_confirmation", "idx_dispatch_confirmation_expiry", "status", "expires_at");
+        checkIndex(c, failures, "ai_scheduled_task", "idx_schedule_script_due", "script_due_epoch");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_due", "next_check_at", "id");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_state",
+                "scheduled_task_id", "state", "planned_epoch");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_report", "report_id");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_task_id", "task_id");
+        checkIndex(c, failures, "ai_inspect_report", "idx_air_status_id", "status", "id");
+        checkIndex(c, failures, "ai_inspect_report", "idx_air_postprocess_state_id", "postprocess_state", "id");
+        checkIndex(c, failures, "ai_schedule_reservation", "idx_schedule_reservation_occurrence", "occurrence_id");
+        checkIndex(c, failures, "ai_schedule_wave", "idx_schedule_wave_occurrence", "occurrence_id", "wave_no");
+        checkIndex(c, failures, "ai_schedule_wave", "idx_schedule_wave_task", "task_id");
+        for (var slot : List.of(List.of("scheduled_task_id", "slot_key"), List.of("active_schedule_id"),
+                List.of("pending_task_id"))) {
+            if (!hasUniqueIndex(c, "ai_schedule_occurrence", slot)) {
+                failures.add("MISSING_UNIQUE_SLOT:ai_schedule_occurrence." + String.join(",", slot));
+            }
+        }
+        if (!hasUniqueIndex(c, "ai_schedule_reservation", List.of("resource_key"))) {
+            failures.add("MISSING_UNIQUE_SLOT:ai_schedule_reservation.resource_key");
+        }
+        if (!hasUniqueIndex(c, "ai_schedule_wave", List.of("job_id"))) {
+            failures.add("MISSING_UNIQUE_SLOT:ai_schedule_wave.job_id");
+        }
+        // TEXT has different metadata names across engines. Check usable capacity and nullability.
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT LOWER(table_name), LOWER(column_name) FROM information_schema.columns
+                WHERE table_schema=SCHEMA() AND (
+                    (LOWER(table_name)='ai_scheduled_task' AND LOWER(column_name)='target_ids'
+                        AND (COALESCE(character_maximum_length,0)<>4096 OR is_nullable<>'NO'))
+                    OR (LOWER(table_name)='task' AND LOWER(column_name)='target_agent_ids'
+                        AND (COALESCE(character_maximum_length,0)<5000 OR is_nullable<>'YES')))
+                """)) {
+            while (rows.next()) failures.add("INVALID_COLUMN:" + rows.getString(1) + "." + rows.getString(2));
+        }
+        return List.copyOf(failures);
+    }
+
     private static boolean hasUniqueIndex(Connection c, String tableName, List<String> expectedColumns)
             throws SQLException {
-        var indexes = new HashMap<String, SortedMap<Short, String>>();
+        return hasIndex(c, tableName, null, true, expectedColumns);
+    }
+
+    private static void checkIndex(Connection c, List<String> failures, String tableName, String indexName,
+                                   String... columns) throws SQLException {
+        if (!hasIndex(c, tableName, indexName, false, List.of(columns))) {
+            failures.add("MISSING_INDEX:" + tableName + "." + indexName);
+        }
+    }
+
+    static boolean hasIndex(Connection c, String tableName, String indexName, boolean uniqueOnly,
+                                    List<String> expectedColumns) throws SQLException {
         var meta = c.getMetaData();
         for (String table : List.of(tableName, tableName.toUpperCase(Locale.ROOT))) {
-            try (var rows = meta.getIndexInfo(c.getCatalog(), c.getSchema(), table, true, false)) {
+            var indexes = new HashMap<String, SortedMap<Short, String>>();
+            try (var rows = meta.getIndexInfo(c.getCatalog(), c.getSchema(), table, uniqueOnly, false)) {
                 while (rows.next()) {
                     String index = rows.getString("INDEX_NAME");
                     String column = rows.getString("COLUMN_NAME");
-                    if (index != null && column != null) {
+                    if (index != null && column != null && (indexName == null || indexName.equalsIgnoreCase(index))) {
                         indexes.computeIfAbsent(index, ignored -> new TreeMap<>())
                                 .put(rows.getShort("ORDINAL_POSITION"), column.toLowerCase(Locale.ROOT));
                     }
                 }
             }
+            if (indexes.values().stream().anyMatch(columns -> List.copyOf(columns.values()).equals(expectedColumns))) {
+                return true;
+            }
         }
-        return indexes.values().stream().anyMatch(columns -> List.copyOf(columns.values()).equals(expectedColumns));
+        return false;
     }
 
-    private static List<String> verify(Connection c, Set<String> extraTables)throws SQLException {
-        List<String> failures=new ArrayList<>();
-        Set<String> actual=new TreeSet<>();
+    private static Map<String, Set<String>> readColumns(Connection c) throws SQLException {
         Map<String,Set<String>> columns=new HashMap<>();
         try(var s=c.createStatement();var r=s.executeQuery("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema=SCHEMA()")) {
             while(r.next()) {
                 String table=r.getString(1).toLowerCase(Locale.ROOT);
                 if(table.equals("flyway_schema_history"))continue;
-                actual.add(table);
                 columns.computeIfAbsent(table,k->new HashSet<>()).add(r.getString(2).toLowerCase(Locale.ROOT));
             }
         }
+        return columns;
+    }
+
+    private static void checkColumns(String table, Set<String> expected, Set<String> found, List<String> failures) {
+        expected.stream().sorted().filter(name -> !found.contains(name))
+                .forEach(name -> failures.add("MISSING_COLUMN:" + table + "." + name));
+        found.stream().sorted().filter(name -> !expected.contains(name))
+                .forEach(name -> failures.add("UNEXPECTED_COLUMN:" + table + "." + name));
+    }
+
+    private static List<String> verify(Connection c, Set<String> extraTables)throws SQLException {
+        List<String> failures=new ArrayList<>();
+        var columns = readColumns(c);
+        var actual = new TreeSet<>(columns.keySet());
         Set<String> expected = new TreeSet<>(tables());
         expected.addAll(extraTables);
         for(String table:expected)if(!actual.contains(table))failures.add("MISSING_TABLE:"+table);
@@ -230,13 +759,32 @@ public final class FinalSchemaContract {
                 Map.entry("ai_extension_credential",Set.of("extension_id","user_id","ciphertext","updated_at")),
                 Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));
          var checkedColumns = new TreeMap<>(exactColumns);
+         if (expected.contains("ai_chat_business_draft")) checkedColumns.putAll(BUSINESS_ACTION_COLUMNS);
+         if (expected.contains("ai_chat_input")) checkedColumns.put("ai_chat_input", CHAT_INPUT_COLUMNS);
+         if (expected.contains("host_security_script_generation")) {
+             checkedColumns.put("host_security_script_generation", GENERATION_COLUMNS);
+         }
+         if (expected.contains("ai_chat_session_tool_binding")) {
+             checkedColumns.put("ai_chat_session_tool_binding", Set.of("session_id", "revision", "tools_json"));
+         }
+         if (expected.contains("ai_chat_evidence_ref")) {
+             checkedColumns.putAll(ASSISTANT_COLUMNS);
+             var sessionColumns = new HashSet<>(checkedColumns.get("ai_chat_session"));
+             sessionColumns.add("review_incident_ref");
+             sessionColumns.add("title_pending");
+             checkedColumns.put("ai_chat_session", sessionColumns);
+             checkedColumns.put("ai_ops_inquiry", Set.of("id", "session_id", "user_id", "question", "answer",
+                     "created_at", "task_id", "proposal_id", "proposal_version", "wait_id", "wait_version"));
+         }
           HOST_BATCH_COLUMNS.forEach((table, names) -> {
               if (expected.contains(table)) checkedColumns.put(table, names);
           });
-           HOST_INVENTORY_COLUMNS.forEach((table, names) -> {
-               if (expected.contains(table)) checkedColumns.put(table, names);
-           });
-           if (expected.contains(CHAT_SHELL_INVOCATION)) {
+            HOST_INVENTORY_COLUMNS.forEach((table, names) -> {
+                if (expected.contains(table)) checkedColumns.put(table, names);
+            });
+            if (expected.contains("ai_schedule_wave")) checkedColumns.putAll(SCHEDULED_SCRIPT_COLUMNS);
+            if (expected.contains("storage_clock")) checkedColumns.put("storage_clock", Set.of("id", "storage_offset"));
+            if (expected.contains(CHAT_SHELL_INVOCATION)) {
                checkedColumns.put(CHAT_SHELL_INVOCATION, Set.of("invocation_id", "session_id", "actor_user_id",
                        "origin_run_id", "tool_name", "command_preview", "approval_task_id", "dispatched_task_id",
                        "assistant_message_id", "created_at"));
@@ -245,20 +793,43 @@ public final class FinalSchemaContract {
                continuationColumns.add("parent_link_required");
                checkedColumns.put("ai_chat_continuation", continuationColumns);
            }
-            if (expected.contains("monitor_probe_observation")) {
-                var probeColumns = new HashSet<>(checkedColumns.get("monitor_probe"));
-                probeColumns.addAll(Set.of("managed", "retention_days", "retention_enabled", "retired_at"));
-                checkedColumns.put("monitor_probe", probeColumns);
-                var runColumns = new HashSet<>(checkedColumns.get("monitor_probe_run"));
-                runColumns.addAll(Set.of("lease_until", "probe_version", "trusted"));
-                checkedColumns.put("monitor_probe_run", runColumns);
-            }
+             if (expected.contains("monitor_probe_observation")) {
+                  var probeColumns = new HashSet<>(checkedColumns.get("monitor_probe"));
+                  probeColumns.addAll(Set.of("managed", "retention_days", "retention_enabled", "retired_at"));
+                  if (expected.contains("ai_chat_evidence_ref")) {
+                      probeColumns.addAll(Set.of("raw_run_pruned_from", "raw_run_pruned_through",
+                              "raw_metric_pruned_from", "raw_metric_pruned_through"));
+                  }
+                 var runColumns = new HashSet<>(checkedColumns.get("monitor_probe_run"));
+                 runColumns.addAll(Set.of("lease_until", "probe_version", "trusted"));
+                  if (expected.contains("monitor_trigger")) {
+                     checkedColumns.putAll(MONITOR_TRIGGER_COLUMNS);
+                     probeColumns.addAll(Set.of("trigger_mode", "trigger_cutover_run_id", "consume_shell_version",
+                             "collection_revision"));
+                     runColumns.addAll(Set.of("collection_revision", "evaluation_state", "evaluate_after",
+                             "evaluation_attempts", "reading_valid"));
+                  }
+                   if (expected.contains("monitor_passive_slot")) {
+                       probeColumns.addAll(Set.of("sample_at", "sample_revision", "sample_trusted",
+                               "coverage_revision", "coverage_expected", "coverage_count"));
+                       checkedColumns.put("monitor_passive_slot", Set.of("owner_id", "fingerprint", "probe_id"));
+                   }
+                  if (expected.contains("monitor_shell_window")) {
+                      probeColumns.add("raw_run_count");
+                      checkedColumns.put("monitor_shell_window", Set.of("id"));
+                      checkedColumns.put("monitor_probe_dispatch", Set.of("task_id", "evidence_ref", "run_id",
+                              "job_id", "agent_id", "generation", "send_deadline"));
+                      runColumns.addAll(Set.of("run_intent", "intent_key", "scheduled_for", "dispatch_state",
+                              "next_check_at", "send_deadline", "result_deadline", "dispatch_actor_id",
+                              "dispatch_agent_id", "dispatch_generation", "dispatch_timeout", "bound_task_id"));
+                  }
+                 checkedColumns.put("monitor_probe", probeColumns);
+                 checkedColumns.put("monitor_probe_run", runColumns);
+             }
           checkedColumns.forEach((table,names)->{
               if ((HOST_FACTS_TABLES.contains(table) || RULE_TABLES.contains(table) || TAG_SUGGESTION_TABLES.contains(table))
                       && !expected.contains(table)) return;
-            var found=columns.getOrDefault(table,Set.of());
-            names.stream().sorted().filter(name->!found.contains(name)).forEach(name->failures.add("MISSING_COLUMN:"+table+"."+name));
-            found.stream().sorted().filter(name->!names.contains(name)).forEach(name->failures.add("UNEXPECTED_COLUMN:"+table+"."+name));
+            checkColumns(table, names, columns.getOrDefault(table, Set.of()), failures);
         });
         for (String name : new String[]{"runtime_json", "runtime_updated_at"}) {
             if (!columns.getOrDefault("agent", Set.of()).contains(name)) failures.add("MISSING_COLUMN:agent." + name);

@@ -9,7 +9,7 @@ import java.util.zip.CRC32;
 
 public class V1_2_52__ai_extensions extends BaseJavaMigration {
     private static final ClassPathResource SCRIPT = new ClassPathResource(
-            "db/preview-sql/V1_2_82__ai_extensions.sql");
+            "db/preview-sql/V1_2_82__ai_extensions.sql", V1_2_52__ai_extensions.class.getClassLoader());
 
     @Override
     public Integer getChecksum() {

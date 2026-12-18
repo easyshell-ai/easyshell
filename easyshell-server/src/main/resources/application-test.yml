@@ -13,10 +13,10 @@ spring:
 
   jpa:
     hibernate:
-      # Hibernate manages legacy tables with create-drop; Flyway creates the five workflow tables.
-      # WorkflowSchemaFilterProvider keeps their scopes disjoint, as in production.
-      ddl-auto: create-drop
-    show-sql: true
+      # Flyway supplies the whole schema, including legacy tables and evidence guards.
+      # Recreating mapped tables here would discard migrated constraints and triggers.
+      ddl-auto: none
+    show-sql: false
     properties:
       hibernate:
         format_sql: true

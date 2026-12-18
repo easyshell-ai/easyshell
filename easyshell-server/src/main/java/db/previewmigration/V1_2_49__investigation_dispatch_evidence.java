@@ -10,7 +10,8 @@ import java.util.zip.CRC32;
 
 public class V1_2_49__investigation_dispatch_evidence extends BaseJavaMigration {
     private static final ClassPathResource SCRIPT = new ClassPathResource(
-            "db/preview-sql/V1_2_80__investigation_dispatch_evidence.sql");
+            "db/preview-sql/V1_2_80__investigation_dispatch_evidence.sql",
+            V1_2_49__investigation_dispatch_evidence.class.getClassLoader());
 
     @Override public Integer getChecksum() {
         try (var input = SCRIPT.getInputStream()) {

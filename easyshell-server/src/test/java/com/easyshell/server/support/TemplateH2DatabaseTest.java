@@ -22,8 +22,11 @@ class TemplateH2DatabaseTest {
             }
             assertThat(count(a, "select count(*) from host_credential")).isEqualTo(1);
             assertThat(count(b, "select count(*) from host_credential")).isZero();
-            assertThat(count(a, "select count(*) from \"flyway_schema_history\"")).isGreaterThanOrEqualTo(83);
-            assertThat(count(b, "select count(*) from \"flyway_schema_history\"")).isGreaterThanOrEqualTo(83);
+            String current = """
+                    SELECT COUNT(*) FROM "flyway_schema_history" WHERE "version"='1.2.127' AND "success"=TRUE
+                    """;
+            assertThat(count(a, current)).isOne();
+            assertThat(count(b, current)).isOne();
         }
     }
 

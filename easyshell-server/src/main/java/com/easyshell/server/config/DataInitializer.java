@@ -3,9 +3,7 @@ package com.easyshell.server.config;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.resource.ResourceAgentService;
-import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.SystemConfig;
-import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -18,7 +16,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class DataInitializer {
 
-    private final ScriptRepository scriptRepository;
     private final SystemConfigRepository systemConfigRepository;
     private final AgentDefinitionRepository agentDefinitionRepository;
     private final com.easyshell.server.repository.SetupStateRepository setupState;
@@ -27,7 +24,6 @@ public class DataInitializer {
     @Transactional
     public void initialize() {
         setupState.lock();
-        initScriptTemplates();
         initSystemConfigs();
         initAiConfigs();
         initAiChannelConfigs();
@@ -35,55 +31,6 @@ public class DataInitializer {
         initAgenticDefaults();
         initAgentDefinitions();
         initPhase3Configs();
-    }
-
-    private void initScriptTemplates() {
-        createTemplateIfAbsent("系统信息检查",
-                "检查操作系统版本、内核版本、运行时间、内存和磁盘使用情况",
-                "#!/bin/bash\nuname -a\necho '---'\ncat /etc/os-release 2>/dev/null || echo 'N/A'\necho '---'\nuptime\necho '---'\nfree -h\necho '---'\ndf -h",
-                "bash");
-
-        createTemplateIfAbsent("网络检查",
-                "检查网络接口、监听端口、外网连通性和公网IP",
-                "#!/bin/bash\nip addr show 2>/dev/null || ifconfig\necho '---'\nss -tlnp 2>/dev/null || netstat -tlnp\necho '---'\nping -c 3 8.8.8.8\necho '---'\ncurl -s ifconfig.me && echo",
-                "bash");
-
-        createTemplateIfAbsent("进程检查",
-                "查看内存占用最高的进程和CPU使用概况",
-                "#!/bin/bash\necho '=== Top 20 Processes by Memory ==='\nps aux --sort=-%mem | head -20\necho ''\necho '=== System Load ==='\ntop -bn1 | head -15",
-                "bash");
-
-        createTemplateIfAbsent("磁盘IO检查",
-                "检查磁盘IO性能指标",
-                "#!/bin/bash\nif command -v iostat &>/dev/null; then\n  iostat -x 1 3\nelse\n  echo 'iostat not available, install sysstat package'\n  echo '---'\n  cat /proc/diskstats\nfi",
-                "bash");
-
-        createTemplateIfAbsent("安全检查",
-                "查看最近登录记录和SSH认证日志",
-                "#!/bin/bash\necho '=== Last 10 Logins ==='\nlast -10\necho ''\necho '=== Recent Auth Logs ==='\nif [ -f /var/log/auth.log ]; then\n  tail -20 /var/log/auth.log\nelse\n  journalctl -u sshd --no-pager -n 20 2>/dev/null || echo 'No auth logs found'\nfi",
-                "bash");
-
-        createTemplateIfAbsent("Docker状态检查",
-                "检查Docker容器运行状态和镜像列表",
-                "#!/bin/bash\nif command -v docker &>/dev/null; then\n  echo '=== Running Containers ==='\n  docker ps -a\n  echo ''\n  echo '=== Docker Images ==='\n  docker images\n  echo ''\n  echo '=== Docker Disk Usage ==='\n  docker system df 2>/dev/null\nelse\n  echo 'Docker is not installed'\nfi",
-                "bash");
-
-        log.info("Script templates initialized");
-    }
-
-    private void createTemplateIfAbsent(String name, String description, String content, String scriptType) {
-        if (!scriptRepository.existsByName(name)) {
-            Script script = new Script();
-            script.setName(name);
-            script.setDescription(description);
-            script.setContent(content);
-            script.setScriptType(scriptType);
-            script.setIsTemplate(true);
-            script.setIsPublic(true);
-            script.setVersion(1);
-            scriptRepository.save(script);
-            log.info("Created script template: {}", name);
-        }
     }
 
     private void initSystemConfigs() {

@@ -9,7 +9,8 @@ import java.io.IOException;
 import java.util.zip.CRC32;
 
 public class V1_2_54__shared_knowledge_bases extends BaseJavaMigration {
-    private static final ClassPathResource SCRIPT = new ClassPathResource("db/preview-sql/V1_2_84__shared_knowledge_bases.sql");
+    private static final ClassPathResource SCRIPT = new ClassPathResource(
+            "db/preview-sql/V1_2_84__shared_knowledge_bases.sql", V1_2_54__shared_knowledge_bases.class.getClassLoader());
 
     @Override public Integer getChecksum() {
         try (var input = SCRIPT.getInputStream()) {

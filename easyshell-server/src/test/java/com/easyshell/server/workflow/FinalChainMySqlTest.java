@@ -1,8 +1,15 @@
 package com.easyshell.server.workflow;
 
+import com.easyshell.server.common.time.StorageTime;
+import com.easyshell.server.config.DatabaseClockContract;
+import com.zaxxer.hikari.HikariDataSource;
+import db.support.FinalSchemaContract;
+import db.support.SendEvidenceAssertions;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -18,16 +25,42 @@ class FinalChainMySqlTest {
         String user = System.getenv("EASYSHELL_FINAL_PROOF_USER");
         String password = System.getenv("EASYSHELL_FINAL_PROOF_PASSWORD");
         assertThat(user).isNotBlank();
-        var flyway = Flyway.configure().dataSource(url, user, password)
-                .locations("classpath:db/finalmigration")
-                .baselineVersion("1.1.2").baselineOnMigrate(true)
-                .cleanDisabled(true).validateOnMigrate(true).load();
-        assertThat(flyway.migrate().migrationsExecuted).isPositive();
-        assertThat(flyway.migrate().migrationsExecuted).isZero();
-        assertThat(flyway.info().pending()).as("final migration chain must be fully applied").isEmpty();
-        assertThat(flyway.info().current()).isNotNull();
+        try (var pool = new HikariDataSource()) {
+            pool.setJdbcUrl(url);
+            pool.setUsername(user);
+            pool.setPassword(password);
+            pool.setMaximumPoolSize(4);
+            var clock = new DatabaseClockContract();
+            clock.postProcessBeforeInitialization(pool, "dataSource");
+            var flyway = Flyway.configure().dataSource(pool).callbacks(clock)
+                    .locations("classpath:db/finalmigration")
+                    .baselineVersion("1.1.2").baselineOnMigrate(true)
+                    .cleanDisabled(true).validateOnMigrate(true).load();
+            assertThat(flyway.migrate().migrationsExecuted).isPositive();
+            pool.getHikariPoolMXBean().softEvictConnections();
+            assertThat(flyway.migrate().migrationsExecuted).isZero();
+            assertThat(flyway.info().pending()).as("final migration chain must be fully applied").isEmpty();
+            assertThat(flyway.info().current()).isNotNull();
+            try (var connection = pool.getConnection();
+                 var statement = connection.createStatement();
+                 var row = statement.executeQuery("SELECT storage_offset, @@session.time_zone FROM storage_clock WHERE id=1")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString(1)).isEqualTo(StorageTime.sqlOffset());
+                assertThat(row.getString(2)).isEqualTo(StorageTime.sqlOffset());
+            }
+        }
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
+            assertThat(FinalSchemaContract.verifyCurrent(connection)).isEmpty();
+            connection.setAutoCommit(false);
+            try {
+                var db = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+                SendEvidenceAssertions.seedHistoricalResult(db);
+                SendEvidenceAssertions.verify(db);
+            } finally {
+                connection.rollback();
+                connection.setAutoCommit(true);
+            }
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
                     + "AND table_name='ai_schedule_occurrence'")).isEqualTo(1);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
@@ -88,6 +121,30 @@ class FinalChainMySqlTest {
                     + "AND table_name='ai_schedule_occurrence' AND column_name IN "
                     + "('scheduled_for','definition_version','definition_snapshot_json','target_snapshot_json',"
                     + "'scan_id','run_id','skip_reason')")).isEqualTo(7);
+            assertThat(count(statement, """
+                    SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND (
+                        (table_name='ai_scheduled_task' AND column_name='target_ids' AND data_type='varchar'
+                            AND character_maximum_length=4096 AND is_nullable='NO')
+                        OR (table_name='task' AND column_name='target_agent_ids' AND data_type='text'
+                            AND is_nullable='YES'))
+                    """)).isEqualTo(2);
+            assertThat(count(statement, """
+                    SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                        AND data_type='bigint' AND is_nullable='YES' AND column_default IS NULL AND (
+                            (table_name='ai_scheduled_task' AND column_name='script_due_epoch')
+                            OR (table_name='ai_schedule_occurrence' AND column_name IN ('planned_epoch','active_schedule_id')))
+                    """)).isEqualTo(3);
+            assertThat(count(statement, """
+                    SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                        AND data_type='timestamp' AND datetime_precision=6 AND is_nullable='YES' AND column_default IS NULL
+                        AND ((table_name='ai_schedule_occurrence' AND column_name='next_check_at')
+                            OR (table_name='ai_schedule_wave' AND column_name='deadline'))
+                    """)).isEqualTo(2);
+            assertThat(count(statement, """
+                    SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                        AND table_name='ai_schedule_occurrence' AND column_name IN ('current_wave','halted')
+                        AND is_nullable='NO' AND column_default='0'
+                    """)).isEqualTo(2);
             assertThat(count(statement, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
                     + "AND table_name='host_security_scan' AND column_name='occurrence_id' "
                     + "AND data_type='varchar' AND character_maximum_length=64")).isEqualTo(1);

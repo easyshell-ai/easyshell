@@ -25,6 +25,10 @@ public class AiChatSession extends BaseEntity {
     @Column(name = "resource_agent_id", length = 64, updatable = false)
     private String resourceAgentId;
 
+    /** Independent historical review. This reference never authorizes an operation on the incident. */
+    @Column(name = "review_incident_ref", length = 32, updatable = false)
+    private String reviewIncidentRef;
+
     public void setResourceAgentId(String resourceAgentId) {
         if (this.resourceAgentId != null && !this.resourceAgentId.equals(resourceAgentId)) {
             throw new IllegalStateException("Session resource binding cannot be changed");
@@ -37,6 +41,9 @@ public class AiChatSession extends BaseEntity {
 
     @Column(nullable = false, length = 128)
     private String title;
+
+    @Column(name = "title_pending", nullable = false)
+    private boolean titlePending;
 
     @Column(length = 32)
     private String provider;

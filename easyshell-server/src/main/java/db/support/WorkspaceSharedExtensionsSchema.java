@@ -11,7 +11,8 @@ import java.sql.SQLException;
 import java.util.zip.CRC32;
 
 public final class WorkspaceSharedExtensionsSchema {
-    private static final ClassPathResource DDL = new ClassPathResource("db/final-schema/workspace-shared-extensions.sql");
+    private static final ClassPathResource DDL = new ClassPathResource(
+            "db/final-schema/workspace-shared-extensions.sql", WorkspaceSharedExtensionsSchema.class.getClassLoader());
     private static final String SCOPE = "CONSTRAINT chk_ai_knowledge_base_scope CHECK (scope IN ('SYSTEM','USER','SHARED'))";
     private static final String SCOPE_DROP = "DROP CONSTRAINT chk_ai_knowledge_base_scope";
     private static final String KNOWLEDGE = "ALTER TABLE ai_knowledge_base ";

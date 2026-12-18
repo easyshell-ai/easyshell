@@ -39,5 +39,6 @@ public class DispatchConfirmation {
     @Column(name = "decided_at") private LocalDateTime decidedAt;
     @Column(name = "consumed_at") private LocalDateTime consumedAt;
     @Column(name = "dispatched_task_id", length = 64) private String dispatchedTaskId;
+    @Column(name = "approved_collector_rule_id") private Long approvedCollectorRuleId;
     @Version @Column(nullable = false) private Integer version = 0;
 }

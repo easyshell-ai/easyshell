@@ -11,6 +11,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class EasyShellServerApplication {
 
     public static void main(String[] args) {
+        com.easyshell.server.common.time.StorageTime.initialize();
         SpringApplication.run(EasyShellServerApplication.class, args);
     }
 }

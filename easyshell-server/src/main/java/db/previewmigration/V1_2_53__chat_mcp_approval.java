@@ -10,7 +10,7 @@ import java.util.zip.CRC32;
 
 public class V1_2_53__chat_mcp_approval extends BaseJavaMigration {
     private static final ClassPathResource SCRIPT = new ClassPathResource(
-            "db/preview-sql/V1_2_83__chat_mcp_approval.sql");
+            "db/preview-sql/V1_2_83__chat_mcp_approval.sql", V1_2_53__chat_mcp_approval.class.getClassLoader());
 
     @Override
     public Integer getChecksum() {

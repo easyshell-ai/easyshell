@@ -1,3 +1,6 @@
+import java.security.SecureRandom
+import java.util.Base64
+
 plugins {
     java
     id("org.springframework.boot") version "4.2.0"
@@ -118,6 +121,8 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Tests bypass the application entry point. Give JDBC and JPA the same storage clock as production.
+    systemProperty("user.timezone", "GMT" + (System.getenv("EASYSHELL_STORAGE_OFFSET") ?: "+00:00"))
     // On shared CPUs, Spring context startup competes with Awaitility polling.
     // Approval cases in WorkflowApiContractTest have timed out in full runs while passing alone.
     // Limit parallelism and retain failure details to make those timeouts easier to diagnose.
@@ -126,11 +131,24 @@ tasks.withType<Test> {
     // migration triggers exhaust the test JVM during the full suite.
     maxHeapSize = "1g"
     forkEvery = 20
-    // H2 2.3 compiles Java migration triggers in-process, and its javac file manager
-    // scans the entire test runtime classpath (including large provider SDK jars) for
-    // every trigger. Use the external javac process instead so migration tests stay
-    // minutes, not hours, on a full run.
+    // Short-lived test workers spend more time optimizing Spring startup than reusing it.
+    // Leave the opt-in latency benchmark on the production JVM compilation policy.
+    if (System.getenv("EASYSHELL_CHAT_DELIVERY_PERF") != "1") {
+        jvmArgs("-XX:TieredStopAtLevel=1")
+    }
+    // H2 creates a fresh JDK compiler file manager for every inline trigger. Only
+    // javac needs this smaller lookup path; the test runtime keeps its full classpath.
     systemProperty("h2.javaSystemCompiler", "true")
+    val triggerClasspath = sourceSets.main.get().output.classesDirs + classpath.filter {
+        it.name.startsWith("h2-") || it.name.startsWith("flyway-core-")
+    }
+    doFirst {
+        systemProperty("env.class.path", triggerClasspath.asPath)
+        // The workflow executor reads the process environment on its own threads.
+        // Always override any deployment key with a fresh test-only signing key.
+        val signingKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        environment("EASYSHELL_DISPATCH_HMAC_KEY", Base64.getEncoder().encodeToString(signingKey))
+    }
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showExceptions = true

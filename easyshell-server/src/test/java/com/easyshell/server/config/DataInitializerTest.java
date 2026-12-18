@@ -5,7 +5,6 @@ import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.resource.ResourceAgentService;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SetupStateRepository;
-import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.repository.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -42,7 +41,7 @@ class DataInitializerTest {
         when(agents.save(any(AgentDefinition.class))).thenAnswer(call -> {
             AgentDefinition row = call.getArgument(0); records.put(row.getName(), row); return row;
         });
-        var initializer = new DataInitializer(mock(ScriptRepository.class), configs, agents, mock(SetupStateRepository.class));
+        var initializer = new DataInitializer(configs, agents, mock(SetupStateRepository.class));
 
         initializer.initialize();
 
@@ -70,14 +69,12 @@ class DataInitializerTest {
     void restartPreservesExistingConfigAndDisabledInternalResourceTemplates() {
         var state = mock(SetupStateRepository.class);
         var users = mock(UserRepository.class);
-        var scripts = mock(ScriptRepository.class);
         var configs = mock(SystemConfigRepository.class);
         var agents = mock(AgentDefinitionRepository.class);
         var passwords = mock(PasswordEncoder.class);
         var configRecords = new HashMap<String, SystemConfig>();
         var agentRecords = new HashMap<String, AgentDefinition>();
         when(users.existsByUsername(anyString())).thenReturn(true);
-        when(scripts.existsByName(anyString())).thenReturn(true);
         when(configs.findByConfigKey(anyString())).thenAnswer(call ->
                 Optional.ofNullable(configRecords.get(call.getArgument(0))));
         when(configs.save(any(SystemConfig.class))).thenAnswer(call -> {
@@ -92,7 +89,7 @@ class DataInitializerTest {
             agentRecords.put(agent.getName(), agent);
             return agent;
         });
-        var initializer = new DataInitializer(scripts, configs, agents, state);
+        var initializer = new DataInitializer(configs, agents, state);
 
         initializer.initialize();
         SystemConfig config = configRecords.get("ai.enabled");
@@ -162,14 +159,13 @@ class DataInitializerTest {
     void unavailableIdentityStatePreventsDefaultWrites() {
             var state = mock(SetupStateRepository.class);
             var users = mock(UserRepository.class);
-            var scripts = mock(ScriptRepository.class);
             var configs = mock(SystemConfigRepository.class);
             var agents = mock(AgentDefinitionRepository.class);
             var passwords = mock(PasswordEncoder.class);
             when(state.lock()).thenThrow(new DataAccessResourceFailureException("missing state"));
-            var initializer = new DataInitializer(scripts, configs, agents, state);
+            var initializer = new DataInitializer(configs, agents, state);
 
             assertThrows(RuntimeException.class, initializer::initialize);
-            verifyNoInteractions(users, scripts, configs, agents, passwords);
+            verifyNoInteractions(users, configs, agents, passwords);
     }
 }

@@ -31,12 +31,58 @@ class FinalSchemaConsistencyCheckerTest {
                 s.execute("CREATE TABLE ai_team_work_item(id varchar PRIMARY KEY)");
                 s.execute("ALTER TABLE cluster DROP COLUMN appearance_color");
                 s.execute("ALTER TABLE host_batch_target DROP COLUMN reference_id");
+                s.execute("ALTER TABLE monitor_subscription DROP COLUMN authorized_metric");
+                s.execute("ALTER TABLE ai_ops_plan ADD COLUMN wake_after_run_id BIGINT");
+                s.execute("ALTER TABLE ai_ops_plan ALTER COLUMN approval_revision SET DEFAULT 7");
+                s.execute("ALTER TABLE ai_chat_business_draft DROP CONSTRAINT uk_business_draft_step");
+                s.execute("ALTER TABLE ai_ops_plan_submission DROP CONSTRAINT uk_ai_ops_plan_submission_plan");
+                s.execute("ALTER TABLE ai_session_approval DROP COLUMN scan_id");
+                s.execute("ALTER TABLE ai_mcp_session_consent DROP COLUMN updated_at");
+                s.execute("DELETE FROM ai_ops_repair_consent_cutover");
+                s.execute("DROP INDEX idx_monitor_run_evaluation_order");
+                s.execute("CREATE INDEX idx_monitor_run_evaluation_order ON monitor_probe_run(evaluation_state, id)");
+                s.execute("ALTER TABLE monitor_delivery DROP CONSTRAINT uq_monitor_delivery_edge");
+                s.execute("ALTER TABLE monitor_delivery ADD CONSTRAINT uq_monitor_delivery_edge "
+                        + "UNIQUE (subscription_id, subscription_version, episode, edge)");
+                s.execute("ALTER TABLE ai_scheduled_task MODIFY COLUMN target_ids VARCHAR(1024) NOT NULL");
+                s.execute("ALTER TABLE ai_schedule_occurrence DROP CONSTRAINT uk_schedule_occurrence_active");
+                s.execute("ALTER TABLE ai_schedule_wave DROP COLUMN deadline");
+                s.execute("ALTER TABLE ai_chat_session DROP COLUMN review_incident_ref");
+                s.execute("ALTER TABLE ai_chat_attachment DROP COLUMN extracted_text");
+                s.execute("ALTER TABLE ai_chat_scan_action DROP CONSTRAINT uk_chat_scan_step");
+                s.execute("ALTER TABLE ai_chat_human_turn DROP CONSTRAINT uk_human_turn_submission");
+                s.execute("ALTER TABLE ai_knowledge_connector DROP COLUMN sealed_secret");
+                s.execute("ALTER TABLE monitor_probe DROP COLUMN raw_metric_pruned_through");
+                s.execute("DROP INDEX idx_chat_evidence_run");
+                s.execute("DROP INDEX idx_air_postprocess_state_id");
+                s.execute("CREATE INDEX idx_air_postprocess_state_id ON ai_inspect_report(id,postprocess_state)");
             }
             var failures=FinalSchemaContract.verifyCurrent(c);
             assertTrue(failures.contains("LEGACY_COLUMN:agent_definitions.max_iterations"));
             assertTrue(failures.contains("UNEXPECTED_TABLE:ai_team_work_item"));
             assertTrue(failures.contains("MISSING_COLUMN:cluster.appearance_color"));
             assertTrue(failures.contains("MISSING_COLUMN:host_batch_target.reference_id"));
+            assertTrue(failures.contains("MISSING_COLUMN:monitor_subscription.authorized_metric"));
+            assertTrue(failures.contains("UNEXPECTED_COLUMN:ai_ops_plan.wake_after_run_id"));
+            assertTrue(failures.contains("INVALID_COLUMN:ai_ops_plan.approval_revision"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_chat_business_draft.actor_id,submission_digest,step_key"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_ops_plan_submission.plan_id"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_session_approval.scan_id"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_mcp_session_consent.updated_at"));
+            assertTrue(failures.contains("INVALID_SINGLETON:ai_ops_repair_consent_cutover"));
+            assertTrue(failures.contains("MISSING_INDEX:monitor_probe_run.idx_monitor_run_evaluation_order"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:monitor_delivery.subscription_id,binding_revision,episode,edge"));
+            assertTrue(failures.contains("INVALID_COLUMN:ai_scheduled_task.target_ids"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_schedule_occurrence.active_schedule_id"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_schedule_wave.deadline"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_chat_session.review_incident_ref"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_chat_attachment.extracted_text"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_chat_scan_action.actor_id,submission_digest,step_key"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_chat_human_turn.actor_id,submission_digest"));
+            assertTrue(failures.contains("MISSING_COLUMN:ai_knowledge_connector.sealed_secret"));
+            assertTrue(failures.contains("MISSING_COLUMN:monitor_probe.raw_metric_pruned_through"));
+            assertTrue(failures.contains("MISSING_INDEX:ai_chat_evidence_ref.idx_chat_evidence_run"));
+            assertTrue(failures.contains("MISSING_INDEX:ai_inspect_report.idx_air_postprocess_state_id"));
             try(var s=c.createStatement()){s.execute("ALTER TABLE ai_chat_message DROP COLUMN process_data");}
             assertTrue(FinalSchemaContract.verifyCurrent(c).contains("MISSING_COLUMN:ai_chat_message.process_data"));
             try(var s=c.createStatement()){s.execute("DROP TABLE host_security_state_event");}

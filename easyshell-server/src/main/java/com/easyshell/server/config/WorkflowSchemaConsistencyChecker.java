@@ -6,6 +6,7 @@ import com.easyshell.server.model.entity.WorkflowDispatchApprovalBinding;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.model.entity.WorkflowVersion;
+import db.support.FinalSchemaContract;
 import jakarta.persistence.Column;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
@@ -48,7 +49,8 @@ import java.util.Map;
  * on any mismatch instead of serving requests with a divergent schema.</p>
  *
  * <p>The check covers Flyway-managed workflow, resource identity, and session JPA
- * tables. ddl-auto still covers legacy tables. Do not compare raw SQL type names:
+ * tables, plus the shared JDBC draft, receipt and approval contract. ddl-auto still
+ * covers legacy tables. Do not compare raw SQL type names:
  * the same MEDIUMTEXT column in MySQL may be reported as CHARACTER VARYING by H2
  * in MySQL mode. Full Hibernate type validation is deferred to the M2 baseline.</p>
  */
@@ -111,6 +113,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
                 List<String> primaryKey = readPrimaryKeys(meta, table);
                 checkEntity(entity, columns, indexes, primaryKey, violations);
             }
+            violations.addAll(FinalSchemaContract.verifyBusinessActions(connection));
         } catch (SQLException e) {
             throw new IllegalStateException("工作流 schema 一致性校验失败：无法读取数据库元数据", e);
         }
@@ -169,7 +172,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
             IndexMeta index = findIndexByColumns(actualIndexes, columns, true);
             if (index == null) {
                 violations.add(String.format("%s：缺少唯一键 %s%s（attempt 抢占/幂等唯一性的兜底）",
-                        table, constraint.name(), constraint.columnNames()));
+                        table, constraint.name(), columns));
             } else if (!index.unique) {
                 violations.add(String.format("%s：%s 存在但不是唯一索引", table, constraint.name()));
             }
