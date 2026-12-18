@@ -49,6 +49,21 @@ class SessionTitleServiceTest {
         assertThat(SessionTitleService.cleanTitle("🚀".repeat(31))).isEqualTo("🚀".repeat(30));
     }
 
+    @Test void searchAndCatalogDistinguishAPlaceholderFromAnIdenticalAuthoredTitle() throws Exception {
+        fixture(List.of("unique message"));
+        var search = new ChatSessionSearchService(jdbc, new SensitiveDataFilter());
+        assertThat(AiChatService.toSessionVO(session).isTitlePending()).isTrue();
+        assertThat(search.search("New chat", 81L)).isEmpty();
+        assertThat(search.search("unique", 81L)).singleElement().satisfies(hit -> assertThat(hit.titlePending()).isTrue());
+        jdbc.update("UPDATE ai_chat_session SET title_pending=FALSE WHERE id='root'");
+        session.setTitlePending(false);
+        assertThat(AiChatService.toSessionVO(session).isTitlePending()).isFalse();
+        assertThat(search.search("New chat", 81L)).singleElement().satisfies(hit -> {
+            assertThat(hit.titlePending()).isFalse();
+            assertThat(hit.title()).isEqualTo("New chat");
+        });
+    }
+
     private SessionTitleService fixture(List<String> contents) throws Exception {
         var db = new DriverManagerDataSource(TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(db);

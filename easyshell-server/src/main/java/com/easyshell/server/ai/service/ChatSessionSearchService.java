@@ -20,7 +20,7 @@ public class ChatSessionSearchService {
         this.filter = filter;
     }
 
-    public record Result(String sessionId, String title, String snippet, String updatedAt, boolean archived) { }
+    public record Result(String sessionId, String title, boolean titlePending, String snippet, String updatedAt, boolean archived) { }
 
     public List<Result> search(String query, Long userId) {
         if (userId == null) return List.of();
@@ -29,7 +29,7 @@ public class ChatSessionSearchService {
         if (term.length() > MAX_QUERY) term = term.substring(0, MAX_QUERY);
         String like = "%" + term + "%";
         return jdbc.query("""
-                SELECT s.id, s.title, s.updated_at, s.archived_at,
+                SELECT s.id, s.title, s.title_pending, s.updated_at, s.archived_at,
                        (SELECT SUBSTRING(m.content, GREATEST(LOCATE(LOWER(?), LOWER(m.content)) - 60, 1), 220)
                           FROM ai_chat_message m
                          WHERE m.session_id = s.id
@@ -41,7 +41,7 @@ public class ChatSessionSearchService {
                    AND s.parent_session_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM host_security_scan hs
                                     WHERE hs.ai_session_id = s.id)
-                   AND (LOWER(s.title) LIKE LOWER(?)
+                   AND ((s.title_pending=FALSE AND LOWER(s.title) LIKE LOWER(?))
                         OR EXISTS (SELECT 1 FROM ai_chat_message m2
                                     WHERE m2.session_id = s.id
                                       AND m2.role IN ('user','assistant')
@@ -52,6 +52,7 @@ public class ChatSessionSearchService {
                 (rs, row) -> {
                     String snippet = rs.getString("snippet");
                     return new Result(rs.getString("id"), filter.filter(rs.getString("title")),
+                            rs.getBoolean("title_pending"),
                             snippet == null ? null : filter.filter(snippet.replaceAll("\\s+", " ").trim()),
                             rs.getTimestamp("updated_at") == null ? null
                                     : rs.getTimestamp("updated_at").toInstant().toString(),

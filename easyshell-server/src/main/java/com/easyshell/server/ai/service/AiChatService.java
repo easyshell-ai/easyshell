@@ -1797,6 +1797,7 @@ public class AiChatService {
                 .reviewOnly(session.getReviewIncidentRef() != null)
                 .archivedAt(ChatTimestamps.toOffsetIso(session.getArchivedAt()))
                 .title(session.getTitle())
+                .titlePending(session.isTitlePending())
                 .provider(session.getProvider())
                 .messageCount(session.getMessageCount())
                 .createdAt(ChatTimestamps.toOffsetIso(session.getCreatedAt()))

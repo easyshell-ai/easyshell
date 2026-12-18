@@ -218,6 +218,8 @@ public class AiMessageContextService {
                 child.setId(UUID.randomUUID().toString());
                 child.setUserId(userId);
                 child.setTitle(source.getTitle());
+                // Forks inherit the display state, never the source's in-flight title update.
+                child.setTitlePending(source.isTitlePending());
                 child.setProvider(source.getProvider());
                 child.setWorkspaceClusterId(source.getWorkspaceClusterId());
                 child.setResourceAgentId(source.getResourceAgentId());

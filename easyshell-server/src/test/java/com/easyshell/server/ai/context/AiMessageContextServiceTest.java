@@ -129,6 +129,7 @@ class AiMessageContextServiceTest {
     }
 
     @Test void forkCreatesUserRootAndCopiesHistoryReferencesWithOriginalResourceConstraint() {
+        source.setTitlePending(true);
         var u = message(1, "user"); var a = message(2, "assistant");
         var refs = List.of(new Entry("source", 1), new Entry("source", 2));
         when(store.entries("source", 0)).thenReturn(refs);
@@ -138,6 +139,7 @@ class AiMessageContextServiceTest {
         var captor = org.mockito.ArgumentCaptor.forClass(AiChatSession.class);
         verify(sessions).saveAndFlush(captor.capture());
         var branch = captor.getValue();
+        assertTrue(branch.isTitlePending());
         assertNull(branch.getParentSessionId()); assertNull(branch.getAgentName());
         assertEquals(2L, branch.getUserId());
         assertEquals(91L, branch.getWorkspaceClusterId());

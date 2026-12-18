@@ -20,6 +20,7 @@ public class AiChatSessionVO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
     private String archivedAt;
     private String title;
+    private boolean titlePending;
     private String provider;
     private Integer messageCount;
     private String createdAt;
