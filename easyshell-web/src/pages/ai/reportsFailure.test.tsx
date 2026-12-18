@@ -7,7 +7,6 @@ vi.mock('react-i18next', async () => {
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
 });
 vi.mock('../../api/ai', () => ({ getInspectReports: vi.fn(), getInspectReport: vi.fn() }));
-vi.mock('../../components/MarkdownContent', () => ({ default: () => null }));
 import AiReports from './reports';
 import { getInspectReport, getInspectReports } from '../../api/ai';
 
@@ -25,23 +24,74 @@ describe('report detail failures', () => {
   });
   it('shows saved output and the execution task without an AI analysis', async () => {
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
-      ...report(1, 'first'), status: 'success', aiAnalysis: null, executionTaskId: 'task/1', scriptOutput: 'plain run output',
+      ...report(1, 'first'), status: 'success', scheduledTaskId: 71, aiAnalysis: null, executionTaskId: 'task/1', scriptOutput: 'plain run output',
     } } as never);
     render(<MemoryRouter><AiReports /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'first' }));
     expect(await screen.findByText('plain run output')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open execution task' }).getAttribute('href')).toBe('/task?taskId=task%2F1');
+    expect(document.querySelector('a[href="/ai/inspection?tab=schedules&history=71&reportId=1"]')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'AI Analysis' })).toBeNull();
+  });
+
+  it('separates failed analysis from confirmed notification acceptance', async () => {
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
+      ...report(1, 'first'), status: 'failed', postprocessState: 'analysis_failed_notify_delivered',
+    } } as never);
+    render(<AiReports />);
+    fireEvent.click(await screen.findByRole('button', { name: 'first' }));
+    expect(await screen.findByText('AI analysis failed; the platform accepted the notification')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'AI Analysis' })).toBeNull();
+  });
+
+  it('explains an unresolved alert decision without implying delivery or polling the terminal outcome', async () => {
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
+      ...report(1, 'first'), postprocessState: 'decision_unknown',
+    } } as never);
+    render(<MemoryRouter><AiReports /></MemoryRouter>);
+    const open = await screen.findByRole('button', { name: 'first' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(open); });
+      expect(screen.getByText('The system couldn’t determine whether to send an alert. No external notification was sent.')).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/decision_unknown|Execution success does not mean/);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(getInspectReport).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows an analysis section when the execution has AI results', async () => {
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
-      ...report(1, 'first'), status: 'success', aiAnalysis: 'Stored analysis',
+      ...report(1, 'first'), status: 'success', aiAnalysis: '[Stored analysis](/ai/chat) ![probe](https://images.example.test/report.png)',
     } } as never);
     render(<AiReports />);
     fireEvent.click(await screen.findByRole('button', { name: 'first' }));
     expect(await screen.findByRole('heading', { name: /AI Analysis/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Stored analysis' }).getAttribute('href')).toBe('/ai/chat');
+    expect(document.querySelector('.markdown-container img')).toBeNull();
     expect(screen.getByText('secret 1')).toBeTruthy();
+  });
+
+  it('follows delayed analysis for the open report and stops after its outcome is known', async () => {
+    const base = report(1, 'first');
+    vi.mocked(getInspectReport)
+      .mockResolvedValueOnce({ code: 200, data: { ...base, postprocessState: 'processing_unknown' } } as never)
+      .mockResolvedValueOnce({ code: 200, data: { ...base, postprocessState: 'completed_skipped', aiAnalysis: 'Ready' } } as never);
+    render(<MemoryRouter><AiReports /></MemoryRouter>);
+    const open = await screen.findByRole('button', { name: 'first' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(open); });
+      expect(screen.queryByRole('heading', { name: 'AI Analysis' })).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByRole('heading', { name: 'AI Analysis' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(getInspectReport).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows a waiting confirmation with a link to its exact request task', async () => {

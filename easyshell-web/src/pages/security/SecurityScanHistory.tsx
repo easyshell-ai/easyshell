@@ -14,6 +14,7 @@ import { MessageOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import {
   getSecurityScans,
   securityRequestError,
@@ -60,6 +61,7 @@ export default function SecurityScanHistory({
   refreshToken = 0,
 }: SecurityScanHistoryProps) {
   const { t } = useTranslation();
+  const session = useVerifiedSession();
   const navigate = useNavigate();
   const [items, setItems] = useState<SecurityScanSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -255,7 +257,7 @@ export default function SecurityScanHistory({
                             : t('security.console.findingsCount', { count: scan.findingCount })}
                         </Typography.Text>
                       )}
-                      {scan.aiSessionId && (
+                      {session && session.userId === scan.actorUserId && scan.aiSessionId && scan.launchState !== 'UNKNOWN' && (
                         <Button
                           size="small"
                           icon={<MessageOutlined />}

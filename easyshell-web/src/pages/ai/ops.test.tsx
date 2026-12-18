@@ -11,22 +11,26 @@ import MonitorPage from '../monitor';
 import { CleanupSettings, ProbeRetentionSettings } from '../monitor/RetentionSettings';
 import {
   askAboutOpsApproval, getOpsConfigurationSession, getOpsIncident, getOpsPlan, getOpsRepairDetail, getOpsScriptVersion, listOpsCollectors, listOpsExperiences, listOpsIncidents, listOpsInquiries, listOpsPlanMonitors, listOpsPlans, listOpsRules,
-  listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, type OpsPlan, type OpsRule,
+  getOpsPlanSubmission, listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, type OpsPlan, type OpsPlanInput, type OpsRule,
 } from '../../api/aiOps';
 import { getAiConfig, getAiReadiness, getChatRun } from '../../api/ai';
+import request from '../../api/request';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
-import { getHostList } from '../../api/host';
+import { getHostDetail, getHostList } from '../../api/host';
 import { getTaskDetail } from '../../api/task';
 import {
-  createMonitorProbe, getMonitorCleanupSettings, getMonitorProbes, getMonitorRuns, getMonitorSeries, getMonitorSummary,
-  saveMonitorCleanupSettings, saveMonitorProbeRetention,
+  createMonitorProbe, getMonitorCleanupSettings, getMonitorPage, getMonitorProbe, getMonitorProbes, getMonitorRuns, getMonitorSeries,
+  getPlanTriggers, saveMonitorCleanupSettings, saveMonitorProbeRetention, setPlanWake, setSubscriptionEnabled, type MonitorRow, type RuleView,
 } from '../../api/monitor';
+import { changePlanCondition, detachSubscription, getPlanImpact, resolvePlanSource, retirePlan } from '../../api/planRules';
+import { planRulePath } from '../monitor/monitorLocation';
+import { matchesPlanSave } from './opsPlanSave';
 import { opsProbeWakeup } from './opsProbeWakeup';
 import LegacyOpsPlan from '../../router/LegacyOpsPlan';
 
 vi.mock('../../api/aiOps', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/aiOps')>(),
-  listOpsPlanHosts: vi.fn(), saveOpsApprovals: vi.fn(),
+  getOpsPlanSubmission: vi.fn(), listOpsPlanHosts: vi.fn(), saveOpsApprovals: vi.fn(),
   askAboutOpsApproval: vi.fn(), getOpsConfigurationSession: vi.fn(), getOpsIncident: vi.fn(), getOpsPlan: vi.fn(), getOpsRepairDetail: vi.fn(), getOpsScriptVersion: vi.fn(), listOpsExperiences: vi.fn(),
   listOpsCollectors: vi.fn(), listOpsIncidents: vi.fn(), listOpsInquiries: vi.fn(), listOpsPlanMonitors: vi.fn(), listOpsPlans: vi.fn(), listOpsRules: vi.fn(),
   revokeOpsAuthorization: vi.fn(), rollbackOpsRule: vi.fn(), runOpsPlan: vi.fn(), saveOpsPlan: vi.fn(), saveOpsRule: vi.fn(), setOpsRuleLocked: vi.fn(),
@@ -35,21 +39,34 @@ vi.mock('../../api/ai', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/ai')>(),
   getAiConfig: vi.fn(), getAiReadiness: vi.fn(), getChatRun: vi.fn(),
 }));
-vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
+vi.mock('../../api/host', () => ({ getHostDetail: vi.fn(), getHostList: vi.fn() }));
 vi.mock('../../api/task', () => ({ getTaskDetail: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterDetail: vi.fn(), getClusterList: vi.fn() }));
 vi.mock('../../api/monitor', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/monitor')>(),
   createMonitorProbe: vi.fn(), getMonitorCleanupSettings: vi.fn(), getMonitorProbes: vi.fn(), saveMonitorCleanupSettings: vi.fn(),
-  saveMonitorProbeRetention: vi.fn(), getMonitorRuns: vi.fn(), getMonitorSeries: vi.fn(), getMonitorSummary: vi.fn(),
+  saveMonitorProbeRetention: vi.fn(), getMonitorRuns: vi.fn(), getMonitorSeries: vi.fn(), getMonitorPage: vi.fn(), getMonitorProbe: vi.fn(),
+  getPlanTriggers: vi.fn(), setPlanWake: vi.fn(), setSubscriptionEnabled: vi.fn(),
+}));
+vi.mock('../../api/planRules', () => ({
+  changePlanCondition: vi.fn(), detachSubscription: vi.fn(), getPlanImpact: vi.fn(),
+  resolvePlanSource: vi.fn(), retirePlan: vi.fn(),
 }));
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
+vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
+  status: 'ready', groups: [{ provider: 'gateway', models: [{ provider: 'gateway', model: 'ops-v2', label: 'Ops model' }] }],
+}) }));
 vi.mock('../../contexts/themeContext', () => ({ useTheme: () => ({ isDark: false }) }));
+vi.mock('../../contexts/verifiedSession', () => ({ useVerifiedSession: () => ({ epoch: 1, userId: 7 }) }));
+vi.mock('../../api/auth', () => ({ getMe: async () => ({ code: 200, data: { id: 7 } }) }));
 vi.mock('./reports', () => ({ default: () => <div>Legacy reports</div> }));
 vi.mock('./scheduled', () => ({ default: () => <div>Legacy schedules</div> }));
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, options?: { name?: string; id?: number; version?: number; field?: string; count?: number; seconds?: number }) => {
+  useTranslation: () => ({ t: (key: string, options?: { name?: string; id?: number | string; version?: number; field?: string;
+    count?: number; seconds?: number; covered?: number; expected?: number; generation?: number }) => {
+    if (key === 'monitorRules.reporting') return `${key} ${options?.covered}/${options?.expected}`;
+    if (key === 'approval.targetGeneration') return `${key} ${options?.generation}`;
     const value = options?.name ?? options?.version ?? options?.id ?? options?.field ?? options?.count ?? options?.seconds;
     return value == null ? key : `${key} ${value}`;
   } }),
@@ -57,9 +74,63 @@ vi.mock('react-i18next', async importOriginal => ({
 
 const ok = <T,>(data: T) => ({ code: 200, message: '', data });
 const initialPlan: OpsPlan = {
-  id: 4, name: 'Web availability', objective: 'Check availability', targetType: 'cluster', targetIds: ['3'],
-  probeIds: [], enabled: true, notifyCompleted: false, notifyChannels: ['inapp'], status: 'READY',
+  id: 4, version: 3, approvalRevision: 5, name: 'Web availability', objective: 'Check availability', targetType: 'cluster', targetIds: ['3'],
+  probeIds: [], enabled: true, wakeEnabled: true, wakeVersion: 7, notifyCompleted: false, notifyChannels: ['inapp'], status: 'READY',
 };
+function monitorRow(id: number, name: string, target: string, condition: Partial<RuleView> = {}, planId = 4): MonitorRow {
+  const host = condition.source === 'HOST';
+  return {
+    probe: {
+      id, name, target, kind: host ? 'SHELL' : 'HTTP', enabled: true, managed: host, version: 13, collectionRevision: 5,
+      intervalSeconds: 60, timeoutSeconds: 10, lastStatus: 'HEALTHY', lastRunAt: '2026-12-14T14:32:18',
+      resultContractJson: null, targetAgentId: host ? target : null, targetGeneration: host ? 3 : null, alertState: null,
+    },
+    trusted: true, sampleAt: '2026-12-14T14:32:00', points: [], ruleCount: 1, planCount: 1, firing: false,
+    shellAllowed: !host, canRun: !host, canAddRule: !host, canEdit: !host, canRetire: !host,
+    rules: [{
+      id: null, version: 2, name, legacyRuleId: null, legacyProbeId: id, source: 'NETWORK',
+      metric: host ? 'value' : 'status_code', comparator: 'GTE', threshold: 500,
+      consecutive: 1, recoveryConsecutive: 1, enabled: true, firing: false, recovering: false, eligible: true, canEdit: false,
+      subscriptions: [{ id: null, version: 1, planId, destination: `PLAN:${planId}`, enabled: true, eligible: true, canEdit: false }],
+      ...condition,
+    }],
+  };
+}
+
+function project(...items: MonitorRow[]) {
+  vi.mocked(getPlanTriggers).mockImplementation(async id => ok({ plan: { ...initialPlan, id }, items }));
+}
+
+function monitorPage(...items: MonitorRow[]) {
+  vi.mocked(getMonitorPage).mockResolvedValue(ok({
+    page: 1, size: 100, total: items.length, items, plans: [initialPlan],
+    summary: { total: items.length, enabled: items.length, healthy: items.length, failing: 0, alerting: 0 },
+  }));
+}
+
+function sharedSource() {
+  const source = monitorRow(21, 'Site response', 'https://example.test', {
+    id: 42, version: 5, legacyProbeId: undefined, name: 'HTTP 500', canEdit: true, source: 'TRIGGER',
+    lastFiredAt: '2026-12-14T14:32:18', consecutive: 2, recoveryConsecutive: 3,
+    subscriptions: [
+      { id: 80, version: 3, planId: 18, destination: 'PLAN:18', enabled: true, eligible: true, canEdit: true },
+      { id: 81, version: 8, planId: 19, destination: 'PLAN:19', enabled: false, eligible: false,
+        reason: 'SUBSCRIPTION_DISABLED', canEdit: true, incidentId: 16 },
+    ],
+  });
+  source.rules.push({ ...source.rules[0], id: 43, name: 'Only another plan', subscriptions: [source.rules[0].subscriptions[0]] });
+  source.ruleCount = 2;
+  source.planCount = 2;
+  return source;
+}
+
+function openShared(source = sharedSource()) {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, id: 19, targetType: null, targetIds: [] }));
+  project(source);
+  const params = new URLSearchParams('tab=rules&triggerId=42&q=HTTP&plansPage=3&redirect=//elsewhere.test');
+  const path = planRulePath(params, 19, 21, source.rules[0], source.rules[0].subscriptions[1]);
+  return render(<MemoryRouter initialEntries={[path]}><PlanRoutes /></MemoryRouter>);
+}
 const rule: OpsRule = {
   id: 3, name: 'Disk usage', collector: 'DISK_ROOT_PERCENT', comparator: 'GT', threshold: 75, enabled: true,
   version: 2, locked: false, intervalSeconds: 60, timeoutSeconds: 10, instances: [],
@@ -69,16 +140,19 @@ const rule: OpsRule = {
   }],
 };
 
+let compact = false;
 beforeAll(() => {
   configure({ asyncUtilTimeout: 4_000 });
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
-    value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
+    value: (query: string) => ({ matches: compact && query === '(max-width: 991px)',
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
   });
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 
 beforeEach(() => {
+  project();
   vi.mocked(listOpsPlans).mockResolvedValue(ok([initialPlan]));
   vi.mocked(listOpsPlanHosts).mockResolvedValue(ok([]));
   vi.mocked(listOpsRules).mockResolvedValue(ok([]));
@@ -93,14 +167,13 @@ beforeEach(() => {
   vi.mocked(getHostList).mockResolvedValue(ok([{ id: 'host-outside', hostname: 'Not in scope' }]) as never);
   vi.mocked(getClusterList).mockResolvedValue(ok([{ id: 3, name: 'Production', ruleSummary: {} }]) as never);
   vi.mocked(getClusterDetail).mockResolvedValue(ok({ id: 3, agents: [{ id: 'host-1', hostname: 'Production web host' }] }) as never);
-  vi.mocked(getMonitorProbes).mockResolvedValue(ok([
-    { id: 8, kind: 'HTTP', name: 'Public page', target: 'https://example.test' },
-    { id: 9, kind: 'SHELL', name: 'Shell probe', target: 'host' },
-  ]) as never);
+  monitorPage(monitorRow(8, 'Public page', 'https://example.test'), monitorRow(9, 'Shell probe', 'host', { source: 'HOST' }));
 });
 
 afterEach(() => {
+  compact = false;
   cleanup();
+  sessionStorage.clear();
   vi.resetAllMocks();
 });
 
@@ -132,11 +205,12 @@ it('filters cluster members across pages without counting retired rules or hosts
   }));
   vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, version: 8, firingIncidents: 3, autoApproveLevels: [] }));
   vi.mocked(listOpsPlanHosts).mockResolvedValue(ok(members.map(host => host.id)));
+  project(monitorRow(7, 'Database disk', 'h6', { source: 'HOST', legacyRuleId: rule.id }));
   vi.mocked(getHostList).mockResolvedValue(ok([...members, { id: 'external', hostname: 'outside' }]) as never);
   vi.mocked(listOpsRules).mockResolvedValue(ok([{ ...rule, activeInstanceCount: 1, instances: [
     { agentId: 'h6', status: 'ACTIVE', probeId: 7 }, { agentId: 'h1', status: 'RETIRED', probeId: 8 },
   ] }, { ...rule, id: 8, deleted: true }]));
-  vi.mocked(saveOpsApprovals).mockResolvedValue(ok({ version: 8, levels: ['LOW', 'MEDIUM'] }));
+  vi.mocked(saveOpsApprovals).mockResolvedValue(ok({ version: 8, approvalRevision: 6, levels: ['LOW', 'MEDIUM'] }));
   render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
   const query = await screen.findByLabelText('security.invest.findings.hostFilterPlaceholder');
   await screen.findByText('database-1');
@@ -154,7 +228,7 @@ it('filters cluster members across pages without counting retired rules or hosts
   fireEvent.change(query, { target: { value: 'outside' } });
   expect(screen.getByText('host.noMatchingRecords')).toBeTruthy();
   fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
-  await waitFor(() => expect(saveOpsApprovals).toHaveBeenCalledExactlyOnceWith(4, { version: 8, levels: ['LOW', 'MEDIUM'] }));
+  await waitFor(() => expect(saveOpsApprovals).toHaveBeenCalledExactlyOnceWith(4, { version: 8, approvalRevision: 5, levels: ['LOW', 'MEDIUM'] }));
   expect(runOpsPlan).not.toHaveBeenCalled();
 });
 
@@ -172,10 +246,7 @@ it('shows scope, objective and triggers once and loads the configuration only wh
   }) as never);
   vi.mocked(getHostList).mockResolvedValue(ok([{ id: 'host-1', hostname: 'API origin' }]) as never);
   vi.mocked(getClusterList).mockResolvedValue(ok([{ id: 3, name: 'Production', agentCount: 2 }]) as never);
-  vi.mocked(getMonitorProbes).mockResolvedValue(ok([{
-    id: 8, kind: 'HTTP', name: 'Public page', target: 'https://example.test', configJson: '{"expectedStatus":200}',
-    enabled: true, intervalSeconds: 30,
-  }]) as never);
+  project(monitorRow(8, 'Public page', 'https://example.test', { comparator: 'NE', threshold: 200 }));
   vi.mocked(listOpsRules).mockResolvedValue(ok([{ ...rule, agentId: 'host-1' }]));
 
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
@@ -193,11 +264,12 @@ it('shows scope, objective and triggers once and loads the configuration only wh
   expect(screen.queryByText(toolNarration)).toBeNull();
   expect(screen.getByRole('link', { name: 'Production' }).getAttribute('href')).toBe('/cluster/3');
   expect(screen.getByRole('link', { name: 'Public page' }).getAttribute('href')).toBe('/monitor?probeId=8&returnPlan=4&section=rules');
-  expect(screen.getAllByRole('link', { name: 'API origin' }).every(link => link.getAttribute('href') === '/host/host-1')).toBe(true);
   expect(screen.getByText('aiOps.referenceUnavailable')).toBeTruthy();
   expect(screen.queryByText(/host-1|999/)).toBeNull();
 
   expect(screen.getByText(/aiOps\.httpStatus ≠ 200/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Public page' }));
+  expect((await screen.findByRole('link', { name: 'API origin' })).getAttribute('href')).toBe('/host/host-1');
   fireEvent.click(await screen.findByRole('button', { name: /Disk usage/ }));
   expect(screen.queryByText('aiOps.initializationSession')).toBeNull();
   expect(screen.getAllByRole('link', { name: 'API origin' }).every(link => link.getAttribute('href') === '/host/host-1')).toBe(true);
@@ -207,23 +279,26 @@ it('shows scope, objective and triggers once and loads the configuration only wh
   expect(runOpsPlan).not.toHaveBeenCalled();
 });
 
-it('drills from the plan into one rule, shows creation and activation in order, and opens the actual monitor script', async () => {
-  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, targetType: 'agent', targetIds: ['host-1'] }));
+it('drills from plan 19 into rule 6 and probe 21, preserves history and returns to the exact rule and page', async () => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, id: 19, targetType: 'agent', targetIds: ['host-1'] }));
   vi.mocked(getHostList).mockResolvedValue(ok([{ id: 'host-1', hostname: 'Docker host' }]) as never);
   vi.mocked(listOpsRules).mockResolvedValue(ok([{
-    ...rule, activeInstanceCount: 1, agentId: 'host-1', instances: [{ probeId: 9, agentId: 'host-1', status: 'ACTIVE' }],
+    ...rule, id: 6, activeInstanceCount: 1, agentId: 'host-1', instances: [{ probeId: 21, agentId: 'host-1', status: 'ACTIVE' }],
     changes: [{ ...rule.changes[0], version: 2, action: 'ENABLE' },
       { ...rule.changes[0], definition: { ...rule.changes[0].definition!, enabled: false } }],
   }]));
-  vi.mocked(getMonitorProbes).mockResolvedValue(ok([{
-    id: 9, name: 'Actual disk monitor', kind: 'SHELL', target: 'host-1', targetAgentId: 'host-1',
+  const diskProbe = {
+    id: 21, name: 'Actual disk monitor', kind: 'SHELL', target: 'host-1', targetAgentId: 'host-1',
     version: 2, enabled: true, intervalSeconds: 60, timeoutSeconds: 10, scriptContent: 'printf "42\\n"',
     resultContractJson: '{"metrics":[{"key":"value","unit":"%"}]}',
-  }]) as never);
-  vi.mocked(getMonitorSummary).mockRejectedValue(new Error('No summary'));
+  };
+  project(monitorRow(21, diskProbe.name, diskProbe.target, { source: 'HOST', legacyRuleId: 6 }, 19));
+  vi.mocked(getMonitorProbe).mockResolvedValue(ok(diskProbe) as never);
+  vi.mocked(getHostDetail).mockResolvedValue(ok({ id: 'host-1', hostname: 'Docker host' }) as never);
+  vi.mocked(getMonitorPage).mockRejectedValue(new Error('No summary'));
   vi.mocked(getMonitorSeries).mockResolvedValue(ok([]));
   vi.mocked(getMonitorRuns).mockResolvedValue(ok([]));
-  render(<MemoryRouter initialEntries={['/ai/inspection/plans/4?plansPage=2']}><PlanRoutes /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/ai/inspection/plans/19?plansPage=2']}><PlanRoutes /></MemoryRouter>);
   expect((await screen.findByRole('link', { name: 'Docker host' })).getAttribute('href')).toBe('/host/host-1');
   const watch = await screen.findByRole('button', { name: /Disk usage/ });
   fireEvent.click(watch);
@@ -232,20 +307,206 @@ it('drills from the plan into one rule, shows creation and activation in order, 
   expect(within(history).getByText('aiOps.planView.ruleHistoryHelp')).toBeTruthy();
   expect(within(history).getAllByText(/^aiOps\.ruleAction\.(CREATE|ENABLE)$/).map(label => label.textContent))
     .toEqual(['aiOps.ruleAction.CREATE', 'aiOps.ruleAction.ENABLE']);
-  fireEvent.click(screen.getByRole('link', { name: 'Actual disk monitor' }));
+  const monitor = await screen.findByRole('link', { name: 'Actual disk monitor' });
+  expect(monitor.getAttribute('href')).toBe('/monitor?probeId=21&returnPlan=19&section=rules&plansPage=2&rule=6');
+  expect(getMonitorProbes).not.toHaveBeenCalled();
+  expect(getMonitorProbe).not.toHaveBeenCalled();
+  expect(screen.queryByText('printf "42\\n"')).toBeNull();
+  fireEvent.click(monitor);
   const drawer = (await screen.findByText('monitor.configuration', { selector: 'h3' })).closest<HTMLElement>('.es-detail-content')!;
   expect(within(drawer).getByText('printf "42\\n"')).toBeTruthy();
-  expect(within(drawer).getByRole('link', { name: 'Docker host' }).getAttribute('href')).toBe('/host/host-1');
+  expect(getMonitorProbe).toHaveBeenCalledExactlyOnceWith(21);
+  expect((await within(drawer).findByRole('link', { name: 'Docker host' })).getAttribute('href')).toBe('/host/host-1');
   const back = within(drawer).getByRole('link', { name: 'aiOps.openPlan' });
-  expect(back.getAttribute('href')).toBe('/ai/ops/plans/4?section=rules&plansPage=2&rule=3');
+  expect(back.getAttribute('href')).toBe('/ai/ops/plans/19?section=rules&plansPage=2&rule=6');
   fireEvent.click(back);
   expect(await screen.findByRole('link', { name: 'Actual disk monitor' })).toBeTruthy();
+});
+
+it('opens the precise shared subscription on narrow screens and restores only whitelisted monitor filters', async () => {
+  compact = true;
+  vi.mocked(setSubscriptionEnabled).mockResolvedValue(ok(undefined));
+  openShared();
+  const title = await screen.findByRole('button', { name: 'HTTP 500' });
+  expect(title.getAttribute('aria-expanded')).toBe('true');
+  const row = within(title.closest('tr')!);
+  expect(row.getByText('aiOps.httpStatus ≥ 500 × 2')).toBeTruthy();
+  expect(row.getByText('monitorRules.subscriptionPaused')).toBeTruthy();
+  expect(row.getByText('aiOps.investigateOnly')).toBeTruthy();
+  expect(screen.getByText('aiOps.planView.subscriptionScope')).toBeTruthy();
+  expect(screen.queryByText('aiOps.executionHost')).toBeNull();
+  expect(row.getByText(/2026-12-14 14:32:18/)).toBeTruthy();
+  expect(screen.queryByText('Only another plan')).toBeNull();
+  expect(screen.getByText('aiOps.activeRules').parentElement?.textContent).toContain('0 / 1');
+  expect(screen.getByRole('link', { name: 'Site response' }).getAttribute('href'))
+    .toBe('/monitor?triggerId=42&subscriptionId=81&returnPlan=19&section=rules&plansPage=3');
+  const back = new URL(screen.getByRole<HTMLAnchorElement>('link', { name: 'monitor.title' }).href);
+  expect(Object.fromEntries(back.searchParams)).toMatchObject({
+    q: 'HTTP', tab: 'rules', triggerId: '42', focusProbe: '21', focusSubscription: '81', plansPage: '3',
+  });
+  expect(back.searchParams.has('redirect')).toBe(false);
+  expect(getPlanTriggers).toHaveBeenCalledExactlyOnceWith(19);
+  expect(getMonitorPage).not.toHaveBeenCalled();
+  expect(getMonitorProbes).not.toHaveBeenCalled();
+  expect(listOpsRules).not.toHaveBeenCalled();
+  expect(listOpsPlanMonitors).not.toHaveBeenCalled();
+  fireEvent.click(row.getByRole('switch', { name: /HTTP 500/ }));
+  await waitFor(() => expect(setSubscriptionEnabled).toHaveBeenCalledExactlyOnceWith(81, 8, true));
+});
+
+it('scopes a shared condition edit to the selected plan and follows the replacement trigger', async () => {
+  const source = sharedSource();
+  openShared(source);
+  fireEvent.click(await screen.findByRole('button', { name: 'planRules.edit' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText('planRules.copy')).toBeTruthy();
+  fireEvent.change(dialog.getByRole('spinbutton', { name: 'monitor.alertThreshold' }), { target: { value: '503' } });
+  const copy = { ...source.rules[0], name: 'HTTP 503', id: 55, threshold: 503,
+    subscriptions: [{ ...source.rules[0].subscriptions[1], id: 88 }] };
+  project({ ...source, rules: [copy], ruleCount: 1 });
+  vi.mocked(changePlanCondition).mockResolvedValue(ok(55));
+  fireEvent.click(dialog.getByRole('button', { name: 'common.save' }));
+  await waitFor(() => expect(changePlanCondition).toHaveBeenCalledExactlyOnceWith(81, 8, {
+    requestKey: expect.any(String), version: 5, probeVersion: 13, planIds: [19], notifyChannels: [],
+    name: 'HTTP 500', metric: 'status_code', comparator: 'GTE', threshold: 503,
+    consecutive: 2, recoveryConsecutive: 3, recoveryThreshold: undefined, enabled: true,
+  }));
+  await waitFor(() => expect(screen.getByRole('link', { name: 'Site response' }).getAttribute('href'))
+    .toBe('/monitor?triggerId=55&subscriptionId=88&returnPlan=19&section=rules&plansPage=3'));
+});
+
+it('detaches only the selected subscription and never treats a sibling as a replacement for a stale link', async () => {
+  vi.mocked(detachSubscription).mockResolvedValue(ok(undefined));
+  const source = sharedSource();
+  const view = openShared(source);
+  fireEvent.click(await screen.findByRole('button', { name: 'planRules.detach' }));
+  const confirm = (await screen.findByText('planRules.keep')).closest<HTMLElement>('.ant-popconfirm-inner-content')!;
+  fireEvent.click(within(confirm).getByRole('button', { name: 'planRules.detach' }));
+  await waitFor(() => expect(detachSubscription).toHaveBeenCalledExactlyOnceWith(81, 8));
+  view.unmount();
+  project({ ...source, rules: [{ ...source.rules[0], subscriptions: [{ ...source.rules[0].subscriptions[1], id: 99 }] }] });
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/19?section=rules&triggerId=42&subscriptionId=81']}><PlanRoutes /></MemoryRouter>);
+  expect(await screen.findByText('aiOps.referenceUnavailable')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'HTTP 500' }).getAttribute('aria-expanded')).toBe('false');
+});
+
+it('pauses alert wake-up from the plan list with its own version and explicit optional rule scope', async () => {
+  vi.mocked(setPlanWake).mockResolvedValue(ok(undefined));
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('switch', { name: /monitorRules.allowWake/ }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('checkbox', { name: 'planRules.pauseExclusive' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'planRules.pauseWake' }));
+  await waitFor(() => expect(setPlanWake).toHaveBeenCalledExactlyOnceWith(4, 7, false, true));
+  expect(saveOpsPlan).not.toHaveBeenCalled();
+});
+
+it('requires the server impact token and defaults plan retirement to detaching only', async () => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
+  vi.mocked(getPlanImpact).mockResolvedValue(ok({ token: 'exact-impact', subscriptions: 3, exclusiveRules: 2,
+    exclusiveProbes: 1, sharedProbes: 4 }));
+  vi.mocked(retirePlan).mockResolvedValue(ok(undefined));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
+  expect(getPlanImpact).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: 'workspace.moreActions' }));
+  fireEvent.click(await screen.findByText('common.delete'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText('planRules.impact')).toBeTruthy();
+  expect(getPlanImpact).toHaveBeenCalledExactlyOnceWith(4);
+  expect(dialog.getByRole<HTMLInputElement>('checkbox', { name: /planRules.retireRules/ }).checked).toBe(false);
+  expect(dialog.getByRole<HTMLInputElement>('checkbox', { name: /planRules.retireProbes/ }).disabled).toBe(true);
+  fireEvent.click(dialog.getByRole('button', { name: 'common.delete' }));
+  await waitFor(() => expect(retirePlan).toHaveBeenCalledExactlyOnceWith(4, 'exact-impact', false, false));
+});
+
+it('previews cluster heartbeat reuse and invalidates the preview after a threshold change', async () => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
+  vi.mocked(resolvePlanSource).mockResolvedValue(ok({
+    items: [{ probeId: 21, action: 'REUSE', triggerId: 42, sourceIntervalSeconds: 15 }],
+    reused: 1, created: 0, additionalTasksPerDay: 0,
+  }));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'planRules.add' }));
+  await choose('aiOps.targetType', 'monitorRules.CLUSTER');
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('monitor.name'), { target: { value: 'CPU overload' } });
+  fireEvent.change(dialog.getByLabelText('monitorRules.window'), { target: { value: '60' } });
+  const threshold = dialog.getByRole('spinbutton', { name: 'monitor.alertThreshold' });
+  fireEvent.change(threshold, { target: { value: '85' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'planRules.preview' }));
+  await dialog.findByText('planRules.summary');
+  expect(dialog.getByText(/aiOps\.planView\.frequency/)).toBeTruthy();
+  fireEvent.change(threshold, { target: { value: '90' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'planRules.preview' }));
+  fireEvent.click(await dialog.findByRole('button', { name: 'common.confirm' }));
+  await waitFor(() => expect(resolvePlanSource).toHaveBeenCalledTimes(3));
+  const [, , input] = vi.mocked(resolvePlanSource).mock.calls[1];
+  expect(input).toEqual(expect.objectContaining({
+    kind: 'CLUSTER', targetType: 'cluster', targetId: '3', aggregation: 'ANY', threshold: 90, metric: 'cpu_percent',
+    intervalSeconds: 60, windowSeconds: 60,
+  }));
+  expect(input.requestKey).not.toBe(vi.mocked(resolvePlanSource).mock.calls[0][2].requestKey);
+  expect(resolvePlanSource).toHaveBeenLastCalledWith(4, 'apply', input);
+  expect(getMonitorProbes).not.toHaveBeenCalled();
+});
+
+it('offers preview for a reusable collector conflict without re-submitting a private rule', async () => {
+  vi.mocked(saveOpsRule).mockResolvedValue({ code: 409, message: 'MONITOR_SOURCE_REUSABLE', data: rule });
+  vi.mocked(resolvePlanSource).mockResolvedValue(ok({
+    items: [{ probeId: 21, action: 'REUSE', triggerId: 42 }], reused: 1, created: 0, additionalTasksPerDay: 0,
+  }));
+  render(<MemoryRouter><OpsRules planId={4} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.newRule' }));
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'common.save' });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await screen.findByText('planRules.reusable');
+  fireEvent.click(screen.getByRole('button', { name: 'planRules.preview' }));
+  await screen.findByText('planRules.summary');
+  expect(resolvePlanSource).toHaveBeenCalledExactlyOnceWith(4, 'preview', expect.objectContaining({
+    targetType: 'agent', targetId: '*', kind: 'SHELL', collector: 'DISK_ROOT_PERCENT', metric: 'value',
+    threshold: 70, intervalSeconds: 60, timeoutSeconds: 10, comparator: 'GT',
+  }));
+  expect(saveOpsRule).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['PROBE_PAUSED', 'monitorRules.probePaused'],
+  ['LEGACY_DESTINATION', 'monitorRules.legacyDestination'],
+])('previews an exact IPv6 TCP monitor without reading its raw config and explains %s', async (reason, label) => {
+  const source = monitorRow(21, 'Database', '2001:db8::1');
+  source.probe.kind = 'TCP';
+  monitorPage(source);
+  vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
+  vi.mocked(resolvePlanSource).mockResolvedValue(ok({
+    items: [{ action: 'BLOCKED', reason }], reused: 0, created: 0, additionalTasksPerDay: 0,
+  }));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'planRules.add' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('planRules.probeId'), { target: { value: '21' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'planRules.lookup' }));
+  fireEvent.change(await dialog.findByLabelText('monitor.port'), { target: { value: '5432' } });
+  fireEvent.change(dialog.getByLabelText('monitor.name'), { target: { value: 'Connection failures' } });
+  fireEvent.change(dialog.getByLabelText('monitor.alertThreshold'), { target: { value: '100' } });
+  // Ant's exiting spinner can still prefix the accessible name in jsdom.
+  const preview = dialog.getByRole<HTMLButtonElement>('button', { name: /planRules\.preview$/ });
+  expect(preview.disabled).toBe(false);
+  fireEvent.click(preview);
+  expect(await dialog.findByText(new RegExp(label))).toBeTruthy();
+  expect(dialog.getByRole<HTMLButtonElement>('button', { name: /common\.confirm$/ }).disabled).toBe(true);
+  expect(getMonitorPage).toHaveBeenCalledExactlyOnceWith({ probeId: 21, page: 1, size: 1 });
+  expect(resolvePlanSource).toHaveBeenCalledExactlyOnceWith(4, 'preview', expect.objectContaining({
+    probeId: 21, probeVersion: 13, targetType: 'network', targetId: '[2001:db8::1]:5432', kind: 'TCP',
+  }));
+  expect(getMonitorProbe).not.toHaveBeenCalled();
+  expect(getMonitorProbes).not.toHaveBeenCalled();
 });
 
 it('submits a website and an objective without selecting an existing monitor', async () => {
   const endpoint = 'https://example.test/health';
   vi.mocked(saveOpsPlan).mockResolvedValue(ok({
-    ...initialPlan, targetType: null, targetIds: [], networkTargets: [endpoint],
+    ...initialPlan, actorId: 7, targetType: null, targetIds: [], networkTargets: [endpoint],
     configuration: { sessionId: 'ops_config_website', status: 'PENDING' },
   }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
@@ -256,10 +517,13 @@ it('submits a website and an objective without selecting an existing monitor', a
   fireEvent.keyDown(address, { key: 'Enter', code: 'Enter', keyCode: 13 });
   await screen.findByText(endpoint, { selector: '.ant-select-selection-item-content, .ant-select-selection-item' });
   fireEvent.change(screen.getByRole('textbox', { name: 'aiOps.objective' }), { target: { value: 'Investigate HTTP errors' } });
+  await choose('workspaceModels.formLabel', 'Ops model');
+  fireEvent.click(screen.getByText('workspace.reasoningEffort.high'));
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndInitialize' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     name: 'Investigate HTTP errors', targetType: null, targetIds: [], networkTargets: [endpoint], probeIds: [], objective: 'Investigate HTTP errors',
-  }), undefined));
+    provider: 'gateway', model: 'ops-v2', reasoningEffort: 'high', autoConfigure: true,
+  }), undefined, expect.objectContaining({ key: expect.any(String) })));
   expect(await screen.findByRole('heading', { name: 'ops_config_website' })).toBeTruthy();
 });
 
@@ -268,10 +532,7 @@ it('shows the monitored endpoint in the rules without requiring an explicit moni
   vi.mocked(getOpsPlan).mockResolvedValue(ok({
     ...initialPlan, targetType: null, targetIds: [], networkTargets: [endpoint],
   }));
-  vi.mocked(listOpsPlanMonitors).mockResolvedValue(ok([{
-    probeId: 45, name: 'Website health', kind: 'HTTP', target: endpoint, enabled: true, owned: true,
-    intervalSeconds: 60, alertJson: '{"metric":"status_code","comparator":"GTE","threshold":500}',
-  }]));
+  project(monitorRow(45, 'Website health', endpoint));
   render(<MemoryRouter initialEntries={['/ai/inspection/plans/4?section=rules']}><PlanRoutes /></MemoryRouter>);
   expect((await screen.findByRole('link', { name: 'Website health' })).getAttribute('href')).toBe('/monitor?probeId=45&returnPlan=4&section=rules');
   expect(screen.getByText(/≥ 500/)).toBeTruthy();
@@ -283,22 +544,39 @@ it('shows configured and unconfigured network addresses in one monitoring group 
   vi.mocked(getOpsPlan).mockResolvedValue(ok({
     ...initialPlan, probeIds: [8], networkTargets: [address, notConfigured],
   }));
-  vi.mocked(listOpsPlanMonitors).mockResolvedValue(ok([
-    { probeId: 8, name: 'Linked website check', kind: 'HTTP', target: 'https://example.test',
-      enabled: true, owned: false, intervalSeconds: 60 },
-    { probeId: 45, name: 'Website health', kind: 'HTTP', target: address,
-      enabled: true, owned: true, intervalSeconds: 60 },
-  ]));
+  project(monitorRow(8, 'Linked website check', 'https://example.test'), monitorRow(45, 'Website health', address));
   render(<MemoryRouter initialEntries={['/ai/inspection/plans/4?section=scope']}><PlanRoutes /></MemoryRouter>);
-  const group = (await screen.findByRole('heading', { name: 'aiOps.planView.networkChecks' })).closest('section')!;
+  const group = (await screen.findByRole('heading', { name: /aiOps\.planView\.wakeRules/ })).closest('section')!;
   expect((await within(group).findByRole('link', { name: 'Website health' })).getAttribute('href')).toBe('/monitor?probeId=45&returnPlan=4&section=scope');
   expect(within(group).getByRole('link', { name: 'Linked website check' }).getAttribute('href')).toBe('/monitor?probeId=8&returnPlan=4&section=scope');
-  expect(within(group).getAllByRole('listitem')).toHaveLength(3);
+  expect(within(group).getAllByRole('row').filter(row => row.querySelector('td'))).toHaveLength(3);
   expect(within(group).getAllByText(address, { exact: true })).toHaveLength(1);
-  const pending = within(group).getByText(notConfigured).closest('li')!;
+  const pending = within(group).getByText(notConfigured).closest('tr')!;
   expect(within(pending).getByText('aiOps.planView.monitorNotConfigured')).toBeTruthy();
   expect(within(pending).queryByRole('link')).toBeNull();
   expect(screen.queryByRole('heading', { name: 'aiOps.planView.networkTargets' })).toBeNull();
+});
+
+it('matches subscribed and linked TCP endpoints by exact port without fetching probe configuration', async () => {
+  const source = monitorRow(21, 'Database connection', 'db.example:5432', {
+    id: 42, source: 'TRIGGER', metric: 'success_percent', comparator: 'LT', threshold: 100,
+    subscriptions: [{ id: 81, version: 1, planId: 4, destination: 'PLAN:4', enabled: true, eligible: true, canEdit: true }],
+  });
+  const linked = monitorRow(22, 'Replica', '[2001:db8::1]:5432');
+  source.probe.kind = linked.probe.kind = 'TCP';
+  project(source, linked);
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({
+    ...initialPlan, targetType: null, targetIds: [], networkTargets: ['db.example:5432', 'db.example:5433', '[2001:db8::1]:5432'],
+  }));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4?section=rules']}><PlanRoutes /></MemoryRouter>);
+  const database = await screen.findByRole('button', { name: 'Database connection' });
+  expect(within(database.closest('tr')!).getByText('db.example:5432')).toBeTruthy();
+  expect(screen.getAllByText('db.example:5432')).toHaveLength(1);
+  expect(screen.getAllByText('[2001:db8::1]:5432')).toHaveLength(1);
+  const missing = await screen.findByText('aiOps.planView.monitorNotConfigured');
+  expect(within(missing.closest('tr')!).getByText('db.example:5433')).toBeTruthy();
+  expect(listOpsPlanMonitors).not.toHaveBeenCalled();
+  expect(getMonitorProbe).not.toHaveBeenCalled();
 });
 
 it('does not present a chat reply from a different run as the plan setup summary', async () => {
@@ -355,12 +633,13 @@ it('keeps only plans and operations records in the AI operations workspace', asy
   expect(screen.getByRole('tab', { name: 'aiOps.incidents' }).getAttribute('aria-selected')).toBe('true');
 });
 
-it('checks a lost plan save in place without submitting it twice', async () => {
+it('checks a lost plan creation only by its page key without submitting it twice', async () => {
   const objective = 'Keep this website reachable';
-  const saved = { ...initialPlan, id: 26, name: objective, objective, targetType: null, targetIds: [], probeIds: [8],
+  const saved = { ...initialPlan, id: 26, actorId: 7, name: objective, objective, targetType: null, targetIds: [], probeIds: [8],
     autoConfigure: false };
   vi.mocked(saveOpsPlan).mockRejectedValueOnce(new Error('Response lost'));
-  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  vi.mocked(getOpsPlanSubmission).mockRejectedValueOnce(new Error('Offline'));
+  const view = render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(screen.getByRole('radio', { name: 'aiOps.manualSetup' }));
   await choose('aiOps.targetType', 'aiOps.networkOnly');
@@ -371,14 +650,81 @@ it('checks a lost plan save in place without submitting it twice', async () => {
   fireEvent.click(submit);
   await screen.findByText('aiOps.saveOutcomeUnknown');
   expect(submit.disabled).toBe(true);
-  vi.mocked(listOpsPlans).mockResolvedValueOnce(ok([saved]));
+  const submission = vi.mocked(saveOpsPlan).mock.calls[0][2];
+  const key = submission && 'key' in submission ? submission.key : null;
+  expect(key).toEqual(expect.any(String));
+  expect(getOpsPlanSubmission).toHaveBeenCalledExactlyOnceWith(key);
+  expect(goal.value).toBe(objective);
+  view.unmount();
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
+  await screen.findByText('aiOps.saveOutcomeUnknown');
+  expect(getOpsPlanSubmission).toHaveBeenCalledOnce();
+  vi.mocked(getOpsPlanSubmission).mockResolvedValueOnce(ok(saved));
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.checkSave' }));
+  expect(getOpsPlanSubmission).toHaveBeenNthCalledWith(2, key);
   const dialog = screen.getByRole('dialog');
   expect((await within(dialog).findByRole('link', { name: objective })).getAttribute('href'))
     .toBe('/ai/ops/plans/26?section=rules');
-  expect(goal.value).toBe(objective);
   expect(saveOpsPlan).toHaveBeenCalledTimes(1);
   expect(runOpsPlan).not.toHaveBeenCalled();
+});
+
+it('rejects unchanged plans for single-field edits and accepts the effective saved settings', () => {
+  const previous: OpsPlan = {
+    ...initialPlan, probeIds: [8], networkProbes: [{ probeId: 8, agentId: 'host-1' }], networkTargets: ['db.example:5432'],
+    autoConfigure: false, autoApproveLevels: ['LOW'], reasoningEffort: 'high',
+  };
+  const edits: Partial<OpsPlanInput>[] = [
+    { enabled: false }, { autoConfigure: true }, { networkTargets: [] }, { networkTargets: ['db.example:5433'] },
+    { networkProbes: [] }, { networkProbes: [{ probeId: 8, agentId: 'host-2' }] },
+    { notifyCompleted: true }, { notifyChannels: [] }, { autoApproveLevels: [] }, { autoApproveLevels: ['MEDIUM'] },
+  ];
+  for (const edit of edits) {
+    const input = { ...initialPlan, probeIds: [8], ...edit };
+    expect(matchesPlanSave(previous, input, previous), JSON.stringify(edit)).toBe(false);
+    expect(matchesPlanSave({ ...previous, ...edit }, input, previous), JSON.stringify(edit)).toBe(true);
+  }
+});
+
+it('recognizes canonical endpoints and retained bindings only for probes still selected after a lost save', () => {
+  const previous: OpsPlan = { ...initialPlan, probeIds: [8, 9], reasoningEffort: 'high',
+    networkProbes: [{ probeId: 8, agentId: 'host-1' }, { probeId: 9, agentId: 'host-2' }] };
+  const input: OpsPlanInput = { ...initialPlan, probeIds: [8], reasoningEffort: '',
+    networkTargets: ['HTTPS://Example.test:443/Case?q=A', 'DB.example:05432', 'db.example:5432', '[2001:DB8::1]'] };
+  const saved: OpsPlan = { ...initialPlan, probeIds: [8], reasoningEffort: null,
+    networkProbes: [{ probeId: 8, agentId: 'host-1' }],
+    networkTargets: ['https://example.test:443/Case?q=A', 'db.example:5432', '2001:db8::1'] };
+  expect(matchesPlanSave(saved, input, previous)).toBe(true);
+  expect(matchesPlanSave({ ...saved, networkProbes: [] }, input, previous)).toBe(false);
+  expect(matchesPlanSave({ ...saved, reasoningEffort: 'high' }, input, previous)).toBe(false);
+  expect(matchesPlanSave({ ...saved, networkTargets: saved.networkTargets?.map(value => value.toLowerCase()) }, input, previous)).toBe(false);
+});
+
+it('keeps a lost pause editable until a retry is confirmed by reading the updated plan', async () => {
+  const original = { ...initialPlan, actorId: 7, autoConfigure: false };
+  vi.mocked(listOpsPlans).mockResolvedValue(ok([original]));
+  vi.mocked(saveOpsPlan).mockRejectedValue(new Error('Response lost'));
+  vi.mocked(getOpsPlan).mockResolvedValueOnce(ok(original)).mockResolvedValueOnce(ok({ ...original, enabled: false }));
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('switch', { name: 'monitor.enabled' }));
+  const submit = await dialog.findByRole<HTMLButtonElement>('button', { name: 'aiOps.savePaused' });
+  fireEvent.click(submit);
+  fireEvent.click(await dialog.findByRole('button', { name: 'aiOps.checkSave' }));
+  await dialog.findByText('aiOps.saveNotFound');
+  expect(dialog.queryByRole('link', { name: original.name })).toBeNull();
+  expect(submit.disabled).toBe(true);
+  expect(saveOpsPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ enabled: false }), original.id, { version: 3 });
+  fireEvent.click(dialog.getByRole('button', { name: 'common.edit' }));
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  fireEvent.click(await dialog.findByRole('button', { name: 'aiOps.checkSave' }));
+  expect((await dialog.findByRole('link', { name: original.name })).getAttribute('href')).toBe('/ai/ops/plans/4?section=rules');
+  expect(saveOpsPlan).toHaveBeenCalledTimes(2);
+  expect(getOpsPlan).toHaveBeenCalledTimes(2);
+  expect(submit.disabled).toBe(true);
 });
 
 it('saves a name edit while setup waits without requiring a working model or opening a new conversation', async () => {
@@ -394,7 +740,7 @@ it('saves a name edit while setup waits without requiring a working model or ope
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'common.save' });
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
-  await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({ name: 'Name only' }), 4));
+  await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({ name: 'Name only' }), 4, { version: 3 }));
   expect(runOpsPlan).not.toHaveBeenCalled();
   expect(await screen.findByRole('button', { name: 'aiOps.continueSetup' })).toBeTruthy();
 });
@@ -413,7 +759,7 @@ it('switches a website plan with failed AI setup to manual from the rules withou
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndOpenRules' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     autoConfigure: false, networkTargets: ['https://example.test'], probeIds: [8],
-  }), 4));
+  }), 4, { version: 3 }));
   expect(runOpsPlan).not.toHaveBeenCalled();
 });
 
@@ -461,11 +807,11 @@ it('preserves a legacy cluster plan’s explicit probe binding and notification 
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith({
     name: 'API availability', objective: 'Keep the API available', targetType: 'cluster', targetIds: ['3'],
     probeIds: [8], networkProbes: [{ probeId: 8, agentId: 'host-1' }], enabled: true, notifyCompleted: true, notifyChannels: ['inapp', 'slack'],
-  }, 4));
+  }, 4, { version: 3 }));
 });
 
 it('links a monitor for manual network-only plans and locates a missing selection', async () => {
-  vi.mocked(saveOpsPlan).mockResolvedValue(ok({ ...initialPlan, autoConfigure: false, targetType: null, targetIds: [], probeIds: [8] }));
+  vi.mocked(saveOpsPlan).mockResolvedValue(ok({ ...initialPlan, actorId: 7, autoConfigure: false, targetType: null, targetIds: [], probeIds: [8] }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(screen.getByRole('radio', { name: 'aiOps.manualSetup' }));
@@ -481,7 +827,7 @@ it('links a monitor for manual network-only plans and locates a missing selectio
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndOpenRules' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     targetType: null, targetIds: [], probeIds: [8], autoConfigure: false,
-  }), undefined));
+  }), undefined, expect.objectContaining({ key: expect.any(String) })));
   expect(vi.mocked(saveOpsPlan).mock.calls[0][0].networkProbes).toBeUndefined();
 });
 
@@ -489,7 +835,7 @@ it('creates and selects a network monitor inside the manual plan without losing 
   vi.mocked(createMonitorProbe).mockResolvedValue(ok({
     id: 19, name: 'New health check', kind: 'HTTP', target: 'https://example.test/health', enabled: true,
   }) as never);
-  vi.mocked(saveOpsPlan).mockResolvedValue(ok(initialPlan));
+  vi.mocked(saveOpsPlan).mockResolvedValue(ok({ ...initialPlan, actorId: 7 }));
   render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(await screen.findByRole('radio', { name: 'aiOps.manualSetup' }));
@@ -512,11 +858,23 @@ it('creates and selects a network monitor inside the manual plan without losing 
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndOpenRules' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     objective: 'Keep the website reachable', probeIds: [19], autoConfigure: false,
-  }), undefined));
+  }), undefined, expect.objectContaining({ key: expect.any(String) })));
+});
+
+it('opens manual setup from the plans link once and keeps ordinary creation on AI setup', async () => {
+  render(<MemoryRouter initialEntries={['/ai/ops?create=manual']}><PlanRoutes /></MemoryRouter>);
+  const setup = await screen.findByRole<HTMLInputElement>('radio', { name: 'aiOps.manualSetup' });
+  expect(setup.checked).toBe(true);
+  expect(saveOpsPlan).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: /aiOps\.newPlan/ }));
+  expect((await screen.findByRole<HTMLInputElement>('radio', { name: 'aiOps.aiSetup' })).checked).toBe(true);
+  expect(runOpsPlan).not.toHaveBeenCalled();
 });
 
 it('creates a manual plan, opens its rules, and only starts AI setup when explicitly requested', async () => {
-  const saved = { ...initialPlan, name: 'Manual watch', autoConfigure: false };
+  const saved = { ...initialPlan, actorId: 7, name: 'Manual watch', autoConfigure: false };
   vi.mocked(saveOpsPlan).mockResolvedValue(ok(saved));
   vi.mocked(getOpsPlan).mockResolvedValue(ok(saved));
   vi.mocked(runOpsPlan).mockResolvedValue(ok({ sessionId: 'ops_config_requested', status: 'PENDING' }));
@@ -531,11 +889,14 @@ it('creates a manual plan, opens its rules, and only starts AI setup when explic
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndOpenRules' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     autoConfigure: false, enabled: true, probeIds: [], targetType: 'cluster', targetIds: ['3'],
-  }), undefined));
+  }), undefined, expect.objectContaining({ key: expect.any(String) })));
   expect(await screen.findByRole('button', { name: 'aiOps.newRule' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'aiOps.linkNetworkMonitors' })).toBeNull();
+  const setup = screen.getByRole<HTMLButtonElement>('button', { name: /aiOps\.aiSetup/ });
+  await waitFor(() => expect(setup.disabled).toBe(false));
   expect(runOpsPlan).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: /aiOps\.aiSetup/ }));
+  fireEvent.click(setup);
+  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(saved.id, saved.version);
   expect(await screen.findByRole('heading', { name: 'ops_config_requested' })).toBeTruthy();
 });
 
@@ -572,17 +933,32 @@ it('restores the original scope and binding without reverting the edited name', 
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     name: 'New name for the same plan', targetType: 'cluster', targetIds: ['3'],
     networkTargets: ['https://example.test'], probeIds: [8],
-  }), 4));
+  }), 4, { version: 3 }));
   expect(vi.mocked(saveOpsPlan).mock.calls[0][0].networkProbes).toBeUndefined();
 });
 
-it('opens a pending configuration with no new run request and leaves lost run receipts unresolved', async () => {
+it('only reads the original session for an uncertain start even when a later read reports cancellation', async () => {
+  const configuration = { sessionId: 'uncertain-start', status: 'UNKNOWN' };
+  const plan = { ...initialPlan, status: 'UNKNOWN', autoConfigure: false, configuration };
+  vi.mocked(listOpsPlans).mockResolvedValue(ok([plan]));
+  vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({
+    planId: plan.id, planName: plan.name, planDeleted: false, configuration: { ...configuration, status: 'CANCELLED' },
+  }));
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.initializationSession' }));
+  expect(await screen.findByRole('heading', { name: configuration.sessionId })).toBeTruthy();
+  expect(getOpsConfigurationSession).toHaveBeenCalledExactlyOnceWith(configuration.sessionId);
+  expect(runOpsPlan).not.toHaveBeenCalled();
+});
+
+it('opens the existing configuration but never claims a different tab’s start after a lost receipt', async () => {
   const original = { ...initialPlan, status: 'WAITING',
     configuration: { sessionId: 'ops_config_original', status: 'WAITING' } };
   vi.mocked(listOpsPlans).mockResolvedValue(ok([original]));
   vi.mocked(getOpsPlan).mockResolvedValue(ok(original));
   vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({
     planId: original.id, planName: original.name, planDeleted: false, configuration: original.configuration,
+    approvals: { version: 3, approvalRevision: 5, levels: [] },
   }));
   const first = render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByText('aiOps.continueSetup'));
@@ -599,7 +975,7 @@ it('opens a pending configuration with no new run request and leaves lost run re
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.aiSetup/ }));
   expect(await screen.findByText('aiOps.setupRequestUnknown')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'ops_config_accepted' })).toBeNull();
-  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(4, initialPlan.version);
+  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(4, 3);
 });
 
 it('returns from a plan to the same page of the list', async () => {
@@ -622,7 +998,7 @@ it('does not treat a saved plan with no current instances as a working trigger',
   vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
   vi.mocked(listOpsRules).mockResolvedValue(ok([{ ...rule, enabled: true, activeInstanceCount: 0 }]));
   render(<MemoryRouter initialEntries={['/ai/inspection/plans/4?section=rules']}><PlanRoutes /></MemoryRouter>);
-  const trigger = await screen.findByRole('button', { name: /Disk usage/ });
+  const trigger = (await screen.findByRole('button', { name: /Disk usage/ })).closest('tr')!;
   expect(within(trigger).getByText('aiOps.status.INACTIVE')).toBeTruthy();
   expect(within(trigger).queryByText(/aiOps.activeInstances/)).toBeNull();
 });
@@ -631,14 +1007,14 @@ it('uses current plan trigger eligibility instead of the configured network prob
   vi.mocked(getOpsPlan).mockResolvedValue(ok({
     ...initialPlan, probeIds: [8], networkProbes: [{ probeId: 8, agentId: 'old-cluster-member' }],
   }));
-  const configured = {
-    probeId: 8, kind: 'HTTP', name: 'Public page', target: 'https://example.test', enabled: true, owned: false,
-    intervalSeconds: 60,
-  };
-  vi.mocked(listOpsPlanMonitors).mockResolvedValue(ok([{ ...configured, triggerEligible: false }]));
+  project(monitorRow(8, 'Public page', 'https://example.test', {
+    subscriptions: [{ id: null, version: 1, destination: 'PLAN:4', planId: 4, enabled: true, eligible: false,
+      canEdit: false, reason: 'OUT_OF_SCOPE' }],
+  }));
   render(<MemoryRouter initialEntries={['/ai/inspection/plans/4?section=rules']}><PlanRoutes /></MemoryRouter>);
   expect(await screen.findByRole('link', { name: 'Public page' })).toBeTruthy();
   expect(await screen.findByText('aiOps.status.INACTIVE')).toBeTruthy();
+  expect(screen.getByText('aiOps.feedback.scopeChanged')).toBeTruthy();
   expect(screen.queryByText('aiOps.status.ACTIVE')).toBeNull();
 });
 
@@ -699,7 +1075,7 @@ it('removes an existing explicit mapping when a plan is switched to network-only
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     name: 'Network-only watch', targetType: null, targetIds: [], probeIds: [8], networkProbes: [],
-  }), 4));
+  }), 4, { version: 3 }));
 });
 
 it('filters incident totals across pages and keeps the selected plan, host and repair outcome', async () => {
@@ -724,10 +1100,143 @@ it('filters incident totals across pages and keeps the selected plan, host and r
   expect(listOpsIncidents).toHaveBeenLastCalledWith(expect.objectContaining({ ...scope, page: 1, eventStatus: undefined }));
 });
 
+it('shows a subscription incident host as the observer only, without offering repair', async () => {
+  const incident = {
+    id: 28, planId: 4, subscriptionId: 82, hostId: 'agent-1', generation: 3,
+    status: 'FIRING', startedAt: '2026-12-12T03:00:00', target: 'https://example.test',
+    trigger: { probeId: 8, probeVersion: 3, runId: 41, observedAt: '2026-12-12T03:00:00',
+      metric: 'status_code', value: 500, unit: 'code', comparator: 'NE', threshold: 200 },
+  };
+  vi.mocked(getHostList).mockResolvedValue(ok([{ id: 'agent-1', generation: 3, hostname: 'Observer' }]) as never);
+  vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [incident], counts: { FIRING: 1 }, page: 1 }));
+  vi.mocked(getOpsIncident).mockResolvedValue(ok(incident));
+  render(<MemoryRouter initialEntries={['/ai/ops?tab=operations']}><PlanRoutes /></MemoryRouter>);
+  const row = await screen.findByRole('button', { name: /aiOps\.incidentTitle 28/ });
+  expect(row.closest('tr')?.textContent).toContain('aiOps.investigateOnly');
+  fireEvent.click(row);
+  const drawer = within(await screen.findByRole('dialog'));
+  expect((await drawer.findByRole('link', { name: 'aiOps.openTriggerProbe' })).getAttribute('href')).toBe('/monitor?probeId=8');
+  expect(drawer.getByText('aiOps.investigateOnly')).toBeTruthy();
+  expect(drawer.getByText('aiOps.observationLocation').nextElementSibling?.textContent).toBe('Observer');
+  expect(screen.queryByText('aiOps.executionHost')).toBeNull();
+  expect(getOpsRepairDetail).not.toHaveBeenCalled();
+  expect(getMonitorPage).toHaveBeenCalledExactlyOnceWith({ probeId: 8, page: 1, size: 1 });
+  expect(getMonitorProbes).not.toHaveBeenCalled();
+});
+
+it('shows passive incident coverage separately from bounded, masked member samples on compact screens', async () => {
+  compact = true;
+  const members = Array.from({ length: 6 }, (_, i) => ({
+    agentId: `worker-${i}`, generation: 7, sampleId: `sample-${i}`, sampledAt: '2026-12-12T02:59:45', value: 96 - i,
+    extra: 'private-heartbeat',
+  }));
+  members[1].agentId = `worker-1 token=private-token ${'x'.repeat(150)}private-tail`;
+  const trigger = {
+    probeId: 8, probeVersion: 3, runId: 41, observedAt: '2026-12-12T03:00:00',
+    metric: 'cpu_percent', value: 96, unit: '%', comparator: 'GT', threshold: 90,
+    passive: { aggregation: 'ANY' as const, clusterId: 3, scope: 'private-scope', expected: 10, covered: 8, members },
+  };
+  const incident = {
+    id: 29, planId: 4, subscriptionId: 83, target: '3', status: 'FIRING', startedAt: trigger.observedAt,
+    evidence: { payload: 'private-raw-data' },
+    trigger, latest: { ...trigger, runId: 42, passive: { ...trigger.passive, covered: 9, members: members.slice(0, 1) } },
+  };
+  vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [incident], counts: { FIRING: 1 }, page: 1 }));
+  vi.mocked(getOpsIncident).mockResolvedValue(ok(incident));
+  render(<MemoryRouter initialEntries={['/ai/ops?tab=operations']}><PlanRoutes /></MemoryRouter>);
+  expect(await screen.findByText('aiOps.investigateOnly')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /aiOps\.incidentTitle 29: aiOps\.clusterRef 3/ }));
+  const drawer = within(await screen.findByRole('dialog'));
+  const triggerCard = within((await drawer.findByText('aiOps.trigger')).closest('.ops-evidence') as HTMLElement);
+  expect(triggerCard.getByText('monitorRules.ANY')).toBeTruthy();
+  expect(triggerCard.getByText('monitorRules.reporting 8/10')).toBeTruthy();
+  expect(drawer.getByText('monitorRules.reporting 9/10')).toBeTruthy();
+  expect(drawer.queryByText('aiOps.observationLocation')).toBeNull();
+  expect(drawer.queryByText('aiOps.executionHost')).toBeNull();
+  fireEvent.click(triggerCard.getByText('planRules.hostSamples 6'));
+  const sample = within(triggerCard.getByText('worker-0').closest('li')!);
+  expect(sample.getByText('96%')).toBeTruthy();
+  expect(sample.getByText('approval.targetGeneration 7')).toBeTruthy();
+  expect(sample.getByText('planRules.sampleId sample-0')).toBeTruthy();
+  expect(sample.getByText('2026-12-12 02:59:45')).toBeTruthy();
+  expect(triggerCard.getByText(/worker-1 token=\*\*\*/)).toBeTruthy();
+  expect(drawer.queryByText(/private-/)).toBeNull();
+  expect(triggerCard.queryByText('worker-5')).toBeNull();
+  fireEvent.click(triggerCard.getByRole('button', { name: 'Next Page' }));
+  expect(triggerCard.getByText('worker-5')).toBeTruthy();
+  expect(triggerCard.queryByText('worker-0')).toBeNull();
+});
+
+it('keeps short-lived incident evidence without linking to an unstarted investigation', async () => {
+  vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [], counts: {}, page: 1 }));
+  vi.mocked(getOpsIncident).mockResolvedValue(ok({
+    id: 28, planId: 4, subscriptionId: 3, sessionId: 'reserved', start: null,
+    previousSessionId: 'deleted', availableSessionIds: [], status: 'RECOVERED', startedAt: '2026-12-12T03:00:00Z',
+  }));
+  render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
+  expect(await screen.findByText('aiOps.notStarted')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Ask AI about this incident' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'aiOps.sourceSession' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'aiOps.previousSession' })).toBeNull();
+});
+
+it('requests the exact available investigation session even while it is running', async () => {
+  vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [], counts: {}, page: 1 }));
+  vi.mocked(getOpsIncident).mockResolvedValue(ok({
+    id: 28, planId: 4, subscriptionId: 3, sessionId: 'current', status: 'FIRING', startedAt: '2026-12-12T03:00:00Z',
+    previousSessionId: 'older', availableSessionIds: ['older', 'current'],
+    start: { sessionId: 'current', runId: 'running', status: 'RUNNING' },
+  }));
+  const read = vi.spyOn(request, 'get').mockResolvedValue(ok({ ref: 'ops:28', title: 'Recent facts' }));
+  const send = vi.spyOn(request, 'post').mockResolvedValue(ok({ status: 'ASSOCIATED', sessionId: 'own', runId: 'run',
+    reviewFork: { fromSessionId: 'current', sessionId: 'own', runId: 'run', incidentRef: 'ops:28' },
+    run: { sessionId: 'own', runId: 'run', content: 'Independent reply', status: 'COMPLETED' } }));
+  try {
+    render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask AI about this incident' }));
+    fireEvent.change(await screen.findByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What happened?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
+    expect(await screen.findByText('Independent reply')).toBeTruthy();
+    expect(send).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs',
+      expect.objectContaining({ incidentRef: 'ops:28', sessionId: 'current' }), expect.anything());
+  } finally {
+    read.mockRestore();
+    send.mockRestore();
+  }
+});
+
+it('allows shared replay and independent follow-ups when the original investigation is private', async () => {
+  vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [], counts: {}, page: 1 }));
+  vi.mocked(getOpsIncident).mockRejectedValue(new Error('Owner only'));
+  const read = vi.spyOn(request, 'get').mockResolvedValue(ok({
+    ref: 'ops:28', title: 'Shared facts', status: 'RECOVERED', investigationStatus: 'INTERRUPTED', repairAttempts: [],
+  }));
+  const send = vi.spyOn(request, 'post').mockResolvedValue(ok({ status: 'ASSOCIATED', sessionId: 'own', runId: 'run',
+    run: { sessionId: 'own', runId: 'run', content: 'Recovered before investigation', status: 'COMPLETED' } }));
+  try {
+    render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
+    expect(await screen.findByText('Shared facts')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith('/v1/ai/activity/records/ops%3A28', expect.anything());
+    expect(screen.queryByRole('link', { name: 'aiOps.sourceSession' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What happened?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
+    expect(await screen.findByText('Recovered before investigation')).toBeTruthy();
+    expect(send).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs',
+      expect.objectContaining({ incidentRef: 'ops:28', sessionId: undefined }), expect.anything());
+    expect(askAboutOpsApproval).not.toHaveBeenCalled();
+    expect(getOpsRepairDetail).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    send.mockRestore();
+  }
+});
+
 it('opens the notification deep link independently of the filtered list and revokes the exact authorization', async () => {
   vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [], counts: {}, page: 1 }));
   vi.mocked(getOpsIncident).mockResolvedValue(ok({
     id: 27, planId: 4, sessionId: 'live/id', previousSessionId: 'previous+id', status: 'RECOVERED',
+    start: { sessionId: 'live/id', runId: 'run', status: 'COMPLETED' }, availableSessionIds: ['live/id', 'previous+id'],
+    hostId: 'host-1', observationAgentId: 'observer-2', target: 'https://example.test',
     startedAt: '2026-12-12T03:00:00', trigger: {
       probeId: 8, probeVersion: 3, runId: 41, observedAt: '2026-12-12T03:00:00', metric: 'disk', value: 84, unit: '%', comparator: 'GT', threshold: 75,
     },
@@ -743,6 +1252,8 @@ it('opens the notification deep link independently of the filtered list and revo
   render(<MemoryRouter initialEntries={['/ai/inspection?tab=operations&incident=27&planId=4&hostId=host-1']}><PlanRoutes /></MemoryRouter>);
   expect((await screen.findByRole('link', { name: 'aiOps.sourceSession' })).getAttribute('href')).toBe('/ai/chat?session=live%2Fid');
   expect(screen.getByRole('link', { name: 'aiOps.previousSession' }).getAttribute('href')).toBe('/ai/chat?session=previous%2Bid');
+  expect(screen.getByText('aiOps.executionHost').nextElementSibling?.textContent).toBe('host-1');
+  expect(screen.getByText('aiOps.observationLocation').nextElementSibling?.textContent).toBe('observer-2');
   expect(screen.getByText('disk 84%')).toBeTruthy();
   expect(screen.getByText('aiOps.relatedRule #7')).toBeTruthy();
   expect(screen.getByText('cache 18 GiB')).toBeTruthy();
@@ -806,8 +1317,10 @@ it('creates a built-in monitoring rule without asking for a name or advanced set
 });
 
 it('offers persistent authorization only when eligible and asks without deciding the approval', async () => {
-  vi.mocked(listOpsInquiries).mockResolvedValue(ok([]));
-  vi.mocked(askAboutOpsApproval).mockResolvedValue(ok({ id: 9, question: 'What will change?', answer: 'Only the specified cache.', createdAt: '' }));
+  const ready = { taskId: 'task-5', state: 'READY' as const, binding: 'b'.repeat(64), revision: 'a'.repeat(64), replies: [], replyId: null };
+  vi.mocked(listOpsInquiries).mockResolvedValue(ok(ready));
+  vi.mocked(askAboutOpsApproval).mockResolvedValue(ok({ ...ready, state: 'COMPLETED' as const, revision: 'c'.repeat(64), replyId: 9,
+    replies: [{ id: 9, question: 'What will change?', answer: 'Only the specified cache.', createdAt: '' }] }));
   vi.mocked(getTaskDetail).mockResolvedValue(ok({
     confirmation: { targets: [{ agentId: 'host-5' }], scriptPreview: 'printf verified' },
   }) as never);
@@ -815,14 +1328,20 @@ it('offers persistent authorization only when eligible and asks without deciding
   const onAlwaysApprove = vi.fn();
   const onReject = vi.fn();
   const props = { onApprove, onAlwaysApprove, onReject, loading: false };
-  const approval = { taskId: 'task-5', description: 'Review proposed change', canConfirm: true, status: 'pending' as const, sessionId: 'ops_incident_a' };
+  const approval = { taskId: 'task-5', description: 'Review proposed change', canConfirm: true, status: 'pending' as const,
+    sessionId: 'opaque-incident', opsSession: 'INCIDENT' as const };
   const view = render(<ApprovalCard {...props} approval={{ ...approval, eligible: false }} />);
   expect(screen.queryByRole('button', { name: 'aiOps.alwaysAllow' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.askAboutPlan' }));
-  fireEvent.change(await screen.findByRole('textbox', { name: 'aiOps.inquiryQuestion' }), { target: { value: 'What will change?' } });
+  const question = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'aiOps.inquiryQuestion' });
+  await waitFor(() => expect(question.disabled).toBe(false));
+  fireEvent.change(question, { target: { value: 'What will change?' } });
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
   expect(await screen.findByText('Only the specified cache.')).toBeTruthy();
-  expect(askAboutOpsApproval).toHaveBeenCalledWith('ops_incident_a', 'task-5', 'What will change?', expect.any(AbortSignal));
+  expect(listOpsInquiries).toHaveBeenCalledExactlyOnceWith('opaque-incident', 'task-5', expect.any(AbortSignal), undefined);
+  expect(askAboutOpsApproval).toHaveBeenCalledExactlyOnceWith('opaque-incident', {
+    taskId: 'task-5', question: 'What will change?', revision: ready.revision,
+  }, expect.any(String), expect.any(AbortSignal));
   expect(onApprove).not.toHaveBeenCalled();
   expect(onAlwaysApprove).not.toHaveBeenCalled();
   expect(onReject).not.toHaveBeenCalled();

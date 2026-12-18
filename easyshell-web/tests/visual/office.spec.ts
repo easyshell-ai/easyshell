@@ -216,6 +216,9 @@ test('mocked cluster AI entry preselects the cluster and does not resolve an age
   await page.route('**/api/v1/host/list', route => route.fulfill({ json: { code: 200, data: [] } }));
   await page.route('**/api/v1/cluster/list', route => route.fulfill({ json: { code: 200, data: [{ id: 7, name: 'Empty cluster' }] } }));
   await page.route('**/api/v1/cluster/7', route => route.fulfill({ json: { code: 200, data: { id: 7, agents: [] } } }));
+  await page.route('**/api/v1/cluster/chat-targets', route => route.fulfill({ json: { code: 200, data: [
+    { id: 7, name: 'Empty cluster', membershipRevision: 1, agentIds: [] },
+  ] } }));
   const writes: string[] = [];
   page.on('request', request => { if (request.url().includes('/api/v1/ai/') && request.method() === 'POST') writes.push(request.url()); });
   await page.goto('/overview');

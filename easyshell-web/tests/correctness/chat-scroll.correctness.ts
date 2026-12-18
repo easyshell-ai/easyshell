@@ -57,7 +57,7 @@ test('follows stream and composer growth until a user scrolls away, then keeps t
     },
   });
   try {
-    await page.route(`${fixture.origin}/api/v1/ai/chat/sessions/${sessionId}/snapshot`, route => route.fulfill({ json: {
+    await page.route(url => url.origin === fixture.origin && url.pathname === `/api/v1/ai/chat/sessions/${sessionId}/snapshot`, route => route.fulfill({ json: {
       code: 200, data: { approvals: approval === 'pending' ? [{ id: 'synthetic-approval', name: 'Synthetic pending approval', riskLevel: 'HIGH',
         approvalStatus: 'pending', confirmationStatus: 'pending', canConfirm: true, createdAt: '2025-01-01T00:00:02.500Z' }] : [],
       questions: [], history: [], workStates: [] },

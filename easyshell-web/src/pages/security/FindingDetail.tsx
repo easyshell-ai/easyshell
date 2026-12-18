@@ -334,7 +334,7 @@ export default function FindingDetail({
         expectedVersion: detail.version ?? 0,
         acceptedUntil:
           disposeAction === 'ACCEPTED' && acceptedUntil
-            ? acceptedUntil.format('YYYY-MM-DDTHH:mm:ss')
+            ? acceptedUntil.toISOString()
             : undefined,
       });
       if (response.code === 200 && response.data) {
@@ -597,6 +597,7 @@ export default function FindingDetail({
 
           <section className="finding-ux-section">
             <FindingScripts
+              key={detail.id}
               findingId={detail.id}
               finding={detail}
               hasVerification={detail.verification != null}

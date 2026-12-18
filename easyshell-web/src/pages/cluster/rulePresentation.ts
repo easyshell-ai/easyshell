@@ -37,7 +37,9 @@ export function formatRuleTime(value: string | null | undefined, language: strin
   if (!value) return '—';
   const date = new Date(value);
   if (!Number.isFinite(date.valueOf())) return '—';
-  const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' };
+  const options: Intl.DateTimeFormatOptions = {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
+  };
   try {
     return new Intl.DateTimeFormat(normalizeLanguage(language), { ...options, timeZone: zone }).format(date);
   } catch {

@@ -2,7 +2,6 @@ import { useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { isOpsIncidentSession } from '../../../api/aiOps';
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
@@ -24,7 +23,7 @@ interface LiveReplyProps {
   reply: LiveReplyReader;
   waitingForInput: boolean;
   childSessions?: ReactNode;
-  currentSessionId: string;
+  opsIncident: boolean;
   streamingPlan: ExecutionPlan | null;
   streamingStepIndex: number;
   streamingAgent: string;
@@ -36,23 +35,14 @@ interface LiveReplyProps {
   renderPlatformOperation?: (id: string) => ReactNode;
   renderQuestion?: (id: string) => ReactNode;
   platformOperationIds?: string[];
-  planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
-  planConfirmLoading?: boolean;
-  onConfirmPlan: () => void;
-  onRejectPlan: () => void;
-  checkpointSteps: ReadonlySet<number>;
-  onApproveCheckpoint: (stepIndex: number) => void;
-  onRejectCheckpoint: (stepIndex: number) => void;
-  checkpointLoading?: number | null;
 }
 
 export default function LiveReply({
-  active, reply, waitingForInput, childSessions, currentSessionId, streamingPlan, streamingStepIndex,
-  streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, shellInvocationsById, planConfirmationStatus,
-  reviewResult, parallelProgress, planConfirmLoading, onConfirmPlan, onRejectPlan, checkpointSteps,
-  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading, renderPlatformOperation, renderQuestion, platformOperationIds,
+  active, reply, waitingForInput, childSessions, opsIncident, streamingPlan, streamingStepIndex,
+  streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, shellInvocationsById,
+  reviewResult, parallelProgress, renderPlatformOperation, renderQuestion, platformOperationIds,
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -64,7 +54,7 @@ export default function LiveReply({
   const useSegments = segments.length > 0;
   const fallbackContent = !useSegments && content.trim() ? content : '';
   const modelReasoning = active && !waitingForInput && reasoningActive;
-  const investigating = active && !waitingForInput && isOpsIncidentSession(currentSessionId);
+  const investigating = active && !waitingForInput && opsIncident;
   // CSS checks rendered Markdown output. Count only visible non-Markdown
   // progress here; a delegation marker itself has no row.
   const showWait = active && !modelReasoning && !investigating && !waitingForInput && !streamingPlan && !streamingAgent
@@ -77,7 +67,7 @@ export default function LiveReply({
       <div className="workspace-message workspace-message-body workspace-live-reply" aria-busy="true">
         <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
         {streamingPlan && (streamingPlan.requiresConfirmation ? (
-          <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} sessionId={currentSessionId} confirmationStatus={planConfirmationStatus} onConfirm={onConfirmPlan} onReject={onRejectPlan} confirmLoading={planConfirmLoading} checkpointSteps={checkpointSteps} onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint} checkpointLoading={checkpointLoading} />
+          <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} />
         ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
         <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
         {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
@@ -92,7 +82,7 @@ export default function LiveReply({
               shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
               : <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId}
                 shellInvocationsById={shellInvocationsById} live />}
-            {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight />}
+            {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight hideImages />}
           </>}
         {platformOperationIds?.filter(id => !segments.some(segment => segment.kind === 'platformOperation'
           && segment.operationId === id)).map(id => renderPlatformOperation?.(id))}

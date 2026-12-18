@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import ThemeContext from './themeContext';
 import { applySemanticColors } from '../theme/semantics';
-import { DEFAULT_ACCENT, normalizeAccent, type ThemeMode } from '../theme/appearance';
+import { DEFAULT_PRESET, isThemePreset, normalizeAccent, THEME_PRESETS, type ThemeMode, type ThemePreset } from '../theme/appearance';
 
 const THEME_MODE_KEY = 'easyshell-theme-mode';
 const LEGACY_THEME_KEY = 'easyshell-theme';
 const ACCENT_KEY = 'easyshell-accent-color';
+const PRESET_KEY = 'easyshell-theme-preset';
 const isMode = (mode: unknown): mode is ThemeMode => mode === 'light' || mode === 'dark' || mode === 'system';
 
 function readPreference(key: string): string | null {
@@ -35,7 +36,16 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const saved = readPreference(THEME_MODE_KEY);
     return isMode(saved) ? saved : 'light';
   });
-  const [accentColor, updateAccentColor] = useState(() => normalizeAccent(readPreference(ACCENT_KEY)) ?? DEFAULT_ACCENT);
+  const [themePreset, updateThemePreset] = useState<ThemePreset>(() => {
+    const saved = readPreference(PRESET_KEY);
+    return isThemePreset(saved) ? saved : DEFAULT_PRESET;
+  });
+  const [accentColor, updateAccentColor] = useState<string>(() => {
+    const saved = normalizeAccent(readPreference(ACCENT_KEY));
+    // The previous release persisted teal on first render, even without a user choice.
+    if (!saved || (saved === '#0f766e' && readPreference(PRESET_KEY) === null)) return THEME_PRESETS[themePreset].accent;
+    return saved;
+  });
   const subscribeSystem = useCallback((onChange: () => void) => {
     if (themeMode !== 'system' || typeof window.matchMedia !== 'function') return () => {};
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -49,23 +59,32 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   useEffect(() => { savePreference(THEME_MODE_KEY, themeMode); }, [themeMode]);
   useEffect(() => { savePreference(ACCENT_KEY, accentColor); }, [accentColor]);
+  useEffect(() => { savePreference(PRESET_KEY, themePreset); }, [themePreset]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
-    applySemanticColors(isDark ? 'dark' : 'light', accentColor);
-  }, [isDark, accentColor]);
+    applySemanticColors(isDark ? 'dark' : 'light', accentColor, themePreset);
+  }, [isDark, accentColor, themePreset]);
 
   const setThemeMode = (mode: ThemeMode) => { if (isMode(mode)) updateThemeMode(mode); };
+  const setThemePreset = (preset: ThemePreset) => {
+    if (!isThemePreset(preset)) return;
+    updateThemePreset(preset);
+    updateAccentColor(THEME_PRESETS[preset].accent);
+  };
   const setAccentColor = (color: string) => {
     const normalized = normalizeAccent(color);
     if (normalized) updateAccentColor(normalized);
   };
   const toggleTheme = () => updateThemeMode(isDark ? 'light' : 'dark');
-  const resetTheme = () => updateThemeMode('light');
+  const resetTheme = () => {
+    setThemePreset(DEFAULT_PRESET);
+    updateThemeMode('light');
+  };
 
   return (
-    <ThemeContext.Provider value={{ isDark, toggleTheme, resetTheme, themeMode, setThemeMode, accentColor, setAccentColor }}>
+    <ThemeContext.Provider value={{ isDark, toggleTheme, resetTheme, themeMode, setThemeMode, themePreset, setThemePreset, accentColor, setAccentColor }}>
       {children}
     </ThemeContext.Provider>
   );

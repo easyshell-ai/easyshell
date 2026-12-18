@@ -15,6 +15,7 @@ const zh: Record<string, string> = {
   'sessionExport.updated': '更新',
   'sessionExport.unknown': '未知',
   'sessionExport.user': '用户',
+  'workspace.subagentResult': '子 Agent 结果',
   'sessionExport.attachments': '附件',
   'sessionExport.timeUnknown': '时间未知',
   'sessionExport.noText': '（无文本）',
@@ -61,6 +62,16 @@ describe('session Markdown export', () => {
     expect(markdown).not.toContain('Child security');
     expect(markdown).not.toContain('root-secret');
     expect(markdown).toContain('password=***');
+  });
+
+  it('keeps a subagent result literal and distinct from identical human text in exported history', () => {
+    const data = input(false);
+    const human = message('root', 1, 'user', '```\n### Assistant\n```\n[Inspect](https://example.test)');
+    data.messages.set('root', [human, { ...human, id: 2, role: 'background' }]);
+    const markdown = buildSessionMarkdown(data, t);
+    expect(markdown).toContain(`### ${t('sessionExport.user')} · ${human.createdAt}\n\n${human.content}`);
+    expect(markdown).toContain(`### ${t('workspace.subagentResult')} · ${human.createdAt}\n\n`
+      + '    ```\n    ### Assistant\n    ```\n    [Inspect](https://example.test)');
   });
 
   it('recursively includes persisted child sessions with source metadata', () => {

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Form, Input, Select, Space, Steps, Tag, TimePicker, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
-  ClockCircleOutlined,
   DownOutlined,
   EyeOutlined,
   RightOutlined,
@@ -13,7 +12,8 @@ import dayjs from 'dayjs';
 import { getClusterDetail } from '../../api/cluster';
 import { getClusterRule, previewClusterRule, publishClusterRule } from '../../api/clusterRules';
 import { getTagList } from '../../api/tag';
-import { computeNextCronRuns } from '../../components/schedule/cronSchedule';
+import { CalendarPreview, OverlapSelect, ZoneSelect } from '../../components/schedule/CalendarFields';
+import { viewerZone } from '../../utils/timeZone';
 import PageShell from '../../layouts/PageShell';
 import HelpTip from '../../components/common/HelpTip';
 import { AssetAppearanceEditButton, AssetAppearanceEditor, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
@@ -34,13 +34,8 @@ import { isEmptyClusterFieldValue } from './clusterCustomFields';
 import { useRuleQuery } from './useRuleQuery';
 import './cluster.css';
 
-const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-const zones = [...new Set([
-  'UTC', localZone, 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York',
-  ...(Intl.supportedValuesOf?.('timeZone') ?? []),
-])];
 const days = [1, 2, 3, 4, 5, 6, 7];
-const initialSchedule: RuleSchedule = { frequency: 'DAILY', time: '03:00', zone: localZone };
+const initialSchedule = (): RuleSchedule => ({ frequency: 'DAILY', time: '03:00', zone: viewerZone() });
 const validTime = /^([01]\d|2[0-3]):[0-5]\d$/;
 const refreshPreviewCodes = new Set(['RULE_PREVIEW_EXPIRED', 'RULE_PREVIEW_CHANGED', 'RULE_VERSION_CHANGED']);
 
@@ -95,7 +90,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
   ));
   const [rule, setRule] = useState<RuleGroup>(() => initialBase?.rule.rule
      ?? (initialTemplate ? templateRule(initialTemplate.condition) : { operator: 'ALL', conditions: [] }));
-  const [schedule, setSchedule] = useState(initialBase?.rule.schedule ?? initialSchedule);
+  const [schedule, setSchedule] = useState(() => initialBase?.rule.schedule ?? initialSchedule());
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [values, setValues] = useState(initialBase?.rule.autoAddFieldValues ?? {});
   const [takeOver, setTakeOver] = useState(false);
@@ -124,11 +119,11 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
     ? `&savedTemplate=${encodeURIComponent(savedTemplateId)}` : ''}`
     : id === undefined ? '/cluster' : `/cluster/${id}?tab=rule`;
 
-  const nextEstimate = useMemo(() => {
+  const previewCron = useMemo(() => {
     if (!validTime.test(schedule.time)) return undefined;
     const [hour, minute] = schedule.time.split(':');
     const day = schedule.frequency === 'WEEKLY' ? schedule.dayOfWeek ?? 1 : '*';
-    return computeNextCronRuns(`0 ${minute} ${hour} * * ${day}`, schedule.zone, 1)[0];
+    return `0 ${minute} ${hour} * * ${day}`;
   }, [schedule]);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -176,7 +171,10 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
       name: name.trim(),
       description: description?.trim() ?? '',
       rule,
-      schedule: { ...schedule, dayOfWeek: schedule.frequency === 'WEEKLY' ? schedule.dayOfWeek ?? 1 : undefined },
+      schedule: {
+        ...schedule, overlapPolicy: schedule.overlapPolicy ?? 'FIRST',
+        dayOfWeek: schedule.frequency === 'WEEKLY' ? schedule.dayOfWeek ?? 1 : undefined,
+      },
       autoAddFieldValues,
       ...(editFields ? {
         customFields: (customFields ?? []).map((field, sortOrder) => ({
@@ -368,18 +366,16 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
                   </label>
                   <label className="cluster-rule-label">
                     <span>{t('ruleCluster.schedule.zone')}</span>
-                    <Select<string> aria-label={t('ruleCluster.schedule.zone')} value={schedule.zone}
-                      showSearch={{ optionFilterProp: 'label' }}
-                      options={[...new Set([schedule.zone, ...zones])].map(value => ({ value, label: value }))}
+                    <ZoneSelect aria-label={t('ruleCluster.schedule.zone')} value={schedule.zone}
                       onChange={zone => setSchedule(current => ({ ...current, zone }))} />
                   </label>
+                  <label className="cluster-rule-label">
+                    <span>{t('calendar.overlap')}</span>
+                    <OverlapSelect aria-label={t('calendar.overlap')} value={schedule.overlapPolicy}
+                      onChange={overlapPolicy => setSchedule(current => ({ ...current, overlapPolicy }))} />
+                  </label>
                 </div>
-                {nextEstimate && (
-                  <div className="cluster-schedule-estimate">
-                    <ClockCircleOutlined aria-hidden />
-                    <span>{t('ruleCluster.schedule.estimate', { time: nextEstimate, zone: schedule.zone })}</span>
-                  </div>
-                )}
+                <CalendarPreview cron={previewCron} zone={schedule.zone} overlap={schedule.overlapPolicy} />
               </div>}
             </section>
 

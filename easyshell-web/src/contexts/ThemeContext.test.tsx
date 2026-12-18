@@ -85,4 +85,18 @@ describe('theme preference', () => {
     fireEvent.click(screen.getByText('toggle'));
     expect(screen.getByTestId('mode').textContent).toBe('dark');
   });
+  it.each([['#0f766e', '#a9583e'], ['#2563eb', '#2563eb'], ['#abc', '#aabbcc']])(
+    'migrates the previous automatic accent and preserves custom colors: %s', (oldColor, expected) => {
+      localStorage.setItem('easyshell-accent-color', oldColor);
+      localStorage.setItem('easyshell-theme-mode', 'system');
+      mount();
+      expect(screen.getByTestId('accent').textContent).toBe(expected);
+      expect(screen.getByTestId('preference').textContent).toBe('system');
+      expect(localStorage.getItem('easyshell-theme-preset')).toBe('opencode');
+    });
+  it('rejects unknown preset identifiers', () => {
+    localStorage.setItem('easyshell-theme-preset', '__proto__');
+    mount();
+    expect(localStorage.getItem('easyshell-theme-preset')).toBe('opencode');
+  });
 });

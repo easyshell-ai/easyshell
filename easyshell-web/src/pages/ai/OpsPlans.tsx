@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Dropdown, Modal, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -9,19 +9,31 @@ import OpsStats from './OpsStats';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
-import OpsPlanEditor from './OpsPlanEditor';
+import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions } from './opsPlanActions';
 import './ops-plan-detail.css';
+
+const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
 
 export default function OpsPlans() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const mobile = useMediaQuery('(max-width: 991px)');
   const plans = useOpsResource(listOpsPlans, 5000);
-  const [modal, contextHolder] = Modal.useModal();
-  const [editor, setEditor] = useState<{ plan: OpsPlan | null }>();
+  const [retiring, setRetiring] = useState<OpsPlan>();
+  const [pageEditor, setEditor] = useState<{ plan: OpsPlan | null }>();
   const [params, setParams] = useSearchParams();
+  const startManual = params.get('create') === 'manual' && params.get('tab') !== 'operations';
+  const editor = startManual ? { plan: null } : pageEditor;
+  const closeEditor = () => {
+    setEditor(undefined);
+    if (startManual) {
+      const next = new URLSearchParams(params);
+      next.delete('create');
+      setParams(next, { replace: true });
+    }
+  };
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(0);
   const term = query.trim().toLowerCase();
@@ -33,8 +45,8 @@ export default function OpsPlans() {
   const empty = t(term || filter ? 'host.noMatchingRecords' : 'aiOps.noPlans');
   const requestedPage = readOpsPlansPage(params);
   const page = plans.data ? Math.min(requestedPage, Math.max(1, Math.ceil(visiblePlans.length / opsListPageSize))) : requestedPage;
-  const { run, remove, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(plans.reload,
-    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, undefined, page);
+  const { run, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(
+    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, page);
   const setPage = useCallback((nextPage: number, replace = false) => {
     setParams(previous => {
       const next = new URLSearchParams(previous);
@@ -60,7 +72,7 @@ export default function OpsPlans() {
   </span>;
   const configuration = (plan: OpsPlan) => {
     const status = configurationStatus(plan);
-    if (plan.autoConfigure === false && !activePlanStates.has(status ?? '')) return t('aiOps.manualSetup');
+    if (plan.autoConfigure === false && status !== 'UNKNOWN' && !activePlanStates.has(status ?? '')) return t('aiOps.manualSetup');
     if (!status) return t('ai.config.title');
     return <span className={status === 'FAILED' ? 'ops-setup-failed' : undefined}>
       {t('ai.config.title')} · {t(`aiOps.status.${status}`, { defaultValue: status })}
@@ -71,7 +83,8 @@ export default function OpsPlans() {
     const issue = plans.stale ? 'aiOps.plansUnavailable' : blocked;
     const editIssue = plan.autoApproveLevels?.length ? permissionIssue(plan) : undefined;
     const status = configurationStatus(plan);
-    const showSetup = activePlanStates.has(status ?? '') || (plan.enabled && plan.autoConfigure !== false && (!status || status === 'FAILED'));
+    const showSetup = status === 'UNKNOWN' || activePlanStates.has(status ?? '')
+      || (plan.enabled && plan.autoConfigure !== false && (!status || status === 'FAILED'));
     return <div className="ops-row-actions">
       {showSetup ? <Tooltip title={issue ? t(issue) : undefined}>
         <Button type="text" className="ops-row-action" size="small" loading={runningId === plan.id} disabled={!!issue || runningId != null}
@@ -84,11 +97,8 @@ export default function OpsPlans() {
         showSetup ? { key: 'rules', label: <Link to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link> }
           : { key: 'setup', label: t(label), title: issue ? t(issue) : undefined, disabled: !!issue || runningId != null, onClick: () => void run(plan) },
         { type: 'divider' },
-        { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => {
-          modal.confirm({ title: t('aiOps.deletePlan'), content: plan.name, okText: t('common.delete'),
-            cancelText: t('common.cancel'), okButtonProps: { danger: true }, focusable: { autoFocusButton: 'cancel' },
-            onOk: () => remove(plan.id) });
-        } },
+        { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'),
+          disabled: plans.stale || !!permissionIssue(plan), onClick: () => setRetiring(plan) },
       ] }}>
         <Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={`${t('common.actions')} · ${plan.name}`} />
       </Dropdown>
@@ -103,7 +113,7 @@ export default function OpsPlans() {
   ].filter(Boolean).join(' · ') || t('aiOps.networkOnly');
 
   return <div className="ops-stack">
-    {contextHolder}
+    {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={plans.reload} />}
     <OpsStats items={[
       { label: t('aiOps.allPlans') },
       { label: t('security.schedules.enabled'), tone: 'active' as const },
@@ -124,6 +134,7 @@ export default function OpsPlans() {
       itemKey={plan => plan.id} renderItem={plan => <article className="ops-record">
         <div className="ops-record-main">{planLink(plan)}{enabledState(plan)}</div>
         <div className="ops-record-meta">
+          <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
           <span>{scope(plan)}</span>
           <span>{configuration(plan)}</span>
           {faultCount(plan)}
@@ -141,20 +152,24 @@ export default function OpsPlans() {
             {plan.name.trim() === plan.objective.trim() ? '—' : plan.objective}
           </p> },
           { title: t('aiOps.statusLabel'), width: '18%', render: (_, plan) => <div className="ops-cell">
-            {enabledState(plan)}<small>{configuration(plan)}</small>
+            {enabledState(plan)}
+            <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
+            <small>{configuration(plan)}</small>
           </div> },
           { title: t('common.actions'), align: 'right', width: 232, render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
-    {editor && <OpsPlanEditor plan={editor.plan} approvalDisabled={!!editor.plan && !!permissionIssue(editor.plan)}
-      close={() => setEditor(undefined)} saved={plan => {
-      const setupSession = newConfigurationSession(editor.plan, plan);
-      setEditor(undefined);
-      if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page));
-      else if (!editor.plan || (editor.plan.autoConfigure !== false && plan.autoConfigure === false)) {
-        navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page));
-      }
-      else plans.reload();
-    }} />}
+    {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={closeEditor} />}>
+      <OpsPlanEditor key={startManual ? 'manual' : editor.plan?.id ?? 'new'} plan={editor.plan} startManual={startManual}
+        approvalDisabled={!!editor.plan && (!!permissionIssue(editor.plan) || plans.stale)}
+        close={closeEditor} saved={plan => {
+          const setupSession = newConfigurationSession(editor.plan, plan);
+          setEditor(undefined);
+          if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page), { replace: startManual });
+          else if (!editor.plan || (editor.plan.autoConfigure !== false && plan.autoConfigure === false)) {
+            navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page), { replace: startManual });
+          } else plans.reload();
+        }} />
+    </Suspense>}
   </div>;
 }

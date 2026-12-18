@@ -2,6 +2,7 @@ import request from './request';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
 import i18n from '../i18n';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
+import { matchesSubmissionTarget, type ReviewFork } from './chatEvidence';
 import type {
   AiChatCompaction,
   AiChatMessagePage,
@@ -250,7 +251,7 @@ export async function getChildChatSessions(parentSessionId: string): Promise<Api
 }
 
 export function getChatMessages(sessionId: string): Promise<ApiResponse<AiChatMessage[]>> {
-  return request.get(`/v1/ai/chat/sessions/${sessionId}/messages`);
+  return request.get(`/v1/ai/chat/sessions/${sessionId}/messages`, { reject4xxEnvelope: true });
 }
 
 /**
@@ -262,6 +263,7 @@ export function getChatMessagesPage(
   options: { beforeId?: number; limit?: number } = {},
 ): Promise<ApiResponse<AiChatMessagePage>> {
   return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/messages/page`, {
+    reject4xxEnvelope: true,
     params: {
       ...(options.beforeId != null ? { beforeId: options.beforeId } : {}),
       ...(options.limit != null ? { limit: options.limit } : {}),
@@ -322,8 +324,9 @@ export function deleteChatQueue(id: number): Promise<ApiResponse<void>> {
 }
 
 /** One server-side decision for a queued item; busy sessions keep the row queued. */
-export function sendChatQueueNow(id: number): Promise<ApiResponse<ChatQueueSendNowResult>> {
-  return request.post(`/v1/ai/chat/queue/${id}/send-now`);
+export function sendChatQueueNow(id: number, cancelQuestion?: AiChatRequest['cancelQuestion']): Promise<ApiResponse<ChatQueueSendNowResult>> {
+  const path = `/v1/ai/chat/queue/${id}/send-now`;
+  return cancelQuestion ? request.post(path, cancelQuestion) : request.post(path);
 }
 
 export function retryChatQueue(id: number): Promise<ApiResponse<void>> {
@@ -356,31 +359,15 @@ export interface ChatDecisionResult {
 
 export function approveExecution(taskId: string, decision?: 'ALWAYS'): Promise<ApiResponse<ChatDecisionResult>> {
   const path = `/v1/ai/chat/approve/${encodeURIComponent(taskId)}`;
-  return decision ? request.post(path, { decision }) : request.post(path);
+  return request.post(path, { decision: decision === 'ALWAYS' ? 'ALWAYS' : 'ONCE' });
 }
 
 export function rejectExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
   return request.post(`/v1/ai/chat/reject/${taskId}`);
 }
 
-export function confirmPlan(sessionId: string, planId: string): Promise<ApiResponse<ChatDecisionResult>> {
-  return request.post(`/v1/ai/chat/sessions/${sessionId}/plan/confirm`, { planId });
-}
-
-export function rejectPlan(sessionId: string, planId: string): Promise<ApiResponse<ChatDecisionResult>> {
-  return request.post(`/v1/ai/chat/sessions/${sessionId}/plan/reject`, { planId });
-}
-
 export function decidePlatformOperation(sessionId: string, operationId: string, decision: 'confirm' | 'reject'): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/platform-operations/${encodeURIComponent(operationId)}/${decision}`);
-}
-
-export function approveCheckpoint(sessionId: string, stepIndex: number): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/chat/sessions/${sessionId}/checkpoint/${stepIndex}/approve`);
-}
-
-export function rejectCheckpoint(sessionId: string, stepIndex: number): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/chat/sessions/${sessionId}/checkpoint/${stepIndex}/reject`);
 }
 
 export function saveProcessData(sessionId: string, processData: string): Promise<ApiResponse<null>> {
@@ -398,6 +385,7 @@ export interface SessionApproval {
   approvalStatus?: string | null;
   createdAt?: string | null;
   sessionId: string;
+  opsSession?: AiChatSession['opsSession'];
   confirmationId?: string | null;
   confirmationStatus?: string | null;
   expiresAt?: string | null;
@@ -418,27 +406,29 @@ const STREAM_TIMEOUT_MS = 180_000;
 
 /** Display facts at latestSequence. These never authorize execution or resubmission. */
 export type RecoverableChatRun = ChatRunSnapshot & {
-  finalized?: boolean;
+  reviewFork?: ReviewFork;
   presentationEvents?: AgentEvent[];
-  error?: string | null;
 };
 
 export function isChatRunFinalized(run: RecoverableChatRun): boolean {
-  return run.finalized ?? !['RUNNING', 'STOPPING'].includes(run.status);
+  return run.finalized !== false && !['RUNNING', 'STOPPING'].includes(run.status);
 }
 
 export function getChatRecovery(
   sessionId: string,
   messageLimit?: number,
+  signal?: AbortSignal,
 ): Promise<ApiResponse<ChatRecoverySnapshot>> {
   return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/recovery`, {
+    reject4xxEnvelope: true,
     params: messageLimit != null ? { messageLimit } : undefined,
+    ...(signal ? { signal } : {}),
   });
 }
 
 export function getChatRun(runId: string, signal?: AbortSignal): Promise<ApiResponse<ChatRunSnapshot>> {
   const path = `/v1/ai/chat/runs/${encodeURIComponent(runId)}`;
-  return signal ? request.get(path, { signal }) : request.get(path);
+  return request.get(path, { reject4xxEnvelope: true, signal });
 }
 
 export function stopChatRun(runId: string): Promise<ApiResponse<null>> {
@@ -458,6 +448,7 @@ export interface ChatSubmissionResult {
   runId: string | null;
   sessionId: string | null;
   run: ChatRunSnapshot | null;
+  reviewFork?: ReviewFork | null;
 }
 
 const SUBMISSION_KEY = 'easyshell-chat-submission';
@@ -467,10 +458,17 @@ interface PendingSubmission {
   accountId: string;
   generation: string;
   requestedSessionId?: string;
+  incidentRef?: string;
   sessionId?: string;
   runId?: string;
   draftRevision?: string;
   attachmentIds?: string[];
+  removedAttachmentIds?: string[];
+}
+
+export interface SubmissionFileEdits {
+  removed: Set<string>;
+  persist?: () => void;
 }
 
 export class ChatSubmissionError extends Error {
@@ -520,42 +518,55 @@ function pendingSubmission(owner: { accountId: string; generation: string }): Pe
   return null;
 }
 
-function isCurrentSubmission(pending: PendingSubmission): boolean {
+/** A concurrent reader may already have pinned a destination for this same key. */
+function isCurrentSubmission(pending: PendingSubmission, receipt?: ChatSubmissionResult): boolean {
   const current = readSubmissionMarker();
-  return current?.key === pending.key && current.accountId === pending.accountId && current.generation === pending.generation;
+  return current?.key === pending.key && current.accountId === pending.accountId && current.generation === pending.generation
+    && current.requestedSessionId === pending.requestedSessionId && current.incidentRef === pending.incidentRef
+    && current.draftRevision === pending.draftRevision
+    && (!current.sessionId || current.sessionId === receipt?.sessionId)
+    && (!current.runId || current.runId === receipt?.runId)
+    && (!pending.sessionId || pending.sessionId === current.sessionId)
+    && (!pending.runId || pending.runId === current.runId);
 }
 
 function matchesAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): result is ChatSubmissionResult & { runId: string; sessionId: string } {
-  return result?.status === 'ASSOCIATED' && !!result.runId && !!result.sessionId
-    && (!pending.requestedSessionId || pending.requestedSessionId === result.sessionId)
-    && (!pending.sessionId || pending.sessionId === result.sessionId)
-    && (!pending.runId || pending.runId === result.runId) && isCurrentSubmission(pending);
+  return result?.status === 'ASSOCIATED' && matchesSubmissionTarget(pending.requestedSessionId, result, pending.incidentRef)
+    && isCurrentSubmission(pending, result);
 }
 
-function rememberAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): ChatRunSnapshot | null {
+function rememberAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): RecoverableChatRun | null {
   if (!matchesAssociation(pending, result) || result.sessionUnavailable || !result.run
     || result.run.runId !== result.runId || result.run.sessionId !== result.sessionId) return null;
   sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId, runId: result.runId }));
-  return result.run;
+  // Only the submitted key's receipt can prove a transfer, never the nested run projection.
+  const run: RecoverableChatRun = { ...result.run };
+  if (result.reviewFork) run.reviewFork = result.reviewFork;
+  else delete run.reviewFork;
+  return run;
 }
 
-function clearSubmission(pending: PendingSubmission) {
-  if (isCurrentSubmission(pending)) sessionStorage.removeItem(SUBMISSION_KEY);
+function clearUnassociatedSubmission(pending: PendingSubmission) {
+  if (!isCurrentSubmission(pending)) throw new ChatSubmissionError('unresolved');
+  sessionStorage.removeItem(SUBMISSION_KEY);
 }
 
 export type ReleasedChatSubmission = { sessionId?: string; attachmentIds: string[]; retired: boolean; unavailable?: { draftRevision?: string } };
 type RestoreSubmissionDraft = (draft: ReleasedChatSubmission) => void;
 
 function releaseSubmission(pending: PendingSubmission, result: ChatSubmissionResult, restore?: RestoreSubmissionDraft) {
-  clearSubmission(pending);
+  // The user can edit the draft while the resolution request is in flight.
+  const removed = readSubmissionMarker()?.removedAttachmentIds;
+  clearUnassociatedSubmission(pending);
   restore?.({ sessionId: pending.requestedSessionId,
-    attachmentIds: Array.isArray(pending.attachmentIds) ? pending.attachmentIds : [], retired: result.status === 'RETIRED' });
+    attachmentIds: Array.isArray(pending.attachmentIds)
+      ? pending.attachmentIds.filter(id => !Array.isArray(removed) || !removed.includes(id)) : [], retired: result.status === 'RETIRED' });
 }
 
 /** An accepted receipt with no readable session settles only the exact pending request. */
 function settleUnavailableSession(pending: PendingSubmission, result: ChatSubmissionResult | null, restore?: RestoreSubmissionDraft): boolean {
   if (!matchesAssociation(pending, result) || result.sessionUnavailable !== true || result.run != null) return false;
-  clearSubmission(pending);
+  sessionStorage.removeItem(SUBMISSION_KEY);
   if (!restore) throw new ChatSubmissionError('unavailable');
   restore({ sessionId: result.sessionId, attachmentIds: [], retired: false, unavailable: { draftRevision: pending.draftRevision } });
   return true;
@@ -568,7 +579,7 @@ export function associatedChatDraftRevision(run: ChatRunSnapshot): string | unde
   } catch { return undefined; }
 }
 
-async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<ChatRunSnapshot | null> {
+async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<RecoverableChatRun | null> {
   // Bounded reads only. A 404 can race admission/association and is not permission to POST.
   for (let attempt = 0; attempt < 3; attempt++) {
     if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
@@ -601,7 +612,7 @@ async function lookupSubmission(pending: PendingSubmission, epoch: number, signa
 }
 
 /** A reload without a session locator can still find a lost new-session POST. */
-export async function recoverChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<ChatRunSnapshot | null> {
+export async function recoverChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<RecoverableChatRun | null> {
   if (!sessionStorage.getItem(SUBMISSION_KEY)) return null;
   const epoch = getSessionEpoch();
   const owner = await submissionOwner(epoch);
@@ -611,7 +622,7 @@ export async function recoverChatSubmission(signal?: AbortSignal, restore?: Rest
 }
 
 /** An explicit resolution never resends chat data. Only the server can fence an unused key. */
-export async function resolveChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft, retire = false): Promise<ChatRunSnapshot | null> {
+export async function resolveChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft, retire = false): Promise<RecoverableChatRun | null> {
   if (!sessionStorage.getItem(SUBMISSION_KEY)) return null;
   const epoch = getSessionEpoch();
   const owner = await submissionOwner(epoch);
@@ -650,7 +661,8 @@ export function acknowledgeChatSubmission(sessionId: string, runId: string): voi
   } catch { /* Leave uncertain metadata for the authenticated recovery path. */ }
 }
 
-async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: AbortSignal, draftRevision?: string): Promise<ChatRunSnapshot> {
+async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: AbortSignal, draftRevision?: string,
+  edits?: SubmissionFileEdits): Promise<RecoverableChatRun> {
   const owner = await submissionOwner(epoch);
   if (signal.aborted || epoch !== getSessionEpoch()) throw new Error('Submission reader detached');
   const prior = pendingSubmission(owner);
@@ -663,9 +675,17 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   }
   if (!data) throw new ChatSubmissionError('unresolved');
   const pending = { ...owner, key: newIdempotencyKey(), requestedSessionId: data.sessionId, draftRevision,
+    incidentRef: data.incidentRef,
+    removedAttachmentIds: edits?.removed.size ? [...edits.removed] : undefined,
     attachmentIds: data.attachmentIds?.length ? data.attachmentIds : undefined };
   // Save before POST. Storage failure fails closed before any execution request.
   sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify(pending));
+  if (edits) edits.persist = () => {
+    try {
+      if (epoch !== getSessionEpoch() || !isCurrentSubmission(pending)) return;
+      sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, removedAttachmentIds: [...edits.removed] }));
+    } catch { /* An unavailable store must not prevent local removal. */ }
+  };
   try {
     const response = await request.post<never, ApiResponse<ChatSubmissionResult>>('/v1/ai/chat/runs', data, {
       headers: { 'Idempotency-Key': pending.key }, signal,
@@ -679,7 +699,7 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
     // validation/admission rejection can be retried explicitly with a new key.
     if (response.code === 400 || response.errorCode === 'CHAT_ADMISSION_REJECTED'
       || (response.code === 200 && response.data?.status === 'ABANDONED')) {
-      clearSubmission(pending);
+      clearUnassociatedSubmission(pending);
       throw new ChatSubmissionError('rejected', response.code === 200 ? undefined : response.message);
     }
   } catch (error) {
@@ -689,6 +709,109 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   const run = await lookupSubmission(pending, epoch, signal);
   if (!run) throw new ChatSubmissionError('rejected');
   return run;
+}
+
+// AiChatController sends a comment every 20s, including while no model events arrive.
+const RUN_STREAM_IDLE_MS = 60_000;
+
+interface RunEventFrame { event: string; id: string; data: string }
+
+function runEventParser() {
+  const decoder = new TextDecoder();
+  let partial = '', event = '', id = '';
+  let data: string[] = [];
+  let afterCR = false;
+  return function* parse(bytes: Uint8Array): Generator<RunEventFrame> {
+    let text = decoder.decode(bytes, { stream: true });
+    if (!text) return;
+    // A CR ends the line immediately, even if the optional LF arrives in another read.
+    if (afterCR && text.startsWith('\n')) text = text.slice(1);
+    afterCR = text.endsWith('\r');
+    const lines = text.split(/\r\n|[\r\n]/);
+    lines[0] = partial + lines[0];
+    partial = lines.pop()!;
+    for (const line of lines) {
+      if (!line) {
+        yield { event, id, data: data.join('\n') };
+        // Run events require their own sequence; never infer one from a preceding frame.
+        event = id = '';
+        data = [];
+        continue;
+      }
+      if (line.startsWith(':')) continue;
+      const colon = line.indexOf(':');
+      const field = colon < 0 ? line : line.slice(0, colon);
+      let value = colon < 0 ? '' : line.slice(colon + 1);
+      if (value.startsWith(' ')) value = value.slice(1);
+      if (field === 'data') data.push(value);
+      if (field === 'event') event = value;
+      if (field === 'id' && !value.includes('\0')) id = value;
+    }
+  };
+}
+
+type RunStreamResult = 'offline' | 'lost' | 'refresh' | number;
+
+/** One GET attempt. A lost connection must not abort the run's recovery controller. */
+async function readRunEvents(
+  runId: string, after: number, signal: AbortSignal, consume: (frame: RunEventFrame) => boolean,
+): Promise<RunStreamResult> {
+  const connection = new AbortController();
+  const abort = () => connection.abort();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const watch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(abort, RUN_STREAM_IDLE_MS);
+  };
+  // Race the entire attempt once: even a half-open read or cancel may never settle.
+  const stopped = new Promise<'lost'>(resolve => {
+    connection.signal.addEventListener('abort', () => resolve('lost'), { once: true });
+  });
+  const read = async (): Promise<RunStreamResult> => {
+    const token = getToken();
+    const response = await fetch(`/api/v1/ai/chat/runs/${encodeURIComponent(runId)}/events?after=${after}`, {
+      method: 'GET', signal: connection.signal,
+      headers: { Authorization: token ? `Bearer ${token}` : '', Accept: 'text/event-stream', 'Accept-Language': i18n.language || 'zh-CN' },
+    }).catch(() => null);
+    if (!response) return 'offline';
+    if (connection.signal.aborted || !response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return response.status;
+    }
+    reader = response.body?.getReader();
+    if (!reader) return 'lost';
+    const parse = runEventParser();
+    watch();
+    while (!connection.signal.aborted) {
+      const chunk = await reader.read().catch(() => null);
+      if (!chunk || connection.signal.aborted) return 'lost';
+      if (chunk.done) {
+        reader.releaseLock();
+        reader = undefined;
+        break;
+      }
+      if (!chunk.value.byteLength) continue;
+      watch();
+      for (const frame of parse(chunk.value)) {
+        if (connection.signal.aborted || !consume(frame)) return 'refresh';
+      }
+    }
+    return 'refresh';
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  watch();
+  try {
+    return await Promise.race([stopped, read()]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+    if (reader) {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    connection.abort();
+  }
 }
 
 /** Starts once; every recovery request is a GET. Aborting only detaches the reader. */
@@ -701,24 +824,44 @@ export function sendChatRunStream(
   onRun?: (run: RecoverableChatRun) => void,
   onSnapshot?: (run: RecoverableChatRun) => void,
   draftRevision?: string,
+  onRecovering?: (recovering: boolean) => void,
+  fileEdits?: SubmissionFileEdits,
 ): AbortController {
   const controller = new AbortController();
   const epoch = getSessionEpoch();
   const valid = () => !controller.signal.aborted && epoch === getSessionEpoch();
   const unsubscribe = subscribeSessionEpoch(() => { if (epoch !== getSessionEpoch()) controller.abort(); });
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryResolve: (() => void) | undefined;
-  const cleanup = () => { unsubscribe(); clearTimeout(retryTimer); retryResolve?.(); };
+  const cleanup = () => {
+    controller.signal.removeEventListener('abort', cleanup);
+    unsubscribe();
+    retryResolve?.();
+  };
   controller.signal.addEventListener('abort', cleanup, { once: true });
-  const pause = () => new Promise<void>(resolve => {
-    retryResolve = resolve;
-    retryTimer = setTimeout(resolve, 1000);
+  const pause = (failures: number) => new Promise<void>(resolve => {
+    const wake = () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', foreground);
+      retryResolve = undefined;
+      resolve();
+    };
+    const foreground = () => { if (!document.hidden) wake(); };
+    retryResolve = wake;
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', foreground);
+    const timer = setTimeout(wake, 1000 * 2 ** Math.min(4, Math.max(0, failures - 4)));
   });
+  const httpError = (status: number, code?: number) => {
+    const unavailable = [401, 403, 404, 410].includes(status);
+    return Object.assign(new Error(`HTTP ${status}`), { status, code, fatal: unavailable || status === 400, unavailable });
+  };
   void (async () => {
     try {
-      const run = recovered ?? await submitChatRun(data, epoch, controller.signal, draftRevision);
+      const run = recovered ?? await submitChatRun(data, epoch, controller.signal, draftRevision, fileEdits);
       if (!valid()) return;
       onEvent({ type: 'SESSION', sessionId: run.sessionId });
+      if (!valid()) return;
       if (['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
         onRun?.(run); // Association is known even if the run itself was interrupted.
         throw new Error(i18n.t('workspace.streamInterrupted'));
@@ -727,22 +870,37 @@ export function sendChatRunStream(
       let snapshot: RecoverableChatRun = run;
       const rebuild = (next: RecoverableChatRun) => {
         if (next.runId !== run.runId || next.sessionId !== run.sessionId
-          || !Number.isSafeInteger(next.latestSequence) || next.latestSequence < cursor)
+          || !Number.isSafeInteger(next.latestSequence) || next.latestSequence < 0)
           throw Object.assign(new Error('Invalid run snapshot'), { fatal: true });
+        // A restart can interrupt the last durable checkpoint behind already streamed
+        // tokens. Only an explicit final interruption may replace that longer tail.
+        const interrupted = next.status === 'INTERRUPTED' && next.finalized === true;
+        if (next.latestSequence < cursor && !interrupted) return;
         onRun?.(next);
+        if (!valid()) return;
+        if (interrupted) {
+          onSnapshot?.(next);
+          throw Object.assign(new Error(i18n.t('workspace.streamInterrupted')), { fatal: true });
+        }
         if (next.presentationEvents) {
           if (onSnapshot) onSnapshot(next);
           else {
             if (cursor > 0) throw Object.assign(new Error('Snapshot replacement requires a display consumer'), { fatal: true });
             onEvent({ type: 'CONTENT', content: next.content });
-            next.presentationEvents.forEach(onEvent);
+            for (const event of next.presentationEvents) {
+              if (!valid()) return;
+              onEvent(event);
+            }
           }
           cursor = next.latestSequence;
         } else {
           // Old servers can only supply a complete contiguous replay.
           if (next.contentTruncated || next.oldestSequence > 1)
             throw Object.assign(new Error('Event gap; reload persisted session messages'), { fatal: true });
-          for (const item of next.events) apply(item.sequence, item.event);
+          for (const item of next.events) {
+            if (!valid()) return;
+            apply(item.sequence, item.event);
+          }
           if (cursor !== next.latestSequence) throw Object.assign(new Error('Incomplete run snapshot'), { fatal: true });
         }
         snapshot = next;
@@ -754,83 +912,75 @@ export function sendChatRunStream(
         onEvent(event);
       };
       const refresh = async () => {
-        const result = await getChatRun(run.runId);
+        const result = await getChatRun(run.runId, controller.signal).catch(error => {
+          const code = error?.response?.data?.code ?? error?.code;
+          const status = error?.response?.status ?? error?.status ?? code;
+          if (typeof status !== 'number') throw error;
+          throw httpError(status, typeof code === 'number' ? code : undefined);
+        });
         if (!valid()) return;
-        if (result.code !== 200 || !result.data) throw Object.assign(new Error(result.message || 'Run unavailable'), { fatal: true });
+        if (result.code !== 200 || !result.data) throw httpError(result.code, result.code);
         rebuild(result.data);
       };
       rebuild(run);
       let failures = 0;
+      let rejectedCursor = false;
+      let recovering = false;
+      const setRecovering = (value: boolean) => {
+        if (value === recovering) return;
+        recovering = value;
+        onRecovering?.(value);
+      };
+      const consume = ({ event, id, data }: RunEventFrame) => {
+        if (!valid() || event === 'reset') return false;
+        // Heartbeats prove connectivity, but only new events reset the retry backoff.
+        setRecovering(false);
+        if (!valid()) return false;
+        if (!data || event === 'heartbeat') return true;
+        const sequence = Number(id);
+        if (!/^\d+$/.test(id) || !Number.isSafeInteger(sequence))
+          throw Object.assign(new Error('Invalid event cursor'), { fatal: true });
+        if (sequence > cursor + 1) return false;
+        if (sequence > cursor) {
+          apply(sequence, JSON.parse(data));
+          failures = 0;
+        }
+        return valid();
+      };
       while (valid()) {
         if (isChatRunFinalized(snapshot) && cursor === snapshot.latestSequence) {
           if (['INTERRUPTED', 'UNKNOWN'].includes(snapshot.status)) throw new Error(i18n.t('workspace.streamInterrupted'));
           onComplete();
           return;
         }
-        let connected = false;
-        try {
-          const response = await fetch(`/api/v1/ai/chat/runs/${encodeURIComponent(run.runId)}/events?after=${cursor}`, {
-            method: 'GET', signal: controller.signal,
-            headers: { Authorization: getToken() ? `Bearer ${getToken()}` : '', Accept: 'text/event-stream', 'Accept-Language': i18n.language || 'zh-CN' },
-          });
-          connected = true;
-          if (!valid()) return;
-          if (!response.ok) {
-            if (response.status === 401) { clearSession(); return; }
-            if (response.status === 409) { await refresh(); continue; }
-            if ([400, 401, 403, 410].includes(response.status)) throw Object.assign(new Error(`HTTP ${response.status}`), { fatal: true });
-            throw new Error(`HTTP ${response.status}`);
-          }
-          const reader = response.body?.getReader();
-          if (!reader) throw new Error('No response body');
-          const decoder = new TextDecoder();
-          let buffer = '';
-          let reset = false;
-          try {
-            while (valid()) {
-              const chunk = await reader.read();
-              if (!valid()) return;
-              if (chunk.done) break;
-              buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, '\n');
-              let boundary: number;
-              while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-                const frame = buffer.slice(0, boundary);
-                buffer = buffer.slice(boundary + 2);
-                const lines = frame.split('\n');
-                const payload = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-                 if (!payload) continue;
-                 if (lines.some(line => line.trim() === 'event: reset')) {
-                   reset = true;
-                   break;
-                 }
-                const id = lines.find(line => line.startsWith('id:'))?.slice(3).trim();
-                const sequence = Number(id);
-                if (!id || !Number.isSafeInteger(sequence)) throw Object.assign(new Error('Invalid event cursor'), { fatal: true });
-                 if (sequence > cursor + 1) { reset = true; break; }
-                 try { apply(sequence, JSON.parse(payload)); }
-                 catch (error) { throw Object.assign(error as Error, { fatal: true }); }
-                failures = 0;
-               }
-               if (reset) { await reader.cancel(); break; }
-            }
-          } finally { reader.releaseLock(); }
-          await refresh();
-          if (!valid()) return;
-          // EOF may precede finalization; reconnect from the last applied waterline.
-          if (!isChatRunFinalized(snapshot)) await pause();
-        } catch (error) {
-          if (!valid()) return;
-          if ((error as { fatal?: boolean }).fatal || ++failures >= 5) throw error;
-          // An SSE read can fail after the service has finalized (including FAILED).
-          // Ask for facts before reconnecting; never infer completion from EOF alone.
-          try { if (connected) await refresh(); }
-          catch (refreshError) {
-            if ((refreshError as { fatal?: boolean }).fatal) throw refreshError;
-          }
-          if (!valid()) return;
-          if (isChatRunFinalized(snapshot)) continue;
-          await pause();
+        const result = rejectedCursor ? 'refresh' : await readRunEvents(run.runId, cursor, controller.signal, consume);
+        if (!valid()) return;
+        if (result === 401) { clearSession(); return; }
+        if (result === 400 && cursor > 0) rejectedCursor = true;
+        else if (typeof result === 'number') {
+          const error = httpError(result);
+          if (error.fatal) throw error;
         }
+        if (result !== 'refresh') setRecovering(true);
+        if (!valid()) return;
+        // A rejected cursor cannot be retried unchanged. If the exact run GET is
+        // temporarily offline, retry only that read until the snapshot is available.
+        if (result !== 'offline' || failures >= 4) {
+          const previous = cursor;
+          try {
+            await refresh();
+            if (!valid()) return;
+            if (isChatRunFinalized(snapshot)) continue;
+            if (rejectedCursor && cursor === previous) throw httpError(400);
+            rejectedCursor = false;
+          } catch (error) {
+            if ((error as { fatal?: boolean }).fatal) throw error;
+          }
+        }
+        // EOF can precede finalization. Back off without losing the reader's cursor.
+        if (!valid()) return;
+        setRecovering(true);
+        if (valid()) await pause(++failures);
       }
     } catch (error) {
       if (valid()) onError(error instanceof Error ? error : new Error(String(error)));
@@ -911,7 +1061,7 @@ export function sendChatStream(
             window.location.href = '/login';
             return;
           }
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          throw Object.assign(new Error(`HTTP ${response.status}: ${response.statusText}`), { status: response.status });
         }
         reader = response.body?.getReader();
         if (!reader) throw new Error('No response body');
@@ -1004,8 +1154,8 @@ export function getScheduledTasks(): Promise<ApiResponse<AiScheduledTask[]>> {
   return request.get('/v1/ai/scheduled-tasks');
 }
 
-export function getScheduledOccurrences(id: number, limit = 20): Promise<ApiResponse<import('../types').AiScheduleOccurrence[]>> {
-  return request.get(`/v1/ai/scheduled-tasks/${id}/occurrences`, { params: { limit } });
+export function getScheduledOccurrences(id: number, limit = 20, source?: import('../router/paths').ScheduleHistorySource): Promise<ApiResponse<import('../types').AiScheduleOccurrence[]>> {
+  return request.get(`/v1/ai/scheduled-tasks/${id}/occurrences`, { params: { limit, ...source } });
 }
 
 export function getScheduledTask(id: number): Promise<ApiResponse<AiScheduledTask>> {
@@ -1032,8 +1182,11 @@ export function disableScheduledTask(id: number): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/scheduled-tasks/${id}/disable`);
 }
 
-export function runScheduledTask(id: number): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/scheduled-tasks/${id}/run`);
+export function runScheduledTask(id: number, intent: { key: string; definitionVersion: number }): Promise<ApiResponse<null>> {
+  const url = `/v1/ai/scheduled-tasks/${id}/run`;
+  return request.post(url, { definitionVersion: intent.definitionVersion }, {
+    headers: { 'Idempotency-Key': intent.key },
+  });
 }
 
 export function getTemplates(): Promise<ApiResponse<BuiltInTemplate[]>> {

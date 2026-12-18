@@ -1,0 +1,312 @@
+{
+  "en-US": {
+    "title": "Which records can I query?", "datasets": "Registered datasets",
+    "note": "Chat access depends on the conversation and your permissions. Current snapshots have no date filter. For historical records, the time criteria are listed below.",
+    "empty": "No datasets are registered for queries.", "failed": "Couldn’t load the list of datasets.",
+    "filters": "Available filters", "statuses": "Status values", "none": "None",
+    "otherDomain": "Site records", "otherBasis": "Time basis unknown",
+    "domains": {
+      "OPS_INCIDENT": "Operations incidents", "OPS_PLAN": "Operations plans",
+      "OPS_RULE": "Operations rules", "OPS_NOTICE": "Operations notifications", "MONITOR_TRIGGER": "Alert triggers",
+      "CLUSTER_CHANGE": "Cluster membership changes", "SOFTWARE_CHANGE": "Software inventory changes",
+      "SECURITY_SCAN": "Security scans", "SECURITY_FINDING": "Security findings", "SECURITY_REPORT": "Security reports",
+      "MONITOR_PROBE": "Monitoring probes", "MONITOR_RUN": "Probe runs", "MONITOR_METRIC": "Metric readings", "MONITOR_DELIVERY": "Alert deliveries",
+      "TASK": "Tasks", "JOB": "Host jobs", "APPROVAL": "Approvals", "WORKFLOW_RUN": "Workflow runs",
+      "SCHEDULE": "Scheduled tasks", "SCHEDULE_OCCURRENCE": "Scheduled runs", "INSPECT_REPORT": "Inspection reports",
+      "HOST": "Hosts", "SOFTWARE": "Software inventory", "CLUSTER": "Clusters", "SCRIPT": "Scripts",
+      "CHAT_TURN": "Chat turns", "AUDIT": "Audit events", "MODEL_USAGE": "Model usage", "MODEL": "Models", "EXTENSION": "Extensions"
+    },
+    "bases": {
+      "CURRENT": "Current snapshot", "STARTED_IN_PERIOD": "Started in period",
+      "ACTIVITY_IN_PERIOD": "Activity in period", "AFFECTED_IN_PERIOD": "Affected in period"
+    },
+    "filter": {
+      "host": "Host", "generation": "Host generation", "operatorId": "Operator", "planId": "Plan", "probeId": "Probe", "status": "Status"
+    },
+    "states": {
+      "BLOCKED": "Blocked", "INVALID": "Invalid", "PARTIAL_SUCCESS": "Partially successful",
+      "MISSED_SLOT": "Missed run", "SCHEDULE_TARGET_BUSY": "Target busy", "SCHEDULE_CAPACITY_EXHAUSTED": "Capacity reached",
+      "UNCONFIRMED": "Unconfirmed", "PREVIOUS": "Previous detection", "DELIVERED": "Delivered",
+      "REPORTED": "Usage reported", "NOT_SENT": "Not sent"
+    }
+  },
+  "zh-CN": {
+    "title": "可以查询哪些记录？", "datasets": "已注册的数据集",
+    "note": "对话中能查到的内容取决于会话和你的权限。当前快照不支持按日期筛选，历史记录可按下列时间口径查询。",
+    "empty": "尚未注册可查询的数据集。", "failed": "无法加载数据集列表。",
+    "filters": "可用筛选条件", "statuses": "可选状态", "none": "无",
+    "otherDomain": "站内记录", "otherBasis": "时间口径未知",
+    "domains": {
+      "OPS_INCIDENT": "运维事件", "OPS_PLAN": "运维计划",
+      "OPS_RULE": "运维规则", "OPS_NOTICE": "运维通知", "MONITOR_TRIGGER": "告警触发器",
+      "CLUSTER_CHANGE": "集群成员变更", "SOFTWARE_CHANGE": "软件清单变更",
+      "SECURITY_SCAN": "安全调查", "SECURITY_FINDING": "安全发现", "SECURITY_REPORT": "安全报告",
+      "MONITOR_PROBE": "监控探针", "MONITOR_RUN": "探测记录", "MONITOR_METRIC": "指标采样", "MONITOR_DELIVERY": "告警投递",
+      "TASK": "任务", "JOB": "主机作业", "APPROVAL": "审批记录", "WORKFLOW_RUN": "工作流运行记录",
+      "SCHEDULE": "定时任务", "SCHEDULE_OCCURRENCE": "定时任务执行记录", "INSPECT_REPORT": "巡检报告",
+      "HOST": "主机", "SOFTWARE": "软件清单", "CLUSTER": "集群", "SCRIPT": "脚本",
+      "CHAT_TURN": "对话轮次", "AUDIT": "审计事件", "MODEL_USAGE": "模型用量", "MODEL": "模型", "EXTENSION": "扩展"
+    },
+    "bases": {
+      "CURRENT": "当前快照", "STARTED_IN_PERIOD": "期间开始",
+      "ACTIVITY_IN_PERIOD": "期间有活动", "AFFECTED_IN_PERIOD": "期间受影响"
+    },
+    "filter": {
+      "host": "主机", "generation": "主机代次", "operatorId": "操作人", "planId": "计划", "probeId": "探针", "status": "状态"
+    },
+    "states": {
+      "BLOCKED": "已阻止", "INVALID": "无效", "PARTIAL_SUCCESS": "部分成功",
+      "MISSED_SLOT": "错过执行时间", "SCHEDULE_TARGET_BUSY": "目标忙碌", "SCHEDULE_CAPACITY_EXHAUSTED": "并发已达上限",
+      "UNCONFIRMED": "未确认", "PREVIOUS": "以往检测", "DELIVERED": "已送达",
+      "REPORTED": "已上报用量", "NOT_SENT": "未发送"
+    }
+  },
+  "zh-TW": {
+    "title": "可以查詢哪些記錄？", "datasets": "已註冊的資料集",
+    "note": "可查詢的內容取決於對話和你的權限。目前快照不支援依日期篩選，歷史記錄可依下列時間條件查詢。",
+    "empty": "尚未註冊可查詢的資料集。", "failed": "無法載入資料集清單。",
+    "filters": "可用篩選條件", "statuses": "可選狀態", "none": "無",
+    "otherDomain": "站內記錄", "otherBasis": "時間條件不明",
+    "domains": {
+      "OPS_INCIDENT": "維運事件", "OPS_PLAN": "維運計畫",
+      "OPS_RULE": "維運規則", "OPS_NOTICE": "維運通知", "MONITOR_TRIGGER": "警示觸發器",
+      "CLUSTER_CHANGE": "叢集成員變更", "SOFTWARE_CHANGE": "軟體清單變更",
+      "SECURITY_SCAN": "安全調查", "SECURITY_FINDING": "安全發現", "SECURITY_REPORT": "安全報告",
+      "MONITOR_PROBE": "監控探針", "MONITOR_RUN": "探測記錄", "MONITOR_METRIC": "指標取樣", "MONITOR_DELIVERY": "警示傳送",
+      "TASK": "工作", "JOB": "主機作業", "APPROVAL": "簽核記錄", "WORKFLOW_RUN": "工作流程執行記錄",
+      "SCHEDULE": "排程工作", "SCHEDULE_OCCURRENCE": "排程執行記錄", "INSPECT_REPORT": "巡檢報告",
+      "HOST": "主機", "SOFTWARE": "軟體清單", "CLUSTER": "叢集", "SCRIPT": "指令碼",
+      "CHAT_TURN": "對話回合", "AUDIT": "稽核事件", "MODEL_USAGE": "模型用量", "MODEL": "模型", "EXTENSION": "擴充功能"
+    },
+    "bases": {
+      "CURRENT": "目前快照", "STARTED_IN_PERIOD": "期間開始",
+      "ACTIVITY_IN_PERIOD": "期間有活動", "AFFECTED_IN_PERIOD": "期間受影響"
+    },
+    "filter": {
+      "host": "主機", "generation": "主機世代", "operatorId": "操作人員", "planId": "計畫", "probeId": "探針", "status": "狀態"
+    },
+    "states": {
+      "BLOCKED": "已封鎖", "INVALID": "無效", "PARTIAL_SUCCESS": "部分成功",
+      "MISSED_SLOT": "錯過執行時間", "SCHEDULE_TARGET_BUSY": "目標忙碌", "SCHEDULE_CAPACITY_EXHAUSTED": "執行數已達上限",
+      "UNCONFIRMED": "未確認", "PREVIOUS": "先前偵測", "DELIVERED": "已送達",
+      "REPORTED": "已回報用量", "NOT_SENT": "未傳送"
+    }
+  },
+  "ja-JP": {
+    "title": "どの記録を検索できますか？", "datasets": "登録済みデータセット",
+    "note": "検索できる内容は会話と権限によって異なります。現在のスナップショットでは日付を指定できません。履歴の検索には以下の期間条件を使用します。",
+    "empty": "検索対象のデータセットが登録されていません。", "failed": "データセットの一覧を読み込めませんでした。",
+    "filters": "使用可能な絞り込み条件", "statuses": "選択できる状態", "none": "なし",
+    "otherDomain": "サイト内の記録", "otherBasis": "期間条件不明",
+    "domains": {
+      "OPS_INCIDENT": "運用インシデント", "OPS_PLAN": "運用計画",
+      "OPS_RULE": "運用ルール", "OPS_NOTICE": "運用通知", "MONITOR_TRIGGER": "アラートトリガー",
+      "CLUSTER_CHANGE": "クラスターメンバーの変更", "SOFTWARE_CHANGE": "ソフトウェア一覧の変更",
+      "SECURITY_SCAN": "セキュリティ調査", "SECURITY_FINDING": "セキュリティの検出事項", "SECURITY_REPORT": "セキュリティレポート",
+      "MONITOR_PROBE": "監視プローブ", "MONITOR_RUN": "プローブ実行履歴", "MONITOR_METRIC": "メトリクス測定値", "MONITOR_DELIVERY": "アラート配信",
+      "TASK": "タスク", "JOB": "ホストジョブ", "APPROVAL": "承認記録", "WORKFLOW_RUN": "ワークフロー実行履歴",
+      "SCHEDULE": "スケジュール済みタスク", "SCHEDULE_OCCURRENCE": "スケジュール実行履歴", "INSPECT_REPORT": "点検レポート",
+      "HOST": "ホスト", "SOFTWARE": "ソフトウェア一覧", "CLUSTER": "クラスター", "SCRIPT": "スクリプト",
+      "CHAT_TURN": "チャットのターン", "AUDIT": "監査イベント", "MODEL_USAGE": "モデル使用量", "MODEL": "モデル", "EXTENSION": "拡張機能"
+    },
+    "bases": {
+      "CURRENT": "現在のスナップショット", "STARTED_IN_PERIOD": "期間内に開始",
+      "ACTIVITY_IN_PERIOD": "期間内に活動あり", "AFFECTED_IN_PERIOD": "期間内に影響あり"
+    },
+    "filter": {
+      "host": "ホスト", "generation": "ホストの世代", "operatorId": "操作者", "planId": "計画", "probeId": "プローブ", "status": "状態"
+    },
+    "states": {
+      "BLOCKED": "ブロック済み", "INVALID": "無効", "PARTIAL_SUCCESS": "一部成功",
+      "MISSED_SLOT": "実行時刻を超過", "SCHEDULE_TARGET_BUSY": "対象が使用中", "SCHEDULE_CAPACITY_EXHAUSTED": "同時実行数の上限",
+      "UNCONFIRMED": "未確認", "PREVIOUS": "過去の検出", "DELIVERED": "配信済み",
+      "REPORTED": "使用量報告済み", "NOT_SENT": "未送信"
+    }
+  },
+  "ko-KR": {
+    "title": "어떤 기록을 조회할 수 있나요?", "datasets": "등록된 데이터 세트",
+    "note": "대화와 권한에 따라 조회 범위가 달라집니다. 현재 스냅샷은 날짜로 필터링할 수 없습니다. 과거 기록은 아래 기간 기준으로 조회합니다.",
+    "empty": "조회할 수 있는 데이터 세트가 등록되지 않았습니다.", "failed": "데이터 세트 목록을 불러오지 못했습니다.",
+    "filters": "사용 가능한 필터", "statuses": "선택 가능한 상태", "none": "없음",
+    "otherDomain": "사이트 기록", "otherBasis": "기간 기준 알 수 없음",
+    "domains": {
+      "OPS_INCIDENT": "운영 사고", "OPS_PLAN": "운영 계획",
+      "OPS_RULE": "운영 규칙", "OPS_NOTICE": "운영 알림", "MONITOR_TRIGGER": "알림 트리거",
+      "CLUSTER_CHANGE": "클러스터 구성원 변경", "SOFTWARE_CHANGE": "소프트웨어 목록 변경",
+      "SECURITY_SCAN": "보안 조사", "SECURITY_FINDING": "보안 탐지 결과", "SECURITY_REPORT": "보안 보고서",
+      "MONITOR_PROBE": "모니터링 프로브", "MONITOR_RUN": "프로브 실행 기록", "MONITOR_METRIC": "지표 측정값", "MONITOR_DELIVERY": "알림 전송",
+      "TASK": "작업", "JOB": "호스트 작업", "APPROVAL": "승인 기록", "WORKFLOW_RUN": "워크플로 실행 기록",
+      "SCHEDULE": "예약 작업", "SCHEDULE_OCCURRENCE": "예약 실행 기록", "INSPECT_REPORT": "점검 보고서",
+      "HOST": "호스트", "SOFTWARE": "소프트웨어 목록", "CLUSTER": "클러스터", "SCRIPT": "스크립트",
+      "CHAT_TURN": "대화 차례", "AUDIT": "감사 이벤트", "MODEL_USAGE": "모델 사용량", "MODEL": "모델", "EXTENSION": "확장 기능"
+    },
+    "bases": {
+      "CURRENT": "현재 스냅샷", "STARTED_IN_PERIOD": "기간 내 시작",
+      "ACTIVITY_IN_PERIOD": "기간 내 활동", "AFFECTED_IN_PERIOD": "기간 내 영향 발생"
+    },
+    "filter": {
+      "host": "호스트", "generation": "호스트 세대", "operatorId": "작업자", "planId": "계획", "probeId": "프로브", "status": "상태"
+    },
+    "states": {
+      "BLOCKED": "차단됨", "INVALID": "유효하지 않음", "PARTIAL_SUCCESS": "일부 성공",
+      "MISSED_SLOT": "실행 시간 놓침", "SCHEDULE_TARGET_BUSY": "대상 사용 중", "SCHEDULE_CAPACITY_EXHAUSTED": "동시 실행 한도 도달",
+      "UNCONFIRMED": "미확인", "PREVIOUS": "이전 탐지", "DELIVERED": "전달됨",
+      "REPORTED": "사용량 보고됨", "NOT_SENT": "전송되지 않음"
+    }
+  },
+  "de-DE": {
+    "title": "Welche Daten kann ich abfragen?", "datasets": "Registrierte Datensätze",
+    "note": "Der Zugriff hängt vom Chat und Ihren Berechtigungen ab. Aktuelle Momentaufnahmen haben keinen Datumsfilter. Für historische Daten gelten die unten genannten Zeitkriterien.",
+    "empty": "Für Abfragen sind keine Datensätze registriert.", "failed": "Die Liste der Datensätze konnte nicht geladen werden.",
+    "filters": "Verfügbare Filter", "statuses": "Statuswerte", "none": "Keine",
+    "otherDomain": "Plattformdaten", "otherBasis": "Zeitbezug unbekannt",
+    "domains": {
+      "OPS_INCIDENT": "Betriebsvorfälle", "OPS_PLAN": "Betriebspläne",
+      "OPS_RULE": "Betriebsregeln", "OPS_NOTICE": "Betriebsmeldungen", "MONITOR_TRIGGER": "Alarmauslöser",
+      "CLUSTER_CHANGE": "Änderungen der Clusterzugehörigkeit", "SOFTWARE_CHANGE": "Änderungen am Softwarebestand",
+      "SECURITY_SCAN": "Sicherheitsprüfungen", "SECURITY_FINDING": "Sicherheitsbefunde", "SECURITY_REPORT": "Sicherheitsberichte",
+      "MONITOR_PROBE": "Überwachungssonden", "MONITOR_RUN": "Sondenläufe", "MONITOR_METRIC": "Messwerte", "MONITOR_DELIVERY": "Alarmzustellungen",
+      "TASK": "Aufgaben", "JOB": "Host-Aufträge", "APPROVAL": "Genehmigungen", "WORKFLOW_RUN": "Workflow-Ausführungen",
+      "SCHEDULE": "Geplante Aufgaben", "SCHEDULE_OCCURRENCE": "Plangesteuerte Ausführungen", "INSPECT_REPORT": "Prüfberichte",
+      "HOST": "Hosts", "SOFTWARE": "Softwarebestand", "CLUSTER": "Cluster", "SCRIPT": "Skripte",
+      "CHAT_TURN": "Dialogrunden", "AUDIT": "Auditereignisse", "MODEL_USAGE": "Modellnutzung", "MODEL": "Modelle", "EXTENSION": "Erweiterungen"
+    },
+    "bases": {
+      "CURRENT": "Aktuelle Momentaufnahme", "STARTED_IN_PERIOD": "Im Zeitraum gestartet",
+      "ACTIVITY_IN_PERIOD": "Aktivität im Zeitraum", "AFFECTED_IN_PERIOD": "Im Zeitraum betroffen"
+    },
+    "filter": {
+      "host": "Host", "generation": "Host-Generation", "operatorId": "Ausführende Person", "planId": "Plan", "probeId": "Sonde", "status": "Status"
+    },
+    "states": {
+      "BLOCKED": "Blockiert", "INVALID": "Ungültig", "PARTIAL_SUCCESS": "Teilweise erfolgreich",
+      "MISSED_SLOT": "Lauf verpasst", "SCHEDULE_TARGET_BUSY": "Ziel belegt", "SCHEDULE_CAPACITY_EXHAUSTED": "Kapazitätsgrenze erreicht",
+      "UNCONFIRMED": "Unbestätigt", "PREVIOUS": "Frühere Erkennung", "DELIVERED": "Zugestellt",
+      "REPORTED": "Nutzung gemeldet", "NOT_SENT": "Nicht gesendet"
+    }
+  },
+  "fr-FR": {
+    "title": "Quelles données puis-je consulter ?", "datasets": "Jeux de données enregistrés",
+    "note": "L’accès dépend de la discussion et de vos droits. Les instantanés actuels ne se filtrent pas par date. Pour l’historique, les critères de période figurent ci-dessous.",
+    "empty": "Aucun jeu de données n’est enregistré pour la recherche.", "failed": "Impossible de charger la liste des jeux de données.",
+    "filters": "Filtres disponibles", "statuses": "États possibles", "none": "Aucun",
+    "otherDomain": "Données du site", "otherBasis": "Critère temporel inconnu",
+    "domains": {
+      "OPS_INCIDENT": "Incidents d’exploitation", "OPS_PLAN": "Plans d’exploitation",
+      "OPS_RULE": "Règles d’exploitation", "OPS_NOTICE": "Notifications d’exploitation", "MONITOR_TRIGGER": "Déclencheurs d’alerte",
+      "CLUSTER_CHANGE": "Modifications des membres des clusters", "SOFTWARE_CHANGE": "Modifications de l’inventaire logiciel",
+      "SECURITY_SCAN": "Analyses de sécurité", "SECURITY_FINDING": "Constats de sécurité", "SECURITY_REPORT": "Rapports de sécurité",
+      "MONITOR_PROBE": "Sondes de surveillance", "MONITOR_RUN": "Exécutions des sondes", "MONITOR_METRIC": "Relevés de mesures", "MONITOR_DELIVERY": "Envois d’alertes",
+      "TASK": "Tâches", "JOB": "Travaux par hôte", "APPROVAL": "Approbations", "WORKFLOW_RUN": "Exécutions de workflows",
+      "SCHEDULE": "Tâches planifiées", "SCHEDULE_OCCURRENCE": "Exécutions planifiées", "INSPECT_REPORT": "Rapports d’inspection",
+      "HOST": "Hôtes", "SOFTWARE": "Inventaire logiciel", "CLUSTER": "Clusters", "SCRIPT": "Scripts",
+      "CHAT_TURN": "Tours de conversation", "AUDIT": "Événements d’audit", "MODEL_USAGE": "Utilisation des modèles", "MODEL": "Modèles", "EXTENSION": "Extensions"
+    },
+    "bases": {
+      "CURRENT": "Instantané actuel", "STARTED_IN_PERIOD": "Début sur la période",
+      "ACTIVITY_IN_PERIOD": "Activité sur la période", "AFFECTED_IN_PERIOD": "Impact sur la période"
+    },
+    "filter": {
+      "host": "Hôte", "generation": "Génération de l’hôte", "operatorId": "Opérateur", "planId": "Plan", "probeId": "Sonde", "status": "État"
+    },
+    "states": {
+      "BLOCKED": "Bloqué", "INVALID": "Non valide", "PARTIAL_SUCCESS": "Réussite partielle",
+      "MISSED_SLOT": "Exécution manquée", "SCHEDULE_TARGET_BUSY": "Cible occupée", "SCHEDULE_CAPACITY_EXHAUSTED": "Capacité atteinte",
+      "UNCONFIRMED": "Non confirmé", "PREVIOUS": "Détection antérieure", "DELIVERED": "Remis",
+      "REPORTED": "Utilisation signalée", "NOT_SENT": "Non envoyé"
+    }
+  },
+  "es-ES": {
+    "title": "¿Qué registros puedo consultar?", "datasets": "Conjuntos de datos registrados",
+    "note": "El acceso depende de la conversación y de tus permisos. Las instantáneas actuales no admiten filtros de fecha. Los criterios de tiempo de los registros históricos se indican a continuación.",
+    "empty": "No hay conjuntos de datos registrados para consultas.", "failed": "No se pudo cargar la lista de conjuntos de datos.",
+    "filters": "Filtros disponibles", "statuses": "Estados posibles", "none": "Ninguno",
+    "otherDomain": "Registros del sitio", "otherBasis": "Criterio temporal desconocido",
+    "domains": {
+      "OPS_INCIDENT": "Incidentes de operaciones", "OPS_PLAN": "Planes de operaciones",
+      "OPS_RULE": "Reglas de operaciones", "OPS_NOTICE": "Notificaciones de operaciones", "MONITOR_TRIGGER": "Activadores de alertas",
+      "CLUSTER_CHANGE": "Cambios de miembros del clúster", "SOFTWARE_CHANGE": "Cambios en el inventario de software",
+      "SECURITY_SCAN": "Análisis de seguridad", "SECURITY_FINDING": "Hallazgos de seguridad", "SECURITY_REPORT": "Informes de seguridad",
+      "MONITOR_PROBE": "Sondas de supervisión", "MONITOR_RUN": "Ejecuciones de sondas", "MONITOR_METRIC": "Lecturas de métricas", "MONITOR_DELIVERY": "Envíos de alertas",
+      "TASK": "Tareas", "JOB": "Trabajos por host", "APPROVAL": "Aprobaciones", "WORKFLOW_RUN": "Ejecuciones de flujos de trabajo",
+      "SCHEDULE": "Tareas programadas", "SCHEDULE_OCCURRENCE": "Ejecuciones programadas", "INSPECT_REPORT": "Informes de inspección",
+      "HOST": "Hosts", "SOFTWARE": "Inventario de software", "CLUSTER": "Clústeres", "SCRIPT": "Scripts",
+      "CHAT_TURN": "Turnos de conversación", "AUDIT": "Eventos de auditoría", "MODEL_USAGE": "Uso de modelos", "MODEL": "Modelos", "EXTENSION": "Extensiones"
+    },
+    "bases": {
+      "CURRENT": "Instantánea actual", "STARTED_IN_PERIOD": "Inicio en el período",
+      "ACTIVITY_IN_PERIOD": "Actividad en el período", "AFFECTED_IN_PERIOD": "Impacto en el período"
+    },
+    "filter": {
+      "host": "Host", "generation": "Generación del host", "operatorId": "Operador", "planId": "Plan", "probeId": "Sonda", "status": "Estado"
+    },
+    "states": {
+      "BLOCKED": "Bloqueado", "INVALID": "No válido", "PARTIAL_SUCCESS": "Éxito parcial",
+      "MISSED_SLOT": "Ejecución omitida por retraso", "SCHEDULE_TARGET_BUSY": "Destino ocupado", "SCHEDULE_CAPACITY_EXHAUSTED": "Capacidad agotada",
+      "UNCONFIRMED": "Sin confirmar", "PREVIOUS": "Detección anterior", "DELIVERED": "Entregado",
+      "REPORTED": "Uso notificado", "NOT_SENT": "Sin enviar"
+    }
+  },
+  "pt-BR": {
+    "title": "Quais registros posso consultar?", "datasets": "Conjuntos de dados registrados",
+    "note": "O acesso depende da conversa e das suas permissões. Retratos do estado atual não aceitam filtros de data. Os critérios de período dos registros históricos aparecem abaixo.",
+    "empty": "Não há conjuntos de dados registrados para consulta.", "failed": "Não foi possível carregar a lista de conjuntos de dados.",
+    "filters": "Filtros disponíveis", "statuses": "Status disponíveis", "none": "Nenhum",
+    "otherDomain": "Registros do site", "otherBasis": "Critério de tempo desconhecido",
+    "domains": {
+      "OPS_INCIDENT": "Incidentes de operações", "OPS_PLAN": "Planos de operações",
+      "OPS_RULE": "Regras de operações", "OPS_NOTICE": "Notificações de operações", "MONITOR_TRIGGER": "Gatilhos de alerta",
+      "CLUSTER_CHANGE": "Alterações nos membros do cluster", "SOFTWARE_CHANGE": "Alterações no inventário de software",
+      "SECURITY_SCAN": "Verificações de segurança", "SECURITY_FINDING": "Achados de segurança", "SECURITY_REPORT": "Relatórios de segurança",
+      "MONITOR_PROBE": "Sondas de monitoramento", "MONITOR_RUN": "Execuções das sondas", "MONITOR_METRIC": "Leituras de métricas", "MONITOR_DELIVERY": "Entregas de alertas",
+      "TASK": "Tarefas", "JOB": "Trabalhos por host", "APPROVAL": "Aprovações", "WORKFLOW_RUN": "Execuções de fluxos de trabalho",
+      "SCHEDULE": "Tarefas agendadas", "SCHEDULE_OCCURRENCE": "Execuções agendadas", "INSPECT_REPORT": "Relatórios de inspeção",
+      "HOST": "Hosts", "SOFTWARE": "Inventário de software", "CLUSTER": "Clusters", "SCRIPT": "Scripts",
+      "CHAT_TURN": "Rodadas de conversa", "AUDIT": "Eventos de auditoria", "MODEL_USAGE": "Uso dos modelos", "MODEL": "Modelos", "EXTENSION": "Extensões"
+    },
+    "bases": {
+      "CURRENT": "Estado atual", "STARTED_IN_PERIOD": "Início no período",
+      "ACTIVITY_IN_PERIOD": "Atividade no período", "AFFECTED_IN_PERIOD": "Impacto no período"
+    },
+    "filter": {
+      "host": "Host", "generation": "Geração do host", "operatorId": "Operador", "planId": "Plano", "probeId": "Sonda", "status": "Status"
+    },
+    "states": {
+      "BLOCKED": "Bloqueado", "INVALID": "Inválido", "PARTIAL_SUCCESS": "Sucesso parcial",
+      "MISSED_SLOT": "Horário perdido", "SCHEDULE_TARGET_BUSY": "Destino ocupado", "SCHEDULE_CAPACITY_EXHAUSTED": "Capacidade esgotada",
+      "UNCONFIRMED": "Não confirmado", "PREVIOUS": "Detecção anterior", "DELIVERED": "Entregue",
+      "REPORTED": "Uso informado", "NOT_SENT": "Não enviado"
+    }
+  },
+  "ru-RU": {
+    "title": "Какие записи можно запросить?", "datasets": "Зарегистрированные наборы данных",
+    "note": "Доступ зависит от диалога и ваших прав. Для текущих снимков нет фильтра по дате. Ниже указаны критерии отбора записей за период.",
+    "empty": "Наборы данных для запросов не зарегистрированы.", "failed": "Не удалось загрузить список наборов данных.",
+    "filters": "Доступные фильтры", "statuses": "Возможные статусы", "none": "Нет",
+    "otherDomain": "Записи сайта", "otherBasis": "Критерий времени неизвестен",
+    "domains": {
+      "OPS_INCIDENT": "Инциденты эксплуатации", "OPS_PLAN": "Планы эксплуатации",
+      "OPS_RULE": "Правила эксплуатации", "OPS_NOTICE": "Операционные уведомления", "MONITOR_TRIGGER": "Условия оповещений",
+      "CLUSTER_CHANGE": "Изменения состава кластеров", "SOFTWARE_CHANGE": "Изменения списка программ",
+      "SECURITY_SCAN": "Проверки безопасности", "SECURITY_FINDING": "Проблемы безопасности", "SECURITY_REPORT": "Отчёты о безопасности",
+      "MONITOR_PROBE": "Датчики мониторинга", "MONITOR_RUN": "Запуски проверок", "MONITOR_METRIC": "Значения метрик", "MONITOR_DELIVERY": "Доставка оповещений",
+      "TASK": "Задачи", "JOB": "Задания на хостах", "APPROVAL": "Согласования", "WORKFLOW_RUN": "Запуски рабочих процессов",
+      "SCHEDULE": "Задачи по расписанию", "SCHEDULE_OCCURRENCE": "Запуски по расписанию", "INSPECT_REPORT": "Отчёты о проверках",
+      "HOST": "Хосты", "SOFTWARE": "Список программ", "CLUSTER": "Кластеры", "SCRIPT": "Скрипты",
+      "CHAT_TURN": "Ходы диалога", "AUDIT": "События аудита", "MODEL_USAGE": "Использование моделей", "MODEL": "Модели", "EXTENSION": "Расширения"
+    },
+    "bases": {
+      "CURRENT": "Текущий снимок", "STARTED_IN_PERIOD": "Начало за период",
+      "ACTIVITY_IN_PERIOD": "Действия за период", "AFFECTED_IN_PERIOD": "Влияние за период"
+    },
+    "filter": {
+      "host": "Хост", "generation": "Поколение хоста", "operatorId": "Оператор", "planId": "План", "probeId": "Датчик", "status": "Статус"
+    },
+    "states": {
+      "BLOCKED": "Заблокировано", "INVALID": "Недопустимо", "PARTIAL_SUCCESS": "Частичный успех",
+      "MISSED_SLOT": "Пропущено время запуска", "SCHEDULE_TARGET_BUSY": "Цель занята", "SCHEDULE_CAPACITY_EXHAUSTED": "Достигнут лимит запусков",
+      "UNCONFIRMED": "Не подтверждено", "PREVIOUS": "Предыдущее обнаружение", "DELIVERED": "Доставлено",
+      "REPORTED": "Расход передан", "NOT_SENT": "Не отправлено"
+    }
+  }
+}

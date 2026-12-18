@@ -7,7 +7,6 @@
   /* Sidebar widths are 216 px expanded and 56 px collapsed (§4.10.4), down from 240 and 80.
      The collapsed value comes from Menu.collapsedWidth. Keep the expanded JSX constant
      and CSS variable in sync because Sider's width prop does not read CSS variables. */
-  --es-sidebar-width: 216px;
   --es-sidebar-collapsed-width: var(--es-menu-collapsed-width, 56px);
 
   /* The 52 px header and 20 px content padding come from Layout.headerHeight and
@@ -121,7 +120,8 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Even a sub-frame transition interpolates popup offsets during synchronous measurement. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }
@@ -282,11 +282,6 @@ body {
   padding: 16px 0;
 }
 
-/* ─── Type scale ───
-   Stable two-weight UI: body, navigation, tabs, table headers and buttons stay
-   at 400; only page/card titles and explicit emphasis use 600. This avoids the
-   platform-dependent 500 (Regular on Noto CJK, Medium on PingFang) that made
-   identical labels look bold in one place and normal in another. */
 strong,
 b {
   font-weight: 600;
@@ -297,33 +292,8 @@ b {
 .ant-menu-submenu-title {
   font-weight: 400;
 }
-/* Selection is carried by colour, background and the inset bar, not extra weight. */
-.ant-menu-item-selected {
-  font-weight: 400;
-}
-/* Group titles use 12 px at weight 400 (§4.6). Menu.groupTitleFontSize supplies the size.
-   Matching the body weight keeps Chinese sidebar labels visually consistent.
-   MainLayout uses colorTextTertiary because the W1 Menu.darkGroupTitleColor uses ash,
-   while §4.9.2–5 calls for mute at 12 px (7.30 / 4.95). */
-.ant-menu-item-group-title {
-  font-weight: 400;
-  padding-block: 10px 2px !important;
-  margin-top: 2px;
-}
-.ant-menu-item-group:first-child > .ant-menu-item-group-title {
-  padding-top: 4px !important;
-  margin-top: 0;
-}
-.ant-menu-inline .ant-menu-item,
-.ant-menu-inline .ant-menu-submenu-title {
-  margin-block: 1px;
-  width: calc(100% - 16px);
-}
-
-/* Breadcrumb text is 12 px (§4.6), overriding the inherited 14 px base size.
-   The Breadcrumb tokens still supply separatorMargin, separatorColor, and iconFontSize. */
 .ant-layout-header .ant-breadcrumb {
-  font-size: 0.75rem;
+  font-size: var(--es-font-size-sm);
 }
 
 /* ─── Selection highlight ─── */
@@ -355,11 +325,6 @@ b {
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;
-}
-
-.sidebar-footer {
-  flex-shrink: 0;
-  padding: 12px 16px;
 }
 
 /* ─── MainLayout Content Fix ─── */

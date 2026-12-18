@@ -97,7 +97,9 @@ function ScriptPicker({ disabled, name, onSelect }: { disabled: boolean; name?: 
     try {
       const script = readRuleResponse(await getScript(id));
       if (attempt !== serial.current) return;
-      if (script.scriptType !== 'shell' || script.content.length > 8192) throw new Error('Incompatible script');
+      if (script.id !== id || script.isTemplate || script.scriptType !== 'shell' || !script.content?.trim() || script.content.length > 8192) {
+        throw new Error('Incompatible script');
+      }
       onSelect(script.content, script.name.slice(0, 128));
     } catch {
       if (attempt === serial.current) setError(true);

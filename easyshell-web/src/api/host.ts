@@ -1,8 +1,8 @@
 import request from './request';
 import type { ApiResponse, Agent, DashboardStats, TagVO, Job, MetricSnapshot, HostSoftwareInventory } from '../types';
 
-export function getHostList(): Promise<ApiResponse<Agent[]>> {
-  return request.get('/v1/host/list');
+export function getHostList(signal?: AbortSignal): Promise<ApiResponse<Agent[]>> {
+  return request.get('/v1/host/list', { signal });
 }
 
 export function getHostDetail(agentId: string): Promise<ApiResponse<Agent>> {

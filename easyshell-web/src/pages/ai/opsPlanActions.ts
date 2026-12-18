@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { deleteOpsPlan, getOpsConfigurationSession, runOpsPlan, type OpsPlan } from '../../api/aiOps';
+import { getOpsConfigurationSession, runOpsPlan, type OpsPlan } from '../../api/aiOps';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -42,7 +42,7 @@ export function setupErrorKey(code?: string | null): string {
   }
 }
 
-export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, onDeleted = reload, page = 1, section?: string) {
+export function useOpsPlanActions(hasPlanOwners: boolean, page = 1, section?: string) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { readiness } = useAiReadiness();
@@ -145,19 +145,5 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     });
   };
 
-  const remove = async (id: number) => {
-    setError('');
-    try {
-      const response = await deleteOpsPlan(id);
-      if (response.code !== 200) {
-        setError(operationError(t, response, 'common.deleteFailed'));
-        return;
-      }
-      onDeleted();
-    } catch {
-      setError(t('common.deleteFailed'));
-    }
-  };
-
-  return { run, remove, setupAction, openSetupSession, permissionIssue, runningId, error };
+  return { run, setupAction, openSetupSession, permissionIssue, runningId, error };
 }

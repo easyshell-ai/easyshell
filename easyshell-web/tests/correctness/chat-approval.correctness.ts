@@ -33,7 +33,7 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
   });
 
   try {
-    await page.route(`${fixture.origin}/api/v1/ai/chat/sessions/${sessionId}/snapshot`, route => {
+    await page.route(url => url.origin === fixture.origin && url.pathname === `/api/v1/ai/chat/sessions/${sessionId}/snapshot`, route => {
       const approvals = snapshotMode === 'confirmable'
         ? [
           {
@@ -73,6 +73,7 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
 
     const approveRelease = gate();
     await page.route(`${fixture.origin}/api/v1/ai/chat/approve/risk-task-1`, async route => {
+      expect(route.request().postDataJSON()).toEqual({ decision: 'ONCE' });
       approvePosts.push(route.request().url());
       snapshotMode = 'approved';
       await approveRelease.promise;

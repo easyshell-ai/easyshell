@@ -155,8 +155,8 @@ const TaskPage: React.FC = () => {
     getTaskPage({
       page, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
       source: sourceFilter, riskLevel: riskFilter,
-      from: dateRange?.[0]?.format('YYYY-MM-DDTHH:mm:ss'),
-      to: dateRange?.[1]?.add(1, 'second').format('YYYY-MM-DDTHH:mm:ss'),
+      from: dateRange?.[0]?.startOf('second').toISOString(),
+      to: dateRange?.[1]?.startOf('second').add(1, 'second').toISOString(),
     })
       .then((res) => {
         if (requestId !== taskListRequestRef.current) return;
@@ -624,7 +624,7 @@ const TaskPage: React.FC = () => {
               description={<Space orientation="vertical">
                 <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
                 {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
-                  : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate('/ai/approval')}>{t('task.confirmation.review')}</Button>
+                  : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate(`/approvals?kind=task&taskId=${encodeURIComponent(taskDetail.task.id)}`)}>{t('task.confirmation.review')}</Button>
                     : <span>{t('task.confirmation.unavailable')}</span>}
               </Space>} />}
 

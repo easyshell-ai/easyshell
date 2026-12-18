@@ -4,7 +4,6 @@ import { BrowserRouter } from 'react-router-dom';
 import type { ReactElement } from 'react';
 import KnowledgePage from '.';
 import {
-  createKnowledgeEntry,
   getKnowledgeBases,
   getKnowledgeEntries,
   getKnowledgeEntry,
@@ -13,7 +12,9 @@ import {
   type KnowledgeBase,
   type KnowledgeEntry,
 } from '../../api/customKnowledge';
+import { previewKnowledgeDocument, saveKnowledgeDocument } from '../../api/knowledge';
 import { getAgentDefaults } from '../../api/agent';
+import { listOpsExperiences } from '../../api/aiOps';
 import * as extensions from '../../api/extensions';
 import { setSkillPublication, updateSkill } from '../../api/skillLifecycle';
 import { getExperienceGeneration, getMemoryList, rebuildMemoryIndex, setExperiencePinned, startExperienceGeneration } from '../../api/memory';
@@ -37,7 +38,12 @@ vi.mock('../../api/customKnowledge', () => ({
   importKnowledgeEntries: vi.fn(),
   previewKnowledgeImport: vi.fn(),
 }));
+vi.mock('../../api/knowledge', () => ({
+  getKnowledgeDocument: vi.fn(), previewKnowledgeDocument: vi.fn(), saveKnowledgeDocument: vi.fn(),
+  retrieveKnowledge: vi.fn(), readKnowledgeBlock: vi.fn(),
+}));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
+vi.mock('../../api/aiOps', () => ({ listOpsExperiences: vi.fn() }));
 vi.mock('../../api/extensions', () => ({
   getExtensions: vi.fn(), installSkill: vi.fn(),
   prepareSkillDraft: vi.fn(), previewSkillImport: vi.fn(), importSkill: vi.fn(), publishSkill: vi.fn(),
@@ -53,6 +59,12 @@ vi.mock('../../api/sop', () => ({ getSopList: vi.fn(), deleteSop: vi.fn() }));
 
 const response = <T,>(data: T) => ({ code: 200, message: '', data });
 const render = (component: ReactElement) => renderPage(<BrowserRouter>{component}</BrowserRouter>);
+function previewDocument() {
+  vi.mocked(previewKnowledgeDocument).mockImplementation(async (_, draft) => response({
+    previewDigest: 'reviewed', blockCount: 1, changes: { added: 1, updated: 0, removed: 0, unchanged: 0 },
+    blocks: [{ title: draft.title, headingPath: [draft.title], ordinal: 1, lines: [1, 2], content: draft.content, complete: true }],
+  }));
+}
 
 const systemBase: KnowledgeBase = {
   id: 'kb_system_platform', scope: 'SYSTEM', ownerUserId: null, name: 'EasyShell Platform Guide',
@@ -96,7 +108,8 @@ describe('knowledge base page', () => {
     expect((await screen.findAllByText('EasyShell Platform Guide')).length).toBeGreaterThan(0);
     expect(await screen.findByText('When creating a workflow')).toBeTruthy();
     expect(screen.getByText('knowledge.systemReadonly')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'knowledge.newEntry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New document' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'knowledge.importMarkdown' })).toBeNull();
   });
 
   it('creates a Markdown entry in an owner base', async () => {
@@ -106,20 +119,22 @@ describe('knowledge base page', () => {
       slots: [{ key: 'operations', displayName: 'Operations', systemPrompt: '', modelProvider: null, modelName: null, canBePrimary: true, canBeSubagent: true }],
       defaultAgentKey: 'operations', legacyRoleMapping: {}, legacyExecutionIntegrated: true,
     }));
-    vi.mocked(createKnowledgeEntry).mockResolvedValue(response({
+    previewDocument();
+    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response({
       ...systemEntry, id: 'kbe_new', knowledgeBaseId: userBase.id, title: 'Host onboarding',
       whenToUse: 'When adding a host', content: '# Host\nUse addHost.',
     }));
 
     render(<KnowledgePage />);
-    fireEvent.click(await screen.findByRole('button', { name: /knowledge.newEntry/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New document' }));
     fireEvent.change(await screen.findByLabelText('knowledge.entryTitle'), { target: { value: 'Host onboarding' } });
     fireEvent.change(screen.getByLabelText('knowledge.whenToUse'), { target: { value: 'When adding a host' } });
     fireEvent.change(screen.getByLabelText('knowledge.markdown'), { target: { value: '# Host\nUse addHost.' } });
-    fireEvent.click(screen.getByRole('button', { name: /OK|Confirm/i }));
+    await screen.findByText('Lines 1–2');
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
 
-    await waitFor(() => expect(createKnowledgeEntry).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
-      title: 'Host onboarding', content: '# Host\nUse addHost.',
+    await waitFor(() => expect(saveKnowledgeDocument).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
+      title: 'Host onboarding', content: '# Host\nUse addHost.', mode: 'MARKDOWN', headingLevel: 2, previewDigest: 'reviewed',
     })));
   });
 
@@ -168,6 +183,19 @@ describe('knowledge base page', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('never opens a newer article in place of a referenced revision without an explicit choice', async () => {
+    window.history.replaceState(null, '', `/knowledge?base=${systemBase.id}&entry=${systemEntry.id}&revision=0`);
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase]));
+    vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [], page: 0, size: 50, total: 0, totalPages: 0 }));
+    vi.mocked(getKnowledgeEntry).mockResolvedValue(response({ ...systemEntry, version: 1 }));
+    render(<KnowledgePage />);
+    const latest = await screen.findByRole('button', { name: 'View latest version' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(latest);
+    const dialog = await screen.findByRole('dialog', { name: systemEntry.title });
+    expect(within(dialog).getByText('Version 1')).toBeTruthy();
+  });
+
   it('previews custom-delimiter blocks before importing Markdown', async () => {
     vi.mocked(getKnowledgeBases).mockResolvedValue(response([userBase]));
     vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [], page: 0, size: 50, total: 0, totalPages: 0 }));
@@ -179,14 +207,16 @@ describe('knowledge base page', () => {
 
     render(<KnowledgePage />);
     fireEvent.click(await screen.findByRole('button', { name: /knowledge.importMarkdown/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Separate entries (legacy)' }));
+    fireEvent.change(screen.getByLabelText('knowledge.delimiter'), { target: { value: '%%' } });
     fireEvent.change(await screen.findByLabelText('knowledge.importContent'), {
-      target: { value: '## Host\nUse addHost.\n## Cluster\nUse cluster tools.' },
+      target: { value: '## Host\nUse addHost.%%Cluster\nUse cluster tools.' },
     });
     expect(await screen.findByText('Preview from server')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /OK|Confirm/i }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'knowledge.importMarkdown' }));
 
     await waitFor(() => expect(importKnowledgeEntries).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
-      delimiter: '##', content: expect.stringContaining('## Host'),
+      delimiter: '%%', content: expect.stringContaining('## Host'),
     })));
   });
 });
@@ -261,7 +291,8 @@ describe('knowledge workspace', () => {
   });
 
   it('saves the reviewed summary only to the user-selected writable base', async () => {
-    vi.mocked(createKnowledgeEntry).mockResolvedValue(response(systemEntry));
+    previewDocument();
+    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response(systemEntry));
     visit('experience');
 
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.saveToLibrary' }));
@@ -269,19 +300,22 @@ describe('knowledge workspace', () => {
     const save = dialog.getByRole('button', { name: 'knowledge.saveToLibrary' });
     fireEvent.click(save);
     expect(await dialog.findByText('knowledge.selectLibraryTarget', { selector: '.ant-form-item-explain-error' })).toBeTruthy();
-    expect(createKnowledgeEntry).not.toHaveBeenCalled();
+    expect(saveKnowledgeDocument).not.toHaveBeenCalled();
 
     fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'knowledge.libraryTarget' }));
     expect(screen.queryByText(systemBase.name)).toBeNull();
     fireEvent.click(await screen.findByText(userBase.name));
     fireEvent.change(dialog.getByLabelText('knowledge.markdown'), { target: { value: 'Reviewed summary' } });
     expect(await dialog.findByText('knowledge.sharedBaseHint')).toBeTruthy();
+    await dialog.findByText('Lines 1–2');
     fireEvent.click(save);
     expect(await dialog.findByText('knowledge.confirmSharedExperience', { selector: '.ant-form-item-explain-error' })).toBeTruthy();
-    expect(createKnowledgeEntry).not.toHaveBeenCalled();
+    expect(saveKnowledgeDocument).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('checkbox', { name: 'knowledge.confirmSharedExperience' }));
     fireEvent.click(save);
-    await waitFor(() => expect(createKnowledgeEntry).toHaveBeenCalledWith(userBase.id, expect.objectContaining({ content: 'Reviewed summary' })));
+    await waitFor(() => expect(saveKnowledgeDocument).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
+      content: 'Reviewed summary', previewDigest: 'reviewed', mode: 'MARKDOWN', headingLevel: 2,
+    })));
   });
 
   it('opens the server-prepared draft for editing before saving; never publishes it automatically', async () => {
@@ -300,10 +334,24 @@ describe('knowledge workspace', () => {
     expect(extensions.publishSkill).not.toHaveBeenCalled();
   });
 
-  it('lists both experience sources together and lets users review an existing procedure as a Skill draft', async () => {
+  it('loads repairs on demand without exposing chat actions on a verified repair', async () => {
+    vi.mocked(listOpsExperiences).mockResolvedValue(response([{ id: 42, scope: 'HOST', title: 'Verified repair' }]));
+    visit('experience');
+    await screen.findByText('Original summary');
+    expect(listOpsExperiences).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: 'knowledge.repairExperience' }));
+    await screen.findByText('Verified repair');
+    expect(screen.queryByText('Original summary')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'knowledge.generateSummaries' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'knowledge.chatExperience' }));
+    await screen.findByText('Original summary');
+    expect(screen.queryByText('Verified repair')).toBeNull();
+  });
+
+  it('lists summaries and past procedures together and lets users review an existing procedure as a Skill draft', async () => {
     visit('experience', [procedure]);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     await list.findByText('Original summary');
     await list.findByText(procedure.title);
     const [procedureRow, summaryRow] = list.getAllByRole('listitem');
@@ -334,22 +382,24 @@ describe('knowledge workspace', () => {
   });
 
   it('copies a past procedure to the selected knowledge base after review', async () => {
-    vi.mocked(createKnowledgeEntry).mockResolvedValue(response(systemEntry));
+    previewDocument();
+    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response(systemEntry));
     visit('experience', [procedure]);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     await list.findByText(procedure.title);
     const procedureRow = within(list.getAllByRole('listitem')[0]);
     fireEvent.click(procedureRow.getByRole('button', { name: 'knowledge.saveToLibrary' }));
     const review = within(await screen.findByRole('dialog', { name: 'knowledge.reviewProcedure' }));
     const content = review.getByLabelText('knowledge.markdown') as HTMLTextAreaElement;
     expect(content.value).toContain('1. Compare the baseline');
-    expect(createKnowledgeEntry).not.toHaveBeenCalled();
+    expect(saveKnowledgeDocument).not.toHaveBeenCalled();
     fireEvent.mouseDown(review.getByRole('combobox', { name: 'knowledge.libraryTarget' }));
     fireEvent.click(await screen.findByText(userBase.name));
     fireEvent.click(await review.findByRole('checkbox', { name: 'knowledge.confirmSharedExperience' }));
+    await review.findByText('Lines 1–2');
     fireEvent.click(review.getByRole('button', { name: 'knowledge.saveToLibrary' }));
-    await waitFor(() => expect(createKnowledgeEntry).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
+    await waitFor(() => expect(saveKnowledgeDocument).toHaveBeenCalledWith(userBase.id, expect.objectContaining({
       title: procedure.title,
       whenToUse: procedure.triggerPattern,
       content: expect.stringMatching(/MEDIUM[\s\S]*1\. Compare the baseline[\s\S]*explore[\s\S]*listHosts/),
@@ -378,7 +428,7 @@ describe('knowledge workspace', () => {
     vi.mocked(getMemoryList).mockResolvedValueOnce(response({ content: [memory, early], totalPages: 1, totalElements: 2, size: 30, number: 0 }));
     visit('experience', firstProcedures);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     expect(list.queryByText('Earlier summary')).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.loadOlderExperience' }));
     expect(await list.findByText(older.title)).toBeTruthy();

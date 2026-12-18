@@ -1,17 +1,9 @@
-import request from './request';
-import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
+import request, { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
 import i18n from '../i18n';
-import type { ApiResponse, Script, ScriptRequest } from '../types';
+import type { ApiResponse, Script, ScriptRequest, ScriptSummary } from '../types';
 
-export function getScriptList(): Promise<ApiResponse<Script[]>> {
-  return request.get('/v1/script/list');
-}
-
-export function getScriptTemplates(): Promise<ApiResponse<Script[]>> {
-  return request.get('/v1/script/templates');
-}
-
-export function getUserScripts(): Promise<ApiResponse<Script[]>> {
+// Older servers include starter templates in /list. Use the library endpoint for every picker.
+export function getScriptList(): Promise<ApiResponse<ScriptSummary[]>> {
   return request.get('/v1/script/user-scripts');
 }
 

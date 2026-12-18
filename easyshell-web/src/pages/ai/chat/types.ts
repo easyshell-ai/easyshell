@@ -1,4 +1,4 @@
-import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent, ChatFacts } from '../../../types';
+import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent, ChatFacts, OpsSession } from '../../../types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 export interface ApprovalRequest {
@@ -10,6 +10,7 @@ export interface ApprovalRequest {
   expiresAt?: string | null;
   canConfirm?: boolean;
   source?: string | null;
+  opsSession?: OpsSession | null;
   eligible?: boolean;
   dispatchedTaskId?: string | null;
   /** Execution state from approval history, kept distinct from approval decision. */
@@ -32,6 +33,8 @@ export interface PendingChatMessage extends AiChatMessage {
   pendingState: 'sending' | 'queued';
   /** Queue row this submission came from, when the server created one. */
   queueItemId?: number;
+  /** The queue projection, not a same-text user message, owns this placeholder. */
+  trackQueue?: boolean;
   /** True when submitted while an assistant reply is already streaming; render after LiveReply until admitted. */
   afterLiveReply?: boolean;
   submittedAt: number;
@@ -91,6 +94,9 @@ export type StreamSegment =
 
 export interface ActiveStreamState {
   runId?: string;
+  runState?: ChatRunState;
+  recovering?: boolean;
+  runIssue?: RunIssue;
   reasoningActive?: boolean;
   assistantMessageId?: number | null;
   sessionId: string;
@@ -108,8 +114,6 @@ export interface ActiveStreamState {
   pendingPlatformOperations?: PlatformOperationRequest[];
   messages: AiChatMessage[];
   onStateChange?: () => void;
-  planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
-  planId?: string;
   reviewResult?: string;
   parallelProgress?: Array<{ group: number; completed: number; total: number }>;
 }
@@ -117,9 +121,12 @@ export interface ActiveStreamState {
 /** Recovery facts can persist; interrupted execution is never restarted by a read. */
 export interface ChatRunSnapshot {
   runId: string;
+  errorCode?: string | null;
+  error?: string | null;
   sessionId: string;
   status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'INTERRUPTED' | 'WAITING_INPUT' | 'UNKNOWN';
   assistantMessageId?: number | null;
+  finalized?: boolean;
   oldestSequence: number;
   latestSequence: number;
   content: string;
@@ -128,8 +135,16 @@ export interface ChatRunSnapshot {
   recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
 }
 
+export type ChatRunState = Pick<ChatRunSnapshot, 'sessionId' | 'runId' | 'status' | 'finalized' | 'errorCode'>;
+export type RunIssue = 'unverified' | 'temporary' | 'denied';
+
 export interface ChatRecoverySnapshot {
   sessionId: string;
+  opsSession?: OpsSession | null;
+  securityInvestigation?: boolean;
+  findingGeneration?: boolean;
+  runtimeStatus?: ChatRunSnapshot['status'] | 'IDLE';
+  responseSource?: 'MESSAGE' | 'RUN' | 'NONE';
   recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
   run: ChatRunSnapshot | null;
   /** Latest page of persisted history; the UI loads older pages by cursor. */
@@ -181,6 +196,7 @@ export interface TerminalChatReply {
 
 export interface CompletedStreamResult {
   sessionId: string;
+  runState?: ChatRunState;
   messages: AiChatMessage[];
   processDataMap: Record<number, ProcessData>;
   terminalReply?: TerminalChatReply;

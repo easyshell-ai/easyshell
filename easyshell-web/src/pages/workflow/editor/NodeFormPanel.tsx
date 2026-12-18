@@ -56,8 +56,8 @@ import { getHostList } from '../../../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import { getClusterList } from '../../../api/cluster';
 import { getTagList } from '../../../api/tag';
-import { getScriptList, getScriptParameters } from '../../../api/script';
-import type { Script } from '../../../types';
+import { getScript, getScriptList } from '../../../api/script';
+import type { Script, ScriptSummary } from '../../../types';
 import { VariableInput } from './inspector/VariablePicker';
 import { AiAnalyzeFields } from './inspector/AiAnalyzeFields';
 import { LlmFields } from './inspector/LlmFields';
@@ -87,6 +87,17 @@ import { TransformMappingsEditor } from './inspector/TransformMappingsEditor';
  */
 
 const { Text } = Typography;
+
+function workflowScript(script: ScriptSummary) {
+  return !script.isTemplate && (script.scriptType === 'shell' || script.scriptType === 'bash');
+}
+
+async function snapshotHash(script: Script) {
+  if (script.contentSha256 && /^[0-9a-f]{64}$/.test(script.contentSha256)) return script.contentSha256;
+  // Older servers do not include a digest in the detail response.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script.content));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 const EMPTY_DEFINITION: WorkflowDefinition = {
   schemaVersion: 1,
@@ -279,7 +290,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   const [hostAttempt, setHostAttempt] = useState(0);
   const [scriptSource, setScriptSource] = useState<ScriptLibrarySource | null>(null);
   const [sourceMode, setSourceMode] = useState<'manual' | 'library'>('manual');
-  const [scripts, setScripts] = useState<Script[]>([]);
+  const [scripts, setScripts] = useState<ScriptSummary[]>([]);
+  const manualScript = useRef('');
   const [sourceLoading, setSourceLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [listAttempt, setListAttempt] = useState(0);
@@ -373,9 +385,10 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
 
   // Reset structured fields from the current node when switching nodes or reopening the panel.
   useEffect(() => {
+    sourceRequest.current += 1;
     if (!open || !node || !initialValues) return;
     const config = node.config || {};
-    sourceRequest.current += 1;
+    manualScript.current = initialValues.script || '';
     const source = config.scriptSource as ScriptLibrarySource | undefined;
     setScriptSource(source?.kind === 'library-v1' ? source : null);
     setSourceMode(source?.kind === 'library-v1' ? 'library' : 'manual');
@@ -407,11 +420,12 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     const epoch = renderEpoch;
     const current = () => !cancelled && epoch === getSessionEpoch();
     setListLoading(true);
+    setScripts([]);
     setSourceError('');
     getScriptList().then((res) => {
       if (!current()) return;
       if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('list');
-      setScripts(res.data.filter((item) => item.scriptType === 'shell'));
+      setScripts(res.data.filter(workflowScript));
     }).catch(() => {
       if (current()) setSourceError('list');
     }).finally(() => {
@@ -425,23 +439,20 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     const epoch = renderEpoch;
     const current = () => request === sourceRequest.current && epoch === getSessionEpoch();
     if (epoch !== getSessionEpoch() || cacheEpoch !== epoch) return;
-    const script = scripts.find((item) => item.id === id);
     setScriptSource(null);
+    form.setFieldValue('script', '');
     setSourceLoading(true);
     setSourceError('');
     try {
-      if (!script || !Number.isSafeInteger(script.id) || script.id <= 0 ||
-          !Number.isSafeInteger(script.version) || script.version <= 0 || typeof script.content !== 'string') throw new Error('changed');
-      const [response, digest] = await Promise.all([
-        getScriptParameters(id),
-        crypto.subtle.digest('SHA-256', new TextEncoder().encode(script.content)),
-      ]);
-      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('parameters');
+      if (!Number.isSafeInteger(id) || id <= 0 || !scripts.some(item => item.id === id)) throw new Error('selection');
+      const response = await getScript(id);
       if (!current()) return;
-      const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const names = new Set(response.data.filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)));
-      const slots = [...script.content.matchAll(/\{\{\s*([A-Z][A-Z0-9_]*)(?::(raw))?\s*}}/g)];
-      const suggested = slots.filter((slot) => slot[2] === 'raw' || names.has(slot[1])).map((slot) => slot[1]);
+      const script = response.data;
+      if (response.code !== 200 || script?.id !== id || !workflowScript(script) || !script.content?.trim() ||
+          !Number.isSafeInteger(script.version) || script.version <= 0) throw new Error('changed');
+      const sha256 = await snapshotHash(script);
+      if (!current()) return;
+      const suggested = [...script.content.matchAll(/\{\{\s*([A-Z][A-Z0-9_]*)(?::raw)?\s*}}/g)].map(slot => slot[1]);
       setParameters((previous) => {
         const next = { ...previous };
         suggested.forEach((name) => { if (!Object.prototype.hasOwnProperty.call(next, name)) next[name] = ''; });
@@ -745,6 +756,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
           <Form.Item label={sourceText('label')}>
             <Select aria-label={sourceText('label')} value={sourceMode} onChange={(mode: 'manual' | 'library') => {
               sourceRequest.current += 1;
+              if (mode === 'library') manualScript.current = form.getFieldValue('script') || '';
+              form.setFieldValue('script', mode === 'manual' ? manualScript.current : '');
               setSourceMode(mode);
               setScriptSource(null);
               setSourceLoading(false);
@@ -759,7 +772,13 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
               <Select key={renderEpoch} aria-label={sourceText('select')} allowClear loading={sourceLoading || listLoading}
                 value={scriptSource?.scriptId} options={(cacheEpoch === renderEpoch ? scripts : []).map((script) => ({ value: script.id, label: script.name }))}
                 onChange={(id: number | undefined) => {
-                  if (id === undefined) { sourceRequest.current += 1; setScriptSource(null); setSourceLoading(false); setSourceError(''); }
+                  if (id === undefined) {
+                    sourceRequest.current += 1;
+                    setScriptSource(null);
+                    form.setFieldValue('script', '');
+                    setSourceLoading(false);
+                    setSourceError('');
+                  }
                   else void selectLibraryScript(id);
                 }} />
             </Form.Item>

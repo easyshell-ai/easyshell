@@ -52,8 +52,6 @@ function messageProps(): React.ComponentProps<typeof ChatMessages> {
     streamingToolCalls: [], streamingHasDelegate: false, isStreaming: false, pendingApprovals: [], approvalLoading: false,
     parallelProgress: [], currentSessionId: 'session', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
-    onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
-    onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(),
   };
 }
 

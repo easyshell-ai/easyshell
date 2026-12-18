@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { chatUrl, startChatFixture } from '../perf/chat-stream.fixture';
-import { scenarios } from '../perf/chat-stream.scenarios';
+import { scenarios, sessionId } from '../perf/chat-stream.scenarios';
 
 test.use({ isMobile: true, hasTouch: true });
 
@@ -30,19 +30,23 @@ test('keeps a long model name and the reasoning controls inside a 320px viewport
   const modelName = 'Atlas XL — Extended context / high-throughput reasoning';
   try {
     await mockAgentSlots(page, fixture.origin);
-    await page.route(`${fixture.origin}/api/v1/ai/providers/catalog`, route => route.fulfill({ json: { code: 200, data: [
-      { connection: { id: 'test-provider', displayName: 'OpenAI' }, models: [
-        { enabled: true, modelId: 'atlas-long', displayName: modelName },
-        { enabled: true, modelId: 'fast', displayName: 'Atlas Fast' },
-      ] },
-    ] } }));
+    await page.route(`${fixture.origin}/api/v1/ai/providers/chat-catalog`, route => route.fulfill({ json: { code: 200, data: {
+      legacyDiscovery: false, groups: [{ provider: 'test-provider', label: 'OpenAI', models: [
+        { model: 'atlas-long', label: modelName },
+        { model: 'fast', label: 'Atlas Fast' },
+      ] }],
+    } } }));
     await page.goto(fixture.origin + chatUrl);
     await expect(page.getByRole('button', { name: 'Agent', exact: true })).toBeVisible();
     const trigger = page.getByRole('button', { name: '模型', exact: true });
     await expectInViewport(page.locator('.workspace-composer-toolbar'));
+    const bounds = (await trigger.boundingBox())!;
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.width).toBeLessThan(128);
     await trigger.tap();
     const sheet = page.getByRole('dialog', { name: '模型' });
     await expectInViewport(sheet);
+    expect((await sheet.boundingBox())!.height).toBeLessThanOrEqual(448);
     await sheet.getByRole('textbox', { name: '模型' }).fill('atlas-long');
     await expect(sheet.getByRole('button', { name: 'Atlas Fast' })).toHaveCount(0);
     const effort = sheet.getByRole('radiogroup').getByRole('radio').last();
@@ -67,12 +71,15 @@ test('scrolls approval settings in a short viewport and keeps the server confirm
   const fixture = await startChatFixture(context, scenarios[0]);
   const policyWrites: unknown[] = [];
   try {
-    await page.route(`${fixture.origin}/api/v1/ai/auto-approve`, route => {
-      if (route.request().method() === 'PUT') policyWrites.push(route.request().postDataJSON());
-      return route.fulfill({ json: { code: 200, data: { mode: 'OFF', levels: [] } } });
+    await page.route(`${fixture.origin}/api/v1/ai/auto-approve?sessionId=${sessionId}`, route => {
+      if (route.request().method() === 'PUT') {
+        policyWrites.push(route.request().postDataJSON());
+        return route.fulfill({ json: { code: 200, data: { mode: 'FRONTEND', levels: ['LOW', 'MEDIUM'], version: 3 } } });
+      }
+      return route.fulfill({ json: { code: 200, data: { mode: 'OFF', levels: [], version: 2 } } });
     });
-    await page.route(`${fixture.origin}/api/v1/ai/auto-approve/external-mcp`, route =>
-      route.fulfill({ json: { code: 200, data: { enabled: false } } }));
+    await page.route(`${fixture.origin}/api/v1/ai/auto-approve/external-mcp?sessionId=${sessionId}`, route =>
+      route.fulfill({ json: { code: 200, data: { enabled: false, version: 0 } } }));
     await page.goto(fixture.origin + chatUrl);
     await page.getByRole('button', { name: '自动审批', exact: true }).tap();
     const sheet = page.getByRole('dialog', { name: '自动审批', exact: true });
@@ -89,7 +96,7 @@ test('scrolls approval settings in a short viewport and keeps the server confirm
     expect(policyWrites).toEqual([]);
     await sheet.getByRole('switch', { name: '开启自动审批' }).tap();
     await expect(sheet.getByRole('switch', { name: '开启自动审批' })).toBeChecked();
-    await expect.poll(() => policyWrites).toEqual([{ mode: 'OFF', levels: [] }]);
+    await expect.poll(() => policyWrites).toEqual([{ mode: 'FRONTEND', levels: ['LOW', 'MEDIUM'], version: 2 }]);
     expect(fixture.unexpected).toEqual([]);
   } finally {
     await fixture.close();

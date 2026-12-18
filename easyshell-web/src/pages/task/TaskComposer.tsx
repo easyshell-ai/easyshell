@@ -6,7 +6,7 @@ import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { createTask, submitTaskForApproval } from '../../api/task';
-import type { Agent, ClusterVO, RiskAssessment, Script, TagVO, Task, TaskCreateRequest } from '../../types';
+import type { Agent, ClusterVO, RiskAssessment, Script, ScriptSummary, TagVO, Task, TaskCreateRequest } from '../../types';
 import DraftNavigationGuard from '../script/DraftNavigationGuard';
 
 interface Props { scriptId?: string | null; onClose: () => void; onCreated: (taskId?: string) => void }
@@ -19,7 +19,7 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
   const [source, setSource] = useState<'saved' | 'manual'>('saved');
   const [targetMode, setTargetMode] = useState<'agent' | 'cluster' | 'tag'>('agent');
   const [content, setContent] = useState('');
-  const [scripts, setScripts] = useState<Script[]>([]);
+  const [scripts, setScripts] = useState<ScriptSummary[]>([]);
   const [hosts, setHosts] = useState<Agent[]>([]);
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [tags, setTags] = useState<TagVO[]>([]);
@@ -68,7 +68,7 @@ export default function TaskComposer({ scriptId, onClose, onCreated }: Props) {
     setSchemaState('loading');
     Promise.all([getScript(selectedId), getScriptParameters(selectedId)]).then(([script, parameters]) => {
       if (!mounted.current || request !== requestGeneration.current) return;
-      if (script.code !== 200 || script.data?.id !== selectedId || !script.data.content || parameters.code !== 200 || !Array.isArray(parameters.data) || parameters.data.some(key => typeof key !== 'string')) throw new Error('script');
+      if (script.code !== 200 || script.data?.id !== selectedId || script.data.isTemplate || !script.data.content?.trim() || parameters.code !== 200 || !Array.isArray(parameters.data) || parameters.data.some(key => typeof key !== 'string')) throw new Error('script');
       setSelectedScript(script.data); setSchema([...new Set(parameters.data)]); setSchemaState('ready');
     }).catch(() => { if (mounted.current && request === requestGeneration.current) setSchemaState('error'); });
   }, [selectedId, source, content, sourceRetry]);

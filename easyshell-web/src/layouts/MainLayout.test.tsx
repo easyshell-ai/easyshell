@@ -5,6 +5,8 @@ import MainLayout from './MainLayout';
 import { getMe } from '../api/auth';
 import { getLatestSystemVersion } from '../api/system';
 import { useVersion } from '../hooks/useVersion';
+import { useVerifiedSession } from '../contexts/verifiedSession';
+import { preloadPage } from '../router/lazyPages';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
@@ -16,6 +18,7 @@ vi.mock('../api/request', () => ({
   subscribeSessionEpoch: (listener: () => void) => { session.listeners.add(listener); return () => { session.listeners.delete(listener); }; },
 }));
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }));
+vi.mock('../router/lazyPages', () => ({ preloadPage: vi.fn() }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => session.navigate,
   useLocation: () => ({ pathname: responsive.pathname, search: responsive.search }),
@@ -31,8 +34,9 @@ vi.mock('./SettingsModal', () => ({ default: ({ open }: { open: boolean }) =>
   open ? <div role="dialog" aria-label="settings dialog">settings dialog</div> : null }));
 
 function TestOutlet() {
+  const verified = useVerifiedSession();
   useEffect(() => () => session.unmount(), []);
-  return <div>private outlet</div>;
+  return <div data-user={verified?.userId}>private outlet</div>;
 }
 
 function changeSession(token: string | null = 'present') {
@@ -58,31 +62,39 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('MainLayout session epoch', () => {
-  it.each([false, true])('shows primary entries at the same menu level (mobile: %s)', async mobile => {
+  it.each([false, true])('opens the dashboard in resources and can switch to chat (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     responsive.pathname = '/overview';
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
     await screen.findByTestId('main-layout');
     if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
-    const chat = await screen.findByRole('menuitem', { name: /nav.ai_chat/ });
-    const dashboard = screen.getByRole('menuitem', { name: /nav.dashboard/ });
-    expect(chat.parentElement).toBe(dashboard.parentElement);
-    expect(dashboard.classList.contains('ant-menu-item-selected')).toBe(true);
-    expect(screen.queryByText('nav.group.overview')).toBeNull();
+    const chat = await screen.findByRole('button', { name: 'nav.ai_chat' });
+    expect(screen.getByRole('button', { name: 'nav.rail.resources' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /nav.dashboard/ }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'nav.script_library' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'nav.workflow' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'nav.group.automation' })).toBeNull();
     fireEvent.click(chat);
+    expect(preloadPage).toHaveBeenCalledWith('/ai/chat');
     expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
   });
-  it('shows all grouped destinations without collapsible categories', async () => {
+  it('shows only related destinations and previews other modes in the mobile drawer without navigating', async () => {
+    responsive.pathname = '/host';
+    responsive.mobile = true;
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
-    await screen.findByText('same-user');
-    expect(screen.getByText('nav.group.infrastructure')).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav\.ai_ops/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav\.ai_scheduled/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'header.open_menu' }));
+    expect(await screen.findByRole('button', { name: /nav.host/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /nav.cluster/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.ai_ops' }));
+    expect(screen.getByRole('button', { name: 'nav.rail.ops.schedules' }).title).toBe('nav.ai_scheduled');
+    expect(screen.queryByRole('button', { name: /nav.host/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.rail.review' }));
+    expect(screen.getByRole('button', { name: 'nav.task_center' })).toBeTruthy();
+    expect(session.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /nav.approval_center/ }));
+    expect(session.navigate).toHaveBeenCalledWith('/approvals');
     expect(screen.queryByText('nav.system_ai')).toBeNull();
   });
   it.each([
@@ -96,14 +108,14 @@ describe('MainLayout session epoch', () => {
     render(<MainLayout />);
     expect((await screen.findByRole('link', { name: label })).getAttribute('href')).toBe(href);
   });
-  it.each([false, true])('opens the settings dialog beside the version in the sidebar footer (mobile: %s)', async mobile => {
+  it.each([false, true])('opens settings from the pinned rail (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
     await screen.findByTestId('main-layout');
     if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
     const settings = await screen.findByRole('button', { name: 'nav.system' });
-    expect(settings.closest('.workspace-sidebar-footer')?.textContent).toContain('EasyShell');
+    expect(settings.closest('.es-rail-bottom')).toBeTruthy();
     fireEvent.click(settings);
     expect(await screen.findByRole('dialog', { name: 'settings dialog' })).toBeTruthy();
   });
@@ -183,18 +195,18 @@ describe('MainLayout session epoch', () => {
   });
   it('isolates and unmounts the old session until the new session is verified', async () => {
     const next = deferred();
-    vi.mocked(getMe).mockResolvedValueOnce({ code: 200, data: { username: 'old-user', role: 'admin' } } as never).mockReturnValueOnce(next.promise);
+    vi.mocked(getMe).mockResolvedValueOnce({ code: 200, data: { id: 1, username: 'old-user', role: 'admin' } } as never).mockReturnValueOnce(next.promise);
     render(<MainLayout />);
     expect(await screen.findByText('old-user')).toBeTruthy();
-    expect(screen.getByText('private outlet')).toBeTruthy();
+    expect(screen.getByText('private outlet').dataset.user).toBe('1');
     act(() => changeSession());
     expect(screen.queryByText('old-user')).toBeNull();
     expect(screen.queryByText('private outlet')).toBeNull();
     expect(session.unmount).toHaveBeenCalledOnce();
     expect(getMe).toHaveBeenCalledTimes(2);
-    await act(async () => next.resolve({ code: 200, data: { username: 'new-user', role: 'user' } } as never));
+    await act(async () => next.resolve({ code: 200, data: { id: 2, username: 'new-user', role: 'user' } } as never));
     expect(screen.getByText('new-user')).toBeTruthy();
-    expect(screen.getByText('private outlet')).toBeTruthy();
+    expect(screen.getByText('private outlet').dataset.user).toBe('2');
   });
 
   it('ignores stale responses and rejections across rapid session changes', async () => {
@@ -221,11 +233,14 @@ describe('MainLayout session epoch', () => {
     expect(screen.queryByText('private outlet')).toBeNull();
   });
 
-  it('stays isolated when the current verification rejects', async () => {
-    vi.mocked(getMe).mockRejectedValue(new Error('network error'));
+  it('stays isolated on verification failure and allows a verified retry', async () => {
+    vi.mocked(getMe).mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({ code: 200, data: { id: 3, username: 'retry-user' } } as never);
     await act(async () => { render(<MainLayout />); });
     expect(screen.queryByText('private outlet')).toBeNull();
     expect(session.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+    expect((await screen.findByText('private outlet')).dataset.user).toBe('3');
   });
 
   it('redirects immediately when initially missing a token', () => {

@@ -635,7 +635,8 @@ export const ApprovalCard: React.FC<{
         >
           {t(opsApproval ? 'aiOps.allowOnce' : 'components.approval.confirmExecute')}
         </Button>
-        {opsApproval && <OpsApprovalExtras loading={loading} sessionId={approval.sessionId} taskId={approval.taskId}
+        {opsApproval && <OpsApprovalExtras loading={loading} taskId={approval.taskId}
+          inquirySession={approval.opsSession === 'INCIDENT' ? approval.sessionId : null}
           reviewScript={onReady => <ApprovalScriptDetails taskId={approval.taskId} initiallyOpen onReady={onReady} />}
           onAlwaysApprove={canAlwaysApprove ? () => canAlwaysApprove(approval.taskId) : undefined} />}
         <Button

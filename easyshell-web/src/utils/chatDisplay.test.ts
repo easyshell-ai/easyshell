@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { maskChatSecrets } from './chatDisplay';
+import { chatTitle, maskChatSecrets } from './chatDisplay';
+
+it('localizes only pending titles and preserves authored or legacy titles', () => {
+  expect(chatTitle({ title: 'stored value', titlePending: true }, 'Untitled')).toBe('Untitled');
+  expect(chatTitle({ title: 'New chat', titlePending: false }, 'Untitled')).toBe('New chat');
+  expect(chatTitle({ title: 'New chat' }, 'Untitled')).toBe('New chat');
+  expect(chatTitle({ title: 'token=secret' }, 'Untitled')).toBe('token=***');
+});
 
 describe('maskChatSecrets display-only masking', () => {
   it.each([

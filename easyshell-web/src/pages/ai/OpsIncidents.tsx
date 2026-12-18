@@ -5,9 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { operationError } from '../../i18n/visibleError';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
-import { getOpsIncident, getOpsRepairDetail, listOpsIncidents, listOpsPlans, revokeOpsAuthorization, type OpsEvidence, type OpsIncident, type OpsRepairVerification } from '../../api/aiOps';
+import { getOpsIncident, getOpsRepairDetail, listOpsIncidents, listOpsPlans, revokeOpsAuthorization, type OpsEvidence, type OpsIncident, type OpsPassiveEvidence, type OpsRepairVerification } from '../../api/aiOps';
 import { getHostList } from '../../api/host';
-import { getMonitorProbes } from '../../api/monitor';
+import { getMonitorPage } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { chatSessionPath, monitorProbePath, opsPlanPath, readOpsPlansPage } from '../../router/paths';
@@ -18,6 +18,7 @@ import HelpTip from '../../components/common/HelpTip';
 import OpsScriptVersion from './OpsScriptVersion';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import OpsStats from './OpsStats';
+import EvidenceLayer, { ReviewButton, SharedIncident } from './chat/EvidenceLayer';
 import { opsComparator } from './opsPresentation';
 import { opsNetworkMetricLabels } from './opsProbeWakeup';
 import './ops-plan-detail.css';
@@ -29,7 +30,14 @@ function positiveId(value: string | null): number | undefined {
 }
 
 function formatTime(value?: string | null): string {
-  return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—';
+  const date = value && dayjs(value);
+  return date && date.isValid() ? date.format('YYYY-MM-DD HH:mm:ss') : '—';
+}
+
+function displayId(value: string): string {
+  const text = typeof value === 'string' ? maskChatSecrets(value.slice(0, 256)).replace(/\s+/g, ' ').trim() : '';
+  if (!text) return '—';
+  return text.length > 96 ? `${text.slice(0, 95)}…` : text;
 }
 
 function IncidentStatus({ status }: { status: string }) {
@@ -37,16 +45,55 @@ function IncidentStatus({ status }: { status: string }) {
   const key = status === 'UNVERIFIED' ? 'NOT_VERIFIED' : status.toUpperCase();
   return <span className="ops-plan-state" data-tone={['RECOVERED', 'VERIFIED', 'ACTIVE', 'APPROVED'].includes(key) ? 'active'
     : ['FIRING', 'UNKNOWN', 'NOT_VERIFIED', 'PENDING_VERIFICATION'].includes(key) ? 'warning'
-      : key === 'FAILED' ? 'error' : ['VERIFYING', 'DISPATCHED'].includes(key) ? 'processing' : undefined}>
+      : key === 'FAILED' ? 'error' : ['VERIFYING', 'DISPATCHED', 'RUNNING', 'STARTING'].includes(key) ? 'processing' : undefined}>
     {t(`aiOps.status.${key}`, { defaultValue: status })}
   </span>;
 }
 
 function Metric({ value }: { value: Pick<OpsEvidence, 'metric' | 'value' | 'unit'> }) {
   const { t } = useTranslation();
-  const label = Object.hasOwn(opsNetworkMetricLabels, value.metric) ? t(opsNetworkMetricLabels[value.metric][0]) : value.metric;
+  const label = value.metric === 'cpu_percent' ? t('hostDetail.cpuUsage')
+    : value.metric === 'memory_percent' ? t('hostDetail.memoryUsage')
+      : Object.hasOwn(opsNetworkMetricLabels, value.metric) ? t(opsNetworkMetricLabels[value.metric][0]) : value.metric;
   const unit = value.unit === 'code' ? '' : value.unit;
   return <span className="ops-evidence-number">{`${label} ${value.value}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`}</span>;
+}
+
+const samplesPerPage = 5;
+
+function PassiveEvidence({ proof }: { proof: OpsPassiveEvidence }) {
+  const { t } = useTranslation();
+  const [page, setPage] = useState(1);
+  const { aggregation, covered, expected } = proof;
+  // ANY can carry just the matching samples, not every reporting host.
+  const members = Array.isArray(proof.members) ? proof.members : [];
+  const start = (page - 1) * samplesPerPage;
+  return <>
+    <div className="ops-record-meta">
+      {aggregation === 'HOST' && <span>{t('monitorRules.HEARTBEAT')}</span>}
+      {aggregation === 'ANY' && <span>{t('monitorRules.ANY')}</span>}
+      {aggregation === 'AVERAGE' && <span>{t('monitorRules.AVERAGE')}</span>}
+      <span>{t('monitorRules.reporting', { covered, expected })}</span>
+    </div>
+    {!!members.length && <details className="ops-raw" open={members.length === 1}>
+      <summary>{t('planRules.hostSamples', { count: members.length })}</summary>
+      <ul className="ops-data-points">
+        {members.slice(start, start + samplesPerPage).map(member => <li key={member.agentId}>
+          <div className="ops-work-toolbar">
+            <bdi>{displayId(member.agentId)}</bdi>
+            <strong>{Number.isFinite(member.value) ? `${member.value}%` : '—'}</strong>
+          </div>
+          <small className="ops-record-meta">
+            <time>{formatTime(member.sampledAt)}</time>
+            <span>{t('approval.targetGeneration', { generation: member.generation })}</span>
+            <span>{t('planRules.sampleId', { id: displayId(member.sampleId) })}</span>
+          </small>
+        </li>)}
+      </ul>
+      {members.length > samplesPerPage && <Pagination simple size="small" current={page}
+        total={members.length} pageSize={samplesPerPage} showSizeChanger={false} onChange={setPage} />}
+    </details>}
+  </>;
 }
 
 function Evidence({ title, value, tone }: { title: string; value: OpsEvidence; tone?: 'trigger' | 'recovery' }) {
@@ -61,7 +108,10 @@ function Evidence({ title, value, tone }: { title: string; value: OpsEvidence; t
       comparator: opsComparator(value.comparator), threshold: value.unit === '%' ? `${value.threshold}%` : value.threshold,
       unit: value.unit === 'code' || value.unit === '%' ? '' : value.unit ?? '',
     })}</Typography.Text>
-    <small className="ops-record-meta">{t('aiOps.evidenceSource', { ...value })}</small>
+    <small className="ops-record-meta">{t('aiOps.evidenceSource', {
+      probeId: value.probeId, probeVersion: value.probeVersion, runId: value.runId,
+    })}</small>
+    {value.passive && <PassiveEvidence key={value.runId} proof={value.passive} />}
   </div>;
 }
 
@@ -121,30 +171,45 @@ const revocable = new Set(['ACTIVE', 'PENDING', 'PENDING_VERIFICATION', 'PENDING
 const repairFilters = ['UNKNOWN', 'FAILED', 'NOT_VERIFIED', 'VERIFYING', 'VERIFIED', 'PENDING', 'REJECTED'];
 const eventFilters = [undefined, 'FIRING', 'RECOVERED', 'RETIRED'];
 
-function IncidentDetail({ id, planLink, hostLabel }: {
-  id: number; planLink: (planId: number) => string | undefined; hostLabel: (id: string) => string;
+function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
+  id: number; planLink: (planId: number) => string | undefined;
+  hostLabel: (id: string, generation?: number | null) => string;
+  targetLabel: (incident: OpsIncident) => string | undefined;
 }) {
   const { t } = useTranslation();
   const load = useCallback(() => getOpsIncident(id), [id]);
   const resource = useOpsResource(load, 15000);
+  const incident = resource.data;
+  const investigation = incident?.start;
+  const available = incident?.availableSessionIds;
+  const currentSession = incident?.sessionId;
+  const previousSession = incident?.previousSessionId;
+  const canOpenSession = currentSession && (available?.includes(currentSession)
+    ?? (investigation === undefined || (investigation?.sessionId === currentSession && !!investigation.runId)));
+  const subscribed = incident?.subscriptionId != null;
   const loadRepair = useCallback(() => getOpsRepairDetail(id), [id]);
-  const repair = useOpsResource(loadRepair, 15000);
+  const repair = useOpsResource(loadRepair, 15000, !!incident && !subscribed);
   const [revoking, setRevoking] = useState<number>();
   const [error, setError] = useState('');
-  const incident = resource.data;
   const triggerProbeId = incident?.trigger?.probeId;
-  const probes = useOpsResource(getMonitorProbes, 15000, triggerProbeId != null);
-  const triggerProbe = !probes.error && probes.data?.find(probe => probe.id === triggerProbeId);
+  const loadProbe = useCallback(() => getMonitorPage({ probeId: triggerProbeId, page: 1, size: 1 }), [triggerProbeId]);
+  const probes = useOpsResource(loadProbe, undefined, triggerProbeId != null);
+  const triggerProbe = !probes.error && probes.data?.items.find(row => row.probe.id === triggerProbeId)?.probe;
   const originalPlanPath = incident && planLink(incident.planId);
-  const result = repair.data?.verification;
-  const repairStatus = result?.status || incident?.repairStatus;
+  const repairDetail = subscribed ? undefined : repair.data;
+  const result = repairDetail?.verification;
+  const repairStatus = subscribed ? null : result?.status || incident?.repairStatus;
   const unknown = repairStatus === 'UNKNOWN';
-  const executionHost = incident?.hostId && hostLabel(incident.hostId);
-  const target = incident?.target || executionHost;
+  // A subscription pins the source host for observation, never for execution.
+  const executionHost = !subscribed && incident?.hostId && hostLabel(incident.hostId, incident.generation);
+  const observer = incident?.observationAgentId || (subscribed && incident?.hostId);
+  const observationHost = observer && hostLabel(observer, incident?.observationGeneration ?? (subscribed ? incident?.generation : null));
+  const target = incident && targetLabel(incident);
   const executionLink = result?.taskId && <DetailActionLink icon={<PlayCircleOutlined />}
     to={`/task?taskId=${encodeURIComponent(result.taskId)}`}>{t('aiOps.executionTask')}</DetailActionLink>;
   const latest = incident?.latest;
   const showLatest = latest && latest.runId !== incident?.trigger?.runId && latest.runId !== incident?.recovery?.runId;
+  const legacyEvidence = subscribed ? undefined : incident?.evidence;
 
   const revoke = async (authorizationId: number) => {
     if (revoking != null) return;
@@ -164,6 +229,7 @@ function IncidentDetail({ id, planLink, hostLabel }: {
     }
   };
 
+  if (!incident && resource.error) return <SharedIncident source={{ incidentRef: `ops:${id}` }} review={{}} />;
   return <>
     {resource.error && <Alert type="error" showIcon title={t('aiOps.incidentUnavailable')}
       action={<Button size="small" onClick={resource.reload}>{t('common.retry')}</Button>} />}
@@ -174,40 +240,50 @@ function IncidentDetail({ id, planLink, hostLabel }: {
         {target && <h3 className="es-detail-heading ops-incident-target">{target}</h3>}
         <div className="es-detail-meta">
           <IncidentStatus status={incident.status} />
+          {subscribed && <span>{t('aiOps.investigateOnly')}</span>}
           {repairStatus && <Space size={8}>{t('aiOps.repairStatus')} <IncidentStatus status={repairStatus} /></Space>}
         </div>
         {incident.summary && <Typography.Paragraph>{maskChatSecrets(incident.summary)}</Typography.Paragraph>}
         <dl className="es-detail-facts">
           <div><dt>{t('aiOps.startedAt')}</dt><dd>{formatTime(incident.startedAt)}</dd></div>
           {incident.recoveredAt && <div><dt>{t('aiOps.recoveredAt')}</dt><dd>{formatTime(incident.recoveredAt)}</dd></div>}
-          {(!executionHost || executionHost !== target) && <div><dt>{t('aiOps.executionHost')}</dt>
+          {(investigation !== undefined || available) && <div><dt>{t('aiOps.investigation')}</dt><dd>
+            {investigation ? <IncidentStatus status={investigation.status} /> : t('aiOps.notStarted')}
+          </dd></div>}
+          {!subscribed && (!executionHost || executionHost !== target) && <div><dt>{t('aiOps.executionHost')}</dt>
             <dd>{executionHost || t('aiOps.investigateOnly')}</dd></div>}
-          {incident.observationAgentId && <div><dt>{t('aiOps.observationLocation')}</dt><dd>{hostLabel(incident.observationAgentId)}</dd></div>}
-          {repair.data?.approvalStatus && <div><dt>{t('aiOps.approvalStatus')}</dt><dd><IncidentStatus status={repair.data.approvalStatus} /></dd></div>}
+          {observationHost && <div><dt>{t('aiOps.observationLocation')}</dt><dd>{observationHost}</dd></div>}
+          {repairDetail?.approvalStatus && <div><dt>{t('aiOps.approvalStatus')}</dt><dd><IncidentStatus status={repairDetail.approvalStatus} /></dd></div>}
         </dl>
         {unknown && <Alert type="warning" showIcon title={t('aiOps.unknownHint')} />}
+        {investigation?.error && <Alert type="warning" showIcon
+          title={operationError(t, { message: investigation.error }, 'aiOps.referenceUnavailable')} />}
         <div className="es-detail-actions ops-incident-actions">
+          <EvidenceLayer review={{}}>
+            <ReviewButton source={{ incidentRef: `ops:${id}`,
+              reviewSessionId: incident.id === id && canOpenSession ? currentSession : undefined }} />
+          </EvidenceLayer>
           {unknown && executionLink}
           {originalPlanPath && <DetailActionLink icon={<AimOutlined />} to={originalPlanPath}>{t('aiOps.openPlan')}</DetailActionLink>}
           {triggerProbe && <DetailActionLink icon={<LineChartOutlined />} to={monitorProbePath(triggerProbe.id)}>
             {t('aiOps.openTriggerProbe')}
           </DetailActionLink>}
-          {incident.sessionId && <DetailActionLink icon={<MessageOutlined />} to={chatSessionPath(incident.sessionId)}>
+          {canOpenSession && <DetailActionLink icon={<MessageOutlined />} to={chatSessionPath(currentSession)}>
             {t('aiOps.sourceSession')}
           </DetailActionLink>}
           {!unknown && executionLink}
-          {incident.previousSessionId && <DetailActionLink icon={<HistoryOutlined />} to={chatSessionPath(incident.previousSessionId)}>
+          {previousSession && (available == null || available.includes(previousSession)) && <DetailActionLink icon={<HistoryOutlined />} to={chatSessionPath(previousSession)}>
             {t('aiOps.previousSession')}
           </DetailActionLink>}
-          {repair.data?.scriptVersion != null && <OpsScriptVersion detailAction version={repair.data.scriptVersion} />}
+          {repairDetail?.scriptVersion != null && <OpsScriptVersion detailAction version={repairDetail.scriptVersion} />}
         </div>
         {triggerProbeId != null && !triggerProbe && <Typography.Text type="secondary">
           {t(probes.error ? 'monitor.loadFailed' : probes.loading ? 'common.loading' : 'aiOps.triggerProbeUnavailable')}
         </Typography.Text>}
       </section>
-      {repair.error && <Alert showIcon type="warning" title={t('aiOps.repairUnavailable')}
+      {!subscribed && repair.error && <Alert showIcon type="warning" title={t('aiOps.repairUnavailable')}
         action={<Button size="small" onClick={repair.reload}>{t('common.retry')}</Button>} />}
-      {(incident.trigger || incident.recovery || showLatest || incident.evidence != null) && <section className="es-detail-section">
+      {(incident.trigger || incident.recovery || showLatest || legacyEvidence != null) && <section className="es-detail-section">
         <div className="es-detail-section-bar">
           <h4 className="es-detail-section-title">{t('aiOps.evidence')}</h4>
           <HelpTip interactive title={t('aiOps.planView.wakeHint')} ariaLabel={t('header.help')} />
@@ -217,7 +293,7 @@ function IncidentDetail({ id, planLink, hostLabel }: {
           {showLatest && <Evidence title={t('aiOps.latestEvidence')} value={latest} />}
           {incident.recovery && <Evidence title={t('aiOps.recoveryEvidence')} value={incident.recovery} tone="recovery" />}
         </div>}
-        {incident.evidence != null && <RawEvidence label={t('aiOps.rawEvidence', { label: t('aiOps.evidence') })} value={incident.evidence} />}
+        {legacyEvidence != null && <RawEvidence label={t('aiOps.rawEvidence', { label: t('aiOps.evidence') })} value={legacyEvidence} />}
       </section>}
       {result && <RepairVerification result={result} />}
       {incident.relatedEvidence?.map(signal => <section key={signal.ruleId} className="es-detail-section">
@@ -236,10 +312,10 @@ function IncidentDetail({ id, planLink, hostLabel }: {
         <Typography.Text>{t('aiOps.trendSummary', { ...incident.trend, unit: incident.trigger?.unit ?? '' })}</Typography.Text>
         <Typography.Text type="secondary">{formatTime(incident.trend.from)} — {formatTime(incident.trend.to)}</Typography.Text>
       </section>}
-      {!!repair.data?.authorizations.length && <section className="es-detail-section">
+      {!!repairDetail?.authorizations.length && <section className="es-detail-section">
         <h4 className="es-detail-section-title">{t('aiOps.authorization')}</h4>
         <Space orientation="vertical">
-          {repair.data.authorizations.map(item => <Space key={item.id} wrap>
+          {repairDetail.authorizations.map(item => <Space key={item.id} wrap>
             <IncidentStatus status={item.status} />
             {item.hostId && hostLabel(item.hostId)}
             {item.scriptVersion != null && <Typography.Text>{t('aiOps.scriptVersion')}: {item.scriptVersion}</Typography.Text>}
@@ -299,13 +375,21 @@ export default function OpsIncidents() {
     if (location.state?.opsRecordList === true) navigate(-1);
     else setFilter('incident');
   };
-  const hostNames = new Map(hosts.data?.map(host => [host.id, host.hostname || host.ip || host.id]));
-  const hostLabel = (id: string) => hostNames.get(id) ?? id;
-  const target = (item: OpsIncident) => item.target || (item.hostId && hostLabel(item.hostId));
+  const hostsById = new Map(hosts.data?.map(host => [host.id, host]));
+  const hostLabel = (id: string, generation?: number | null) => {
+    const host = hostsById.get(id);
+    return displayId(host && (generation == null || generation === host.generation) ? host.hostname || host.ip || id : id);
+  };
+  const targetLabel = (item: OpsIncident) => {
+    const clusterId = item.trigger?.passive?.clusterId;
+    if (clusterId != null) return t('aiOps.clusterRef', { id: clusterId });
+    if (item.target) return maskChatSecrets(item.target);
+    return item.hostId ? hostLabel(item.hostId, item.generation) : undefined;
+  };
   const planName = (item: OpsIncident) => plans.data?.find(plan => plan.id === item.planId)?.name ?? `#${item.planId}`;
   const empty = t('aiOps.noIncidents');
   const recordButton = (item: OpsIncident) => {
-    const name = target(item);
+    const name = targetLabel(item);
     const title = t('aiOps.incidentTitle', { id: item.id });
     return <div className="ops-cell">
       <Button type="text" className="ops-record-title" onClick={() => open(item.id)}
@@ -334,7 +418,7 @@ export default function OpsIncidents() {
           options={(plans.data ?? []).map(plan => ({ value: plan.id, label: plan.name }))} />
       </div>
       <div className="ops-filter-field">
-        <span>{t('aiOps.executionHost')}</span>
+        <span>{t('aiOps.hosts')}</span>
         <Select allowClear showSearch={{ optionFilterProp: 'label' }} aria-label={t('aiOps.filterHost')} placeholder={t('aiOps.allHosts')}
           loading={hosts.loading} value={hostId} onChange={id => setFilter('hostId', id)}
           options={(hosts.data ?? []).map(host => ({ value: host.id, label: host.hostname || host.id }))} />
@@ -357,7 +441,8 @@ export default function OpsIncidents() {
           <span>{planName(item)}</span>
           <time dateTime={item.startedAt}>{formatTime(item.startedAt)}</time>
         </div>
-        {item.repairStatus && <div className="ops-record-meta">{t('aiOps.repairStatus')}
+        {item.subscriptionId != null ? <div className="ops-record-meta">{t('aiOps.investigateOnly')}</div>
+          : item.repairStatus && <div className="ops-record-meta">{t('aiOps.repairStatus')}
           <IncidentStatus status={item.repairStatus} /></div>}
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<OpsIncident> rowKey="id" loading={items.loading} dataSource={items.data?.items ?? []} tableLayout="fixed"
@@ -365,7 +450,8 @@ export default function OpsIncidents() {
           { title: t('aiOps.observedTarget'), render: (_, item) => recordButton(item) },
           { title: t('aiOps.plan'), render: (_, item) => planName(item) },
           { title: t('aiOps.eventStatus'), width: '15%', render: (_, item) => <IncidentStatus status={item.status} /> },
-          { title: t('aiOps.repairStatus'), width: '16%', render: (_, item) => item.repairStatus ? <IncidentStatus status={item.repairStatus} /> : '—' },
+          { title: t('aiOps.repairStatus'), width: '16%', render: (_, item) => item.subscriptionId != null
+            ? t('aiOps.investigateOnly') : item.repairStatus ? <IncidentStatus status={item.repairStatus} /> : '—' },
           { title: t('aiOps.startedAt'), render: (_, item) =>
             <time className="ops-record-meta" dateTime={item.startedAt}>{formatTime(item.startedAt)}</time>, width: 184 },
         ]} />
@@ -375,7 +461,8 @@ export default function OpsIncidents() {
       onChange={next => setFilter('eventsPage', next > 1 ? next : undefined)} />
     <DetailDrawer open={incidentId != null} onClose={close}
       title={t('aiOps.incidentTitle', { id: incidentId })}>
-      {incidentId != null && <IncidentDetail key={incidentId} id={incidentId} planLink={planLink} hostLabel={hostLabel} />}
+      {incidentId != null && <IncidentDetail key={incidentId} id={incidentId} planLink={planLink}
+        hostLabel={hostLabel} targetLabel={targetLabel} />}
     </DetailDrawer>
   </div>;
 }

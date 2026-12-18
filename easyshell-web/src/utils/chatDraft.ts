@@ -1,41 +1,94 @@
-const DRAFT_KEY = 'easyshell.chat.draft';
-const DRAFT_REVISION_KEY = 'easyshell.chat.draft-revision';
-const LEGACY_PREFIX = 'easyshell.chat.draft:';
+import { newIdempotencyKey } from './idempotencyKey';
 
-export function readChatDraft(): string {
-  try {
-    return localStorage.getItem(DRAFT_KEY) || '';
-  } catch {
-    return '';
-  }
+const PREFIX = 'easyshell.chat.draft:';
+const MAX_LENGTH = 32_000;
+const revisionId = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+
+export interface ChatDraft {
+  value: string;
+  revision: string;
 }
 
-export function writeChatDraft(value: string, revision?: string): void {
-  try {
-    localStorage.removeItem(DRAFT_REVISION_KEY);
-    if (!value) localStorage.removeItem(DRAFT_KEY);
-    else localStorage.setItem(DRAFT_KEY, value.slice(0, 32_000));
-    if (revision && value) localStorage.setItem(DRAFT_REVISION_KEY, revision);
-  } catch {
-    // A full or unavailable storage must not break typing.
-  }
+// sessionStorage supplies the tab boundary and survives reload. JSON keeps a new
+// conversation (null) distinct from every possible server session identifier.
+function draftKey(accountId: string, sessionId: string | null) {
+  return PREFIX + JSON.stringify([accountId, sessionId]);
 }
 
-export function hasChatDraftRevision(revision: string): boolean {
-  try { return localStorage.getItem(DRAFT_REVISION_KEY) === revision; }
-  catch { return false; }
+export function readChatDraft(accountId: string, sessionId: string | null): ChatDraft | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey(accountId, sessionId)) ?? 'null');
+    if (!accountId || draft?.accountId !== accountId || draft.sessionId !== sessionId
+      || typeof draft.value !== 'string' || draft.value.length > MAX_LENGTH
+      || typeof draft.revision !== 'string' || !revisionId.test(draft.revision)) return null;
+    return { value: draft.value, revision: draft.revision };
+  } catch { return null; }
 }
 
-/** The composer draft belongs to the signed-in account; drop it when the session epoch changes. */
-export function clearChatDrafts(): void {
+export function writeChatDraft(accountId: string, sessionId: string | null, value: string, revision?: string): boolean {
+  if (!accountId) return false;
   try {
-    localStorage.removeItem(DRAFT_KEY);
-    localStorage.removeItem(DRAFT_REVISION_KEY);
-    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
-      const key = localStorage.key(index);
-      if (key?.startsWith(LEGACY_PREFIX)) localStorage.removeItem(key);
+    const key = draftKey(accountId, sessionId);
+    // Attachment-only submissions pin an empty editor to a specific receipt.
+    if (!value && revision === undefined) sessionStorage.removeItem(key);
+    else {
+      const id = revision ?? newIdempotencyKey();
+      if (!revisionId.test(id)) return false;
+      sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, value: value.slice(0, MAX_LENGTH), revision: id }));
     }
-  } catch {
-    // Ignore unavailable storage.
-  }
+    return true;
+  } catch { return false; }
+}
+
+type ReceiptListener = (accountId: string, sessionId: string | null, revision: string) => void;
+const receipts = new Set<ReceiptListener>();
+
+export function subscribeDraftReceipts(listener: ReceiptListener) {
+  receipts.add(listener);
+  return () => { receipts.delete(listener); };
+}
+
+// A pending command can outlive its originating editor. Even if it settled
+// during navigation, notify only readers of the exact submitted revision.
+export function consumeChatDraft(accountId: string, sessionId: string | null, revision: string) {
+  if (readChatDraft(accountId, sessionId)?.revision === revision) writeChatDraft(accountId, sessionId, '');
+  receipts.forEach(listener => listener(accountId, sessionId, revision));
+}
+
+// Capture only the original composer locator before the submission API retires
+// its marker. The API still verifies the owner and exact association independently.
+export function pendingChatDraft() {
+  try {
+    const marker = JSON.parse(sessionStorage.getItem('easyshell-chat-submission') ?? 'null');
+    if (!marker?.generation || marker.generation !== sessionStorage.getItem('easyshell-chat-submission-generation')
+      || typeof marker.accountId !== 'string' || !marker.accountId
+      || typeof marker.key !== 'string' || !revisionId.test(marker.key)
+      || (marker.draftRevision !== undefined && (typeof marker.draftRevision !== 'string' || !revisionId.test(marker.draftRevision)))
+      || (marker.requestedSessionId != null && (typeof marker.requestedSessionId !== 'string' || !marker.requestedSessionId))) return null;
+    return {
+      accountId: marker.accountId as string, sessionId: (marker.requestedSessionId ?? null) as string | null,
+      revision: marker.draftRevision as string | undefined,
+    };
+  } catch { return null; }
+}
+
+export function clearChatDrafts(accountId?: string): void {
+  const prefix = accountId ? `${PREFIX}[${JSON.stringify(accountId)},` : PREFIX;
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+    }
+  } catch { /* Logout also invalidates the in-memory owner. */ }
+  if (accountId) return;
+  // The old shared text and revision were separate writes with no owner. Never
+  // hydrate them into a signed-in account, even if a submission marker exists.
+  try {
+    localStorage.removeItem('easyshell.chat.draft');
+    localStorage.removeItem('easyshell.chat.draft-revision');
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(PREFIX)) localStorage.removeItem(key);
+    }
+  } catch { /* Legacy storage may be disabled independently. */ }
 }

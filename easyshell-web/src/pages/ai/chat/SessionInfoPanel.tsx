@@ -1,13 +1,47 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { getActualUsage, type UsageReport } from '../../../api/usage';
-import { getTurnStats, type TurnStats } from '../../../api/turnStats';
-import type { AiChatSession } from '../../../types';
+import { getActualUsage } from '../../../api/usage';
+import { getTurnStats } from '../../../api/turnStats';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
+import type { AiChatSession, ApiResponse } from '../../../types';
 import type { AiChatCompaction } from './types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
+
+function usageFor(sessionId: string, signal: AbortSignal) {
+  const to = new Date();
+  const from = new Date(to.getTime() - 31 * DAY_MS);
+  return getActualUsage({
+    from: from.toISOString(), to: to.toISOString(), groupBy: 'SESSION', page: 0, size: 1,
+    sessionId, includeDescendants: true,
+  }, signal);
+}
+
+function usePanelRead<T>(scope: { epoch: number; sessionId: string | null }, interval: number,
+  fetch: (sessionId: string, signal: AbortSignal) => Promise<ApiResponse<T>>) {
+  const [result, setResult] = useState<{ scope: typeof scope; data: T | null; error: boolean }>();
+  const read = useChatRead(scope);
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), [scope]);
+  const refresh = useCallback((reason: ChatReadReason) => read(async current => {
+    if (!scope.sessionId) return;
+    const request = new AbortController();
+    pending.current = request;
+    try {
+      const response = await fetch(scope.sessionId, request.signal);
+      if (current()) setResult({ scope, data: response.code === 200 ? response.data : null, error: response.code !== 200 });
+    } catch {
+      if (current()) setResult({ scope, data: null, error: true });
+    } finally {
+      if (pending.current === request) pending.current = null;
+    }
+  }, reason), [fetch, read, scope]);
+  useVisibleChatPoll(refresh, scope.sessionId ? interval : null);
+  return result?.scope === scope ? result : undefined;
+}
 
 function duration(ms?: number | null): string {
   if (ms == null || ms < 0) return '—';
@@ -32,72 +66,21 @@ function speed(value?: number | null): string {
     : `~${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
 }
 
-export default function SessionInfoPanel({ session, sessionId, isStreaming, compaction }: {
+export default function SessionInfoPanel({ session: metadata, sessionId, isStreaming, compaction: checkpoint }: {
   session?: AiChatSession;
   sessionId: string | null;
   isStreaming: boolean;
   compaction?: AiChatCompaction | null;
 }) {
   const { t } = useTranslation();
-  const [report, setReport] = useState<UsageReport | null>(null);
-  const [usageError, setUsageError] = useState(false);
-  const [stats, setStats] = useState<TurnStats | null>(null);
-  const [statsLoading, setStatsLoading] = useState(false);
-  const [statsError, setStatsError] = useState(false);
-  const [usageLoading, setUsageLoading] = useState(false);
-
-  useEffect(() => {
-    if (!sessionId) { setReport(null); setUsageError(false); setUsageLoading(false); return; }
-    let disposed = false;
-    let busy = false;
-    let loaded = false;
-    setUsageLoading(true);
-    const load = async () => {
-      if (busy || disposed) return;
-      busy = true;
-      const to = new Date();
-      const from = new Date(to.getTime() - 31 * DAY_MS);
-      try {
-        const response = await getActualUsage({
-          from: from.toISOString(), to: to.toISOString(), groupBy: 'SESSION', page: 0, size: 1,
-          sessionId, includeDescendants: true,
-        });
-        if (!disposed) {
-          setReport(response.code === 200 ? response.data : null);
-          setUsageError(response.code !== 200);
-          loaded = true;
-        }
-      } catch {
-        if (!disposed && !loaded) { setReport(null); setUsageError(true); }
-      } finally { busy = false; if (!disposed) setUsageLoading(false); }
-    };
-    void load();
-    const timer = setInterval(() => { void load(); }, isStreaming ? 5000 : 15000);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [sessionId, isStreaming]);
-
-  useEffect(() => {
-    if (!sessionId) { setStats(null); setStatsError(false); setStatsLoading(false); return; }
-    let disposed = false;
-    let busy = false;
-    let loaded = false;
-    setStatsLoading(true);
-    const load = async () => {
-      if (busy || disposed) return;
-      busy = true;
-      try {
-        const response = await getTurnStats(sessionId);
-        if (disposed) return;
-        if (response.code === 200) { setStats(response.data || null); setStatsError(false); loaded = true; }
-        else if (!loaded) setStatsError(true);
-      } catch {
-        if (!disposed && !loaded) { setStats(null); setStatsError(true); }
-      } finally { busy = false; if (!disposed) setStatsLoading(false); }
-    };
-    void load();
-    const timer = setInterval(() => { void load(); }, isStreaming ? 4000 : 12000);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [sessionId, isStreaming]);
+  const session = metadata?.id === sessionId ? metadata : undefined;
+  const compaction = checkpoint?.sessionId === sessionId ? checkpoint : null;
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const scope = useMemo(() => ({ epoch, sessionId }), [epoch, sessionId]);
+  const usage = usePanelRead(scope, isStreaming ? 5000 : 15000, usageFor);
+  const turn = usePanelRead(scope, isStreaming ? 4000 : 12000, getTurnStats);
+  const report = usage?.data;
+  const stats = turn?.data?.sessionId === sessionId ? turn.data : null;
 
   const number = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString();
   const known = report?.totals.complete ? report.totals.inputTokens : report?.totals.knownInputTokens;
@@ -169,8 +152,8 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, comp
             {t('workspace.turnStats.hint')}
           </Typography.Text>
         </>
-        : statsLoading ? <Spin size="small" />
-        : statsError ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed')} />
+        : !turn ? <Spin size="small" />
+        : turn.error || turn.data ? <Alert type="warning" showIcon title={t('workspace.turnStats.failed')} />
         : <Typography.Text type="secondary">{t('workspace.turnStats.empty')}</Typography.Text>}
     </div>
 
@@ -186,8 +169,8 @@ export default function SessionInfoPanel({ session, sessionId, isStreaming, comp
           </div>
           {!report.totals.complete && <Typography.Text type="secondary">{t('workspace.usageIncomplete')}</Typography.Text>}
         </>
-        : usageLoading ? <Spin size="small" />
-        : usageError ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable')} />
+        : !usage ? <Spin size="small" />
+        : usage.error ? <Alert type="warning" showIcon title={t('workspace.usageUnavailable')} />
         : <Typography.Text type="secondary">{t('workspace.usageNoSession')}</Typography.Text>}
     </div>
   </aside>;

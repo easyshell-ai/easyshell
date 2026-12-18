@@ -22,7 +22,7 @@ export async function mockWorkspaceRuntime(page: Page) {
     })),
   };
   const host = { id: 'mock-host', hostname: 'mock-only-host', ip: '192.0.2.10', status: 1 };
-  const clusters = [71, 72].map(id => ({ id, name: `契约集群-${id}`, agents: [host] }));
+  const clusters = [71, 72].map(id => ({ id, name: `契约集群-${id}`, membershipRevision: 1, agentIds: [host.id] }));
   const sessions = [
     { id: 'parent-contract', title: '契约主会话', workspaceClusterId: 71, parentSessionId: null },
     { id: 'child-contract', title: '契约子任务', workspaceClusterId: 71, parentSessionId: 'parent-contract', agentName: '契约-security' },
@@ -66,8 +66,7 @@ export async function mockWorkspaceRuntime(page: Page) {
     if (path === '/api/v1/ai/config') return ok({ defaultProvider: 'openai', providers: { openai: { model: 'mock-model', apiKey: '***' } } });
     if (path === '/api/v1/ai/config/models') return ok([{ id: 'mock-model', name: 'Mock model' }]);
     if (path === '/api/v1/host/list') return ok([host]);
-    if (path === '/api/v1/cluster/list') return ok(clusters);
-    if (/^\/api\/v1\/cluster\/\d+$/.test(path)) return ok(clusters.find(item => item.id === Number(path.split('/').at(-1))));
+    if (path === '/api/v1/cluster/chat-targets') return ok(clusters);
     if (path === '/api/v1/ai/chat/sessions') return ok(sessions.map(item => item.id === 'parent-contract' ? { ...item, workspaceClusterId: state.workspaceClusterId } : item));
     const workMatch = path.match(/^\/api\/v1\/ai\/chat\/sessions\/([^/]+)\/work$/);
     if (workMatch && method === 'POST') return ok(null);

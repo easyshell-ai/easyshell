@@ -1,7 +1,7 @@
-import { chatMessageText } from './chatFacts';
 import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
-import { maskChatSecrets } from './chatDisplay';
+import { chatTitle, maskChatSecrets } from './chatDisplay';
+import { chatMessageText } from './chatFacts';
 
 export interface SessionExportInput {
   session: AiChatSession;
@@ -17,7 +17,7 @@ function line(value: string | null | undefined): string {
 
 function sessionHeading(session: AiChatSession, depth: number, t: TFunction): string {
   const prefix = '#'.repeat(Math.min(6, 2 + depth));
-  return `${prefix} ${line(session.title) || t('sessionExport.untitled')}\n\n`
+  return `${prefix} ${line(chatTitle(session, t('sessionExport.untitled'))) || t('sessionExport.untitled')}\n\n`
     + `- ${t('sessionExport.sessionId')}: \`${session.id}\`\n`
     + `- ${t('sessionExport.agent')}: ${line(session.agentName) || t('sessionExport.unspecified')}\n`
     + `- ${t('sessionExport.provider')}: ${line(session.provider) || 'default'}\n`
@@ -27,6 +27,11 @@ function sessionHeading(session: AiChatSession, depth: number, t: TFunction): st
 }
 
 function messageBlock(message: AiChatMessage, t: TFunction): string {
+  if (message.role === 'background') {
+    const body = line(message.content) || t('sessionExport.noText');
+    // Indent every line as literal Markdown code, including any fences in the report.
+    return `### ${t('workspace.subagentResult')} · ${message.createdAt || t('sessionExport.timeUnknown')}\n\n${body.replace(/^/gm, '    ')}\n`;
+  }
   const role = message.role === 'user' ? t('sessionExport.user') : message.role === 'assistant' ? 'Assistant' : line(message.role);
   const attachments = (message.attachments || []).length
     ? `\n\n${t('sessionExport.attachments')}:\n${(message.attachments || []).map(item => `- ${line(item.name)} (${item.mediaType || t('sessionExport.unknown')}, ${item.sizeBytes ?? 0} bytes, \`${item.id}\`)`).join('\n')}`
@@ -77,7 +82,7 @@ export function buildSessionMarkdown(input: SessionExportInput, t: TFunction): s
 
 export function safeExportFilename(session: AiChatSession, exportedAt: string): string {
   const stamp = exportedAt.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
-  const title = (session.title || session.id).replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  const title = chatTitle(session, session.id).replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
   return `${title || 'easyshell-session'}-${stamp}.md`;
 }
 

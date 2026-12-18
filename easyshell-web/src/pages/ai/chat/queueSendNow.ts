@@ -1,4 +1,5 @@
 import { sendChatQueueNow, type AiChatQueueItem, type ChatQueueSendNowAction } from '../../../api/ai';
+import type { AiChatRequest } from '../../../types';
 
 /** Attach-only queue projection refresh after the server consumes a steer. */
 export const CHAT_QUEUE_REFRESH_EVENT = 'easyshell:chat-queue-refresh';
@@ -23,8 +24,10 @@ export interface QueueSendNowGate {
 export interface QueueSendNowOptions {
   /** WAITING_INPUT or a pending question: cancelling it needs explicit consent. */
   requiresQuestionCancelConfirm?: boolean;
+  cancelQuestion?: AiChatRequest['cancelQuestion'];
   confirmQuestionCancel?: () => Promise<boolean>;
   canDeliver?: () => boolean;
+  isCurrent?: () => boolean;
   gate?: QueueSendNowGate;
 }
 
@@ -48,8 +51,8 @@ export async function requestQueueSendNow(
 ): Promise<boolean> {
   const gate = options.gate;
   if (gate?.inFlight.current || gate?.confirming.current) return false;
-  if (options.requiresQuestionCancelConfirm) {
-    if (!options.confirmQuestionCancel) return false;
+  if (options.requiresQuestionCancelConfirm || options.cancelQuestion) {
+    if (!options.cancelQuestion || !options.confirmQuestionCancel) return false;
     if (gate) gate.confirming.current = true;
     try {
       if (!(await options.confirmQuestionCancel())) return false;
@@ -57,10 +60,10 @@ export async function requestQueueSendNow(
       if (gate) gate.confirming.current = false;
     }
   }
-  if (gate?.inFlight.current || options.canDeliver?.() === false) return false;
+  if (gate?.inFlight.current || options.isCurrent?.() === false || options.canDeliver?.() === false) return false;
   if (gate) gate.inFlight.current = true;
   try {
-    await deliverQueueSendNow(item, deps);
+    await deliverQueueSendNow(item, deps, options.cancelQuestion, options.isCurrent);
     return true;
   } finally {
     if (gate) gate.inFlight.current = false;
@@ -71,10 +74,13 @@ export async function requestQueueSendNow(
  * MD-5 send-now: exactly one request. The server decides between steer, dispatch
  * and keeping the row queued; the client never steers, completes or dispatches.
  */
-export async function deliverQueueSendNow(item: AiChatQueueItem, deps: QueueSendNowDeps): Promise<void> {
+export async function deliverQueueSendNow(item: AiChatQueueItem, deps: QueueSendNowDeps,
+  cancelQuestion?: AiChatRequest['cancelQuestion'], isCurrent?: () => boolean): Promise<void> {
   try {
-    const response = await sendChatQueueNow(item.id);
+    const response = cancelQuestion ? await sendChatQueueNow(item.id, cancelQuestion) : await sendChatQueueNow(item.id);
+    if (isCurrent?.() === false) return;
     const result = response.data;
+    if (result && (result.id !== item.id || (result.sessionId && result.sessionId !== item.sessionId))) throw new Error('Mismatched queue receipt');
     if (result?.action === 'STEER') {
       // The row stays in the queue panel until the server emits STEER_APPLIED.
       deps.onOutcome?.('STEER');
@@ -98,6 +104,7 @@ export async function deliverQueueSendNow(item: AiChatQueueItem, deps: QueueSend
     }
     await deps.refreshQueue();
   } catch {
+    if (isCurrent?.() === false) return;
     deps.onOutcome?.('FAILED');
     deps.messageFailed();
     await deps.refreshQueue();

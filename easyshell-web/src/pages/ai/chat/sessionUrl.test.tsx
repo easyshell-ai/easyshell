@@ -1,12 +1,14 @@
 import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
-import { AUTO_APPROVE_STORAGE_KEY } from '../../../hooks/useAutoApprovePolicy';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
+import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
+import capabilityLabels from '../../../i18n/capabilityPreview.json';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 vi.mock('./components', () => ({ ApprovalCard: () => null }));
@@ -23,17 +25,20 @@ const state = vi.hoisted(() => ({
   rejectSelect: false,
   child: false,
   draft: 'Investigate',
-  confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   approve: vi.fn(), reject: vi.fn(),
   approvals: [] as SessionApproval[],
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
   opsSetup: vi.fn(),
+  opsSession: null as SessionApproval['opsSession'],
+  review: vi.fn(),
+  rememberReviewSession: vi.fn(),
   saveOpsApprovals: vi.fn(),
   messages: [{ id: 21, sessionId: 'alpha', role: 'user', content: 'Reverted user question', createdAt: '' }],
 }));
 vi.mock('../../../hooks/useChatSnapshot', () => ({
   useChatSnapshot: () => ({
+    opsSession: state.opsSession,
     approvals: state.approvals, questions: [], history: [], workStates: {}, answering: null, runEnded: false,
     loading: false, refresh: vi.fn(), approve: state.approve, reject: state.reject, decide: vi.fn(), act: vi.fn(),
   }),
@@ -52,8 +57,12 @@ vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id
 vi.mock('../../../api/request', () => ({
   default: {
     get: (url: string) => {
+      if (url.endsWith('/ops/incidents/page')) return Promise.resolve({ code: 200, data: {
+        items: [{ id: 78, sessionId: 'ops_incident_example' }],
+      } });
+      if (url.endsWith('/activity/records/ops%3A78')) return Promise.resolve({ code: 200, data: { ref: 'ops:78', title: 'API' } });
       if (url.includes('/ops/configurations/')) return state.opsSetup(url);
-      if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } });
+      if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [], version: 0 } });
       if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
       if (url.includes('/ai/usage')) return Promise.resolve({ code: 200, data: { totals: { complete: false, knownInputTokens: 0, knownOutputTokens: 0, inputTokens: null, outputTokens: null }, own: null, descendants: null, items: [] } });
       if (url.includes('/turn-stats')) return Promise.resolve({ code: 200, data: null });
@@ -62,8 +71,8 @@ vi.mock('../../../api/request', () => ({
       return Promise.resolve({ code: 200, data: [] });
     },
     put: (url: string, data: unknown) => url.includes('/ops/plans/')
-      ? state.saveOpsApprovals(url, data) : Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } }),
-    post: () => Promise.resolve({ code: 200, data: {} }),
+      ? state.saveOpsApprovals(url, data) : Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [], version: 1 } }),
+    post: (url: string, body: unknown) => url === '/v1/ai/chat/runs' ? state.review(body) : Promise.resolve({ code: 200, data: {} }),
   },
   getSessionEpoch: () => state.epoch,
   subscribeSessionEpoch: (listener: () => void) => {
@@ -92,16 +101,15 @@ vi.mock('../../../hooks/useAiChat', () => ({
       currentSessionId, sessions: state.child ? [{ id: 'child', title: 'Child task', parentSessionId: 'alpha' }] : [], token: {}, processDataMap: {},
       hosts: state.hosts, targetTreeData: state.tree, targetsStatus: state.status, attachments: [],
       selectedTargetIds, loadingTargets: state.status === 'loading', inputValue, setInputValue,
-      setTransientInputValue: setInputValue,
+      setTransientInputValue: (value: string) => { setInputValue(value); return () => setInputValue(''); },
       inputRef: { current: null },
       messages: state.messages,
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
       handleSend: state.send, handleKeyDown: state.keyDown,
       reloadCurrentSessionHistory: state.reloadContext,
+      rememberReviewSession: state.rememberReviewSession,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
       setEnableTools: state.tools,
-      handleConfirmPlan: state.confirmPlan, handleRejectPlan: state.rejectPlan,
-      handleApproveCheckpoint: state.approveCheckpoint, handleRejectCheckpoint: state.rejectCheckpoint,
       pendingApprovals: [{ taskId: 'pending-task' }],
       handleSelectSession: (id: string) => { state.select(id); if (state.rejectSelect) return false; setSession(id); },
       handleNewChat: () => { state.newChat(); setSession(null); },
@@ -117,8 +125,6 @@ vi.mock('./ChatSidebar', () => ({ default: (props: {
 </aside> }));
 vi.mock('./ChatMessages', () => ({ default: (props: {
   currentSessionId: string; onSuggestedPrompt: (text: string) => void; onRetry: (index: number) => void;
-  onConfirmPlan: () => void; onRejectPlan: () => void;
-  onApproveCheckpoint: (index: number) => void; onRejectCheckpoint: (index: number) => void;
   onApprove: (taskId: string) => void; onReject: (taskId: string) => void;
   onAlwaysApprove: (taskId: string) => void;
   pendingApprovals: { taskId: string; eligible?: boolean }[];
@@ -128,10 +134,6 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <output data-testid="session">{props.currentSessionId}</output>
   <button onClick={() => props.onSuggestedPrompt('Investigate')}>Suggested</button>
   <button onClick={() => props.onRetry(0)}>Retry</button>
-  <button onClick={props.onConfirmPlan}>Confirm plan</button>
-  <button onClick={props.onRejectPlan}>Reject plan</button>
-  <button onClick={() => props.onApproveCheckpoint(2)}>Approve checkpoint</button>
-  <button onClick={() => props.onRejectCheckpoint(2)}>Reject checkpoint</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
   <button onClick={() => props.onReject('pending-task')}>Reject pending task</button>
   {props.pendingApprovals.filter(approval => approval.eligible).map(approval =>
@@ -142,7 +144,7 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
 </> }));
 vi.mock('./ChatInput', () => ({ default: (props: {
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
-  inputValue: string;
+  inputValue: string; readOnly: boolean;
   onEnableToolsChange: (enabled: boolean) => void;
   onKeyDown: React.KeyboardEventHandler<HTMLInputElement>; onSelectedTargetIdsChange: (ids: string[]) => void;
 }) => <>
@@ -150,7 +152,7 @@ vi.mock('./ChatInput', () => ({ default: (props: {
   <output data-testid="composer-value">{props.inputValue}</output>
   <output data-testid="scope-locked">{String(props.resourceScopeLocked)}</output>
   <button disabled={props.loading} onClick={props.onSend}>Send</button>
-  <input aria-label="Composer" onKeyDown={props.onKeyDown} />
+  <input aria-label="Composer" readOnly={props.readOnly} onKeyDown={props.onKeyDown} />
   <button onClick={() => props.onSelectedTargetIdsChange(['h2'])}>Choose host</button>
   <button onClick={() => props.onSelectedTargetIdsChange([])}>Clear targets</button>
   <button onClick={() => props.onEnableToolsChange(true)}>Enable tools</button>
@@ -170,7 +172,9 @@ function Navigation() {
   </>;
 }
 function mount(url = '/ai/chat', strict = false) {
-  const content = <MemoryRouter initialEntries={[url]}><AiChat /><Navigation /></MemoryRouter>;
+  const content = <VerifiedSessionContext.Provider value={{ epoch: state.epoch, userId: 1 }}>
+    <MemoryRouter initialEntries={[url]}><AiChat /><Navigation /></MemoryRouter>
+  </VerifiedSessionContext.Provider>;
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
 function changeEpoch() {
@@ -178,8 +182,41 @@ function changeEpoch() {
   state.listeners.forEach(listener => listener());
 }
 
+it.each([
+  ['OPS_PLAN', capabilityLabels['en-US'].examples.OPS_PLAN],
+  ['ADD_HOST', capabilityLabels['en-US'].addHost],
+])('loads the %s example once as an editable new draft, without selecting hosts or sending', async (key, text) => {
+  state.draft = '';
+  mount(`/ai/chat?example=${key}`, true);
+  await waitFor(() => expect(screen.getByTestId('url').textContent).toBe('/ai/chat'));
+  expect(screen.getByTestId('composer-value').textContent).toBe(text);
+  expect(state.newChat).toHaveBeenCalledOnce();
+  expect(state.selected).not.toHaveBeenCalled();
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it('keeps an unsent draft when the user declines an example', async () => {
+  state.draft = 'unfinished question';
+  mount('/ai/chat?example=OPS_PLAN');
+  fireEvent.click(await screen.findByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => expect(screen.getByTestId('url').textContent).toBe('/ai/chat'));
+  expect(screen.getByTestId('composer-value').textContent).toBe(state.draft);
+  expect(state.newChat).not.toHaveBeenCalled();
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it.each(['ops_config_web', 'ops_incident_example', 'scan_4_3'])('keeps an ordinary transcript independent of its name (%s)', async sessionId => {
+  mount(`/ai/chat?session=${sessionId}`);
+  await waitFor(() => expect(screen.getByTestId('session').textContent).toBe(sessionId));
+  await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+  expect(state.opsSetup).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Ask AI about this incident' })).toBeNull();
+  expect(screen.getByRole('textbox', { name: 'Composer' })).toBeTruthy();
+});
+
 it('opens the configuring plan immediately and attaches its server-started run without sending again', async () => {
-  const sessionId = 'ops_config_web';
+  const sessionId = 'opaque-web';
+  state.opsSession = 'CONFIGURATION';
   const response = {
     code: 200,
     data: { planId: 18, planName: 'Web monitoring', planDeleted: false, objective: 'Investigate 5xx responses',
@@ -204,17 +241,18 @@ it('opens the configuring plan immediately and attaches its server-started run w
 
 it('keeps configuration waiting for its original decision instead of starting a new message', async () => {
   const sessionId = 'ops_config_waiting';
-  state.saveOpsApprovals.mockResolvedValue({ code: 200, data: { version: 3, levels: ['LOW', 'MEDIUM'] } });
+  state.opsSession = 'CONFIGURATION';
+  state.saveOpsApprovals.mockResolvedValue({ code: 200, data: { version: 3, approvalRevision: 8, levels: ['LOW', 'MEDIUM'] } });
   state.opsSetup.mockResolvedValue({ code: 200, data: {
     planId: 18, planName: 'Web monitoring', planDeleted: false,
-    approvals: { version: 3, levels: [] },
+    approvals: { version: 3, approvalRevision: 7, levels: [] },
     configuration: { sessionId, status: 'WAITING', runId: 'waiting-run' },
   } });
   mount(`/ai/chat?session=${sessionId}`);
   expect(await screen.findByText('aiOps.setupWaitingForDecision')).toBeTruthy();
   fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
-    { version: 3, levels: ['LOW', 'MEDIUM'] });
+    { version: 3, approvalRevision: 7, levels: ['LOW', 'MEDIUM'] });
   expect(state.approve).not.toHaveBeenCalled();
   const send = screen.queryByRole<HTMLButtonElement>('button', { name: 'Send' });
   expect(send?.disabled ?? true).toBe(true);
@@ -223,6 +261,49 @@ it('keeps configuration waiting for its original decision instead of starting a 
   fireEvent.click(screen.getByRole('button', { name: 'Suggested' }));
   expect(state.send).not.toHaveBeenCalled();
   expect(state.suggested).not.toHaveBeenCalled();
+});
+
+it.each(['WAITING', 'CANCELLED', 'UNKNOWN'])('keeps the original %s setup without approval settings read-only', async status => {
+  const sessionId = 'original-setup';
+  state.opsSession = 'CONFIGURATION';
+  state.opsSetup.mockResolvedValue({ code: 200, data: {
+    planId: 18, planName: 'Web monitoring', planDeleted: false,
+    configuration: { sessionId, status, runId: 'original-run' },
+  } });
+  mount(`/ai/chat?session=${sessionId}`);
+  await screen.findByRole('heading', { name: 'Web monitoring' });
+  expect(screen.getByTestId('session').textContent).toBe(sessionId);
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Composer' }).readOnly).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
+  expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull();
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it('edits the actual plan after setup is complete and keeps unversioned or passive controls disabled', async () => {
+  const sessionId = 'ops_config_complete';
+  state.opsSession = 'CONFIGURATION';
+  const setup = (approvalRevision?: number) => ({ code: 200, data: {
+    planId: 18, planName: 'Web monitoring', planDeleted: false,
+    approvals: { version: 6, approvalRevision, levels: ['HIGH'] },
+    configuration: { sessionId, status: 'COMPLETED', runId: 'done' },
+  } });
+  const toggle = () => screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+  state.opsSetup.mockResolvedValue(setup());
+  const first = mount(`/ai/chat?session=${sessionId}`);
+  expect((await toggle()).disabled).toBe(true);
+  first.unmount();
+  state.opsSetup.mockResolvedValue(setup(13));
+  const evidence = mount(`/ai/chat?session=${sessionId}&view=evidence`);
+  expect((await toggle()).disabled).toBe(true);
+  evidence.unmount();
+  expect(state.saveOpsApprovals).not.toHaveBeenCalled();
+  state.saveOpsApprovals.mockResolvedValue({ code: 200, data: { version: 6, approvalRevision: 14, levels: [] } });
+  mount(`/ai/chat?session=${sessionId}&returnPlan=999`);
+  const current = await toggle();
+  await waitFor(() => expect(current.disabled).toBe(false));
+  fireEvent.click(current);
+  expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
+    { version: 6, approvalRevision: 13, levels: [] });
 });
 
 it('reverts immediately without a dialog or top alert, then restores inline', async () => {
@@ -249,7 +330,6 @@ it('reverts immediately without a dialog or top alert, then restores inline', as
   await waitFor(() => expect((screen.getByRole('button', { name: /workspace.context.confirm/ }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: /workspace.context.confirm/ }));
   await waitFor(() => expect(state.contextRestore).toHaveBeenCalledWith('alpha', 8));
-  expect(state.confirmPlan).not.toHaveBeenCalled();
   expect(state.approve).not.toHaveBeenCalled();
 });
 it('finalizes a revert only after explicit confirmation', async () => {
@@ -318,11 +398,13 @@ it('makes a server-identified child conversation read-only and returns to its pa
   await waitFor(() => expect(state.select).toHaveBeenCalledWith('alpha'));
 });
 beforeEach(() => {
+  state.draft = 'Investigate';
   vi.clearAllMocks();
   state.opsSetup.mockResolvedValue({ code: 404 });
+  state.opsSession = null;
   state.approve.mockResolvedValue({ ok: true });
   state.approvals = [];
-  localStorage.removeItem(AUTO_APPROVE_STORAGE_KEY);
+  localStorage.removeItem('easyshell-chat-auto-approve:user:1');
   state.reject.mockResolvedValue({ ok: true });
   state.child = false;
   state.epoch = 0;
@@ -536,14 +618,62 @@ function attemptEverySend() {
 }
 
 describe('resource session admission', () => {
+  it('retries the failed admission lookup in place without delivering the draft', async () => {
+    state.detail.mockResolvedValueOnce({ code: 503 }).mockResolvedValue({ code: 200, data: resourceDetail('alpha') });
+    mount('/ai/chat?session=alpha');
+    await screen.findByText('workspace.resourceSessionTemporary');
+    attemptEverySend();
+    fireEvent.click(screen.getByText('common.retry'));
+    await screen.findByText('Frozen host');
+    expect(state.detail.mock.calls).toEqual([['alpha'], ['alpha']]);
+    expect(screen.getByTestId('composer-value').textContent).toBe('Investigate');
+    expect(state.send).not.toHaveBeenCalled();
+    expect(state.keyDown).not.toHaveBeenCalled();
+    expect(state.suggested).not.toHaveBeenCalled();
+    expect(state.retry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Send'));
+    expect(state.send).toHaveBeenCalledOnce();
+  });
+  it.each([true, false])('reviews in the original UI and refreshes only an appended answer (pending approval: %s)', async (waiting) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const sessionId = 'ops_incident_example';
+    state.opsSession = 'INCIDENT';
+    const actual = waiting ? 'review' : sessionId;
+    state.approvals = waiting ? [{ id: 'repair', sessionId, name: 'Repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true }] : [];
+    state.restored = sessionId;
+    state.review.mockResolvedValue({ code: 200, data: { status: 'ASSOCIATED', runId: 'r', sessionId: actual,
+      reviewFork: waiting ? { fromSessionId: sessionId, sessionId: actual, runId: 'r', incidentRef: 'ops:78' } : null,
+      run: { status: 'COMPLETED', runId: 'r', sessionId: actual, content: 'Confirmed facts' } } });
+    mount(`/ai/chat?session=${sessionId}`);
+    await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+    if (waiting) await screen.findByRole('button', { name: 'Always allow repair' });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI about this incident' }));
+    fireEvent.change(await screen.findByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What failed?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
+    expect(await screen.findByText('Confirmed facts')).toBeTruthy();
+    await waitFor(() => expect(state.rememberReviewSession).toHaveBeenCalledWith(actual));
+    expect(state.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      incidentRef: 'ops:78', sessionId, message: 'What failed?', executionMode: 'PLAN',
+    }));
+    expect(screen.getByTestId('session').textContent).toBe(sessionId);
+    expect(screen.getByTestId('composer-value').textContent).toBe('Investigate');
+    expect(state.approve).not.toHaveBeenCalled();
+    expect(state.reject).not.toHaveBeenCalled();
+    expect(state.send).not.toHaveBeenCalled();
+    if (waiting) expect(state.reloadContext).not.toHaveBeenCalled();
+    else expect(state.reloadContext).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('leaves AI operations approvals out of the risk policy and sends ALWAYS only on explicit selection', async () => {
     const sessionId = 'ops_incident_example';
+    state.opsSession = 'INCIDENT';
     state.approvals = [{
       id: 'repair', sessionId, name: 'Proposed repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true,
     }, {
       id: 'once-only', sessionId, name: 'Other pending change', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: false,
     }];
-    localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
+    localStorage.setItem('easyshell-chat-auto-approve:user:1', JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
     state.restored = sessionId;
     mount(`/ai/chat?session=${sessionId}`);
     await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
@@ -560,7 +690,7 @@ describe('resource session admission', () => {
     else state.detail.mockResolvedValue({ code: 200, data: resourceDetail('alpha', status === 'bound-available') });
     state.restored = 'alpha';
     mount('/ai/chat?session=alpha');
-    if (status === 'blocked') await screen.findByText('workspace.resourceSessionUnavailable');
+    if (status === 'blocked') await screen.findByText('workspace.resourceSessionTemporary');
     else if (status !== 'loading') await screen.findByText('Frozen host');
     fireEvent.click(screen.getByText('Approve pending task'));
     fireEvent.click(screen.getByText('Reject pending task'));
@@ -588,37 +718,11 @@ describe('resource session admission', () => {
     expect(state.reject).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['loading', 'bound-available', 'bound-readonly', 'blocked'])('blocks historical plan/checkpoint actions for %s and restores legacy actions on New', async status => {
-    if (status === 'loading') state.detail.mockReturnValue(new Promise(() => {}));
-    else if (status === 'blocked') state.detail.mockRejectedValue(new Error('Unavailable'));
-    else state.detail.mockResolvedValue({ code: 200, data: resourceDetail('alpha', status === 'bound-available') });
-    mount('/ai/chat?session=alpha');
-    if (status === 'blocked') await screen.findByText('workspace.resourceSessionUnavailable');
-    else if (status !== 'loading') await screen.findByText('Frozen host');
-    const actOnHistory = () => {
-      fireEvent.click(screen.getByText('Confirm plan'));
-      fireEvent.click(screen.getByText('Reject plan'));
-      fireEvent.click(screen.getByText('Approve checkpoint'));
-      fireEvent.click(screen.getByText('Reject checkpoint'));
-    };
-    actOnHistory();
-    expect(state.confirmPlan).not.toHaveBeenCalled();
-    expect(state.rejectPlan).not.toHaveBeenCalled();
-    expect(state.approveCheckpoint).not.toHaveBeenCalled();
-    expect(state.rejectCheckpoint).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('New'));
-    actOnHistory();
-    expect(state.confirmPlan).toHaveBeenCalledOnce();
-    expect(state.rejectPlan).toHaveBeenCalledOnce();
-    expect(state.approveCheckpoint).toHaveBeenCalledWith(2);
-    expect(state.rejectCheckpoint).toHaveBeenCalledWith(2);
-  });
-
   it('preserves a failed restoration locator across later renders and never sends globally', async () => {
     state.rejectSelect = true;
-    state.detail.mockRejectedValue(new Error('Missing'));
+    state.detail.mockResolvedValue({ code: 404 });
     mount('/ai/chat?session=alpha');
-    await screen.findByText('workspace.resourceSessionUnavailable');
+    await screen.findByText('workspace.resourceSessionMissing');
     act(() => state.refresh?.());
     expect(screen.getByTestId('url').textContent).toBe('/ai/chat?session=alpha');
     expect(screen.getByTestId('session').textContent).toBe('');
@@ -669,14 +773,17 @@ describe('resource session admission', () => {
     expect(state.send).toHaveBeenCalledOnce();
   });
 
-  it.each(['reject', '404', 'mismatch', 'missing-resource'])('fails closed for %s until an explicit new conversation', async failure => {
+  it.each(['reject', '403', '404', 'mismatch', 'missing-resource'])('fails closed for %s until an explicit new conversation', async failure => {
     const detail = resourceDetail('alpha');
     if (failure === 'mismatch') detail.session.id = 'beta';
     if (failure === 'missing-resource') detail.resourceAgent = null;
     if (failure === 'reject') state.detail.mockRejectedValue(new Error('Unavailable'));
-    else state.detail.mockResolvedValue({ code: failure === '404' ? 404 : 200, data: detail });
+    else state.detail.mockResolvedValue({ code: failure === '404' || failure === '403' ? Number(failure) : 200, data: detail });
     mount('/ai/chat?session=alpha');
-    await screen.findByText('workspace.resourceSessionUnavailable');
+    await screen.findByText(failure === 'reject' ? 'workspace.resourceSessionTemporary'
+      : failure === '403' ? 'workspace.resourceSessionDenied'
+      : failure === '404' ? 'workspace.resourceSessionMissing' : 'workspace.resourceSessionUnavailable');
+    expect(!!screen.queryByText('common.retry')).toBe(failure === 'reject');
     expect(screen.getByTestId('url').textContent).toBe('/ai/chat?session=alpha');
     attemptEverySend();
     expect(state.send).not.toHaveBeenCalled();
@@ -789,10 +896,14 @@ describe('chat session URL navigation', () => {
     expect(screen.getByTestId('session').textContent).toBe('beta');
   });
 
-  it('labels the mobile session drawer button and localizes the empty title', () => {
+  it('keeps the localized title without a second session picker when the shared mobile drawer is closed', () => {
     state.mobile = true;
-    mount();
-    expect(screen.getByRole('button', { name: 'workspace.openSessions' })).toBeTruthy();
+    render(<WorkspaceSlots.Provider value={{ sidebar: null, header: null, contentWidth: 360, remember: vi.fn(), closeDrawer: vi.fn() }}>
+      <MemoryRouter initialEntries={['/ai/chat']}><AiChat /></MemoryRouter>
+    </WorkspaceSlots.Provider>);
+    expect(screen.queryByRole('button', { name: 'workspace.openSessions' })).toBeNull();
+    expect(screen.queryByText('Beta')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'ai.chat.new_chat' })).toBeTruthy();
     expect(screen.getByText('workspace.title')).toBeTruthy();
   });
 });

@@ -115,8 +115,7 @@ function props(liveReply = createLiveReplyStore().reader): React.ComponentProps<
     streamingToolCalls: [], streamingHasDelegate: false, isStreaming: true, pendingApprovals: [], approvalLoading: false,
     parallelProgress: [], currentSessionId: 's1', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
-    onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
-    onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
+    onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
     questionHistory: [{
       id: 'q1', sessionId: 's1', question: 'pick a target', options: ['prod'], multiple: false,
       allowText: false, allowSkip: false, state: 'ANSWERED', version: 1, createdAt: '', expiresAt: '',

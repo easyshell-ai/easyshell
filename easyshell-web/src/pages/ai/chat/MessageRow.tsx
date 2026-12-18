@@ -1,16 +1,17 @@
-import { chatFactsText, chatMessageText } from '../../../utils/chatFacts';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Button, Dropdown, Tag } from 'antd';
 import type { MenuProps } from 'antd';
-import { BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, UndoOutlined } from '@ant-design/icons';
+import { BranchesOutlined, CaretRightOutlined, CheckOutlined, CopyOutlined, EyeOutlined, MoreOutlined, TeamOutlined, UndoOutlined } from '@ant-design/icons';
+import { chatFactsText, chatMessageText } from '../../../utils/chatFacts';
 import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
 import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
-import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { splitDraftResources } from '../../../utils/chatResources';
 import { ToolCallView } from './components';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
+import EvidenceCards from './EvidenceCards';
 import type { AiToolCall } from '../../../types';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import type { ChatContextMessage } from '../../../api/chatContext';
@@ -136,7 +137,7 @@ export const StreamingSegments: React.FC<{
     approval={call.toolCallId ? approvalsByCallId?.get(call.toolCallId) : undefined} />;
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
+      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} hideImages deferHighlight={live && index === groups.length - 1} />
         : group.kind === 'facts' ? <div dir="auto" style={{ whiteSpace: 'pre-wrap' }}>{chatFactsText(group.facts, t)}</div>
         : group.kind === 'questionTool' ? <>
             {group.call.toolName !== 'askUser' && tool(group.call)}
@@ -154,6 +155,12 @@ export const StreamingSegments: React.FC<{
 
 export interface MessageRowProps {
   message: ChatContextMessage;
+  evidenceRunId?: string;
+  evidenceMessageId?: number;
+  evidenceView?: number;
+  readOnlyEvidence?: boolean;
+  latestEvidence?: boolean;
+  onExpandEvidence?: () => void;
   currentSessionId: string;
   canBranch: boolean;
   actionsDisabled: boolean;
@@ -177,7 +184,7 @@ export interface MessageRowProps {
 const MessageRow: React.FC<MessageRowProps> = ({
   message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, shellInvocationsById, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
-  pendingLabel, renderQuestion,
+  pendingLabel, renderQuestion, evidenceRunId, evidenceMessageId, evidenceView, readOnlyEvidence, latestEvidence, onExpandEvidence,
 }) => {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -205,6 +212,13 @@ const MessageRow: React.FC<MessageRowProps> = ({
   const menu = useMemo<MenuProps>(() => ({ items: menuItems }), [menuItems]);
   const storedResults = useMemo(() => new Map<string, unknown>(
     draftResults.map(result => [result.callId, result])), [draftResults]);
+  if (message.role === 'background') {
+    const label = t('workspace.subagentResult');
+    return <article className="workspace-message workspace-background-message" aria-label={label}>
+      <div className="workspace-message-label workspace-child-line-label"><TeamOutlined aria-hidden="true" />{label}</div>
+      <div className="workspace-message-body" dir="auto">{maskChatSecrets(message.content)}</div>
+    </article>;
+  }
   const time = formatMessageTime(message.createdAt);
   const canRevert = isUser && onRevert && !pendingLabel && !actionsDisabled;
   const actions = <div className={`workspace-message-actions${canRevert ? ' has-revert' : ''}`}>
@@ -239,9 +253,14 @@ const MessageRow: React.FC<MessageRowProps> = ({
           {storedSegments
             ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions}
                 approvalsByCallId={approvalsByCallId} shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
-            : <MarkdownContent content={maskChatSecrets(message.content)} />}
+            : <MarkdownContent content={maskChatSecrets(message.content)} hideImages />}
         </div>
         {!storedSegments && draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+        {message.role === 'assistant' && currentSessionId && (evidenceRunId || (evidenceMessageId && evidenceMessageId > 0))
+          ? <EvidenceCards key={`${evidenceView}:${currentSessionId}:${evidenceRunId || evidenceMessageId}`} sessionId={currentSessionId}
+            {...(evidenceRunId ? { runId: evidenceRunId } : { messageId: evidenceMessageId! })}
+            readOnly={readOnlyEvidence || !isOwnChatMessage(message, currentSessionId)}
+            latest={latestEvidence} onExpand={onExpandEvidence} /> : null}
         {actions}
       </article>;
   return <Dropdown menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;

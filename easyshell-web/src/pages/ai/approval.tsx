@@ -30,21 +30,40 @@ import type { Task, TaskDetail } from '../../types';
 import type { ColumnsType } from 'antd/es/table';
 import { riskLevelMap, approvalStatusMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
+import { useMediaQuery } from '../../hooks/useResponsive';
 import '../../styles/ops-table.css';
+import './approval.css';
 
 const { Title } = Typography;
 const submitterId = (detail: TaskDetail | undefined, task: Task | undefined) => detail?.confirmation?.submittedBy ?? (task?.createdBy == null ? undefined : Number(task.createdBy));
+const canApprove = (detail: TaskDetail | undefined) => detail?.confirmation?.confirmable === true && detail.task.riskLevel !== 'BANNED';
 
-const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+function matchesPendingTask(detail: TaskDetail | undefined, taskId: string) {
+  return detail?.task?.id === taskId && detail.task.approvalStatus === 'pending'
+    && detail.confirmation?.status === 'pending' && !detail.confirmation.dispatchedTaskId
+    && detail.confirmation.submittedBy != null;
+}
+
+type TaskScope = { id: string; clear: () => void };
+
+interface ApprovalProps {
+  embedded?: boolean;
+  active?: boolean;
+  scope?: TaskScope;
+  onListLoaded?: (allTasks?: Task[]) => void;
+}
+
+const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, scope, onListLoaded }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(false);
+  const compact = useMediaQuery('(max-width: 1199px)');
+  const scopedTaskId = scope?.id;
+  const [loading, setLoading] = useState(scopedTaskId !== undefined);
   const [loadError, setLoadError] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'expired'>('all');
   const [keyword, setKeyword] = useState('');
   const [riskFilter, setRiskFilter] = useState<string | undefined>();
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [confirmable, setConfirmable] = useState<Record<string, boolean>>({});
   const [details, setDetails] = useState<Record<string, TaskDetail>>({});
   const detailsRef = useRef<Record<string, TaskDetail>>({});
   const [accountId, setAccountId] = useState<number>();
@@ -60,14 +79,30 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
     const current = ++generation.current;
     setLoading(true);
     setLoadError(false);
-    getPendingApprovals(statusFilter)
+    // History is capped at 100 rows. The pending list includes older outstanding requests.
+    getPendingApprovals(scopedTaskId === undefined ? statusFilter : 'pending')
       .then(async (res) => {
         if (current !== generation.current) return;
-        if (res.code !== 200 || !res.data) {
+        if (res.code !== 200 || !Array.isArray(res.data)) {
+          if (scopedTaskId !== undefined) setTasks([]);
           setLoadError(true);
           return;
         }
+        if (scopedTaskId !== undefined) {
+          const match = scopedTaskId && res.data.find(task => task.id === scopedTaskId && task.approvalStatus === 'pending');
+          const detail = match ? await getTaskDetail(match.id) : undefined;
+          if (current !== generation.current) return;
+          if (detail?.code !== 200 || !matchesPendingTask(detail.data, scopedTaskId)) {
+            setTasks([]);
+            setDetails({});
+            return;
+          }
+          setDetails({ [scopedTaskId]: detail.data });
+          setTasks([detail.data.task]);
+          return;
+        }
         setTasks(res.data);
+        onListLoaded?.(statusFilter === 'all' ? res.data : undefined);
         // Only actionable rows need the expensive per-task detail. History rows are
         // intentionally rendered from the list projection (the N+1 detail fan-out
         // was the main cause of the slow confirmations page).
@@ -92,16 +127,13 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
         }
         detailsRef.current = nextDetails;
         setDetails(nextDetails);
-        setConfirmable(Object.fromEntries(actionable.map(task => {
-          const detail = nextDetails[task.id];
-          return [task.id, detail?.task.riskLevel !== 'BANNED' && detail?.confirmation?.confirmable === true];
-        })));
       })
       .catch(() => { if (current === generation.current) { setTasks([]); setLoadError(true); message.error(t('approval.fetchError')); } })
       .finally(() => { if (current === generation.current) setLoading(false); });
-  }, [statusFilter]);
+  }, [scopedTaskId, statusFilter, onListLoaded]);
 
   useEffect(() => {
+    if (!active) return;
     fetchTasks();
     const interval = setInterval(() => {
       if (document.visibilityState !== 'hidden') fetchTasks();
@@ -111,12 +143,14 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       clearInterval(interval);
       detailsRef.current = {};
     };
-  }, [fetchTasks]);
+  }, [active, fetchTasks]);
 
   const handleApprove = async (taskId: string) => {
     try {
       const detail = await getTaskDetail(taskId);
-      if (detail.code !== 200 || !detail.data?.confirmation?.confirmable || detail.data.task.riskLevel === 'BANNED' || accountId === undefined || accountId !== submitterId(detail.data, detail.data.task)) {
+      if (detail.code !== 200 || !canApprove(detail.data)
+        || (scopedTaskId !== undefined && !matchesPendingTask(detail.data, scopedTaskId))
+        || accountId === undefined || accountId !== submitterId(detail.data, detail.data.task)) {
         message.warning(t('task.confirmation.unavailable'));
         fetchTasks();
         return;
@@ -157,149 +191,158 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
     });
   }, [keyword, riskFilter, tasks]);
 
-  const columns: ColumnsType<Task> = [
+  const riskTag = (level?: string | null) => (
+    <Tag className="ops-chip" color={level ? riskLevelMap[level]?.color : undefined}>
+      {level ? t(riskLevelMap[level]?.text || level) : t('common.unknown')}
+    </Tag>
+  );
+  const statusTag = (status?: string | null) => (
+    <Tag className="ops-chip" color={status ? approvalStatusMap[status]?.color : undefined}>
+      {status ? t(approvalStatusMap[status]?.text || status) : '—'}
+    </Tag>
+  );
+  const submittedBy = (record: Task) => `#${details[record.id]?.confirmation?.submittedBy ?? record.createdBy ?? '—'}`;
+  const preview = (record: Task) => setScriptModal({
+    visible: true, name: record.name, confirmation: details[record.id]?.confirmation,
+    content: record.scriptContent || details[record.id]?.confirmation?.scriptPreview || '',
+  });
+  const actions = (record: Task) => {
+    if (record.approvalStatus !== 'pending') {
+      return record.scriptContent ? (
+        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => preview(record)}>
+          {t('common.view')}
+        </Button>
+      ) : null;
+    }
+    const confirmable = canApprove(details[record.id]);
+    const isSubmitter = accountId !== undefined && accountId === submitterId(details[record.id], record);
+    const collector = isCollectorApproval(record);
+    return (
+      <Space wrap className="approval-actions">
+        <Button type="link" size="small" onClick={() => preview(record)}>{t('common.detail')}</Button>
+        <Popconfirm
+          title={t(collector ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
+          description={t(collector ? 'aiOps.planView.collectorApprovalScope' : 'approval.confirmApproveDesc')}
+          onConfirm={() => handleApprove(record.id)}
+          okText={t('common.confirm')}
+          cancelText={t('common.cancel')}
+        >
+          <Button type="primary" size="small" disabled={!confirmable || !isSubmitter} title={!isSubmitter ? t('approval.submitterOnly') : !confirmable ? t('task.confirmation.unavailable') : undefined} icon={<CheckCircleOutlined />}>
+            {t(collector ? 'aiOps.planView.approveCollector' : 'approval.approve')}
+          </Button>
+        </Popconfirm>
+        <Popconfirm
+          title={t('approval.confirmReject')}
+          description={t('approval.confirmRejectDesc')}
+          onConfirm={() => handleReject(record.id)}
+          okText={t('common.confirm')}
+          cancelText={t('common.cancel')}
+          okButtonProps={{ danger: true }}
+        >
+          <Button danger size="small" disabled={!isSubmitter} title={!isSubmitter ? t('approval.submitterOnly') : undefined} icon={<CloseCircleOutlined />}>
+            {t('approval.reject')}
+          </Button>
+        </Popconfirm>
+      </Space>
+    );
+  };
+
+  const columns: ColumnsType<Task> = compact ? [{
+    key: 'summary',
+    render: (_, record) => (
+      <article className="approval-summary">
+        <strong>{record.name}</strong>
+        <Space wrap>{statusTag(record.approvalStatus)}{riskTag(record.riskLevel)}</Space>
+        <div className="approval-meta">
+          <span>{t('approval.submittedBy')}: {submittedBy(record)}</span>
+          {record.createdAt && <span>{formatTime(record.createdAt)}</span>}
+        </div>
+        {record.scriptContent && <code>{record.scriptContent}</code>}
+        {actions(record)}
+      </article>
+    ),
+  }] : [
     {
       title: t('approval.col.taskName'),
       dataIndex: 'name',
       key: 'name',
       ellipsis: true,
-      width: 220,
+      width: '18%',
     },
     {
       title: t('approval.submittedBy'),
       key: 'submittedBy',
-      width: 110,
-      render: (_: unknown, record: Task) => {
-        const confirmation = details[record.id]?.confirmation;
-        return confirmation?.submittedBy ? `#${confirmation.submittedBy}` : `#${record.createdBy ?? '—'}`;
-      },
+      width: '9%',
+      render: (_, record) => submittedBy(record),
     },
     {
       title: t('approval.col.scriptContent'),
       dataIndex: 'scriptContent',
       key: 'scriptContent',
       ellipsis: true,
-      width: 260,
-      render: (text: string, record: Task) => (
-        <Space>
-          <code style={{ fontSize: 12 }}>{text?.length > 60 ? text.substring(0, 60) + '...' : text}</code>
-          {text && text.length > 0 && (
-            <Button
-              type="link"
-              size="small"
-              icon={<EyeOutlined />}
-              onClick={() => setScriptModal({ visible: true, content: text, name: record.name, confirmation: details[record.id]?.confirmation })}
-            >
-              {t('common.view')}
-            </Button>
-          )}
-        </Space>
-      ),
+      width: '18%',
+      render: (text: string) => <code>{text || '—'}</code>,
     },
     {
       title: t('approval.col.riskLevel'),
       dataIndex: 'riskLevel',
       key: 'riskLevel',
-      width: 100,
-      render: (level: string) =>
-        level ? (
-          <Tag className="ops-chip" color={riskLevelMap[level]?.color || 'default'}>
-            {t(riskLevelMap[level]?.text || level)}
-          </Tag>
-        ) : (
-          <Tag className="ops-chip">{t('common.unknown')}</Tag>
-        ),
+      width: '9%',
+      render: riskTag,
     },
     {
       title: t('approval.col.approvalStatus'),
       dataIndex: 'approvalStatus',
       key: 'approvalStatus',
-      width: 128,
-      render: (status: string) =>
-        status ? (
-          <Tag className="ops-chip" color={approvalStatusMap[status]?.color || 'default'}>
-            {t(approvalStatusMap[status]?.text || status)}
-          </Tag>
-        ) : (
-          <Tag className="ops-chip">-</Tag>
-        ),
+      width: '11%',
+      render: statusTag,
     },
     {
       title: t('common.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: 180,
+      width: '14%',
       render: (text: string) => text ? formatTime(text) : '-',
     },
     {
       title: t('common.actions'),
       key: 'action',
-      width: 200,
-      render: (_: unknown, record: Task) => {
-        if (record.approvalStatus !== 'pending') {
-          return <Tag className="ops-chip">{t(approvalStatusMap[record.approvalStatus || '']?.text || 'approval.processed')}</Tag>;
-        }
-        return (
-          <Space>
-            <Button type="link" size="small" onClick={() => setScriptModal({ visible: true, content: record.scriptContent || details[record.id]?.confirmation?.scriptPreview || '', name: record.name, confirmation: details[record.id]?.confirmation })}>
-              {t('common.detail')}
-            </Button>
-            <Popconfirm
-              title={t(isCollectorApproval(record) ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
-              description={t(isCollectorApproval(record) ? 'aiOps.planView.collectorApprovalScope' : 'approval.confirmApproveDesc')}
-              onConfirm={() => handleApprove(record.id)}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-            >
-              <Button type="primary" size="small" disabled={confirmable[record.id] !== true || accountId === undefined || accountId !== submitterId(details[record.id], record)} title={accountId !== submitterId(details[record.id], record) ? t('approval.submitterOnly') : confirmable[record.id] !== true ? t('task.confirmation.unavailable') : undefined} icon={<CheckCircleOutlined />}>
-                {t(isCollectorApproval(record) ? 'aiOps.planView.approveCollector' : 'approval.approve')}
-              </Button>
-            </Popconfirm>
-            <Popconfirm
-              title={t('approval.confirmReject')}
-              description={t('approval.confirmRejectDesc')}
-              onConfirm={() => handleReject(record.id)}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-              okButtonProps={{ danger: true }}
-            >
-              <Button danger size="small" disabled={accountId === undefined || accountId !== submitterId(details[record.id], record)} title={t('approval.submitterOnly')} icon={<CloseCircleOutlined />}>
-                {t('approval.reject')}
-              </Button>
-            </Popconfirm>
-          </Space>
-        );
-      },
+      render: (_, record) => actions(record),
     },
   ];
 
   return (
-    <div>
+    <div className="approval-tasks">
       <div className="ops-toolbar" style={embedded ? { justifyContent: 'flex-end' } : undefined}>
         {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
           {t('approval.title')}
           {!loading && <span className="ops-count" style={{ marginInlineStart: 8 }}>{tasks.length}</span>}
         </Title>}
-        <Space className="ops-toolbar-filters" wrap>
-          <Input.Search allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)}
-            placeholder={t('approval.searchPlaceholder')} aria-label={t('approval.searchPlaceholder')}
-            style={{ width: 210 }} />
-          <Select size="small" value={statusFilter} style={{ width: 130 }}
-            onChange={value => setStatusFilter(value)}
-            options={[
-              { value: 'all', label: t('approval.filter.all') },
-              { value: 'pending', label: t('approval.filter.pending') },
-              { value: 'approved', label: t('approval.filter.approved') },
-              { value: 'rejected', label: t('approval.filter.rejected') },
-              { value: 'expired', label: t('approval.filter.expired') },
-            ]} />
-          <Select allowClear size="small" value={riskFilter} placeholder={t('approval.riskFilter')} style={{ width: 120 }}
-            onChange={setRiskFilter}
-            options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))} />
+        <div className="ops-toolbar-filters approval-filters">
+          {scope ? <>
+            <Tag className="ops-chip">{t('hostDetail.taskId')}: {scope.id || '—'}</Tag>
+            <Button onClick={scope.clear}>{t('common.reset')}</Button>
+          </> : <>
+            <Input.Search allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)}
+              placeholder={t('approval.searchPlaceholder')} aria-label={t('approval.searchPlaceholder')}
+              className="approval-search" />
+            <Select value={statusFilter} aria-label={t('approval.col.approvalStatus')}
+              onChange={value => setStatusFilter(value)}
+              options={[
+                { value: 'all', label: t('approval.filter.all') },
+                { value: 'pending', label: t('approval.filter.pending') },
+                { value: 'approved', label: t('approval.filter.approved') },
+                { value: 'rejected', label: t('approval.filter.rejected') },
+                { value: 'expired', label: t('approval.filter.expired') },
+              ]} />
+            <Select allowClear value={riskFilter} aria-label={t('approval.riskFilter')} placeholder={t('approval.riskFilter')}
+              onChange={setRiskFilter}
+              options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))} />
+          </>}
           <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
             {t('common.refresh')}
           </Button>
-        </Space>
+        </div>
       </div>
 
       {loadError && (
@@ -320,14 +363,16 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
           rowKey="id"
           size="small"
           loading={loading && tasks.length === 0}
-          sticky
-          scroll={{ x: 1100 }}
+          tableLayout="fixed"
+          showHeader={!compact}
+          sticky={!compact}
           pagination={{
             pageSize: 20,
-            showSizeChanger: true,
+            simple: compact,
+            showSizeChanger: !compact,
             showTotal: (total) => t('common.totalItems', { count: total }),
           }}
-          locale={{ emptyText: t('approval.noPending') }}
+          locale={{ emptyText: scope && !loading && !loadError ? t('task.confirmation.unavailable') : t('approval.noPending') }}
         />
       </Card>
 

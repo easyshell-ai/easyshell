@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { Button, Typography } from 'antd';
 import {
   CheckCircleOutlined, CheckSquareOutlined, ClockCircleOutlined, DownOutlined,
   LoadingOutlined, MinusCircleOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import { getSessionTodos, type SessionTodo } from '../../../api/sessionTodos';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
 
 function stateIcon(state: SessionTodo['state']) {
   if (state === 'COMPLETED') return <CheckCircleOutlined />;
@@ -20,33 +22,31 @@ export default function SessionTodoStrip({ sessionId, isStreaming }: {
   isStreaming: boolean;
 }) {
   const { t } = useTranslation();
-  const [items, setItems] = useState<SessionTodo[]>([]);
-  const [expanded, setExpanded] = useState(false);
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  // Never carry a locator across login, or reuse the first A's response after A/B/A.
+  const view = useMemo(() => ({ epoch: getSessionEpoch(), sessionId }), [sessionId]);
+  const [loaded, setLoaded] = useState<{ view: typeof view; items: SessionTodo[] }>();
+  const [expandedView, setExpandedView] = useState<typeof view>();
+  const read = useChatRead(view);
+  const refresh = useCallback((reason: ChatReadReason) => read(async current => {
+    if (!sessionId) return;
+    const response = await getSessionTodos(sessionId);
+    if (!current() || response.code !== 200 || !Array.isArray(response.data)) return;
+    const items = response.data;
+    setLoaded(previous => previous?.view === view && JSON.stringify(previous.items) === JSON.stringify(items)
+      ? previous : { view, items });
+  }, reason), [read, sessionId, view]);
+  useVisibleChatPoll(refresh, sessionId && view.epoch === epoch ? (isStreaming ? 3000 : 10000) : null);
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) { setItems([]); return; }
-    try {
-      const response = await getSessionTodos(sessionId);
-      setItems(response.code === 200 ? (response.data || []) : []);
-    } catch {
-      setItems([]);
-    }
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (!sessionId) { setItems([]); return; }
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, isStreaming ? 3000 : 10000);
-    return () => window.clearInterval(timer);
-  }, [sessionId, isStreaming, refresh]);
-
-  if (!sessionId || !items.length) return null;
+  if (!sessionId || view.epoch !== epoch || loaded?.view !== view || !loaded.items.length) return null;
+  const { items } = loaded;
+  const expanded = expandedView === view;
   const done = items.filter(item => item.state === 'COMPLETED').length;
   const active = items.find(item => item.state === 'IN_PROGRESS')
     || items.find(item => item.state === 'PENDING');
   return <div className="workspace-todo-strip">
     <button type="button" className="workspace-todo-summary" aria-expanded={expanded}
-      onClick={() => setExpanded(value => !value)}>
+      onClick={() => setExpandedView(expanded ? undefined : view)}>
       <CheckSquareOutlined />
       <span className="workspace-todo-label">{t('workspace.sessionTodos.title')}</span>
       <span className="workspace-todo-progress">{done}/{items.length}</span>
@@ -62,7 +62,7 @@ export default function SessionTodoStrip({ sessionId, isStreaming }: {
           {t('workspace.sessionTodos.inProgress')}
         </span>}
       </div>)}
-      <Button type="link" size="small" className="workspace-todo-refresh" onClick={() => void refresh()}>
+      <Button type="link" size="small" className="workspace-todo-refresh" onClick={() => void refresh('hint')}>
         {t('common.refresh')}
       </Button>
     </div>}

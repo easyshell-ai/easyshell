@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import request, { clearSession, getSessionEpoch, setToken, subscribeSessionEpoch } from './request';
+import { sendChatRunStream } from './ai';
 import i18n, { i18nReady, loadLocale } from '../i18n';
 
 /**
@@ -173,6 +174,42 @@ describe('response interceptor', () => {
     });
     expect(res).toEqual(envelope(403, 'Access denied'));
     expect(window.location.href).toBe(LOGIN_URL);
+  });
+
+  it.each([
+    { status: 410, code: 403, throttled: false },
+    { status: 403, code: 410, throttled: false },
+    { status: 410, code: 410, throttled: true },
+  ])('stops after stream EOF and snapshot HTTP $status with code $code (prior 429: $throttled)', async ({ status, code, throttled }) => {
+    const originalAdapter = request.defaults.adapter;
+    const adapter = vi.fn(rejectAdapter(status, envelope(code, 'Run unavailable')));
+    if (throttled) adapter.mockImplementationOnce(rejectAdapter(429, envelope(403, 'Try later')));
+    const events = vi.fn(async () => ({
+      ok: true, body: new ReadableStream({ start(controller) { controller.close(); } }),
+    }));
+    const error = vi.fn(), complete = vi.fn();
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', events);
+    request.defaults.adapter = adapter;
+    const controller = sendChatRunStream(null, vi.fn(), error, complete, {
+      runId: 'run', sessionId: 'session', recoveryScope: 'PROCESS_LOCAL', status: 'RUNNING',
+      oldestSequence: 1, latestSequence: 0, content: '', contentTruncated: false, events: [],
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status, code, unavailable: true }));
+      expect(complete).not.toHaveBeenCalled();
+      expect(events).toHaveBeenCalledTimes(throttled ? 2 : 1);
+      expect(adapter).toHaveBeenCalledTimes(throttled ? 2 : 1);
+      for (const [config] of adapter.mock.calls) {
+        expect(config).toMatchObject({ method: 'get', url: '/v1/ai/chat/runs/run' });
+      }
+    } finally {
+      controller.abort();
+      request.defaults.adapter = originalAdapter;
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it('passes successful responses through as the unwrapped body', async () => {

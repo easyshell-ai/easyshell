@@ -13,6 +13,13 @@ export function scanEvidencePath(scanId: unknown): string | undefined {
   return `/security/scans/${id}?view=evidence`;
 }
 
+export type ScheduleHistorySource = { scanId: number; reportId?: never } | { reportId: number; scanId?: never };
+
+export function scheduleHistoryPath(id: number, source: ScheduleHistorySource): string {
+  const filter = source.scanId != null ? `scanId=${source.scanId}` : `reportId=${source.reportId}`;
+  return `/ai/inspection?tab=schedules&history=${id}&${filter}`;
+}
+
 export function readOpsPlansPage(params: URLSearchParams): number {
   const value = params.get('plansPage') ?? '';
   const page = Number(value);
@@ -33,6 +40,19 @@ export function opsPlanPath(id: number, section?: string, page = 1): string {
 
 export function opsPlanRulePath(planId: number, ruleId: number, page = 1): string {
   return `${opsPlanPath(planId, 'rules', page)}&rule=${ruleId}`;
+}
+
+export function selectPlanRule(params: URLSearchParams, focus?: {
+  rule?: number; probeId?: number; triggerId?: number; subscriptionId?: number;
+}) {
+  const next = new URLSearchParams(params);
+  next.set('section', 'rules');
+  for (const key of ['rule', 'probeId', 'triggerId', 'subscriptionId'] as const) {
+    next.delete(key);
+    const id = focus?.[key];
+    if (id && Number.isSafeInteger(id) && id > 0) next.set(key, String(id));
+  }
+  return next;
 }
 
 export function opsPlanIncidentsPath(id: number, page = 1, section?: string): string {
@@ -75,6 +95,17 @@ export function monitorProbePath(id: number, returnPlan?: number, page = 1, sect
     params.set('section', section);
     if (page > 1) params.set('plansPage', String(page));
     if (ruleId != null) params.set('rule', String(ruleId));
+  }
+  return `${MONITOR_PATH}?${params}`;
+}
+
+export function monitorTriggerPath(triggerId: number, subscriptionId?: number, returnPlan?: number, page = 1): string {
+  const params = new URLSearchParams({ triggerId: String(triggerId) });
+  if (subscriptionId != null) params.set('subscriptionId', String(subscriptionId));
+  if (returnPlan != null) {
+    params.set('returnPlan', String(returnPlan));
+    params.set('section', 'rules');
+    if (page > 1) params.set('plansPage', String(page));
   }
   return `${MONITOR_PATH}?${params}`;
 }

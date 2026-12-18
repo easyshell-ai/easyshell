@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import { markRecentSession } from '../../../utils/recentSessions';
+import { getSessionEpoch } from '../../../api/request';
 import { searchChatSessions } from '../../../api/sessionSearch';
 import type { ComponentProps } from 'react';
 import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
@@ -31,7 +32,7 @@ function props(): ComponentProps<typeof WorkspaceSidebar> {
       { id: 'global', title: 'Global conversation', provider: 'default', messageCount: 2, createdAt: '', updatedAt: '' },
       { id: 'direct', title: 'Direct conversation', provider: 'default', messageCount: 1, createdAt: '', updatedAt: '' },
     ],
-    currentSessionId: 'global', loadingSessions: false,
+    accountId: '1', currentSessionId: 'global', loadingSessions: false,
     onSelectSession: vi.fn(), onNewChat: vi.fn(), onDeleteSession: vi.fn(), onSelectCluster: vi.fn(),
     hosts: [{ id: 'h1' }], targetsStatus: 'ready',
     targetTreeData: [
@@ -68,6 +69,21 @@ it('searches titles and message content in a dialog and opens the selected conve
   expect(input.onSelectSession).toHaveBeenCalledWith('global');
 });
 
+it('distinguishes authored titles and discards stale hits on a query change', async () => {
+  vi.mocked(searchChatSessions).mockResolvedValueOnce({ code: 200, data: [
+    { sessionId: 'global', title: 'New chat', titlePending: false, archived: false },
+    { sessionId: 'direct', title: 'placeholder', titlePending: true, archived: false },
+  ] } as never);
+  render(<WorkspaceSidebar {...props()} />);
+  fireEvent.click(screen.getByRole('button', { name: '搜索会话' }));
+  const field = screen.getByRole('textbox', { name: '搜索会话' });
+  fireEvent.change(field, { target: { value: 'first' } });
+  expect(await screen.findByText('New chat')).toBeTruthy();
+  expect(within(screen.getByRole('dialog')).getByText('新对话')).toBeTruthy();
+  fireEvent.change(field, { target: { value: 'second' } });
+  expect(screen.queryByText('New chat')).toBeNull();
+});
+
 it('disables a cluster containing targets absent from the authoritative host catalog', () => {
   const input = props();
   input.hosts = [];
@@ -102,7 +118,7 @@ it('only shows in-progress conversations supplied by real runtime state and remo
   const view = render(<WorkspaceSidebar {...input} />);
   expect(screen.queryByRole('region', { name: '最近会话' })).toBeNull();
   expect(screen.queryByRole('button', { name: /旧版记录|Legacy history/ })).toBeNull();
-  markRecentSession('direct');
+  markRecentSession('1', 'direct', getSessionEpoch());
   view.rerender(<WorkspaceSidebar {...input} />);
   const running = screen.getByRole('region', { name: '最近会话' });
   fireEvent.click(within(running).getByRole('button', { name: /Direct conversation/ }));
@@ -113,7 +129,7 @@ it('only shows in-progress conversations supplied by real runtime state and remo
 it('keeps a recent project conversation inside its project instead of moving it to recent', () => {
   const input = props();
   input.sessions.push({ ...input.sessions[0], id: 'bound', title: 'Project recent', workspaceClusterId: 42 });
-  markRecentSession('bound');
+  markRecentSession('1', 'bound', getSessionEpoch());
   render(<WorkspaceSidebar {...input} activeWorkspaceClusterId={42} />);
   const project = screen.getByRole('region', { name: 'Production (1)' });
   expect(within(project).getByRole('button', { name: /Project recent/ })).toBeTruthy();
@@ -148,7 +164,7 @@ it('expands the recent conversation list beyond the first five', () => {
   for (let index = 0; index < 7; index += 1) {
     const id = `recent-${index}`;
     input.sessions.push({ id, title: `Recent ${index}`, provider: 'default', messageCount: 1, createdAt: '', updatedAt: '' });
-    markRecentSession(id);
+    markRecentSession('1', id, getSessionEpoch());
   }
   render(<WorkspaceSidebar {...input} />);
   const recent = screen.getByRole('region', { name: '最近会话' });
@@ -193,7 +209,7 @@ function status(sessionId: string, changes: Partial<WorkspaceSessionStatus> = {}
 it('uses global authoritative activity, deduplicates roots, and hides delegated children from project groups', () => {
   const input = props();
   input.sessions.push({ ...input.sessions[0], id: 'child', parentSessionId: 'direct', title: 'Delegated task', workspaceClusterId: 42 });
-  markRecentSession('direct');
+  markRecentSession('1', 'direct', getSessionEpoch());
   render(<WorkspaceSidebar {...input} workspaceStatusState="ready"
     workspaceStatus={{ serverTime: 'now', sessions: [status('global'), status('direct', {
       active: true, activeDescendantCount: 1, aggregateRunStatus: 'RUNNING',

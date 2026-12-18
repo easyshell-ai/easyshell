@@ -1,14 +1,18 @@
-import type { MonitorKind, MonitorProbe } from '../../api/monitor';
+import type { ActiveMonitorKind, MonitorKind, ProbeSummary } from '../../api/monitor';
 
-export const monitorKinds: MonitorKind[] = ['PING', 'TCP', 'HTTP', 'BANDWIDTH', 'SHELL'];
+export const activeKinds: MonitorKind[] = ['PING', 'TCP', 'HTTP', 'BANDWIDTH', 'SHELL'];
+export const monitorKinds: MonitorKind[] = [...activeKinds, 'HEARTBEAT', 'CLUSTER'];
+export const isPassive = (kind: MonitorKind) => kind === 'HEARTBEAT' || kind === 'CLUSTER';
+export const kindLabel = (kind: MonitorKind) => isPassive(kind) ? `monitorRules.${kind}` : `monitor.kind.${kind}`;
 export const monitorStatusColors: Record<string, string> = {
-  HEALTHY: 'success', UNHEALTHY: 'warning', FAILED: 'error', UNKNOWN: 'default', RUNNING: 'processing',
+  HEALTHY: 'success', UNHEALTHY: 'warning', FAILED: 'error', UNKNOWN: 'default', RUNNING: 'processing', STALE: 'warning',
 };
 
 type Metric = { key: string; unit: string; labelKey?: string };
-const defaultMetrics: Record<Exclude<MonitorKind, 'SHELL'>, Metric[]> = {
+const defaultMetrics: Record<Exclude<ActiveMonitorKind, 'SHELL'>, Metric[]> = {
   PING: [
     { key: 'packet_loss_percent', labelKey: 'monitor.metrics.packetLoss', unit: '%' },
+    { key: 'rtt_min_ms', unit: 'ms' },
     { key: 'rtt_avg_ms', labelKey: 'monitor.metrics.rttAvg', unit: 'ms' },
     { key: 'rtt_max_ms', labelKey: 'monitor.metrics.rttMax', unit: 'ms' },
   ],
@@ -26,6 +30,7 @@ const defaultMetrics: Record<Exclude<MonitorKind, 'SHELL'>, Metric[]> = {
     { key: 'mbps', labelKey: 'monitor.metrics.bandwidth', unit: 'Mbps' },
     { key: 'duration_ms', labelKey: 'monitor.metrics.duration', unit: 'ms' },
     { key: 'bytes', labelKey: 'monitor.metrics.bytes', unit: 'bytes' },
+    { key: 'success_percent', labelKey: 'monitor.metrics.success', unit: '%' },
   ],
 };
 
@@ -39,10 +44,16 @@ export function readProbeJson(value?: string | null): Record<string, unknown> {
   }
 }
 
-export function monitorMetrics(probe: MonitorProbe): Metric[] {
-  if (probe.kind !== 'SHELL') return defaultMetrics[probe.kind];
+export function monitorMetrics(probe: Pick<ProbeSummary, 'kind' | 'resultContractJson'>): Metric[] {
+  if (probe.kind !== 'SHELL' && probe.kind !== 'HEARTBEAT' && probe.kind !== 'CLUSTER') return defaultMetrics[probe.kind];
   const { metrics } = readProbeJson(probe.resultContractJson);
   const declared = Array.isArray(metrics) ? metrics.flatMap((item: { key?: unknown; unit?: unknown } | null) =>
     typeof item?.key === 'string' && item.key ? [{ key: item.key, unit: typeof item.unit === 'string' ? item.unit : '' }] : []) : [];
-  return declared.length ? declared : [{ key: 'value', unit: '' }];
+  return declared.length ? declared.map(metric => ({
+    ...metric, labelKey: metric.key === 'cpu_percent' || metric.key === 'memory_percent' ? `monitorRules.${metric.key}` : undefined,
+  })) : [{ key: 'value', unit: '' }];
+}
+
+export function notificationLabel(key: string) {
+  return `scheduled.channel.${key === 'wechat-work' ? 'wechatWork' : key}`;
 }

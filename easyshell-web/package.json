@@ -14,6 +14,7 @@
     "preview": "vite preview",
     "test:visual": "playwright test",
     "test:visual:update": "playwright test --update-snapshots",
+    "verify:workspace": "vitest run src/layouts src/contexts/ThemeContext.test.tsx src/theme src/i18n src/pages/system/AppearanceSettings.test.tsx && npm run verify:tokens && npm run build && playwright test tests/visual/ai-workspace.spec.ts tests/visual/header.spec.ts",
     "verify:tokens": "node scripts/verify-theme-tokens.mjs"
   },
   "dependencies": {

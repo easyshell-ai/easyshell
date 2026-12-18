@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, Button, ConfigProvider, Dropdown, Modal, Skeleton, Tooltip, Typography } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, ConfigProvider, Dropdown, Skeleton, Tooltip, Typography } from 'antd';
 import {
-  ArrowLeftOutlined, DeleteOutlined, EllipsisOutlined, ReloadOutlined, RightOutlined,
+  ArrowLeftOutlined, DeleteOutlined, EllipsisOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { getChatRun } from '../../api/ai';
-import { getOpsPlan, listOpsPlanHosts, listOpsPlanMonitors, listOpsRules, type OpsPlan } from '../../api/aiOps';
+import { getOpsPlan, listOpsPlanHosts, listOpsRules, type OpsPlan } from '../../api/aiOps';
 import { getClusterList } from '../../api/cluster';
 import { getHostList } from '../../api/host';
-import { getMonitorProbes } from '../../api/monitor';
 import MarkdownContent from '../../components/MarkdownContent';
 import HelpTip from '../../components/common/HelpTip';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import PageShell from '../../layouts/PageShell';
 import {
-  monitorProbePath, opsOpenIncidentsPath, opsPlanIncidentsPath, opsPlanPath, opsPlansPath, opsSetupChatPath, readOpsPlansPage,
+  opsOpenIncidentsPath, opsPlanIncidentsPath, opsPlanPath, opsPlansPath, opsSetupChatPath, readOpsPlansPage,
 } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 import OpsPlanEditor from './OpsPlanEditor';
+import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
 import OpsRules from './OpsRules';
 import OpsStats from './OpsStats';
 import OpsAutoApproval from './OpsAutoApproval';
@@ -27,29 +27,13 @@ import {
   activePlanStates, configurationStatus,
   newConfigurationSession, planOwnerId, setupErrorKey, useOpsPlanActions,
 } from './opsPlanActions';
-import { opsComparator, opsHostConnection, opsSetupConclusion } from './opsPresentation';
-import { opsNetworkMetricLabels, opsProbeWakeup } from './opsProbeWakeup';
+import { opsHostConnection, opsSetupConclusion } from './opsPresentation';
+import { planTriggerRows, usePlanTriggers } from './planTriggers';
+import { readMonitorReturn } from '../monitor/monitorLocation';
 import './ai-ops.css';
 import './ops-plan-detail.css';
 
 const sections = ['goal', 'summary', 'scope', 'rules'];
-const networkKinds = new Set(['HTTP', 'TCP', 'PING', 'BANDWIDTH']);
-const tcpAddress = /^(?:\[[^\]]+\]|[^:]+):\d+$/;
-
-type PlanResource = { key: string | number; name: string; href?: string; description?: string; note?: ReactNode; status?: ReactNode };
-
-function ResourceList({ items }: { items: PlanResource[] }) {
-  return <ul className="ops-plan-resources">{items.map(item => <li key={item.key}>
-    <div className="ops-plan-resource-copy">
-      {item.href
-        ? <Link className="ops-plan-resource-link" to={item.href}>{item.name}</Link>
-        : <span className="ops-plan-resource-name">{item.name}</span>}
-      {item.description && <span>{item.description}</span>}
-      {item.note && <span className="ops-plan-muted">{item.note}</span>}
-    </div>
-    {item.status}
-  </li>)}</ul>;
-}
 
 function DiagnosticCode({ code }: { code: string }) {
   const { t } = useTranslation();
@@ -63,9 +47,10 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const active = sections.find(key => key === params.get('section'));
-  const [modal, contextHolder] = Modal.useModal();
+  const [retiring, setRetiring] = useState<OpsPlan>();
   const [rulesRevision, setRulesRevision] = useState(0);
   const plansPage = readOpsPlansPage(params);
+  const monitorReturn = readMonitorReturn(params);
   const sectionPath = (section?: string) => opsPlanPath(plan.id, section, plansPage);
   const [editingPlan, setEditingPlan] = useState<OpsPlan>();
   const [startManual, setStartManual] = useState(false);
@@ -73,29 +58,36 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
     setStartManual(manual);
     setEditingPlan(plan);
   };
-  const { run, remove, setupAction, openSetupSession, permissionIssue, runningId, error } = useOpsPlanActions(reload,
-    planOwnerId(plan) != null, () => navigate(opsPlansPath(plansPage), { replace: true }), plansPage, active);
+  const { run, setupAction, openSetupSession, permissionIssue, runningId, error } = useOpsPlanActions(
+    planOwnerId(plan) != null, plansPage, active);
   const setup = setupAction(plan);
   const setupBlocked = stale ? 'aiOps.plansUnavailable' : setup.blocked;
   const sessionBlocked = permissionIssue(plan);
   const editIssue = plan.autoApproveLevels?.length ? sessionBlocked : undefined;
-  const hosts = useOpsResource(getHostList, 30000);
+  const hasTargets = plan.targetType != null;
+  const hosts = useOpsResource(getHostList, 30000, hasTargets);
   const clusters = useOpsResource(getClusterList, undefined, plan.targetType === 'cluster');
   const loadMembers = useCallback(() => listOpsPlanHosts(plan.id), [plan.id]);
   const members = useOpsResource(loadMembers, 30000, plan.targetType === 'cluster');
-  const hasSelectedRule = params.has('rule');
-  const probes = useOpsResource(getMonitorProbes, hasSelectedRule && plan.enabled ? 15000 : undefined);
+  const hasSelectedRule = ['rule', 'triggerId', 'subscriptionId', 'probeId'].some(key => params.has(key));
+  const sources = usePlanTriggers(plan);
   const config = plan.configuration;
   const configStatus = configurationStatus(plan);
-  const refreshInterval = plan.enabled ? 5000 : undefined;
+  const setupInProgress = activePlanStates.has(configStatus ?? '');
   const loadRules = useCallback(() => listOpsRules(plan.id), [plan.id]);
-  const rules = useOpsResource(loadRules, refreshInterval, plan.targetType != null);
+  const rules = useOpsResource(loadRules, setupInProgress ? 15000 : undefined, hasTargets);
+  const { reload: reloadRules } = rules;
+  const revision = sources.plan && sources.bindings.filter(item => item.rule.source === 'HOST')
+    .map(({ rule, row, sub }) => `${rule.legacyRuleId}:${rule.version}:${row.probe.id}:${sub.reason ?? ''}`).sort().join(',');
+  const previousRevision = useRef<string>(undefined);
+  useEffect(() => {
+    if (revision == null || !hasTargets) return;
+    if (previousRevision.current != null && previousRevision.current !== revision) reloadRules();
+    previousRevision.current = revision;
+  }, [hasTargets, reloadRules, revision]);
   const definitions = !rules.stale && !stale ? rules.data?.filter(rule => !rule.deleted) : undefined;
-  const loadMonitors = useCallback(() => listOpsPlanMonitors(plan.id), [plan.id]);
-  const monitors = useOpsResource(loadMonitors, refreshInterval);
   const manual = plan.autoConfigure === false;
   const configureWebsiteManually = !manual && plan.targetType == null;
-  const setupInProgress = activePlanStates.has(configStatus ?? '');
   const runId = config?.status === 'COMPLETED' ? config.runId : undefined;
   const loadSummary = useCallback(async () => {
     if (!runId) return { code: 200, message: '', data: '' };
@@ -109,22 +101,11 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const summary = useOpsResource(loadSummary, undefined, summaryOpen && !!runId);
   const setupError = config?.error;
   const scopeError = plan.lastError && plan.lastError !== setupError ? plan.lastError : undefined;
-  const setupProblem = setupError ? t(setupErrorKey(setupError)) : '';
-  const activityState = (active: boolean | undefined) => <span className="ops-plan-state"
-    data-tone={active === true ? 'active' : active === undefined ? 'unknown' : undefined}>
-    {t(active === true ? 'aiOps.status.ACTIVE' : active === false ? 'aiOps.status.INACTIVE' : 'aiOps.monitoringUnconfirmed')}
-  </span>;
-
+  const setupProblem = setupError && configStatus !== 'UNKNOWN' ? t(setupErrorKey(setupError)) : '';
   const hostNames = new Map(hosts.data?.map(host => [host.id,
     maskChatSecrets(host.hostname?.trim() || host.ip?.trim() || t('aiOps.hosts'))]));
   const hostById = new Map(hosts.data?.map(host => [host.id, host]));
   const clusterById = new Map(clusters.data?.map(cluster => [String(cluster.id), cluster]));
-  const monitorById = new Map(monitors.data?.map(probe => [probe.probeId, probe]));
-  const probeById = new Map(probes.data?.map(probe => [probe.id, probe]));
-  const probeNames = new Map(probes.data?.map(probe => [probe.id, maskChatSecrets(probe.name)]));
-  const configuredProbes = [...new Set([...plan.probeIds, ...monitorById.keys()])];
-  const hasNetwork = plan.targetType == null || Boolean(plan.networkTargets?.length) || configuredProbes.length > 0;
-  const bindings = new Map(plan.networkProbes?.map(binding => [binding.probeId, binding.agentId]));
   const unavailable = t('aiOps.referenceUnavailable');
   const undisclosed = (loading: boolean, error: boolean) => loading
     ? t('common.loading') : error ? t('common.requestFailed') : unavailable;
@@ -136,65 +117,17 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const scopeKnown = !stale && (!clusterScope || !!members.data && !members.stale);
   const online = scopeKnown && !hosts.stale && hostRows.every(row => opsHostConnection(row.host) != null)
     ? hostRows.filter(row => opsHostConnection(row.host) === 1).length : undefined;
-  const probeResources: PlanResource[] = configuredProbes.map(id => {
-    const probe = monitorById.get(id) ?? probeById.get(id);
-    if (!probe) return { key: id, name: undisclosed(probes.loading, probes.error) };
-    const bound = bindings.get(id);
-    return { key: id, name: maskChatSecrets(probe.name), href: monitorProbePath(id, plan.id, plansPage, active === 'scope' ? 'scope' : 'rules'),
-      description: probe.target !== probe.name ? maskChatSecrets(probe.target) : undefined, note: bound
-        ? <>{t('aiOps.planView.linkedHost')}: {hostNames.has(bound)
-          ? <Link to={`/host/${encodeURIComponent(bound)}`}>{hostNames.get(bound)}</Link> : undisclosed(hosts.loading, hosts.error)}</>
-        : t('aiOps.planView.observeOnly') };
-  });
-  const networkActivity = (id: number): boolean | undefined => {
-    if (stale) return;
-    if (!plan.enabled) return false;
-    if (monitors.stale || !monitors.data) return;
-    const linked = monitorById.get(id);
-    if (!linked?.enabled || !networkKinds.has(linked.kind)) return false;
-    // An enabled probe can still lack a current binding or authorization for this plan.
-    return linked.triggerEligible;
-  };
-  const networkRules = probeResources.map(item => {
-    const id = Number(item.key);
-    const probe = monitorById.get(id) ?? probeById.get(id);
-    if (!probe) return { ...item, status: activityState(networkActivity(id)) };
-    const condition = networkKinds.has(probe.kind) ? opsProbeWakeup(probe) : undefined;
-    const metric = condition && Object.hasOwn(opsNetworkMetricLabels, condition.metric) ? opsNetworkMetricLabels[condition.metric] : undefined;
-    const unit = metric?.[1];
-    const threshold = condition
-      ? `${metric ? t(metric[0]) : condition.metric} ${opsComparator(condition.comparator)} ${condition.threshold}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`
-      : t('aiOps.planView.conditionUnavailable');
-    const protocol = probe.kind === 'HTTP' && condition?.metric === 'status_code' ? undefined
-      : t(`monitor.kind.${probe.kind}`, { defaultValue: probe.kind });
-    const switchLabel = plan.enabled && !stale && !monitors.stale && monitorById.has(id) && !networkActivity(id)
-      ? t(probe.enabled ? 'aiOps.ruleSwitchOn' : 'aiOps.ruleSwitchOff') : undefined;
-    return { ...item,
-      note: <><span className="ops-network-condition">{[protocol, threshold, switchLabel,
-        probe.intervalSeconds === 60 ? t('aiOps.planView.everyMinute') : t('aiOps.planView.frequency', { seconds: probe.intervalSeconds })]
-        .filter(Boolean).join(' · ')}</span>
-        {item.note && <span>{item.note}</span>}</>,
-      status: activityState(networkActivity(id)) };
-  });
-  const resourceError = hosts.error || (clusterScope && (clusters.error || members.error))
-    || probes.error || monitors.error;
+  const resourceError = hasTargets && hosts.error || (clusterScope && (clusters.error || members.error));
   const summaryState = summary.loading && runId ? t('common.loading')
     : summary.error ? t('aiOps.planView.summaryUnavailable') : t(manual && !config ? 'aiOps.manualSetup' : 'aiOps.planView.noSummary');
-  const monitoredAddresses = new Set(monitors.data?.filter(monitor => networkKinds.has(monitor.kind)
-    // An existing TCP monitor can report a host alone; that does not cover a host-only ping target.
-    && (monitor.kind !== 'TCP' || tcpAddress.test(monitor.target))).map(monitor => monitor.target));
-  const missingMonitorStatus = stale || monitors.stale ? 'aiOps.monitoringUnconfirmed'
-    : !monitors.data ? 'common.loading' : 'aiOps.planView.monitorNotConfigured';
-  const networkScope = [...networkRules, ...(plan.networkTargets ?? [])
-    .filter(address => !monitoredAddresses.has(address))
-    .map(address => ({ key: address, name: maskChatSecrets(address), note: t(missingMonitorStatus) }))];
   const pageRef = useRef<HTMLDivElement>(null);
-  const hasTargets = plan.targetType != null;
-  const activeRules = definitions && (!plan.enabled || definitions.every(rule => rule.activeInstanceCount != null))
-    ? definitions.filter(rule => plan.enabled && rule.enabled && !!rule.activeInstanceCount).length : undefined;
-  const networkKnown = !stale && !monitors.stale && !!monitors.data;
-  const activeMonitors = networkKnown && configuredProbes.every(id => networkActivity(id) != null)
-    ? configuredProbes.filter(networkActivity).length : undefined;
+  const awake = plan.enabled && plan.wakeEnabled && sources.plan?.wakeEnabled !== false && sources.plan?.enabled !== false;
+  const rows = planTriggerRows(hasTargets ? rules.data ?? [] : [], awake, plan, sources);
+  const current = rows.filter(row => row.kind !== 'missing' && !(row.kind === 'host' && row.definition.deleted));
+  const known = !stale && !sources.stale && !sources.loading && !sources.overflow && (!hasTargets || !!definitions);
+  const activeCount = known && current.every(row => 'active' in row && row.active != null)
+    ? current.filter(row => 'active' in row && row.active).length : undefined;
+  const monitorCount = new Set(sources.bindings.map(binding => binding.row.probe.id)).size;
   useEffect(() => {
     // Existing links from the list, conversations and monitoring still address individual sections.
     if (active === 'rules' && hasSelectedRule) return;
@@ -207,8 +140,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
     hosts.reload();
     members.reload();
     clusters.reload();
-    probes.reload();
-    monitors.reload();
+    sources.reload();
   };
 
   const hasHistory = !!(sourceSession || configStatus || setupError);
@@ -216,7 +148,8 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const name = maskChatSecrets(plan.name.trim());
   const showSetupError = setupError && !manual && configStatus === 'FAILED';
   return <div className="ops-plan-page" ref={pageRef}>
-    {contextHolder}
+    {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)}
+      saved={() => navigate(opsPlansPath(plansPage), { replace: true })} />}
     <PageShell
       icon={<Link className="ops-plan-back" to={opsPlansPath(plansPage)} aria-label={t('aiOps.plans')} title={t('aiOps.plans')}>
         <ArrowLeftOutlined aria-hidden />
@@ -226,16 +159,15 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
           {t(stale ? 'common.unknown' : plan.enabled ? 'security.schedules.enabled' : 'aiOps.paused')}
         </span></>}
       extra={<div className="ops-plan-toolbar-actions">
+        {monitorReturn && <Link to={monitorReturn}><ArrowLeftOutlined aria-hidden /> {t('monitor.title')}</Link>}
+        <PlanWake plan={plan} disabled={stale || !!sessionBlocked} saved={() => { reload(); sources.reload(); }} />
         <Link to={opsPlanIncidentsPath(plan.id, plansPage, active)}>{t('aiOps.incidents')}</Link>
         <Tooltip title={editIssue && t(editIssue)}>
           <Button type="primary" disabled={!!editIssue} onClick={() => editPlan()}>{t('aiOps.editPlan')}</Button>
         </Tooltip>
         <Dropdown trigger={['click']} menu={{ items: [
-          { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => {
-            modal.confirm({ title: t('aiOps.deletePlan'), content: name, okText: t('common.delete'),
-              cancelText: t('common.cancel'), okButtonProps: { danger: true }, focusable: { autoFocusButton: 'cancel' },
-              onOk: () => remove(plan.id) });
-          } },
+          { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'),
+            disabled: stale || !!sessionBlocked, onClick: () => setRetiring(plan) },
         ] }}>
           <Button type="text" icon={<EllipsisOutlined />} aria-label={t('workspace.moreActions')} />
         </Dropdown>
@@ -253,44 +185,34 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
         {objective && name !== objective && <Typography.Paragraph className="ops-plan-objective"
           ellipsis={active === 'goal' ? false : { rows: 3, expandable: 'collapsible' }}>{objective}</Typography.Paragraph>}
         {plan.version != null && <OpsAutoApproval planId={plan.id} disabled={!!sessionBlocked || stale} reload={reload}
-          settings={{ version: plan.version, levels: plan.autoApproveLevels ?? [] }} />}
+          settings={{ version: plan.version, approvalRevision: plan.approvalRevision, levels: plan.autoApproveLevels ?? [] }} />}
       </div>
       <OpsStats items={[
         ...(hasTargets ? [
           { label: t('aiOps.targetHosts'), value: scopeKnown ? hostRows.length : undefined },
           { label: t('cluster.stats.onlineHosts'), value: online, tone: 'active' as const },
-          { label: t('aiOps.activeRules'), value: activeRules, total: definitions?.length },
         ] : [
-          { label: t('monitor.summary.total'), value: networkKnown ? configuredProbes.length : undefined },
-          { label: t('aiOps.activeMonitors'), value: activeMonitors, tone: 'active' as const },
-          { label: t('aiOps.missingMonitors'), value: networkKnown ? networkScope.length - networkRules.length : undefined },
+          { label: t('monitor.summary.total'), value: known ? monitorCount : undefined },
+          { label: t('aiOps.missingMonitors'), value: known ? rows.filter(row => row.kind === 'missing' && row.target).length : undefined },
         ]),
+        { label: t('aiOps.activeRules'), value: activeCount, total: known ? current.length : undefined },
         { label: t('aiOps.openIncidents'), value: stale ? undefined : plan.firingIncidents, tone: 'warning',
           to: opsOpenIncidentsPath(plan.id, plansPage, active) },
       ]} />
       <section className="ops-plan-sheet ops-plan-triggers" data-section="rules">
           {!stale && !plan.enabled && <p className="ops-plan-muted">{t('aiOps.planView.pausedTriggers')}</p>}
-          {plan.targetType != null && <OpsRules key={rulesRevision} planId={plan.id} plansPage={plansPage}
-            planEnabled={plan.enabled} planStale={stale} hostNames={hostNames} probeNames={probeNames}
-            probeTimes={!probes.stale ? new Map(probes.data?.map(probe => [probe.id, probe.lastRunAt])) : undefined}
-            resource={rules} />}
-          {hasNetwork && <section className="ops-trigger-source">
-            <div className="ops-work-toolbar">
-              <h4>{t('aiOps.planView.networkChecks')} <HelpTip interactive title={t('aiOps.planView.networkHint')} ariaLabel={t('header.help')} /></h4>
-              <div className="ops-toolbar-actions">
-                <Button type="text" aria-label={t('common.refresh')} title={t('common.refresh')} icon={<ReloadOutlined />}
-                  onClick={() => { monitors.reload(); probes.reload(); }} />
-                {(configureWebsiteManually || manual || plan.probeIds.length > 0) && <Button disabled={!!editIssue} onClick={() => editPlan(configureWebsiteManually)}>
-                  {t(configureWebsiteManually ? 'aiOps.manualSetup' : 'aiOps.linkNetworkMonitors')}
-                </Button>}
-              </div>
-            </div>
-            {networkScope.length ? <ResourceList items={networkScope} />
-              : !monitors.stale && <p className="ops-plan-muted">{t(monitors.loading ? 'common.loading' : 'aiOps.planView.noNetworkChecks')}</p>}
-          </section>}
+          <OpsRules key={rulesRevision} planId={plan.id} plansPage={plansPage} plan={plan}
+            planEnabled={plan.enabled} planStale={stale} hostNames={hostNames} hostIds={scopeKnown ? ids : undefined}
+            rows={rows} sources={sources}
+            clusterNames={new Map([...clusterById].map(([id, cluster]) => [id, maskChatSecrets(cluster.name)]))}
+            resource={rules} networkAction={(configureWebsiteManually || plan.probeIds.length > 0
+              || manual && (!hasTargets || !!plan.networkTargets?.length)) &&
+              <Button disabled={!!editIssue} onClick={() => editPlan(configureWebsiteManually)}>
+                {t(configureWebsiteManually ? 'aiOps.manualSetup' : 'aiOps.linkNetworkMonitors')}
+              </Button>} />
       </section>
-      {hasTargets && <OpsHostTable rows={hostRows} rules={definitions} loading={hosts.loading || clusterScope && members.loading}
-        reload={() => { hosts.reload(); members.reload(); clusters.reload(); rules.reload(); }}
+      {hasTargets && <OpsHostTable rows={hostRows} rules={known ? current : undefined} loading={hosts.loading || clusterScope && members.loading}
+        reload={() => { reloadResources(); rules.reload(); }}
         clusters={clusterScope && <div className="ops-plan-clusters">
           {t('aiOps.clusters')}<HelpTip interactive title={t('aiOps.planView.scopeHint')} ariaLabel={t('header.help')} />
           {plan.targetIds.map(id => {
@@ -305,8 +227,8 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
               {hasHistory ? <Link to={sectionPath(summaryOpen ? undefined : 'summary')} aria-expanded={summaryOpen}>
                 <RightOutlined aria-hidden rotate={summaryOpen ? 90 : 0} />{t('aiOps.planView.aiSummary')}
               </Link> : <span>{t('aiOps.setupMethod')}</span>}
-              {manual && !setupInProgress && <span>{t('aiOps.manualSetup')}</span>}
-              {(summaryOpen || !manual || setupInProgress) && configStatus &&
+              {manual && !setupInProgress && configStatus !== 'UNKNOWN' && <span>{t('aiOps.manualSetup')}</span>}
+              {(summaryOpen || !manual || setupInProgress || configStatus === 'UNKNOWN') && configStatus &&
                 <span className={configStatus === 'FAILED' ? 'ops-setup-failed' : undefined}>
                   {t(`aiOps.status.${configStatus}`, { defaultValue: configStatus })}
                 </span>}
@@ -324,14 +246,14 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
               : summary.data ? <MarkdownContent content={summary.data} hideImages />
                 : !setupInProgress && <p className="ops-plan-muted">{summaryState}</p>}
             {summary.error && <Button onClick={summary.reload}>{t('common.retry')}</Button>}
-            {sourceSession && !setupInProgress && !sessionBlocked &&
+            {sourceSession && !setupInProgress && configStatus !== 'UNKNOWN' && !sessionBlocked &&
               <Button type="link" disabled={runningId != null} onClick={() => void openSetupSession(plan, sourceSession)}>
                 {t('aiOps.initializationSession')}
               </Button>}
           </div>}
       </section>
     </PageShell>
-    {editingPlan && <OpsPlanEditor plan={editingPlan} startManual={startManual} approvalDisabled={!!sessionBlocked}
+    {editingPlan && <OpsPlanEditor plan={editingPlan} startManual={startManual} approvalDisabled={!!sessionBlocked || stale}
       close={() => setEditingPlan(undefined)} saved={updated => {
       setEditingPlan(undefined);
       const setupSession = newConfigurationSession(editingPlan, updated);
@@ -352,10 +274,12 @@ function PlanLoader({ id }: { id: number }) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const load = useCallback(() => getOpsPlan(id), [id]);
-  const plan = useOpsResource(load, 5000);
+  const plan = useOpsResource(load, 15000);
+  const monitorReturn = readMonitorReturn(params);
   if (plan.data) return <PlanWorkspace plan={plan.data} reload={plan.reload} stale={plan.stale} loadError={plan.error} />;
   return <PageShell title={t('aiOps.planView.title')}
-    extra={<Link className="ops-plan-back" to={opsPlansPath(readOpsPlansPage(params))}><ArrowLeftOutlined aria-hidden />{t('aiOps.plans')}</Link>}>
+    extra={<Link className="ops-plan-back" to={monitorReturn ?? opsPlansPath(readOpsPlansPage(params))}>
+      <ArrowLeftOutlined aria-hidden />{t(monitorReturn ? 'monitor.title' : 'aiOps.plans')}</Link>}>
     {plan.loading ? <Skeleton active /> : <Alert type="error" showIcon title={t('aiOps.plansUnavailable')}
         action={<Button onClick={plan.reload}>{t('common.retry')}</Button>} />}
   </PageShell>;

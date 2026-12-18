@@ -1,28 +1,18 @@
-import React, { useMemo } from 'react';
-import { Button, Tag, Tooltip, theme } from 'antd';
+import React, { lazy, Suspense, useMemo } from 'react';
+import { Tag, Tooltip, theme } from 'antd';
 import {
-  CheckCircleOutlined,
-  CloseCircleOutlined,
   ThunderboltOutlined,
   DesktopOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { StepStatusIcon } from './components';
-import DagPlanView from './DagPlanView';
 import type { ExecutionPlan } from '../../../types';
+
+const DagPlanView = lazy(() => import('./DagPlanView'));
 
 interface PlanCardProps {
   plan: ExecutionPlan;
   currentStepIndex: number;
-  sessionId: string;
-  confirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
-  onConfirm: () => void;
-  onReject: () => void;
-  confirmLoading?: boolean;
-  checkpointSteps?: ReadonlySet<number>;
-  onApproveCheckpoint?: (stepIndex: number) => void;
-  onRejectCheckpoint?: (stepIndex: number) => void;
-  checkpointLoading?: number | null;
 }
 
 const RISK_COLORS: Record<string, string> = {
@@ -32,9 +22,7 @@ const RISK_COLORS: Record<string, string> = {
 };
 
 const PlanCard: React.FC<PlanCardProps> = ({
-  plan, currentStepIndex, confirmationStatus,
-  onConfirm, onReject, confirmLoading,
-  checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
+  plan, currentStepIndex,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -42,50 +30,6 @@ const PlanCard: React.FC<PlanCardProps> = ({
   const hasDagFeatures = useMemo(() =>
     plan.steps.some(s => (s.dependsOn && s.dependsOn.length > 0) || s.condition || s.checkpoint),
     [plan.steps]
-  );
-
-  const renderConfirmation = () => (
-    <>
-      {confirmationStatus === 'awaiting' && (
-        <div style={{
-          display: 'flex',
-          gap: 8,
-          marginTop: 12,
-          padding: '10px 12px',
-          background: 'rgba(250,173,20,0.06)',
-          borderRadius: 8,
-          border: '1px solid rgba(250,173,20,0.2)',
-        }}>
-          <Button
-            type="primary"
-            icon={<CheckCircleOutlined />}
-            onClick={onConfirm}
-            loading={confirmLoading}
-            style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
-          >
-            {t('ai.chat.confirm_plan')}
-          </Button>
-          <Button
-            danger
-            icon={<CloseCircleOutlined />}
-            onClick={onReject}
-            loading={confirmLoading}
-          >
-            {t('ai.chat.reject_plan')}
-          </Button>
-        </div>
-      )}
-      {confirmationStatus === 'confirmed' && (
-        <div style={{ marginTop: 8, fontSize: 13, fontWeight: 500, color: token.colorSuccess }}>
-          <CheckCircleOutlined /> {t('ai.chat.plan_confirmed')}
-        </div>
-      )}
-      {confirmationStatus === 'rejected' && (
-        <div style={{ marginTop: 8, fontSize: 13, fontWeight: 500, color: token.colorError }}>
-          <CloseCircleOutlined /> {t('ai.chat.plan_rejected')}
-        </div>
-      )}
-    </>
   );
 
   if (hasDagFeatures) {
@@ -99,15 +43,9 @@ const PlanCard: React.FC<PlanCardProps> = ({
             </Tag>
           )}
         </div>
-        <DagPlanView
-          plan={plan}
-          currentStepIndex={currentStepIndex}
-          checkpointSteps={checkpointSteps || new Set()}
-          onApproveCheckpoint={onApproveCheckpoint || (() => {})}
-          onRejectCheckpoint={onRejectCheckpoint || (() => {})}
-          checkpointLoading={checkpointLoading}
-        />
-        {renderConfirmation()}
+        <Suspense fallback={<div role="status">{t('common.loading')}</div>}>
+          <DagPlanView plan={plan} currentStepIndex={currentStepIndex} />
+        </Suspense>
       </div>
     );
   }
@@ -187,7 +125,6 @@ const PlanCard: React.FC<PlanCardProps> = ({
         })}
       </div>
 
-      {renderConfirmation()}
     </div>
   );
 };

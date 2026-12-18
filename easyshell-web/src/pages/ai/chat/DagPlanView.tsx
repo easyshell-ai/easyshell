@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Button, Tag, Space, theme } from 'antd';
+import { Tag, theme } from 'antd';
 import {
   CheckCircleOutlined, CloseCircleOutlined, LoadingOutlined,
   ClockCircleOutlined, PauseCircleOutlined, QuestionCircleOutlined,
@@ -16,10 +16,6 @@ import { computeDepthMap, groupByDepth } from '../../../utils/dagDepth';
 interface DagPlanViewProps {
   plan: ExecutionPlan;
   currentStepIndex: number;
-  checkpointSteps: ReadonlySet<number>;
-  onApproveCheckpoint: (stepIndex: number) => void;
-  onRejectCheckpoint: (stepIndex: number) => void;
-  checkpointLoading?: number | null;
 }
 
 type ThemeToken = ReturnType<typeof theme.useToken>['token'];
@@ -34,8 +30,7 @@ const buildStatusConfig = (token: ThemeToken): Record<string, { color: string; i
 });
 
 const DagPlanView: React.FC<DagPlanViewProps> = ({
-  plan, currentStepIndex, checkpointSteps,
-  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
+  plan, currentStepIndex,
 }) => {
   const { token } = theme.useToken();
   const statusConfig = useMemo(() => buildStatusConfig(token), [token]);
@@ -70,7 +65,6 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
       const status = step.status || (step.index < currentStepIndex ? 'completed'
         : step.index === currentStepIndex ? 'running' : 'pending');
       const statusConf = statusConfig[status] || statusConfig.pending;
-      const isCheckpoint = step.checkpoint && checkpointSteps.has(step.index);
 
       nodeList.push({
         id: String(step.index),
@@ -83,31 +77,13 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
                 <strong>#{step.index}</strong>
                 {step.agent && <Tag style={{ marginRight: 0 }}>{step.agent}</Tag>}
               </div>
-              <div style={{ fontSize: 12, marginBottom: step.checkpoint ? 6 : 0 }}>
+              <div style={{ fontSize: 12 }}>
                 {step.description}
               </div>
               {step.condition && (
                 <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
                   {t('dag.step.condition')}: {step.condition}
                 </div>
-              )}
-              {isCheckpoint && (
-                <Space style={{ marginTop: 4 }}>
-                  <Button
-                    size="small" type="primary"
-                    loading={checkpointLoading === step.index}
-                    onClick={(e) => { e.stopPropagation(); onApproveCheckpoint(step.index); }}
-                  >
-                    {t('dag.checkpoint.approve')}
-                  </Button>
-                  <Button
-                    size="small" danger
-                    loading={checkpointLoading === step.index}
-                    onClick={(e) => { e.stopPropagation(); onRejectCheckpoint(step.index); }}
-                  >
-                    {t('dag.checkpoint.reject')}
-                  </Button>
-                </Space>
               )}
             </div>
           ),
@@ -142,7 +118,7 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
     });
 
     return { nodes: nodeList, edges: edgeList };
-  }, [plan, currentStepIndex, checkpointSteps, checkpointLoading, token, statusConfig, t, onApproveCheckpoint, onRejectCheckpoint]);
+  }, [plan, currentStepIndex, token, statusConfig, t]);
 
   return (
     <div style={{ width: '100%', height: 400, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadius }}>

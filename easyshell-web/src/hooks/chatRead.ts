@@ -1,0 +1,86 @@
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { getSessionEpoch } from '../api/request';
+
+type Scope = { epoch: number };
+type ReadOwner = {
+  scope: Scope;
+  sequence: number;
+  pending: boolean;
+  flight?: Promise<void>;
+};
+
+// A poll joins an active read. Events need a read started *after* the event;
+// a mutation or foreground reconciliation also invalidates the earlier result.
+export type ChatReadReason = 'poll' | 'hint' | 'invalidate';
+
+/** One flight and at most one trailing read per resource and view. */
+export function useChatRead(scope: Scope) {
+  const ownerRef = useRef<ReadOwner | null>(null);
+  const flights = useRef(new Set<Promise<void>>());
+  useLayoutEffect(() => {
+    ownerRef.current = { scope, sequence: 0, pending: false };
+    return () => { ownerRef.current = null; };
+  }, [scope]);
+
+  return useCallback((read: (current: () => boolean) => Promise<void>, reason: ChatReadReason) => {
+    const owner = ownerRef.current;
+    const visible = () => ownerRef.current === owner && scope.epoch === getSessionEpoch() && !document.hidden;
+    if (!owner || owner.scope !== scope || !visible()) return Promise.resolve();
+    if (owner.flight) {
+      if (reason !== 'poll') owner.pending = true;
+      if (reason === 'invalidate') owner.sequence++;
+      return owner.flight;
+    }
+    const drain = async () => {
+      const active = flights.current;
+      // Allow navigation past slow reads, but cap even obsolete requests during rapid switching.
+      if (active.size >= 3) await Promise.race(active);
+      while (visible()) {
+        owner.pending = false;
+        const sequence = ++owner.sequence;
+        const request = read(() => visible() && owner.sequence === sequence)
+          .catch(() => { /* Keep the last good projection until the next visible read. */ });
+        active.add(request);
+        await request;
+        active.delete(request);
+        if (!owner.pending) break;
+      }
+      owner.flight = undefined;
+    };
+    owner.flight = drain();
+    return owner.flight;
+  }, [scope]);
+}
+
+/** Reconcile once on foregrounding, then restart the full polling interval. */
+export function useVisibleChatPoll(read: (reason: ChatReadReason) => void, interval: number | null) {
+  const previous = useRef<{ read: typeof read; interval: number } | null>(null);
+  useEffect(() => {
+    if (!interval) return;
+    let timer: number | undefined;
+    let disposed = false;
+    const start = (reason: ChatReadReason) => {
+      if (disposed || document.hidden || timer !== undefined) return;
+      timer = window.setInterval(() => read('poll'), interval);
+      read(reason);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        window.clearInterval(timer);
+        timer = undefined;
+      } else {
+        start('invalidate');
+      }
+    };
+    // Let a superseded mount or StrictMode replay clean up before issuing requests.
+    const ended = previous.current?.read === read && previous.current.interval < interval;
+    previous.current = { read, interval };
+    void Promise.resolve().then(() => start(ended ? 'hint' : 'poll'));
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [interval, read]);
+}

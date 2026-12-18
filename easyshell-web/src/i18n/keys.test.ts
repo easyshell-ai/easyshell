@@ -3,6 +3,8 @@ import ts from 'typescript';
 import { classificationGuideFor } from './classificationGuide';
 import { loadLocale, SUPPORTED_LANGUAGES } from './localeResources';
 import { operationErrorLabels } from './operationErrorLabels';
+import { createInstance } from 'i18next';
+import { visibleError } from './visibleError';
 
 const LOCALES: Record<string, Record<string, unknown>> = Object.fromEntries(
   await Promise.all(SUPPORTED_LANGUAGES.map(async ({ code }) => [code, await loadLocale(code)] as const)),
@@ -30,6 +32,10 @@ const TRANSLATION_FILES = new Set([
   './inventoryDetailExperience.ts',
   './inventoryListExperience.ts',
   './inventoryTableExperience.ts',
+  './monitorRules.ts',
+  './planRules.ts',
+  './scheduleCalendar.ts',
+  './scheduledRuns.ts',
   './localeResources.ts',
 ]);
 
@@ -59,6 +65,20 @@ function placeholders(value: string): string[] {
 const STATIC_KEY = /\bt\(\s*(['"])([^'"]+)\1([\s\S]{0,400}?)\)/g;
 
 describe('i18n bundles', () => {
+  it('renders a recovered failure in the active language and falls back locally for unknown codes', async () => {
+    const ui = createInstance();
+    await ui.init({ lng: 'en-US', fallbackLng: false, resources: {
+      'en-US': { translation: LOCALES['en-US'] }, 'zh-CN': { translation: LOCALES['zh-CN'] },
+    } });
+    const render = (code: string) => visibleError(ui.t, '', ui.t('common.requestFailed'), code);
+    const english = render('MODEL_STREAM_TIMEOUT');
+    expect(english).toBe(ui.t('errors.MODEL_STREAM_TIMEOUT'));
+    await ui.changeLanguage('zh-CN');
+    expect(render('MODEL_STREAM_TIMEOUT')).toBe(ui.t('errors.MODEL_STREAM_TIMEOUT'));
+    expect(render('MODEL_STREAM_TIMEOUT')).not.toBe(english);
+    expect(render('FUTURE_MODEL_ERROR')).toBe(ui.t('common.requestFailed'));
+  });
+
   const en = flatEntries(LOCALES['en-US']);
   const enKeys = [...en.keys()].sort();
   const localeEntries = Object.fromEntries(Object.entries(LOCALES).map(([locale, bundle]) => [locale, flatEntries(bundle)]));

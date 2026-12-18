@@ -467,13 +467,13 @@ export default function SecurityPage({
             <strong>{overview?.bySeverity?.MEDIUM ?? '—'}</strong>
             <span>{t('security.severity.MEDIUM')}</span>
           </button>
-          <button type="button" data-tone="info" onClick={() => setActiveTab('scans')}>
-            <strong>{overview?.activeScans ?? '—'}</strong>
-            <span>{t('security.console.activeScans')}</span>
-          </button>
           <button type="button" data-tone="success" onClick={() => { setActiveTab('findings'); resetFilters(); setSeverity('LOW'); }}>
             <strong>{overview?.bySeverity?.LOW ?? '—'}</strong>
             <span>{t('security.severity.LOW')}</span>
+          </button>
+          <button type="button" data-tone="info" onClick={() => setActiveTab('scans')}>
+            <strong>{overview?.activeScans ?? '—'}</strong>
+            <span>{t('security.console.activeScans')}</span>
           </button>
         </div>
         <Tabs

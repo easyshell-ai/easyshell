@@ -43,11 +43,9 @@ vi.mock('../api/ai', () => ({
   deleteChatSession: vi.fn(),
   approveExecution: vi.fn(), rejectExecution: vi.fn(),
   saveProcessData: vi.fn().mockResolvedValue({ code: 200 }),
-  confirmPlan: vi.fn(), rejectPlan: vi.fn(),
-  approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   decidePlatformOperation: vi.fn(),
 }));
-vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
+vi.mock('../api/cluster', () => ({ getChatClusterTargets: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('antd', () => ({
   Input: { TextArea: () => null },
@@ -165,6 +163,22 @@ describe('history pagination', () => {
     expect(hook.result.current.messages.filter(item => item.id === 3)).toHaveLength(1);
     expect(hook.result.current.hasOlderMessages).toBe(false);
     expect(hook.result.current.oldestMessageId).toBe(1);
+  });
+
+  it('does not retire a pending row against older pages or revive it when a later view hides the receipt', async () => {
+    mocks.recovery.mockResolvedValue(recoveryPage('session', [message(3)], { hasMoreMessages: true, nextBeforeId: 3 }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => { hook.result.current.handleSelectSession('session'); });
+    act(() => { hook.result.current.addPendingOutgoing('message-1'); });
+    mocks.page.mockResolvedValue({ code: 200, data: { items: [message(1)], hasMore: false } });
+    await act(async () => { await hook.result.current.loadOlderMessages('session'); });
+    expect(hook.result.current.pendingMessages).toHaveLength(1);
+    mocks.recovery.mockResolvedValue(recoveryPage('session', [{ ...message(5), content: 'message-1' }]));
+    await act(async () => { await hook.result.current.reloadCurrentSessionHistory(); });
+    expect(hook.result.current.pendingMessages).toEqual([]);
+    mocks.recovery.mockResolvedValue(recoveryPage('session', []));
+    await act(async () => { await hook.result.current.reloadCurrentSessionHistory(); });
+    expect(hook.result.current.pendingMessages).toEqual([]);
   });
 
   it('resets the older cursor on session switch and restores cached pages', async () => {

@@ -6,6 +6,11 @@ import { inventoryBatchExperienceFor } from './inventoryBatchExperience';
 import { inventoryDetailExperienceFor } from './inventoryDetailExperience';
 import { inventoryListExperienceFor } from './inventoryListExperience';
 import { inventoryTableExperienceFor } from './inventoryTableExperience';
+import { monitorRules } from './monitorRules';
+import { planRules } from './planRules';
+import opsPlanForm from './opsPlanForm.json';
+import { scheduledRuns } from './scheduledRuns';
+import { calendarLabels } from './scheduleCalendar';
 
 export type SupportedLanguage =
   | 'zh-CN' | 'zh-TW' | 'en-US'
@@ -68,5 +73,10 @@ export async function loadLocale(language: SupportedLanguage): Promise<Record<st
     inventoryDetailExperience: inventoryDetailExperienceFor(language),
     inventoryListExperience: inventoryListExperienceFor(language),
     inventoryTableExperience: inventoryTableExperienceFor(language),
+    monitorRules: monitorRules[language],
+    planRules: planRules[language],
+    opsPlanForm: opsPlanForm[language],
+    scheduledRuns: scheduledRuns[language],
+    calendar: calendarLabels(language),
   };
 }

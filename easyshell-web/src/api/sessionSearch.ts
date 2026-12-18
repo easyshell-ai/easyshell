@@ -4,6 +4,7 @@ import type { ApiResponse } from '../types';
 export interface ChatSessionSearchResult {
   sessionId: string;
   title: string;
+  titlePending?: boolean;
   snippet?: string | null;
   updatedAt?: string | null;
   archived: boolean;

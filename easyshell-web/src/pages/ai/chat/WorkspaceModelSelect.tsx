@@ -31,12 +31,13 @@ export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
   disabled?: boolean;
   mobile?: boolean;
   inForm?: boolean;
+  id?: string;
 }
 
 /** Empty strings deliberately delegate provider/model resolution to the selected agent. */
 export default function WorkspaceModelSelect({
   provider, model, onChange, reasoningEffort = '', onReasoningEffortChange,
-  groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false, inForm = false,
+  groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false, inForm = false, id,
 }: WorkspaceModelSelectProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -44,7 +45,8 @@ export default function WorkspaceModelSelect({
   const value = JSON.stringify([provider, model]);
   const options = [
     { key: 'inherit', label: t('workspaceModels.inheritance'), options: [
-      { value: JSON.stringify(['', '']), label: t('workspaceModels.inherit'), search: '', disabled: false },
+      { value: JSON.stringify(['', '']), label: inForm ? t('workspaceModels.formInherit') : t('workspaceModels.inherit'),
+        search: '', disabled: false },
     ] },
     ...groups.filter(group => group.models.length).map(group => ({
       key: `provider:${group.provider}`,
@@ -154,7 +156,7 @@ export default function WorkspaceModelSelect({
         {onReasoningEffortChange && reasoningEffort && <EffortBarsIcon level={reasoningEffort} />}
         <DownOutlined className="workspace-codex-chevron" aria-hidden />
       </button>
-      <ComposerSheet title={t('workspaceModels.label')} open={open} onClose={() => setOpen(false)}>
+      <ComposerSheet compact title={t('workspaceModels.label')} open={open} onClose={() => setOpen(false)}>
         <Input
           className="workspace-composer-sheet-search"
           aria-label={t('workspaceModels.label')}
@@ -171,7 +173,7 @@ export default function WorkspaceModelSelect({
         {status === 'loading' && <Spin />}
         {visibleGroups.map(group => (
           <section className="workspace-composer-sheet-group" key={group.key}>
-            <h3>{group.label}</h3>
+            {group.key !== 'inherit' && <h3>{group.label}</h3>}
             {group.options.map(option => (
               <ComposerSheetOption key={option.value} selected={option.value === value} disabled={disabled || option.disabled}
                 onClick={() => { chooseModel(option.value); setOpen(false); }}>
@@ -187,7 +189,8 @@ export default function WorkspaceModelSelect({
 
   return <div className="workspace-model-wrap">
     <Select
-      aria-label={t('workspaceModels.label')}
+      id={id}
+      aria-label={inForm ? t('workspaceModels.formLabel') : t('workspaceModels.label')}
       value={value}
       options={options}
       loading={status === 'loading'}
@@ -214,7 +217,8 @@ export default function WorkspaceModelSelect({
           {effortPicker}
         </div>
       )}
-      popupMatchSelectWidth={false}
+      popupMatchSelectWidth={inForm}
+      styles={inForm ? { popup: { root: { maxWidth: 'calc(100vw - 24px)' } } } : undefined}
       className="workspace-model"
       size={inForm ? 'middle' : 'small'}
       variant={inForm ? 'outlined' : 'borderless'}

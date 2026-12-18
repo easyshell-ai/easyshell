@@ -6,7 +6,10 @@ interface ChatResumeSignalOptions {
   isStreaming: boolean;
   hasPendingQueue: boolean;
   waitingForInput: boolean;
-  workspaceStatus?: WorkspaceSessionStatus;
+  streamingRunId?: string;
+  settledRunId?: string;
+  disabled?: boolean;
+  workspaceStatus?: Pick<WorkspaceSessionStatus, 'sessionId' | 'runId' | 'runStatus'>;
 }
 
 interface ResumeDetail {
@@ -28,11 +31,10 @@ function emitResume(detail: ResumeDetail) {
  * This hook never sends a queue request. It only lets useAiChat recover/attach.
  */
 export function useChatResumeSignals({
-  sessionId, isStreaming, hasPendingQueue, waitingForInput, workspaceStatus,
+  sessionId, isStreaming, hasPendingQueue, waitingForInput, workspaceStatus, streamingRunId, settledRunId, disabled,
 }: ChatResumeSignalOptions) {
   const previousSession = useRef<string | null>(null);
   const wasStreaming = useRef(false);
-  const streamingSession = useRef<string | null>(null);
   const lastRunId = useRef<string | null>(null);
   const attachedRunId = useRef<string | null>(null);
   const endedRunId = useRef<string | null>(null);
@@ -41,42 +43,65 @@ export function useChatResumeSignals({
     if (previousSession.current === sessionId) return;
     previousSession.current = sessionId;
     wasStreaming.current = false;
-    streamingSession.current = null;
     lastRunId.current = null;
     attachedRunId.current = null;
     endedRunId.current = null;
   }, [sessionId]);
 
   useEffect(() => {
+    // Stop detaches the reader before the server has finished. Defer both the
+    // same-run and the next-run decision until status verification completes.
+    if (disabled) {
+      attachedRunId.current = null;
+      return;
+    }
     const endedRunAfterStream = wasStreaming.current && !isStreaming;
     if (endedRunAfterStream) {
       const afterRunId = lastRunId.current;
-      if (afterRunId) attachedRunId.current = afterRunId;
+      attachedRunId.current = null;
+      const disconnected = workspaceStatus?.runId === afterRunId && afterRunId !== settledRunId
+        && (workspaceStatus?.runStatus === 'RUNNING' || workspaceStatus?.runStatus === 'STOPPING');
       const key = sessionId && afterRunId ? `${sessionId}:${afterRunId}` : null;
-      if (sessionId && hasPendingQueue && !waitingForInput && afterRunId
+      if (!disconnected && sessionId && hasPendingQueue && !waitingForInput && afterRunId
           && endedRunId.current !== key) {
         endedRunId.current = key;
         emitResume({ sessionId, afterRunId });
       }
-      streamingSession.current = null;
     }
-    if (isStreaming && sessionId) streamingSession.current = sessionId;
+    if (isStreaming && streamingRunId) lastRunId.current = streamingRunId;
     wasStreaming.current = isStreaming;
-  }, [isStreaming, sessionId, hasPendingQueue, waitingForInput]);
+  }, [isStreaming, sessionId, hasPendingQueue, waitingForInput, workspaceStatus, streamingRunId, settledRunId, disabled]);
 
   useEffect(() => {
-    if (!sessionId || !workspaceStatus?.runId) return;
+    if (disabled || !sessionId || !workspaceStatus?.runId || workspaceStatus.sessionId !== sessionId) return;
     const running = workspaceStatus.runStatus === 'RUNNING' || workspaceStatus.runStatus === 'STOPPING';
-    if (!running) return;
-    lastRunId.current = workspaceStatus.runId;
+    if (!running || settledRunId === workspaceStatus.runId) return;
     if (isStreaming) {
-      streamingSession.current = sessionId;
-      attachedRunId.current = workspaceStatus.runId;
+      lastRunId.current = streamingRunId || workspaceStatus.runId;
+      attachedRunId.current = lastRunId.current;
       return;
     }
-    if (streamingSession.current === sessionId) return;
+    lastRunId.current = workspaceStatus.runId;
     if (attachedRunId.current === workspaceStatus.runId) return;
     attachedRunId.current = workspaceStatus.runId;
     emitResume({ sessionId, runId: workspaceStatus.runId });
-  }, [sessionId, isStreaming, workspaceStatus]);
+  }, [sessionId, isStreaming, workspaceStatus, streamingRunId, settledRunId, disabled]);
+
+  // The attach GET has a bounded budget. A later poll or foreground wake may
+  // need to attach the same run again if no reader ever became active.
+  useEffect(() => {
+    if (disabled || !sessionId || isStreaming || !workspaceStatus?.runId
+      || workspaceStatus.sessionId !== sessionId || workspaceStatus.runId === settledRunId
+      || !['RUNNING', 'STOPPING'].includes(workspaceStatus.runStatus)) return;
+    const runId = workspaceStatus.runId;
+    const wake = () => { if (!document.hidden) emitResume({ sessionId, runId }); };
+    const timer = window.setInterval(wake, 20_000);
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [sessionId, isStreaming, workspaceStatus?.sessionId, workspaceStatus?.runId, workspaceStatus?.runStatus, settledRunId, disabled]);
 }

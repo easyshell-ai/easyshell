@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Spin, theme } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
+import {
+  ArrowDownOutlined, ArrowUpOutlined, DesktopOutlined, HistoryOutlined, LineChartOutlined, SecurityScanOutlined,
+} from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { ApprovalCard } from './components';
 import LiveReply from './LiveReply';
 import type { LiveReplyReader } from './liveReplyStore';
-import { SUGGESTED_PROMPTS } from './constants';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
 import MessageRow from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
-import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import type { AiChatCompaction, ApprovalRequest, ChatRunState, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment, TerminalChatReply } from './types';
+import { settledRun } from './chatLifecycle';
+import EvidenceCards from './EvidenceCards';
 import ContextCompactionNotice from './ContextCompactionNotice';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
@@ -23,6 +26,13 @@ import { buildChatTimeline, sortChatMessages } from './timeline';
 import { useChatScroll } from './useChatScroll';
 import { EMPTY_SHELL_INVOCATIONS } from './shellInvocations';
 import './chat-workspace.css';
+
+const suggestedPrompts = [
+  { icon: DesktopOutlined, text: 'chat.prompt1' },
+  { icon: HistoryOutlined, text: 'chat.prompt2' },
+  { icon: LineChartOutlined, text: 'chat.prompt3' },
+  { icon: SecurityScanOutlined, text: 'chat.prompt4' },
+];
 
 const PLATFORM_ACTION_KEYS: Record<string, string> = {
   ADD_CLUSTER_MEMBERS: 'add',
@@ -61,6 +71,7 @@ function useLatestRef<T>(value: T) {
 
 interface ChatMessagesProps {
   contextActionsDisabled?: boolean;
+  /** Active context in server order, including messages outside the rendered page. */
   trustedContextMessages?: ReadonlySet<ChatContextMessage>;
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
@@ -85,6 +96,7 @@ interface ChatMessagesProps {
   streamingPlan: ExecutionPlan | null;
   streamingStepIndex: number;
   streamingRunId?: string;
+  terminalReply?: TerminalChatReply;
   streamingAgent: string;
   streamingStepDescription: string;
   streamingToolCalls: AiToolCall[];
@@ -101,17 +113,16 @@ interface ChatMessagesProps {
   shellInvocations?: ShellInvocation[];
   pendingPlatformOperations?: PlatformOperationRequest[];
   onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
-  planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
-  planConfirmLoading?: boolean;
   currentSessionId: string;
+  opsIncident?: boolean;
   pendingQuestions?: ChatQuestion[];
   questionHistory?: ChatQuestion[];
   answeringQuestionId?: string | null;
   onDecideQuestion?: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
   runEnded?: boolean;
-  investigationFailure?: string;
+  runState?: ChatRunState;
   /** Optimistic user turns that the server has not persisted yet. */
   pendingMessages?: PendingChatMessage[];
   chatView?: number;
@@ -123,12 +134,6 @@ interface ChatMessagesProps {
   onApprove: (taskId: string) => void;
   onAlwaysApprove?: (taskId: string) => void;
   onReject: (taskId: string) => void;
-  onConfirmPlan: () => void;
-  onRejectPlan: () => void;
-  checkpointSteps: ReadonlySet<number>;
-  onApproveCheckpoint: (stepIndex: number) => void;
-  onRejectCheckpoint: (stepIndex: number) => void;
-  checkpointLoading?: number | null;
 }
 
 function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null {
@@ -170,15 +175,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   messages, showSuggestions = true, setupDetails, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
   hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
   compaction,
-  streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
-  planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
+  streamingRunId, terminalReply, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
+  reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
-  shellInvocations = EMPTY_SHELL_INVOCATIONS, planConfirmLoading, currentSessionId,
+  shellInvocations = EMPTY_SHELL_INVOCATIONS, currentSessionId, opsIncident = false,
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
-  answeringQuestionId = null, onDecideQuestion, runEnded = false, investigationFailure, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
+  answeringQuestionId = null, onDecideQuestion, runEnded = false, runState, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
   onCopyMessage, onSuggestedPrompt,
-  onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onAlwaysApprove, onReject,
-  checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
+  onViewProcess, onApprove, onAlwaysApprove, onReject,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -186,6 +190,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const terminal = terminalReply?.sessionId === currentSessionId ? terminalReply : undefined;
   const shellInvocationsById = useMemo(
     () => new Map(shellInvocations.map(item => [item.invocationId, item])),
     [shellInvocations],
@@ -247,6 +252,24 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }), [orderedMessages, beforeLivePending, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
   const messageIndexById = useMemo(() => new Map(orderedMessages.map((message, index) => [message.id, index])), [orderedMessages]);
   const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
+  const tailCovered = loading || isStreaming || !!terminal?.runId || terminal?.assistantMessageId != null;
+  const unansweredTurns = useMemo(() => {
+    const unanswered = new Set<ChatContextMessage>();
+    if (!currentSessionId || !trustedContextMessages || loadingMessages || !liveReplySelected) return unanswered;
+    // Only a new submission or a settled tail can close an unanswered turn.
+    // A page boundary, tool row or interleaved timeline card cannot.
+    let question: ChatContextMessage | undefined;
+    for (const message of trustedContextMessages) {
+      if (message.role === 'assistant') question = undefined;
+      if (message.role !== 'user' || !isOwnChatMessage(message, currentSessionId) || message.toolName != null
+        || !Number.isSafeInteger(message.id) || message.id <= 0
+        || 'pendingState' in message || pendingMessageIds.has(message.id)) continue;
+      if (question) unanswered.add(question);
+      question = message;
+    }
+    if (question && !tailCovered) unanswered.add(question);
+    return unanswered;
+  }, [currentSessionId, trustedContextMessages, loadingMessages, liveReplySelected, pendingMessageIds, tailCovered]);
   const {
     resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
     storedToolCallIdsByMessage, storedAnchorByApprovalTaskId, storedQuestionOwner,
@@ -259,6 +282,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const questionOwner = new Map<string, number>();
     const ambiguousTaskIds = new Set<string>();
     for (const msg of orderedMessages) {
+      if (msg.role === 'background') continue;
       results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
         ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
           if (shown.has(result.callId)) return false;
@@ -415,9 +439,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }, [onRevertMessageRef]);
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
+  const settled = !liveActive && !loading && !loadingMessages && runState?.sessionId === currentSessionId
+    && settledRun(runState) ? runState : undefined;
+  const failed = settled?.status === 'FAILED';
+  const interrupted = settled?.status === 'INTERRUPTED' || settled?.status === 'UNKNOWN';
   // Never flash the New Chat welcome view while switching/hydrating an existing session.
   const showWelcome = showSuggestions && timelineEntries.length === 0 && afterLivePending.length === 0
-    && !loading && !loadingMessages && !investigationFailure;
+    && !loading && !loadingMessages && !failed && !interrupted;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.
   // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
@@ -556,14 +584,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               {t('workspace.welcomeDescription')}
             </p>
             <div className="workspace-suggestions">
-              {SUGGESTED_PROMPTS.map((item) => (
+              {suggestedPrompts.map(({ icon: Icon, text }) => (
                 <button
-                  type="button" key={item.text} className="workspace-suggestion"
-                  onClick={() => onSuggestedPrompt(t(item.text))}
+                  type="button" key={text} className="workspace-suggestion"
+                  onClick={() => onSuggestedPrompt(t(text))}
                   style={{ color: token.colorText, background: token.colorBgContainer, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG }}
                 >
-                  <span aria-hidden="true">{item.icon}</span>
-                  <span style={{ flex: 1 }}>{t(item.text)}</span>
+                  <Icon aria-hidden className="workspace-suggestion-icon" />
+                  <span style={{ flex: 1 }}>{t(text)}</span>
                   <ArrowUpOutlined aria-hidden="true" rotate={45} style={{ color: token.colorTextTertiary, marginTop: 5 }} />
                 </button>
               ))}
@@ -599,12 +627,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const isUser = msg.role === 'user';
               const messageIndex = messageIndexById.get(msg.id);
               const nextMessage = messageIndex != null ? orderedMessages[messageIndex + 1] : undefined;
-               const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
-               // A display-only assistant row doesn't make the last persisted
-               // assistant ineligible as a branch boundary.
-               const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
-               const canBranch = trusted && !!onBranchMessage && (isUser
-                 || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
+              const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
+              // A display-only assistant row doesn't make the last persisted
+              // assistant ineligible as a branch boundary.
+              const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
+              const canBranch = trusted && !!onBranchMessage && (isUser
+                || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
+              const provisional = terminal?.message?.id === msg.id && msg.sessionId === currentSessionId;
               const storedSegments = isPending ? undefined : storedSegmentsByMessage.get(msg.id);
               const showHistoricalChildren = !isPending && !storedSegments && !lastSegmentedDelegateId
                  && !liveOwnsChildren && msg.id === fallbackChildMessageId;
@@ -633,13 +662,22 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   onCopy={handleCopy}
                    onBranch={trusted && onBranchMessage ? handleBranchMessage : undefined}
                    onRevert={trusted && onRevertMessage ? handleRevertMessage : undefined}
+                  evidenceRunId={provisional ? terminal?.runId : undefined}
+                  evidenceMessageId={provisional ? terminal?.assistantMessageId ?? undefined
+                    : trustedContextMessages?.has(msg) && !isPending ? msg.id : undefined}
+                  evidenceView={chatView}
+                  readOnlyEvidence={!liveReplySelected}
+                  latestEvidence={!liveActive && !loadingMessages && !nextMessage && !(provisional && terminal?.assistantMessageId)}
+                  onExpandEvidence={suspendFollow}
                 />
+                {unansweredTurns.has(msg) && <EvidenceCards key={`${currentSessionId}:${msg.id}`}
+                  sessionId={currentSessionId} messageId={msg.id} actionsOnly onExpand={suspendFollow} />}
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
             })}
           </>}
           <LiveReply active={liveActive} reply={liveReply} waitingForInput={waitingForInput}
-            childSessions={liveOwnsChildren ? childSessions : undefined} currentSessionId={currentSessionId}
+            childSessions={liveOwnsChildren ? childSessions : undefined} opsIncident={opsIncident}
             streamingPlan={streamingPlan} streamingStepIndex={streamingStepIndex}
             streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
             streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
@@ -648,11 +686,11 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             shellInvocationsById={shellInvocationsById}
             renderPlatformOperation={renderPlatformOperation}
             platformOperationIds={pendingPlatformOperations.map(operation => operation.operationId)}
-            planConfirmationStatus={planConfirmationStatus} reviewResult={reviewResult}
-            parallelProgress={parallelProgress} planConfirmLoading={planConfirmLoading}
-            onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
-            onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
-            checkpointLoading={checkpointLoading} />
+            reviewResult={reviewResult} parallelProgress={parallelProgress} />
+          {currentSessionId && liveActive && streamingRunId &&
+            <EvidenceCards key={streamingRunId} sessionId={currentSessionId} runId={streamingRunId} readOnly onExpand={suspendFollow} />}
+          {!liveActive && terminal?.runId && !terminal.message && !terminal.assistantMessageId &&
+            <EvidenceCards key={terminal.runId} sessionId={currentSessionId} runId={terminal.runId} readOnly latest onExpand={suspendFollow} />}
           {liveEndQuestions.map(question => renderQuestion(question.id))}
           {!liveActive && pendingPlatformOperations.map(operation => renderPlatformOperation(operation.operationId))}
           {afterLivePending.map(pendingMsg => (
@@ -672,9 +710,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             />
           ))}
           {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
-          {investigationFailure && !liveActive && <Alert type="error" showIcon className="workspace-run-failure"
-            title={t('workspace.investigationFailed')}
-            description={maskChatSecrets(visibleError(t, investigationFailure, t('common.error')))} />}
+          {failed && <Alert type="error" showIcon className="workspace-run-failure"
+            title={opsIncident ? t('workspace.investigationFailed') : t('common.error')}
+            description={settled.errorCode ? visibleError(t, '', t('common.requestFailed'), settled.errorCode) : undefined} />}
+          {interrupted && <Alert type="warning" showIcon className="workspace-run-failure" title={t('workspace.streamInterrupted')} />}
           {setupDetails}
           {!showWelcome && <>
             {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}

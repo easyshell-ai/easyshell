@@ -1,0 +1,12 @@
+{
+  "en-US": { "newRequest": "Start a separate request", "storage": "Couldn’t save the submission ID. Reopen the form and check browser storage." },
+  "zh-CN": { "newRequest": "另起一次新请求", "storage": "无法保存提交编号。请检查浏览器存储后重新打开表单。" },
+  "zh-TW": { "newRequest": "另開新請求", "storage": "無法儲存提交編號。請檢查瀏覽器儲存空間後重新開啟表單。" },
+  "ja-JP": { "newRequest": "別のリクエストを作成", "storage": "送信 ID を保存できません。ブラウザのストレージを確認し、フォームを開き直してください。" },
+  "ko-KR": { "newRequest": "별도 요청 시작", "storage": "제출 ID를 저장할 수 없습니다. 브라우저 저장소를 확인하고 양식을 다시 여세요." },
+  "de-DE": { "newRequest": "Separate Anfrage starten", "storage": "Die Anfrage-ID konnte nicht gespeichert werden. Prüfen Sie den Browserspeicher und öffnen Sie das Formular erneut." },
+  "fr-FR": { "newRequest": "Créer une autre demande", "storage": "Impossible d’enregistrer l’identifiant de la demande. Vérifiez le stockage du navigateur et rouvrez le formulaire." },
+  "es-ES": { "newRequest": "Iniciar otra solicitud", "storage": "No se pudo guardar el ID de la solicitud. Revisa el almacenamiento del navegador y vuelve a abrir el formulario." },
+  "pt-BR": { "newRequest": "Iniciar outra solicitação", "storage": "Não foi possível salvar o ID da solicitação. Confira o armazenamento do navegador e reabra o formulário." },
+  "ru-RU": { "newRequest": "Создать отдельный запрос", "storage": "Не удалось сохранить номер запроса. Проверьте хранилище браузера и заново откройте форму." }
+}

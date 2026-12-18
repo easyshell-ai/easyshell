@@ -1,4 +1,8 @@
-import type { AiChatMessage } from '../types';
+import type { AiChatMessage, AiChatSession } from '../types';
+
+export function chatTitle(session: Pick<AiChatSession, 'title' | 'titlePending'> | undefined, fallback: string): string {
+  return maskChatSecrets(session?.titlePending ? fallback : session?.title || fallback);
+}
 
 export function isOwnChatMessage(
   message: Pick<AiChatMessage, 'sessionId' | 'sourceSessionId'>,

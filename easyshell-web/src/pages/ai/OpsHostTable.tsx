@@ -5,13 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import type { Agent } from '../../types';
-import type { OpsRule } from '../../api/aiOps';
 import { opsHostConnection } from './opsPresentation';
+import type { PlanTrigger } from './planTriggers';
 
 export type PlanHost = { id: string; name: string; host?: Agent };
 
 export default function OpsHostTable({ rows, rules, loading, reload, clusters }: {
-  rows: PlanHost[]; rules?: OpsRule[]; loading: boolean; reload: () => void; clusters?: ReactNode;
+  rows: PlanHost[]; rules?: PlanTrigger[]; loading: boolean; reload: () => void; clusters?: ReactNode;
 }) {
   const { t } = useTranslation();
   const compact = useMediaQuery('(max-width: 767px)');
@@ -29,7 +29,12 @@ export default function OpsHostTable({ rows, rules, loading, reload, clusters }:
   };
   const counts = new Map<string, number>();
   for (const rule of rules ?? []) {
-    const ids = new Set(rule.instances.filter(item => item.status !== 'RETIRED').map(item => item.agentId));
+    const ids = new Set<string>();
+    if (rule.kind === 'host' && !rule.definition.deleted) {
+      for (const item of rule.definition.instances) if (item.status !== 'RETIRED') ids.add(item.agentId);
+    } else if (rule.kind === 'trigger' && rule.binding.row.probe.targetAgentId) {
+      ids.add(rule.binding.row.probe.targetAgentId);
+    }
     for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   return <section className="ops-plan-sheet ops-host-table" data-section="scope">

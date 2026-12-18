@@ -6,7 +6,7 @@ import { getChildChatSessions } from '../../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { AiChatSession } from '../../types';
 import type { WorkspaceStatusSnapshot } from '../../api/workspaceStatus';
-import { maskChatSecrets } from '../../utils/chatDisplay';
+import { chatTitle, maskChatSecrets } from '../../utils/chatDisplay';
 
 const statusLabelKeys = {
   RUNNING: 'childRunning', STOPPING: 'childStopping',
@@ -49,8 +49,9 @@ export function RunningSubagentsStrip({
         const meta = sessionById.get(status.sessionId);
         const state = status.active ? (status.runStatus === 'STOPPING' ? 'STOPPING' : 'RUNNING') : status.runStatus;
         const key = statusLabelKeys[state as keyof typeof statusLabelKeys] || statusLabelKeys.RUNNING;
-        const label = maskChatSecrets(meta?.agentName || meta?.title || status.sessionId);
-        const title = `${maskChatSecrets(meta?.title || status.sessionId)} · ${t(`workspace.${key}`)}`;
+        const name = chatTitle(meta, meta ? t('ai.chat.new_chat') : status.sessionId);
+        const label = meta?.agentName ? maskChatSecrets(meta.agentName) : name;
+        const title = `${name} · ${t(`workspace.${key}`)}`;
         return <button type="button" className="workspace-child-line-item" key={status.sessionId}
           title={title} onClick={() => onOpenSession(status.sessionId)}>
           <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
@@ -98,7 +99,7 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, w
   }, [parentSessionId, running, epoch]);
 
   const statuses = new Map((workspaceStatus?.sessions || []).map(item => [item.sessionId, item]));
-  const visible = sessions.filter(session => !session.archivedAt).slice(0, 8);
+  const visible = sessions.filter(session => session.parentSessionId === parentSessionId && !session.archivedAt).slice(0, 8);
   if (!parentSessionId || !visible.length) return null;
   return <div className="workspace-child-line" role="group" aria-label={t('workspace.childSessions')}>
     <span className="workspace-child-line-label"><TeamOutlined /> {t('workspace.childSessions')}</span>
@@ -107,11 +108,12 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, w
         const status = statuses.get(session.id);
         const state = status?.active ? 'RUNNING' : status?.runStatus || 'UNKNOWN';
         const key = statusLabelKeys[state as keyof typeof statusLabelKeys] || statusLabelKeys.UNKNOWN;
+        const name = chatTitle(session, t('ai.chat.new_chat'));
         return <button type="button" className="workspace-child-line-item" key={session.id}
-          title={`${maskChatSecrets(session.title === 'New chat' ? t('ai.chat.new_chat') : (session.title || session.id))} · ${t(`workspace.${key}`)}`}
+          title={`${name} · ${t(`workspace.${key}`)}`}
           onClick={() => onOpenSession(session.id)}>
           <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
-          <span>{maskChatSecrets(session.agentName || (session.title === 'New chat' ? t('ai.chat.new_chat') : session.title) || session.id)}</span>
+          <span>{session.agentName ? maskChatSecrets(session.agentName) : name}</span>
           <Typography.Text type="secondary">{t(`workspace.${key}`)}</Typography.Text>
         </button>;
       })}

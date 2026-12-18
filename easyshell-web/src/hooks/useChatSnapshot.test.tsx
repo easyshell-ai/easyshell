@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   approvalHistory: vi.fn(),
   shellInvocations: vi.fn(),
   approve: vi.fn(),
+  automatic: vi.fn(),
   reject: vi.fn(),
   decide: vi.fn(),
   work: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../api/request', () => ({
   },
 }));
 vi.mock('../api/ai', () => ({ approveExecution: mocks.approve, rejectExecution: mocks.reject }));
+vi.mock('../api/autoApprove', () => ({ confirmAutoApproval: mocks.automatic }));
 vi.mock('../api/chatSnapshot', () => ({ getChatSnapshot: mocks.snapshot }));
 vi.mock('../api/sessionApprovals', () => ({ getSessionApprovalHistory: mocks.approvalHistory }));
 vi.mock('../api/shellInvocations', () => ({ getShellInvocations: mocks.shellInvocations }));
@@ -53,18 +55,239 @@ beforeEach(() => {
   mocks.act.mockResolvedValue({ code: 200 });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(complete => { resolve = complete; });
+  return { promise, resolve };
+}
+
+function setHidden(hidden: boolean) {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+describe('session reads and account work', () => {
+  it('delivers questions and history without waiting for either auxiliary read or account work', async () => {
+    const shell = deferred();
+    const approvals = deferred();
+    const work = deferred();
+    mocks.shellInvocations.mockReturnValueOnce(shell.promise);
+    mocks.approvalHistory.mockReturnValueOnce(approvals.promise);
+    mocks.work.mockReturnValueOnce(work.promise);
+    const history = [{ ...pendingQuestion, id: 'answered', state: 'ANSWERED' }];
+    mocks.snapshot.mockResolvedValueOnce({ code: 200, data: { approvals: [], questions: [pendingQuestion], history } });
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    expect(hook.result.current.history).toEqual(history);
+    expect(hook.result.current.approvalHistory).toEqual([]);
+
+    const item = { taskId: 'done', state: 'SUCCESS', approvalStatus: 'approved' };
+    await act(async () => { approvals.resolve({ code: 200, data: [item] }); });
+    expect(hook.result.current.approvalHistory).toEqual([item]);
+    mocks.snapshot.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await hook.result.current.refresh(); });
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    expect(hook.result.current.approvalHistory).toContainEqual(item);
+    expect(mocks.shellInvocations).toHaveBeenCalledOnce();
+    await act(async () => {
+      shell.resolve({ code: 500 });
+      work.resolve({ code: 500 });
+    });
+    expect(hook.result.current.history).toEqual(history);
+  });
+
+  it('coalesces hints during an in-flight poll and preserves an optimistic approval through the handoff', async () => {
+    vi.useFakeTimers();
+    const first = deferred();
+    const next = deferred();
+    const slowShell = deferred();
+    mocks.snapshot.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    mocks.shellInvocations.mockReturnValueOnce(slowShell.promise);
+    const hook = renderHook((running: boolean) => useChatSnapshot('chat', running), { initialProps: true });
+    await act(async () => {});
+    const optimisticApproval = { id: 'new', sessionId: 'chat', canConfirm: false, name: 'Review' };
+    act(() => {
+      for (let i = 0; i < 20; i++) window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, {
+        detail: { sessionId: 'chat', optimisticApproval },
+      }));
+    });
+    hook.rerender(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(mocks.snapshot).toHaveBeenCalledOnce();
+    expect(mocks.shellInvocations).toHaveBeenCalledOnce();
+    expect(hook.result.current.approvals).toEqual([optimisticApproval]);
+    await act(async () => { first.resolve({ code: 200, data: { approvals: [], questions: [] } }); });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.approvals).toEqual([optimisticApproval]);
+    expect(hook.result.current.confirmedApprovals).toEqual([]);
+    const confirmed = { ...optimisticApproval, canConfirm: true, riskLevel: 'HIGH' };
+    await act(async () => { next.resolve({ code: 200, data: { approvals: [confirmed], questions: [pendingQuestion] } }); });
+    expect(hook.result.current.approvals).toEqual([confirmed]);
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    await act(async () => { slowShell.resolve({ code: 200, data: [] }); });
+    expect(mocks.shellInvocations).toHaveBeenCalledTimes(2);
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(mocks.work).toHaveBeenCalledOnce();
+  });
+
+  it('bounds rapid switches and discards queued work and answers from departed views, including the first A', async () => {
+    const a = deferred();
+    const b = deferred();
+    const c = deferred();
+    mocks.snapshot.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise).mockReturnValueOnce(c.promise);
+    const hook = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {
+      await Promise.resolve();
+      window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT));
+    });
+    for (const id of ['b', 'c', 'd', 'e', 'chat']) {
+      hook.rerender(id);
+      await act(async () => {});
+    }
+    expect(mocks.snapshot.mock.calls.map(call => call[0])).toEqual(['chat', 'b', 'c']);
+    await act(async () => { c.resolve({ code: 500 }); });
+    expect(mocks.snapshot.mock.calls.map(call => call[0])).toEqual(['chat', 'b', 'c', 'chat']);
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    await act(async () => {
+      a.resolve({ code: 200, data: { approvals: [{ id: 'stale' }], questions: [], history: [pendingQuestion] } });
+      b.resolve({ code: 500 });
+    });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(4);
+    expect(mocks.work).toHaveBeenCalledOnce();
+    expect(hook.result.current.confirmedApprovals).toEqual([]);
+    expect(hook.result.current.questions).toEqual([pendingQuestion]);
+    expect(hook.result.current.history).toEqual([]);
+  });
+
+  it('keeps account work across drafts and switches, and coalesces VIEW without reading a departed chat', async () => {
+    vi.useFakeTimers();
+    const row = { sessionId: 'a', state: 'IN_WORK', unreadCount: 2 };
+    const view = deferred();
+    mocks.act.mockReturnValueOnce(view.promise);
+    mocks.work.mockResolvedValueOnce({ code: 200, data: [row] });
+    const hook = renderHook((id: string | null) => useChatSnapshot(id, false), { initialProps: null as string | null });
+    await act(async () => {});
+    expect(hook.result.current.workStates.a).toEqual(row);
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+    hook.rerender('a');
+    await act(async () => {});
+    const oldView = hook.result.current;
+    act(() => { void oldView.act('b', 'VIEW'); });
+    hook.rerender('b');
+    await act(async () => {
+      view.resolve({ code: 200 });
+      await oldView.refresh();
+      await hook.result.current.act('c', 'VIEW');
+    });
+    hook.rerender('c');
+    await act(async () => {});
+    expect(hook.result.current.workStates.a).toEqual(row);
+    expect(mocks.work).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(mocks.work).toHaveBeenCalledTimes(2);
+    for (const read of [mocks.snapshot, mocks.approvalHistory, mocks.shellInvocations]) {
+      expect(read.mock.calls.map(call => call[0])).toEqual(['a', 'b', 'c']);
+    }
+    await act(async () => {
+      await hook.result.current.act('c', 'DONE');
+      await hook.result.current.act('b', 'REOPEN');
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(mocks.work).toHaveBeenCalledTimes(3);
+    expect(mocks.snapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('serializes work invalidations and rejects a late account response and action', async () => {
+    vi.useFakeTimers();
+    const oldWork = deferred();
+    const oldAction = deferred();
+    const current = { sessionId: 'new', state: 'IN_WORK' };
+    mocks.work.mockReturnValueOnce(oldWork.promise).mockResolvedValueOnce({ code: 200, data: [current] });
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {
+      await hook.result.current.act('chat', 'DONE');
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.work).toHaveBeenCalledOnce();
+    mocks.act.mockReturnValueOnce(oldAction.promise);
+    act(() => { void hook.result.current.act('chat', 'REOPEN'); });
+    await act(async () => { ++mocks.epoch; mocks.listeners.forEach(listener => listener()); });
+    expect(hook.result.current.workStates).toEqual({ new: current });
+    await act(async () => {
+      oldWork.resolve({ code: 200, data: [{ sessionId: 'old' }] });
+      oldAction.resolve({ code: 200 });
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(mocks.work).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.workStates).toEqual({ new: current });
+  });
+
+  it('applies only a post-mutation work read if the initial list was still in flight', async () => {
+    vi.useFakeTimers();
+    const slow = deferred();
+    const fresh = { sessionId: 'chat', state: 'DONE' };
+    mocks.work.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ code: 200, data: [fresh] });
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    await act(async () => {
+      await hook.result.current.act('chat', 'DONE');
+      slow.resolve({ code: 200, data: [{ ...fresh, state: 'IN_WORK' }] });
+    });
+    expect(hook.result.current.workStates).toEqual({});
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(hook.result.current.workStates).toEqual({ chat: fresh });
+    expect(mocks.snapshot).toHaveBeenCalledOnce();
+    expect(mocks.work).toHaveBeenCalledTimes(2);
+  });
+
+  it('does no hidden reads, reconciles once on resume, and polls work independently of streaming', async () => {
+    vi.useFakeTimers();
+    setHidden(true);
+    const hook = renderHook(() => useChatSnapshot('chat', true));
+    const reads = [mocks.snapshot, mocks.approvalHistory, mocks.shellInvocations, mocks.work];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT));
+      await hook.result.current.refresh();
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    await act(async () => { setHidden(false); });
+    for (const read of reads) expect(read).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(4);
+    expect(mocks.work).toHaveBeenCalledOnce();
+    await act(async () => {
+      setHidden(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      setHidden(false);
+    });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(5);
+    expect(mocks.work).toHaveBeenCalledTimes(2);
+  });
+});
 
 it('uses the investigation marker only for the selected session', async () => {
   mocks.snapshot.mockImplementation(async (id: string) => ({
     code: 200,
-    data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: id === 'manual' },
+    data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: id === 'manual',
+      opsSession: id === 'opaque' ? 'INCIDENT' : null },
   }));
   const hook = renderHook(({ id }) => useChatSnapshot(id, false), { initialProps: { id: 'ordinary' } });
   await act(async () => {});
   expect(hook.result.current.securityInvestigation).toBe(false);
 
+  hook.rerender({ id: 'opaque' });
+  await act(async () => {});
+  expect(hook.result.current.opsSession).toBe('INCIDENT');
   hook.rerender({ id: 'manual' });
+  expect(hook.result.current.opsSession).toBeUndefined();
   expect(hook.result.current.securityInvestigation).toBeUndefined();
   await act(async () => {});
   expect(hook.result.current.securityInvestigation).toBe(true);
@@ -169,6 +392,40 @@ describe('useChatSnapshot Shell invocations', () => {
 });
 
 describe('useChatSnapshot question decisions', () => {
+  it('ignores an old answer and its cleanup after A/B/A while the new view is submitting', async () => {
+    const first = deferred();
+    const second = deferred();
+    mocks.decide.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const hook = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {});
+    const old = hook.result.current;
+    const decision = { action: 'SKIP' as const, expectedVersion: 1 };
+    act(() => { void old.decide('old', decision); });
+    hook.rerender('other');
+    await act(async () => {});
+    hook.rerender('chat');
+    await act(async () => {});
+    const resumed = vi.fn();
+    window.addEventListener('easyshell:chat-resumed', resumed);
+    try {
+      act(() => { void hook.result.current.decide('new', decision); });
+      await act(async () => {
+        expect(await old.decide('old', decision)).toBe(false);
+        first.resolve({ code: 200, data: { question: { ...pendingQuestion, state: 'SKIPPED' }, suspended: true } });
+      });
+      expect(mocks.decide).toHaveBeenCalledTimes(2);
+      expect(mocks.snapshot).toHaveBeenCalledTimes(3);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(hook.result.current.answering).toBe('new');
+      expect(hook.result.current.history).toEqual([]);
+      await act(async () => { second.resolve({ code: 409, errorCode: 'QUESTION_RUN_ENDED' }); });
+      expect(hook.result.current.answering).toBeNull();
+      expect(hook.result.current.runEnded).toBe(true);
+    } finally {
+      window.removeEventListener('easyshell:chat-resumed', resumed);
+    }
+  });
+
   it('reattaches once after the streamed MCP lookup is approved automatically', async () => {
     const decision = { ...pendingQuestion, runId: 'original-run', requestType: 'MCP_APPROVAL',
       state: 'ANSWERED', automaticallyApproved: true };
@@ -219,6 +476,32 @@ describe('useChatSnapshot question decisions', () => {
 });
 
 describe('useChatSnapshot stability, generation guard, and shell approval decisions', () => {
+  it('rejects optimistic, child and stale automatic requests and never falls back to a manual decision on conflict', async () => {
+    const pending = { sessionId: 'chat', name: 'Inspect', canConfirm: true, approvalStatus: 'pending', riskLevel: 'LOW' };
+    const approvals = [{ ...pending, id: 'waiting' }, { ...pending, id: 'child-task', sessionId: 'child' }];
+    mocks.snapshot.mockResolvedValue({ code: 200, data: { approvals, securityInvestigation: false } });
+    mocks.automatic.mockResolvedValue({ code: 409 });
+    const hook = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {});
+    const original = hook.result.current.autoApprove;
+    await act(async () => {
+      await original('waiting', 0);
+      await original('child-task', 1);
+      await original('optimistic', 1, { name: 'Preview', sessionId: 'chat' });
+    });
+    expect(mocks.automatic).not.toHaveBeenCalled();
+    hook.rerender('other');
+    hook.rerender('chat');
+    await act(async () => { await original('waiting', 1); });
+    expect(mocks.automatic).not.toHaveBeenCalled();
+    await act(async () => { expect((await hook.result.current.autoApprove('waiting', 7)).ok).toBe(false); });
+    expect(mocks.automatic).toHaveBeenCalledExactlyOnceWith('chat', 'waiting', 7);
+    expect(mocks.approve).not.toHaveBeenCalled();
+    expect(hook.result.current.approvals).toEqual(approvals);
+    await act(async () => { await hook.result.current.approve('waiting'); });
+    expect(mocks.approve).toHaveBeenCalledExactlyOnceWith('waiting');
+  });
+
   it('preserves state references when consecutive polls return identical data', async () => {
     const hook = renderHook(() => useChatSnapshot('chat', true));
     await act(async () => {});
@@ -239,7 +522,7 @@ describe('useChatSnapshot stability, generation guard, and shell approval decisi
     expect(hook.result.current.workStates).toBe(initial.workStates);
   });
 
-  it('ignores out-of-order stale poll responses and preserves state on transient errors', async () => {
+  it('joins duplicate polls, invalidates pre-resume reads and preserves state on transient errors', async () => {
     let resolveSlow!: (value: unknown) => void;
     const slowPoll = new Promise(resolve => { resolveSlow = resolve; });
     mocks.snapshot
@@ -259,11 +542,14 @@ describe('useChatSnapshot stability, generation guard, and shell approval decisi
     expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_1']);
 
     let slowPromise!: Promise<void>;
-    act(() => { slowPromise = hook.result.current.refresh(); });
-    await act(async () => { await hook.result.current.refresh(); });
-    expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_2']);
-
-    // Stale slow poll resolves after the newer poll: must be discarded.
+    act(() => {
+      slowPromise = hook.result.current.refresh();
+      void hook.result.current.refresh();
+      setHidden(true);
+      setHidden(false);
+    });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.confirmedApprovals).toBeUndefined();
     await act(async () => {
       resolveSlow({ code: 200, data: {
         approvals: [{ id: 'task_stale', sessionId: 'chat', name: 'stale', canConfirm: true }],
@@ -271,7 +557,9 @@ describe('useChatSnapshot stability, generation guard, and shell approval decisi
       } });
       await slowPromise;
     });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(3);
     expect(hook.result.current.approvals.map(item => item.id)).toEqual(['task_2']);
+    expect(hook.result.current.questions).toEqual([]);
 
     // Transient poll failure keeps the last known approvals instead of clearing them.
     await act(async () => { await hook.result.current.refresh(); });

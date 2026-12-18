@@ -24,6 +24,177 @@ beforeEach(() => { vi.useFakeTimers(); sessionStorage.clear(); state.epoch = 0; 
 afterEach(() => { state.epoch++; for (const listener of [...state.listeners]) listener(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('process-local chat recovery', () => {
+  it('keeps one reader and its waterline through extended outages and a foreground wake', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    state.get.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ code: 200, data: snapshot() });
+    const event = vi.fn(), error = vi.fn(), done = vi.fn(), reconnecting = vi.fn();
+    sendChatRunStream(null, event, error, done, snapshot(), undefined, undefined, undefined, reconnecting);
+    await flush();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(5);
+    expect(reconnecting).toHaveBeenCalledWith(true);
+    expect(error).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    const before = fetchMock.mock.calls.length;
+    fetchMock.mockResolvedValueOnce(sse('id: 1\ndata: {"type":"CONTENT","content":"A"}\n\nid: 2\ndata: {"type":"CONTENT","content":"B"}\n\n'));
+    state.get.mockResolvedValueOnce({ code: 200, data: snapshot({ status: 'WAITING_INPUT', latestSequence: 2 }) });
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(before + 1);
+    expect(fetchMock.mock.calls.every(([url]) => url.endsWith('/run/events?after=1'))).toBe(true);
+    expect(event.mock.calls.filter(([e]) => e.type === 'CONTENT').map(([e]) => e.content)).toEqual(['A', 'B']);
+    expect(done).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalled();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it('retires the retry timer on access revocation and on explicit detach', async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: false, status: 403 });
+    vi.stubGlobal('fetch', fetchMock);
+    const error = vi.fn();
+    const controller = sendChatRunStream(null, vi.fn(), error, vi.fn(), snapshot());
+    await flush();
+    controller.abort();
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    sendChatRunStream(null, vi.fn(), error, vi.fn(), snapshot());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ status: 403, unavailable: true }));
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps the snapshot HTTP status distinct from the API code', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse('')));
+    state.get.mockRejectedValueOnce({ response: { status: 410, data: { code: 403 } } });
+    const error = vi.fn();
+    sendChatRunStream(null, vi.fn(), error, vi.fn(), snapshot());
+    await flush();
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 410, code: 403, unavailable: true }));
+  });
+
+  it('retries only the snapshot after a temporary failure and stops on an API denial', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    state.get.mockRejectedValueOnce({ response: { status: 503 }, message: 'HTTP 403' })
+      .mockResolvedValueOnce({ code: 401, message: 'HTTP 503' });
+    const error = vi.fn();
+    sendChatRunStream(null, vi.fn(), error, vi.fn(), snapshot());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 401, code: 401, unavailable: true }));
+    expect(state.get).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['ops_incident_original', 'ordinary'])('rejects reassignment without a review receipt (%s)', async requested => {
+    const run = snapshot({ sessionId: 'chat_1234567890abcdef', status: 'COMPLETED' });
+    const receipt = { code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } };
+    state.get.mockImplementation(async (url: string) => url === '/v1/auth/me' ? { code: 200, data: { id: 1 } } : receipt);
+    state.post.mockResolvedValueOnce(receipt);
+    const done = vi.fn(), error = vi.fn(), event = vi.fn();
+    sendChatRunStream({ sessionId: requested, message: 'Status?' }, event, error, done);
+    await flush();
+    expect(state.post).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'unresolved' }));
+    expect(event).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!)).toMatchObject({ requestedSessionId: requested });
+  });
+
+  it.each([false, true])('uses the same bound review receipt after a lost POST: %s', async lost => {
+    const run = snapshot({ sessionId: 'opaque-destination', status: 'COMPLETED' });
+    const reviewFork = { fromSessionId: 'opaque-origin', sessionId: run.sessionId, runId: run.runId };
+    const receipt = { code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, reviewFork, run } };
+    state.get.mockImplementation(async (url: string) => url === '/v1/auth/me' ? { code: 200, data: { id: 1 } } : receipt);
+    if (lost) state.post.mockRejectedValueOnce(new Error('offline'));
+    else state.post.mockResolvedValueOnce(receipt);
+    const event = vi.fn(), error = vi.fn(), done = vi.fn(), admit = vi.fn();
+    sendChatRunStream({ sessionId: reviewFork.fromSessionId, message: 'Status?' }, event, error, done, undefined, admit);
+    await flush();
+    expect(done).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalled();
+    expect(event).toHaveBeenCalledWith({ type: 'SESSION', sessionId: run.sessionId });
+    expect(admit).toHaveBeenCalledWith({ ...run, reviewFork });
+    expect(await recoverChatSubmission()).toEqual({ ...run, reviewFork });
+    expect(state.post).toHaveBeenCalledOnce();
+    expect(state.get).toHaveBeenLastCalledWith('/v1/ai/chat/runs/submission',
+      expect.objectContaining({ headers: state.post.mock.calls[0][2].headers }));
+  });
+
+  it.each(['fromSessionId', 'sessionId', 'runId'])('rejects a review receipt with a different %s', async field => {
+    const run = snapshot({ sessionId: 'chat_1234567890abcdef', status: 'COMPLETED' });
+    const requested = 'ops_incident_original';
+    const reviewFork = { fromSessionId: requested, sessionId: run.sessionId, runId: run.runId, [field]: 'other' };
+    const receipt = { code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, reviewFork, run } };
+    state.get.mockImplementation(async (url: string) => url === '/v1/auth/me' ? { code: 200, data: { id: 1 } } : receipt);
+    state.post.mockResolvedValueOnce(receipt);
+    const event = vi.fn(), error = vi.fn(), admit = vi.fn();
+    sendChatRunStream({ sessionId: requested, message: 'Status?' }, event, error, vi.fn(), undefined, admit);
+    await flush();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'unresolved' }));
+    expect(admit).not.toHaveBeenCalled();
+    expect(event).not.toHaveBeenCalled();
+    expect(state.post).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { requested: 'ops:15', returned: 'ops:16' },
+    { requested: undefined, returned: 'ops:15~forged' },
+    { requested: undefined, returned: 15 },
+  ])('keeps a forged incident fork unresolved through recovery: $returned', async ({ requested, returned }) => {
+    const run = snapshot({ sessionId: 'review', status: 'COMPLETED' });
+    const fork = { fromSessionId: 'original', sessionId: run.sessionId, runId: run.runId, incidentRef: 'ops:15' };
+    const result = { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId,
+      run: { ...run, reviewFork: fork }, reviewFork: { ...fork, incidentRef: returned } };
+    state.post.mockResolvedValueOnce({ code: 200, data: result });
+    state.get.mockImplementation(async (url: string) => ({ code: 200, data: url === '/v1/auth/me' ? { id: 1 } : result }));
+    const admit = vi.fn(), error = vi.fn(), event = vi.fn();
+    sendChatRunStream({ sessionId: 'original', message: 'Status?', incidentRef: requested }, event, error, vi.fn(), undefined, admit);
+    await flush();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'unresolved' }));
+    expect(admit).not.toHaveBeenCalled();
+    expect(event).not.toHaveBeenCalled();
+    await expect(recoverChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved' });
+    state.get.mockResolvedValueOnce({ code: 200, data: { id: 1 } })
+      .mockResolvedValueOnce({ code: 200, data: { ...result, reviewFork: fork } });
+    expect(await recoverChatSubmission()).toEqual({ ...run, reviewFork: fork });
+    expect(state.post).toHaveBeenCalledOnce();
+  });
+
+  it.each(['other-fork', 'gone', 'retired'])('keeps the committed review when a concurrent lookup returns %s', async stale => {
+    const key = 'easyshell-chat-submission';
+    const fromSessionId = 'source';
+    const receipt = (sessionId: string, runId: string) => ({
+      status: 'ASSOCIATED', sessionId, runId, reviewFork: { fromSessionId, sessionId, runId },
+      run: snapshot({ sessionId, runId, status: 'COMPLETED' }),
+    });
+    const committed = receipt('destination', 'accepted');
+    let finish!: (response: unknown) => void;
+    state.post.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const admit = vi.fn();
+    sendChatRunStream({ sessionId: fromSessionId, message: 'Review' }, vi.fn(), vi.fn(), vi.fn(), undefined, admit);
+    await flush();
+    let release!: (response: unknown) => void;
+    const pending = new Promise(resolve => { release = resolve; });
+    state.get.mockImplementation(async (url: string) => url === '/v1/auth/me' ? { code: 200, data: { id: 1 } } : pending);
+    const restore = vi.fn();
+    const late = recoverChatSubmission(undefined, restore);
+    await flush();
+    finish({ code: 200, data: committed });
+    await flush();
+    expect(admit).toHaveBeenCalledWith({ ...committed.run, reviewFork: committed.reviewFork });
+    const other = receipt('other-destination', 'other-run');
+    release({ code: 200, data: stale === 'retired' ? { status: 'RETIRED' }
+      : stale === 'gone' ? { ...other, sessionUnavailable: true, run: null } : other });
+    await expect(late).rejects.toMatchObject({ outcome: 'unresolved' });
+    expect(restore).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ sessionId: 'destination', runId: 'accepted' });
+    expect(state.post).toHaveBeenCalledOnce();
+  });
+
   it('rebuilds an evicted snapshot, handles reset without an id and resumes only GET at its waterline', async () => {
     const initial = { ...snapshot(), oldestSequence: 90, latestSequence: 601, content: 'AB',
       presentationEvents: [{ type: 'PLAN_CONFIRMED' }], finalized: false } as ChatRunSnapshot;
@@ -46,6 +217,215 @@ describe('process-local chat recovery', () => {
     expect(state.post).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
     expect(done).toHaveBeenCalledOnce();
+  });
+
+  it('decodes split UTF-8, CRLF and CR lines, multiline data and comments without advancing on heartbeats', async () => {
+    const bytes = new TextEncoder().encode(':heartbeat\r\n\r\nevent:heartbeat\r\ndata:{}\r\n\r\n'
+      + 'id:99\r\nid:2\r\nretry:500\r\ndata:{"type":"CONTENT",\r\n:comment\r\ndata: "content":"✓"}\r\n\r\n'
+      + 'id:3\rdata:{"type":"CONTENT","content":"C"}\r\r'
+      + 'id:4\ndata:{"type":"CONTENT","content":"incomplete"}\n');
+    const body = new ReadableStream({ start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body }));
+    state.get.mockResolvedValue({ code: 200, data: snapshot({ status: 'COMPLETED', latestSequence: 3 }) });
+    const event = vi.fn(), error = vi.fn(), done = vi.fn();
+    sendChatRunStream(null, event, error, done, snapshot());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(event.mock.calls.filter(([e]) => e.type === 'CONTENT').map(([e]) => e.content)).toEqual(['A', '✓', 'C']);
+    expect(error).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  });
+
+  it('keeps a quiet run alive on server heartbeats, then detaches a silent reader and resumes at the last id', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; }, cancel });
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, body })
+      .mockResolvedValueOnce(sse('id:2\ndata:{"type":"CONTENT","content":"duplicate"}\n\nid:3\ndata:{"type":"CONTENT","content":"C"}\n\n'));
+    vi.stubGlobal('fetch', fetchMock);
+    state.get.mockResolvedValueOnce({ code: 200, data: snapshot({ latestSequence: 2 }) })
+      .mockResolvedValueOnce({ code: 200, data: snapshot({ status: 'COMPLETED', latestSequence: 3 }) });
+    const event = vi.fn(), error = vi.fn(), done = vi.fn(), reconnecting = vi.fn();
+    const controller = sendChatRunStream(null, event, error, done, snapshot(), undefined, undefined, undefined, reconnecting);
+    const encoder = new TextEncoder();
+    stream.enqueue(encoder.encode('id:2\ndata:{"type":"CONTENT","content":"B"}\n\n'));
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(20_000);
+      stream.enqueue(encoder.encode(':heartbeat\n\n'));
+    }
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(state.get).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
+    expect(reconnecting).toHaveBeenLastCalledWith(true);
+    expect(state.get).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/ai/chat/runs/run/events?after=1', '/api/v1/ai/chat/runs/run/events?after=2',
+    ]);
+    expect(event.mock.calls.filter(([e]) => e.type === 'CONTENT').map(([e]) => e.content)).toEqual(['A', 'B', 'C']);
+    expect(error).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledOnce();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['headers', 'read'])('fences late %s even when the transport ignores abort and cancel', async stage => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const reader = { read: () => pending, cancel: vi.fn(() => pending), releaseLock: vi.fn() };
+    const fetchMock = vi.fn().mockResolvedValueOnce(stage === 'headers' ? pending : { ok: true, body: { getReader: () => reader } });
+    vi.stubGlobal('fetch', fetchMock);
+    state.get.mockResolvedValue({ code: 200, data: snapshot({ status: 'COMPLETED' }) });
+    const event = vi.fn(), error = vi.fn(), done = vi.fn(), reconnecting = vi.fn();
+    sendChatRunStream(null, event, error, done, snapshot(), undefined, undefined, undefined, reconnecting);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(reconnecting).toHaveBeenCalledExactlyOnceWith(true);
+    expect(done).toHaveBeenCalledOnce();
+    if (stage === 'read') {
+      expect(reader.cancel).toHaveBeenCalledOnce();
+      expect(reader.releaseLock).toHaveBeenCalledOnce();
+    }
+    const text = 'id:2\ndata:{"type":"CONTENT","content":"late"}\n\n';
+    const response = sse(text);
+    finish(stage === 'headers' ? response : { done: false, value: new TextEncoder().encode(text) });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(event).not.toHaveBeenCalledWith(expect.objectContaining({ content: 'late' }));
+    expect(error).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(state.get).toHaveBeenCalledOnce();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['detach', 'epoch'])('cancels a pending read silently on %s and leaves no watchdog', async reason => {
+    const cancel = vi.fn();
+    const body = new ReadableStream({ cancel });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body });
+    vi.stubGlobal('fetch', fetchMock);
+    const error = vi.fn(), done = vi.fn(), reconnecting = vi.fn();
+    const controller = sendChatRunStream(null, vi.fn(), error, done, snapshot(), undefined, undefined, undefined, reconnecting);
+    await flush();
+    if (reason === 'detach') controller.abort();
+    else { state.epoch++; for (const listener of [...state.listeners]) listener(); }
+    await flush();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(reconnecting).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(state.get).not.toHaveBeenCalled();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['400', 'reset'])('settles a shorter durable INTERRUPTED tail on %s without another execution or reader', async reason => {
+    const initial = { ...snapshot({ recoveryScope: 'PERSISTENT', latestSequence: 3, content: 'ABC' }), presentationEvents: [] };
+    const interrupted = { ...snapshot({ recoveryScope: 'PERSISTENT', status: 'INTERRUPTED', finalized: true }), presentationEvents: [] };
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('event:reset\r\ndata:{"code":"EVENT_GAP","snapshotUrl":"/other"}\r\n\r\n'
+        + 'id:4\ndata:{"type":"CONTENT","content":"invalid tail"}\n\n'));
+    }, cancel });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reason === '400' ? { ok: false, status: 400 } : { ok: true, body }));
+    state.post.mockResolvedValueOnce({ code: 200, data: { status: 'ASSOCIATED', sessionId: 'session', runId: 'run', run: initial } });
+    state.get.mockImplementation(async (url: string) => ({ code: 200, data: url === '/v1/auth/me' ? { id: 1 } : interrupted }));
+    const event = vi.fn(), error = vi.fn(), done = vi.fn(), run = vi.fn(), replace = vi.fn();
+    sendChatRunStream({ message: 'hello' }, event, error, done, undefined, run, replace);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(state.get.mock.calls.map(([url]) => url)).toEqual(['/v1/auth/me', '/v1/ai/chat/runs/run']);
+    expect(run.mock.calls.map(([value]) => value)).toEqual([initial, interrupted]);
+    expect(replace.mock.calls.map(([value]) => value.content)).toEqual(['ABC', 'A']);
+    expect(event).toHaveBeenCalledExactlyOnceWith({ type: 'SESSION', sessionId: 'session' });
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'workspace.streamInterrupted' }));
+    expect(done).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(state.post).toHaveBeenCalledOnce();
+    if (reason === 'reset') expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ runId: 'other' }, { sessionId: 'other' }, { latestSequence: -1 }])(
+    'rejects an invalid interruption after a cursor rejection: %o', async patch => {
+      const initial = { ...snapshot({ latestSequence: 3 }), presentationEvents: [] };
+      const invalid = snapshot({ status: 'INTERRUPTED', finalized: true, ...patch });
+      state.get.mockResolvedValue({ code: 200, data: invalid });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+      const error = vi.fn(), done = vi.fn(), run = vi.fn(), replace = vi.fn();
+      sendChatRunStream(null, vi.fn(), error, done, initial, run, replace);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(run).toHaveBeenCalledExactlyOnceWith(initial);
+      expect(replace).toHaveBeenCalledExactlyOnceWith(initial);
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Invalid run snapshot' }));
+      expect(done).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(state.get).toHaveBeenCalledOnce();
+      expect(state.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retries only the status GET after a rejected cursor and discards a late interruption across accounts', async () => {
+    let resolve!: (value: unknown) => void;
+    state.get.mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    const initial = { ...snapshot({ latestSequence: 3 }), presentationEvents: [] };
+    const error = vi.fn(), done = vi.fn(), run = vi.fn(), replace = vi.fn();
+    sendChatRunStream(null, vi.fn(), error, done, initial, run, replace);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(state.get.mock.calls.map(([url]) => url)).toEqual(['/v1/ai/chat/runs/run', '/v1/ai/chat/runs/run']);
+    state.epoch++;
+    for (const listener of [...state.listeners]) listener();
+    expect(state.get.mock.calls[1][1].signal.aborted).toBe(true);
+    resolve({ code: 200, data: snapshot({ status: 'INTERRUPTED', finalized: true }) });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(run).toHaveBeenCalledExactlyOnceWith(initial);
+    expect(replace).toHaveBeenCalledExactlyOnceWith(initial);
+    expect(error).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it('does not loop on a rejected cursor when the exact status read cannot repair it', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    state.get.mockResolvedValue({ code: 200, data: snapshot() });
+    const error = vi.fn(), done = vi.fn();
+    sendChatRunStream(null, vi.fn(), error, done, snapshot());
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(state.get).toHaveBeenCalledOnce();
+    expect(state.post).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'HTTP 400' }));
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'COMPLETED', finalized: true }, { status: 'RUNNING', finalized: false },
+    { status: 'INTERRUPTED', finalized: false }, { status: 'INTERRUPTED' },
+  ] as const)('does not rewind or settle on a shorter $status snapshot (finalized=$finalized)', async patch => {
+    const initial = { ...snapshot({ latestSequence: 3, content: 'ABC' }), presentationEvents: [] };
+    const stale = { ...snapshot(patch), presentationEvents: [] };
+    const latest = { ...initial, status: 'COMPLETED', finalized: true, latestSequence: 4, content: 'ABCD' };
+    state.get.mockResolvedValueOnce({ code: 200, data: stale }).mockResolvedValueOnce({ code: 200, data: latest });
+    const fetchMock = vi.fn().mockResolvedValueOnce(sse('event:reset\ndata:{}\n\n'))
+      .mockResolvedValueOnce(sse('id:4\ndata:{"type":"CONTENT","content":"D"}\n\n'));
+    vi.stubGlobal('fetch', fetchMock);
+    const error = vi.fn(), done = vi.fn(), run = vi.fn(), replace = vi.fn();
+    sendChatRunStream(null, vi.fn(), error, done, initial, run, replace);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/v1/ai/chat/runs/run/events?after=3'));
+    expect(run.mock.calls.map(([value]) => value)).toEqual([initial, latest]);
+    expect(replace.mock.calls.map(([value]) => value.content)).toEqual(['ABC', 'ABCD']);
+    expect(done).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalled();
+    expect(state.post).not.toHaveBeenCalled();
   });
 
   it('waits for finalized on FAILED and preserves its display error without resubmission', async () => {
@@ -207,6 +587,33 @@ describe('process-local chat recovery', () => {
     expect(sessionStorage.getItem('easyshell-chat-submission')).not.toBeNull();
     expect(state.get.mock.calls.some(([url]) => url.endsWith('/recovery'))).toBe(false);
     expect(state.post).toHaveBeenCalledOnce();
+  });
+
+  it('preserves pre-POST edits and prevents late file edits from touching a newer submission', async () => {
+    const edits: import('./ai').SubmissionFileEdits = { removed: new Set() };
+    const body = { message: 'one-time text', attachmentIds: ['reuse:first', 'second', 'third'] };
+    state.post.mockRejectedValueOnce(new Error('offline'));
+    sendChatRunStream(body, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, undefined, undefined, undefined, edits);
+    edits.removed.add('reuse:first');
+    await flush();
+    const marker = JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!);
+    expect(marker.attachmentIds).toEqual(['reuse:first', 'second', 'third']);
+    expect(marker.removedAttachmentIds).toEqual(['reuse:first']);
+    let release!: (value: unknown) => void;
+    state.post.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const restore = vi.fn();
+    const resolution = resolveChatSubmission(undefined, restore);
+    await flush();
+    edits.removed.add('second');
+    edits.persist!();
+    release({ code: 200, data: { status: 'ABANDONED' } });
+    await expect(resolution).resolves.toBeNull();
+    expect(restore).toHaveBeenCalledWith({ sessionId: undefined, attachmentIds: ['third'], retired: false });
+    const next = JSON.stringify({ ...marker, key: crypto.randomUUID() });
+    sessionStorage.setItem('easyshell-chat-submission', next);
+    edits.removed.add('third');
+    edits.persist!();
+    expect(sessionStorage.getItem('easyshell-chat-submission')).toBe(next);
   });
 
   it('keeps an old marker on unavailable or UNKNOWN lookup until the server fences its key', async () => {

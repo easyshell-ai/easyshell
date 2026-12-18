@@ -12,15 +12,15 @@ const ok = <T>(data: T) => ({ code: 200, message: '', data });
 const waiting = { sessionId: 'ops_config_auto_1_original', status: 'WAITING', runId: 'original' };
 const cancelled = { ...waiting, status: 'CANCELLED', error: 'AI_OPS_PLAN_CHANGED' };
 const plan: OpsPlan = {
-  id: 4, version: 1, name: 'Disk usage', objective: 'Watch disk', targetType: 'agent', targetIds: ['a'],
-  probeIds: [], enabled: true, autoConfigure: true,
+  id: 4, version: 1, approvalRevision: 0, name: 'Disk usage', objective: 'Watch disk', targetType: 'agent', targetIds: ['a'],
+  probeIds: [], enabled: true, autoConfigure: true, wakeEnabled: true, wakeVersion: 1,
   notifyCompleted: false, notifyChannels: [], configuration: waiting,
 };
 const context = { planId: plan.id, planName: plan.name, planDeleted: false };
 
 function mount() {
   return renderHook(() => {
-    const actions = useOpsPlanActions(vi.fn(), false);
+    const actions = useOpsPlanActions(false);
     const session = new URLSearchParams(useLocation().search).get('session');
     return { ...actions, session };
   }, { wrapper: MemoryRouter });
@@ -106,7 +106,7 @@ it('starts a manual setup once for concurrent clicks and opens the returned sess
 it('continues an eligible explicit setup while wake is paused without starting another run', async () => {
   const configuration = { ...waiting, sessionId: 'ops_config_explicit' };
   const paused = { ...plan, wakeEnabled: false, wakeVersion: 2, configuration };
-  vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({ ...context, configuration, approvals: { version: 1, levels: [] } }));
+  vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({ ...context, configuration, approvals: { version: 1, approvalRevision: 0, levels: [] } }));
   const { result } = mount();
   expect(result.current.setupAction(paused).label).toBe('aiOps.continueSetup');
   await act(() => result.current.run(paused));

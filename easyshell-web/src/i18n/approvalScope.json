@@ -1,0 +1,62 @@
+{
+  "en-US": {
+    "chat": "This chat only",
+    "draft": "Applies to this chat when you send the first message.",
+    "mcp": "Auto-approve external MCP calls in this chat",
+    "failed": "Couldn’t verify the approval settings. Reload them before making changes."
+  },
+  "zh-CN": {
+    "chat": "仅本会话",
+    "draft": "发送首条消息后生效，仅适用于本会话。",
+    "mcp": "自动审批本会话的外部 MCP 调用",
+    "failed": "无法核实审批设置，请重新加载后再修改。"
+  },
+  "zh-TW": {
+    "chat": "僅此對話",
+    "draft": "傳送第一則訊息後生效，僅適用於此對話。",
+    "mcp": "自動核准此對話的外部 MCP 呼叫",
+    "failed": "無法確認核准設定，請重新載入後再修改。"
+  },
+  "ja-JP": {
+    "chat": "このチャットのみ",
+    "draft": "最初のメッセージを送信すると、このチャットにのみ適用されます。",
+    "mcp": "このチャットで外部 MCP 呼び出しを自動承認",
+    "failed": "承認設定を確認できませんでした。再読み込みしてから変更してください。"
+  },
+  "ko-KR": {
+    "chat": "이 대화만",
+    "draft": "첫 메시지를 보내면 이 대화에만 적용됩니다.",
+    "mcp": "이 대화에서 외부 MCP 호출 자동 승인",
+    "failed": "승인 설정을 확인할 수 없습니다. 다시 불러온 후 변경하세요."
+  },
+  "de-DE": {
+    "chat": "Nur dieser Chat",
+    "draft": "Gilt ab der ersten gesendeten Nachricht nur für diesen Chat.",
+    "mcp": "Externe MCP-Aufrufe in diesem Chat automatisch genehmigen",
+    "failed": "Die Genehmigungseinstellungen konnten nicht geprüft werden. Vor Änderungen bitte neu laden."
+  },
+  "fr-FR": {
+    "chat": "Cette conversation uniquement",
+    "draft": "S’applique à cette conversation dès l’envoi du premier message.",
+    "mcp": "Approuver automatiquement les appels MCP externes dans cette conversation",
+    "failed": "Impossible de vérifier les paramètres d’approbation. Rechargez-les avant de les modifier."
+  },
+  "es-ES": {
+    "chat": "Solo este chat",
+    "draft": "Se aplica a este chat al enviar el primer mensaje.",
+    "mcp": "Aprobar automáticamente las llamadas MCP externas en este chat",
+    "failed": "No se pudo verificar la configuración de aprobación. Vuelve a cargarla antes de modificarla."
+  },
+  "pt-BR": {
+    "chat": "Somente esta conversa",
+    "draft": "Aplica-se a esta conversa ao enviar a primeira mensagem.",
+    "mcp": "Aprovar automaticamente chamadas MCP externas nesta conversa",
+    "failed": "Não foi possível verificar as configurações de aprovação. Recarregue-as antes de alterá-las."
+  },
+  "ru-RU": {
+    "chat": "Только этот чат",
+    "draft": "Действует в этом чате после отправки первого сообщения.",
+    "mcp": "Автоматически одобрять внешние вызовы MCP в этом чате",
+    "failed": "Не удалось проверить настройки подтверждения. Обновите их перед изменением."
+  }
+}

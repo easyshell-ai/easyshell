@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
+import { clearChatDrafts, readChatDraft, writeChatDraft } from '../utils/chatDraft';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
-vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
+vi.mock('./useChatAccount', () => ({ useChatAccount: () => '1' }));
 import { getHostList } from '../api/host';
-import { getClusterList, getClusterDetail } from '../api/cluster';
+import { getChatClusterTargets } from '../api/cluster';
 import { uploadChatAttachment } from '../api/chatAttachments';
 vi.mock('../api/chatAttachments', async importOriginal => ({
   ...await importOriginal<typeof import('../api/chatAttachments')>(), uploadChatAttachment: vi.fn(),
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
   send: vi.fn(), steer: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
-  approve: vi.fn(), reject: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(), decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
+  approve: vi.fn(), reject: vi.fn(), decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
   t: (key: string) => key,
 }));
 vi.mock('../api/request', () => ({
@@ -29,10 +30,9 @@ vi.mock('../api/ai', () => ({
   getChatMessages: mocks.messages, saveProcessData: mocks.save, sendChatStream: mocks.send,
   steerChat: mocks.steer,
   deleteChatSession: mocks.deleteSession, approveExecution: mocks.approve, rejectExecution: mocks.reject,
-  confirmPlan: mocks.confirmPlan, rejectPlan: mocks.rejectPlan, approveCheckpoint: mocks.approveCheckpoint, rejectCheckpoint: mocks.rejectCheckpoint,
   decidePlatformOperation: mocks.decidePlatformOperation,
 }));
-vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
+vi.mock('../api/cluster', () => ({ getChatClusterTargets: vi.fn() }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('antd', () => ({ Input: { TextArea: () => null }, theme: { useToken: () => ({ token: {} }) }, message: { error: mocks.error, success: mocks.success, warning: mocks.warning } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
@@ -43,13 +43,9 @@ function changeEpoch() {
 }
 
 beforeEach(() => {
-  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
-    const key = localStorage.key(index);
-    if (key === 'easyshell.chat.draft' || key?.startsWith('easyshell.chat.draft:')) localStorage.removeItem(key);
-  }
+  clearChatDrafts();
   vi.mocked(getHostList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
-  vi.mocked(getClusterList).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
-  vi.mocked(getClusterDetail).mockReset();
+  vi.mocked(getChatClusterTargets).mockReset().mockResolvedValue({ code: 200, data: [] } as never);
   mocks.send.mockReset();
   mocks.steer.mockReset();
   vi.mocked(uploadChatAttachment).mockReset();
@@ -61,11 +57,15 @@ beforeEach(() => {
   mocks.deleteSession.mockReset().mockResolvedValue({ code: 200 });
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.save.mockReset().mockResolvedValue({ code: 200 });
-  for (const mock of [mocks.approve, mocks.reject, mocks.confirmPlan, mocks.rejectPlan, mocks.approveCheckpoint, mocks.rejectCheckpoint, mocks.decidePlatformOperation]) mock.mockReset().mockResolvedValue({ code: 200 });
+  for (const mock of [mocks.approve, mocks.reject, mocks.decidePlatformOperation]) mock.mockReset().mockResolvedValue({ code: 200 });
 });
 
 describe('workspace membership', () => {
   it('sends the selected workspace on a new root and clears it across accounts', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'h' }] } as never);
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data: [
+      { id: 42, name: 'Production', membershipRevision: 1, agentIds: ['h'] },
+    ] } as never);
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
@@ -91,36 +91,69 @@ describe('workspace membership', () => {
     expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
   });
 
-  it('keeps empty clusters in the workspace catalog', async () => {
-    vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 42 }] } as never);
-    vi.mocked(getClusterDetail).mockResolvedValue({ code: 200, data: { id: 42, name: 'Empty', agents: [] } } as never);
+  it('keeps empty clusters visible without broadening their scope', async () => {
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data: [
+      { id: 42, name: 'Empty', membershipRevision: 1, agentIds: [] },
+    ] } as never);
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     expect(hook.result.current.targetTreeData).toMatchObject([{ value: 'cluster_42', children: [] }]);
+    act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('blocks duplicate or missing selected hosts without turning them into a default scope', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'h' }] } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    for (const ids of [['h', 'h'], ['h', 'missing']]) {
+      act(() => hook.result.current.setSelectedTargetIds(ids));
+      act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+      expect(hook.result.current.selectedTargetIds).toEqual(ids);
+      expect(mocks.send).not.toHaveBeenCalled();
+    }
+    mocks.send.mockReturnValue(new AbortController());
+    act(() => hook.result.current.setSelectedTargetIds([]));
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual([]);
   });
 });
 
 describe('composer draft', () => {
+  it('only withdraws the original transient edit even if the user retypes identical text', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    let discard!: () => void;
+    act(() => { discard = hook.result.current.setTransientInputValue('starter'); });
+    act(discard);
+    expect(hook.result.current.inputValue).toBe('');
+    act(() => { discard = hook.result.current.setTransientInputValue('starter'); });
+    act(() => { hook.result.current.setInputValue(''); hook.result.current.setInputValue('starter'); });
+    act(discard);
+    expect(hook.result.current.inputValue).toBe('starter');
+  });
+
   it('does not restore a transient host investigation or edits to it without the target', async () => {
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.setTransientInputValue('Investigate the selected host'));
     act(() => first.result.current.setInputValue('Investigate the selected host, including containers'));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
-    expect(localStorage.getItem('easyshell.chat.draft')).toBeNull();
+    expect(readChatDraft('1', null)).toBeNull();
     first.unmount();
     const second = renderHook(() => useAiChat());
     expect(second.result.current.inputValue).toBe('');
   });
 
   it('restores and persists an unsent draft across a reload', async () => {
-    localStorage.setItem('easyshell.chat.draft', 'unsent text');
+    writeChatDraft('1', null, 'unsent text');
     const first = renderHook(() => useAiChat());
     await act(async () => {});
     expect(first.result.current.inputValue).toBe('unsent text');
 
     act(() => first.result.current.setInputValue('edited draft'));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
-    expect(localStorage.getItem('easyshell.chat.draft')).toBe('edited draft');
+    expect(readChatDraft('1', null)?.value).toBe('edited draft');
 
     first.unmount();
     const second = renderHook(() => useAiChat());
@@ -157,6 +190,27 @@ describe('chat attachments', () => {
   });
   const attachment = { id: 'opaque-id', name: 'server.log', mediaType: 'text/plain', sizeBytes: 3,
     sessionId: null, messageId: null, parseStatus: 'TEXT_EXTRACTED', text: 'log', truncated: false, createdAt: '' };
+  it('marks reused originals only on the wire and rejects stale or duplicate selections', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    const select = hook.result.current.handleReuseAttachments;
+    const original = { ...attachment, inUse: true };
+    act(() => select([original]));
+    act(() => select([original]));
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(hook.result.current.attachments[0].attachment?.id).toBe(original.id);
+    act(() => hook.result.current.handleNewChat());
+    act(() => select([original]));
+    expect(hook.result.current.attachments).toEqual([]);
+    act(() => hook.result.current.handleReuseAttachments([original]));
+    act(() => hook.result.current.setInputValue('Review the log'));
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(['reuse:opaque-id']);
+    expect(hook.result.current.messages[0].attachments?.[0].id).toBe('opaque-id');
+    expect(uploadChatAttachment).not.toHaveBeenCalled();
+  });
+
   it('blocks sends while uploading, then sends only opaque ids and clears the draft', async () => {
     let resolve!: (value: unknown) => void;
     vi.mocked(uploadChatAttachment).mockReturnValue(new Promise(done => { resolve = done; }) as never);
@@ -389,7 +443,6 @@ describe('stream segment order', () => {
     expect(beforeReply.content).toBe('');
     expect(beforeReply.segments.map(segment => segment.kind)).toEqual(['platformOperation', 'tool']);
     expect(publish).toHaveBeenCalledOnce();
-    expect(after.checkpointSteps).toBe(before.checkpointSteps);
     expect(after.streamingThinkingLog).toBe(before.streamingThinkingLog);
     expect(after.streamingToolCalls).toBe(before.streamingToolCalls);
     expect(after.pendingApprovals).toBe(before.pendingApprovals);
@@ -399,7 +452,6 @@ describe('stream segment order', () => {
     act(() => event({ type: 'THINKING', content: 'new diagnostic' }));
     expect(hook.result.current.liveReply).toBe(after.liveReply);
     expect(hook.result.current.liveReply.getSnapshot()).toBe(afterReply);
-    expect(hook.result.current.checkpointSteps).toBe(before.checkpointSteps);
     expect(publish).toHaveBeenCalledOnce();
     expect(hook.result.current.streamingThinkingLog).not.toBe(after.streamingThinkingLog);
     act(() => event({ type: 'TOOL_RESULT', callId: 'read', toolName: 'listHosts', toolResult: 'hosts' }));
@@ -547,21 +599,16 @@ describe('decision isolation', () => {
     await act(async () => { await Promise.resolve(); });
     expect(hook.result.current.targetsStatus).toBe('error');
   });
-  it('requires all cluster details before declaring targets ready', async () => {
-    vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1 }] } as never);
-    vi.mocked(getClusterDetail).mockResolvedValue({ code: 500 } as never);
+  it('requires the membership projection before declaring targets ready', async () => {
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 500 } as never);
     const hook = renderHook(() => useAiChat());
     await act(async () => { await Promise.resolve(); });
     expect(hook.result.current.targetsStatus).toBe('error');
   });
   it.each([
-    ['approval', 'approve', 'handleApprove', 'approved'],
-    ['approval', 'reject', 'handleReject', 'rejected'],
-    ['checkpoint', 'approveCheckpoint', 'handleApproveCheckpoint', ''],
-    ['checkpoint', 'rejectCheckpoint', 'handleRejectCheckpoint', ''],
-    ['plan', 'confirmPlan', 'handleConfirmPlan', 'confirmed'],
-    ['plan', 'rejectPlan', 'handleRejectPlan', 'rejected'],
-  ] as const)('preserves %s %s result across view switches and later events', async (kind, mockName, handler, status) => {
+    ['approve', 'handleApprove', 'approved'],
+    ['reject', 'handleReject', 'rejected'],
+  ] as const)('preserves approval %s result across view switches and later events', async (mockName, handler, status) => {
     let resolve!: (value: unknown) => void;
     mocks[mockName].mockReturnValue(new Promise(res => { resolve = res; }));
     mocks.send.mockReturnValue(new AbortController());
@@ -574,22 +621,14 @@ describe('decision isolation', () => {
       event({ type: 'STEP_CHECKPOINT', stepIndex: 3 });
       event({ type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan' });
     });
-    const checkpointBefore = hook.result.current.checkpointSteps;
-    act(() => { if (kind === 'approval') (hook.result.current[handler] as (id: string) => void)('task'); else if (kind === 'checkpoint') (hook.result.current[handler] as (id: number) => void)(3); else (hook.result.current[handler] as () => void)(); });
+    act(() => { void hook.result.current[handler]('task'); });
     act(() => hook.result.current.handleSelectSession('b'));
-    if (kind === 'checkpoint') act(() => event({ type: 'STEP_CHECKPOINT', stepIndex: 4 }));
     await act(async () => resolve({ code: 200 }));
     expect(hook.result.current.currentSessionId).toBe('b');
     expect(hook.result.current.pendingApprovals).toEqual([]);
     act(() => hook.result.current.handleSelectSession('a'));
     act(() => event({ type: 'CONTENT', content: 'later' }));
-    if (kind === 'approval') expect(hook.result.current.pendingApprovals[0].status).toBe(status);
-    if (kind === 'checkpoint') {
-      expect(hook.result.current.checkpointSteps).toEqual(new Set([4]));
-      expect(checkpointBefore).toEqual(new Set([3]));
-      expect(hook.result.current.checkpointLoading).toBeNull();
-    }
-    if (kind === 'plan') expect(hook.result.current.planConfirmationStatus).toBe(status);
+    expect(hook.result.current.pendingApprovals[0].status).toBe(status);
   });
 
   it('shows a platform operation card only for its live run and clears it after the decision', async () => {
@@ -630,8 +669,6 @@ describe('decision isolation', () => {
     act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'APPROVAL', approvalData: { taskId: 'task' } }); event({ type: 'STEP_CHECKPOINT', stepIndex: 3 }); event({ type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan' }); });
     act(() => { hook.result.current.handleApprove('task'); hook.result.current.handleStop(); });
     expect(hook.result.current.pendingApprovals).toEqual([]);
-    expect(hook.result.current.checkpointSteps.size).toBe(0);
-    expect(hook.result.current.planConfirmationStatus).toBeUndefined();
     expect(hook.result.current.approvalLoading).toBe(false);
     act(changeEpoch);
     await act(async () => resolve({ code: 200 }));
@@ -705,13 +742,18 @@ describe('resource session send admission', () => {
     expect(hook.result.current.loading).toBe(false);
   });
 
-  it.each([undefined, options('legacy', false)])('preserves filtered legacy target selection with options %j', async admission => {
+  it.each([undefined, options('legacy', false)])('preserves opaque target IDs even when they match group names with options %j', async admission => {
+    const ids = ['host-1', 'cluster_1', 'ungrouped', 'cluster_opaque'];
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: ids.map(id => ({ id })) } as never);
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data: [
+      { id: 1, name: 'Production', membershipRevision: 1, agentIds: ['host-1'] },
+    ] } as never);
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat(admission));
     await act(async () => hook.result.current.handleSelectSession('a'));
-    act(() => hook.result.current.setSelectedTargetIds(['host-1', 'cluster_1', 'ungrouped', 'host-2']));
+    act(() => hook.result.current.setSelectedTargetIds(['cluster_1', 'ungrouped', 'cluster_opaque']));
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
-    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(['host-1', 'host-2']);
+    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(['cluster_1', 'ungrouped', 'cluster_opaque']);
     await act(async () => {});
   });
 
@@ -741,6 +783,7 @@ describe('resource session send admission', () => {
   });
 
   it('requires the page to clear old context for a new chat and resumes legacy targeting once cleared', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'new-host' }] } as never);
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(({ admission }: { admission: Options }) => useAiChat(admission), {
       initialProps: { admission: options('bound') },
@@ -933,18 +976,14 @@ describe('chat authentication epoch isolation', () => {
     expect(hook.result.current.messages.map(m => m.content)).toEqual(['new question', 'new answer']);
   });
 
-  it('clears drafts and process selection when credentials change', async () => {
+  it('clears drafts and message hover when credentials change', async () => {
     const hook = renderHook(() => useAiChat());
     act(() => {
       hook.result.current.setInputValue('private draft');
-      hook.result.current.setProcessModalVisible(true);
-      hook.result.current.setViewingProcessMsgId(42);
       hook.result.current.setHoveredMsgId(42);
     });
     act(changeEpoch);
     expect(hook.result.current.inputValue).toBe('');
-    expect(hook.result.current.processModalVisible).toBe(false);
-    expect(hook.result.current.viewingProcessMsgId).toBeNull();
     expect(hook.result.current.hoveredMsgId).toBeNull();
     await act(async () => {});
   });
@@ -1019,11 +1058,12 @@ describe('durable steer timeline', () => {
     await act(async () => {
       applied = await hook.result.current.handleSteer({
         sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
-      });
+      }, 'workspace-run');
     });
 
     expect(mocks.steer).toHaveBeenCalledExactlyOnceWith('chat', {
       sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
+      deliveryKey: expect.stringMatching(/^[a-f\d-]{36}$/), expectedRunId: 'workspace-run',
     });
     expect(applied).toMatchObject({ id: 12, delivery: 'steer' });
     expect(hook.result.current.messages).toEqual([]);
@@ -1119,6 +1159,8 @@ describe('chat stream view lifecycle', () => {
       handleSuggestedPrompt('old prompt');
     });
     expect(mocks.send).not.toHaveBeenCalled();
+    expect(hook.result.current.inputValue).toBe('');
+    act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.inputValue).toBe('old draft');
     await act(async () => {});
   });
@@ -1285,11 +1327,9 @@ describe('chat stream view lifecycle', () => {
     });
     expect(hook.result.current.currentSessionId).toBe('b');
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
-    expect(hook.result.current.checkpointSteps.size).toBe(0);
     act(() => hook.result.current.handleSelectSession('a'));
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('background');
     expect(hook.result.current.streamingThinkingLog).toContain('thought');
-    expect(hook.result.current.checkpointSteps.has(3)).toBe(true);
     act(() => hook.result.current.handleNewChat());
     act(() => complete());
     expect(hook.result.current.messages).toEqual([]);
@@ -1343,7 +1383,9 @@ describe('chat stream view lifecycle', () => {
     const [, event, , complete] = mocks.send.mock.calls[0];
     act(() => event({ type: 'SESSION', sessionId: 'a' }));
     first.unmount();
-    const second = renderHook(() => useAiChat());
+    const second = renderHook(() => useAiChat(), { reactStrictMode: true });
+    expect(second.result.current.currentSessionId).toBe('a');
+    expect(second.result.current.isStreaming).toBe(true);
     act(() => { event({ type: 'CONTENT', content: 'answer' }); complete(); });
     expect(second.result.current.isStreaming).toBe(false);
     expect(second.result.current.messages.map(m => m.content)).toContain('answer');

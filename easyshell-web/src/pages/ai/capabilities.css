@@ -1,0 +1,26 @@
+.capability-example {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  color: var(--example-ink);
+  background: var(--example-idle);
+  line-height: 1.55;
+}
+
+.capability-example .anticon {
+  color: var(--example-accent);
+}
+
+.capability-example:hover,
+.capability-example:focus-visible {
+  background: var(--example-active);
+  color: var(--example-accent);
+}
+
+.capability-example:focus-visible {
+  outline: 2px solid var(--example-accent);
+  outline-offset: 2px;
+}

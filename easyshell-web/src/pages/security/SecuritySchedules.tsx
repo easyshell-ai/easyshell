@@ -18,6 +18,8 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import { NextRunTime } from '../../components/schedule/CalendarFields';
+import { occurrenceInstant } from '../../utils/timeZone';
 import { getScheduledOccurrences, getScheduledTasks } from '../../api/ai';
 import {
   getSecurityScan,
@@ -389,7 +391,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
               t,
               i18n.language,
             );
-            const nextRun = task.nextRunAt?.slice(0, 16).replace('T', ' ');
+            const nextRun = occurrenceInstant(task.nextRunAt, task.nextRunAtEpochMs);
 
             return (
               <article
@@ -463,7 +465,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                     </small>
                     {nextRun && (
                       <small style={{ color: 'var(--es-color-primary)' }}>
-                        {t('security.schedUx.freq.nextRunCol')}: {nextRun}
+                        {t('security.schedUx.freq.nextRunCol')}: <NextRunTime instant={nextRun} zone={zone} />
                       </small>
                     )}
                   </div>

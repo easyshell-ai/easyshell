@@ -45,30 +45,27 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const [addForm] = Form.useForm<AiProviderDraft>();
   const [editForm] = Form.useForm();
 
-  const load = useCallback(async () => {
+  const fetchConnections = useCallback(() => Promise.all([
+    getProviderConnections(true), getModelDefaults(),
+  ]).then(async ([connectionResponse, defaultResponse]) => {
+    if (connectionResponse.code !== 200 || !Array.isArray(connectionResponse.data)) throw new Error('connections');
+    setConnections(connectionResponse.data);
+    if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
+    const loaded: Record<string, AiProviderModel[]> = {};
+    await Promise.all(connectionResponse.data.filter(item => !item.archived).map(async connection => {
+      const response = await getConnectionModels(connection.id, true).catch(() => null);
+      if (response?.code === 200 && Array.isArray(response.data)) loaded[connection.id] = response.data;
+    }));
+    setModels(loaded);
+  }).catch(() => setError(true)).finally(() => setLoading(false)), []);
+
+  useEffect(() => { void fetchConnections(); }, [fetchConnections]);
+
+  const load = () => {
     setLoading(true);
     setError(false);
-    try {
-      const [connectionResponse, defaultResponse] = await Promise.all([
-        getProviderConnections(true), getModelDefaults(),
-      ]);
-      if (connectionResponse.code !== 200 || !Array.isArray(connectionResponse.data)) throw new Error('connections');
-      setConnections(connectionResponse.data || []);
-      if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
-      const loaded: Record<string, AiProviderModel[]> = {};
-      await Promise.all((connectionResponse.data || []).filter(item => !item.archived).map(async connection => {
-        const response = await getConnectionModels(connection.id, true).catch(() => null);
-        if (response?.code === 200 && Array.isArray(response.data)) loaded[connection.id] = response.data;
-      }));
-      setModels(loaded);
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
+    return fetchConnections();
+  };
 
   useEffect(() => {
     if (!highlightKey) return;

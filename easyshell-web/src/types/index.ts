@@ -193,19 +193,23 @@ export interface Agent {
   runtime?: AgentRuntimeInfo | null;
 }
 
-export interface Script {
+export interface ScriptSummary {
   id: number;
   name: string;
   description: string;
-  content: string;
   scriptType: string;
   supportedOS?: string[];
   isPublic: boolean;
   isTemplate: boolean;
-  createdBy: string;
   version: number;
-  createdAt: string;
   updatedAt: string;
+}
+
+export interface Script extends ScriptSummary {
+  content: string;
+  contentSha256?: string;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface ScriptRequest {
@@ -564,7 +568,6 @@ export interface AiEmbeddingConfig {
 }
 
 export interface AiOrchestratorConfig {
-  maxConsecutiveErrors: number;
   sopEnabled: boolean;
   memoryEnabled: boolean;
   systemPromptOverride: string;
@@ -592,7 +595,7 @@ export interface AiConfigSaveRequest {
   providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }>;
   channels?: Record<string, { enabled?: boolean; settings?: Record<string, string> }>;
   embedding?: { provider?: string; model?: string; apiKey?: string; baseUrl?: string };
-  orchestrator?: { maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
+  orchestrator?: { sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
 }
 
 export interface AiTestRequest {
@@ -648,8 +651,12 @@ export interface AiRiskAssessRequest {
   scriptContent: string;
 }
 
+export type OpsSession = 'CONFIGURATION' | 'INCIDENT';
+
 export interface AiChatSession {
   id: string;
+  titlePending?: boolean;
+  opsSession?: OpsSession | null;
   workspaceClusterId?: number | null;
   parentSessionId?: string | null;
   agentName?: string | null;
@@ -661,6 +668,8 @@ export interface AiChatSession {
   archivedAt?: string | null;
   /** Host-security transcripts are reachable from the security pages, not the chat sidebar. */
   securityInvestigation?: boolean;
+  findingGeneration?: boolean;
+  reviewOnly?: boolean;
 }
 
 export interface ChatTraceEntry {
@@ -736,12 +745,14 @@ export interface AiChatSegment {
   partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 }
 
+type ChatInputRole = 'user' | 'background';
+
 export interface AiChatMessage {
   id: number;
   sessionId: string;
   /** Original attachment/message provenance when displayed in a user branch. */
   readonly sourceSessionId?: string;
-  role: 'user' | 'assistant' | 'system' | 'tool';
+  role: ChatInputRole | 'assistant' | 'system' | 'tool';
   content: string;
   toolName?: string;
   processData?: string;
@@ -755,6 +766,16 @@ export interface AiChatMessage {
 }
 
 export interface AiChatRequest {
+  /** One immutable queue/steer intent, including retries after a lost receipt. */
+  deliveryKey?: string;
+  /** Only a steer is bound to the originating run, including receipt lookup. */
+  expectedRunId?: string;
+  /** Explicit consent for the exact ordinary ASK superseded by a new turn. */
+  cancelQuestion?: { id: string; version: number };
+  autoApprove?: import('../api/autoApprove').AutoApproveRequest;
+  incidentRef?: string;
+  viewerZone?: string;
+  connectorId?: string;
   executionMode?: 'PLAN' | 'BUILD';
   workspaceClusterId?: number | null;
   attachmentIds?: string[];
@@ -849,6 +870,7 @@ export interface ExecutionPlan {
 export interface AgentEvent {
   type: AgentEventType;
   facts?: ChatFacts;
+  errorCode?: string;
   reasoningActive?: boolean;
   agent?: string;
   stepIndex?: number;
@@ -867,9 +889,11 @@ export interface AgentEvent {
   waitRef?: string;
   /** Chat message id for STEER_APPLIED / sealed assistant id for STEER_ADMITTED. */
   messageId?: number;
+  /** STEER_APPLIED input role. Legacy steer events omit the role for user messages. */
+  messageRole?: ChatInputRole;
   sealedCreatedAt?: string;
   segments?: AiChatSegment[];
-  admittedSteers?: Array<{ messageId: number; content: string; createdAt?: string }>;
+  admittedSteers?: Array<{ messageId: number; role?: ChatInputRole; content: string; createdAt?: string }>;
   approvalData?: Record<string, unknown>;
   platformOperationData?: Record<string, unknown>;
   /** UTF-16 offset in the recovered assistant text, supplied on compact replay. */
@@ -941,21 +965,26 @@ export interface HostSoftwareInventory {
   dockerPorts: string | null;
 }
 
+export type OverlapPolicy = 'FIRST' | 'BOTH';
+
 export interface AiModelSettings {
   provider?: string | null;
   model?: string | null;
   reasoningEffort?: '' | 'low' | 'medium' | 'high' | null;
 }
 
-export interface AiScheduledTask {
+export interface AiScheduledTask extends AiModelSettings {
+  securityPolicyJson?: string | null;
   executionUserId?: number;
   creatorReviewRequired?: boolean;
+  definitionVersion?: number | null;
   id: number;
   name: string;
   description: string;
   taskType: string;
   cronExpression: string;
   timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   targetType: string;
   targetIds: string;
   scriptTemplate: string | null;
@@ -963,6 +992,7 @@ export interface AiScheduledTask {
   enabled: boolean;
   lastRunAt: string | null;
   nextRunAt: string | null;
+  nextRunAtEpochMs?: number | null;
   createdBy: number;
   createdAt: string;
   updatedAt: string;
@@ -971,12 +1001,15 @@ export interface AiScheduledTask {
   notifyAiPrompt: string | null;
 }
 
-export interface AiScheduledTaskRequest {
+export interface AiScheduledTaskRequest extends AiModelSettings {
+  securityPolicyJson?: string;
+  definitionVersion?: number;
   name: string;
   description?: string;
   taskType: string;
   cronExpression: string;
   timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   targetType: string;
   targetIds: string;
   scriptTemplate?: string;
@@ -1014,13 +1047,18 @@ export interface BuiltInTemplate {
 export interface AiScheduleOccurrence {
   id: string;
   scheduledTaskId: number;
+  triggerKind?: 'TIMER' | 'MANUAL_RUN' | null;
+  requestedBy?: number | null;
   slotKey: string;
-  state: 'CLAIMED' | 'SENT' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'SKIPPED_OVERLAP' | 'UNKNOWN';
+  scheduledFor?: string | null;
+  calendar?: { local: string; offset: string; timeZone: string; overlapPolicy: OverlapPolicy } | null;
+  definitionVersion?: number | null;
+  state: 'CLAIMED' | 'SENT' | 'WAITING' | 'COMPLETED' | 'PARTIAL' | 'WAITING_EXPIRED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'SKIPPED_OVERLAP' | 'UNKNOWN';
   reportId?: number | null;
   taskId?: string | null;
   scanId?: number | null;
   skipReason?: string | null;
   error?: string | null;
-  createdAt: string;
+  createdAt?: string | null;
   createdAtEpochMs?: number | null;
 }

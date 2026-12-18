@@ -46,6 +46,7 @@ export interface RuleSchedule {
   time: string;
   dayOfWeek?: number | null;
   zone: string;
+  overlapPolicy?: import('./index').OverlapPolicy;
 }
 
 export interface RuleSummary {

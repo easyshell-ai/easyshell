@@ -1,5 +1,4 @@
-// Verify that hex colors under src/theme/ have a documented source.
-// See frontend-redesign-design-v3.md §3.2.1 for the DESIGN.md sources and derived values.
+// Verify that theme literals come from the workspace palette, brand presets or DESIGN.md.
 // Usage (from easyshell-web/): node scripts/verify-theme-tokens.mjs
 //   DESIGN_MD_DIRS=/path/to/design-md node scripts/verify-theme-tokens.mjs   # Override the design directory.
 import fs from 'node:fs';
@@ -17,8 +16,26 @@ for (const dir of DESIGN_DIRS) {
   }
 }
 
-const DERIVED = new Set(['#202020', '#f0f0f0', '#1b1c1e', '#1c1e30', '#252948', '#99a3ff', '#7eddaf', '#ffd15c',
-  '#79cdff', '#ff8484', '#3e4142', '#e2e2e2', '#00673b', '#0655b8', '#8c4708', '#a20000', '#f0689f', '#1f8d74']); // The 18 values derived in §3.2.
+// EasyShell's paired light/dark ramps adapt the UI UX Pro Max slate dashboard
+// palette for dense tables. themeConfig.test.ts verifies contrast on real surfaces.
+const workspacePairs = {
+  canvas: ['#f5f7f9', '#101720'],
+  surface: ['#ffffff', '#17212d'],
+  fill: ['#eff3f6', '#1e2b39'],
+  strongFill: ['#e3eaf0', '#253344'],
+  border: ['#cdd6df', '#405064'],
+  divider: ['#dfe6ec', '#2e3c4d'],
+  heading: ['#172435', '#ebf1f7'],
+  body: ['#3f5064', '#cbd6e2'],
+  muted: ['#5c6b7d', '#a3b3c6'],
+  link: ['#00645e', '#60d6c2'],
+  success: ['#137345', '#64d49b'],
+  warning: ['#914b0a', '#ffc477'],
+  error: ['#b52232', '#ff9292'],
+  info: ['#155bb6', '#86bfff'],
+  prohibited: ['#4c2889', '#c0a8dd'],
+};
+const DERIVED = new Set(Object.values(workspacePairs).flat());
 
 const files = [];
 const walk = (p) => {

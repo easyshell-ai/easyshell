@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { ConfigProvider, message } from 'antd';
 import { Profiler } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -6,7 +7,8 @@ import { sendChatRunStream } from '../../../api/ai';
 import type { RecoverableChatRun } from '../../../api/ai';
 import type { ChatSnapshot } from '../../../api/chatSnapshot';
 import request from '../../../api/request';
-import { clearSession } from '../../../api/request';
+import { clearSession, getSessionEpoch } from '../../../api/request';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
 import type { AiChatMessage, AiChatSession } from '../../../types';
 import AiChat from './index';
 import { buildChatTimeline } from './timeline';
@@ -15,7 +17,8 @@ import ChatMessages from './ChatMessages';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { classificationGuideFor } from '../../../i18n/classificationGuide';
-import { clearChatDrafts, writeChatDraft } from '../../../utils/chatDraft';
+import { chatConnectorLabels } from '../../../i18n/chatConnectors';
+import { clearChatDrafts, readChatDraft, writeChatDraft } from '../../../utils/chatDraft';
 
 vi.mock('../../../api/ai', async importOriginal => ({
   ...await importOriginal<typeof import('../../../api/ai')>(),
@@ -33,8 +36,16 @@ vi.mock('react-i18next', async () => {
   return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => {} } };
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Finish real AntD notices on the same clock that scheduled their leave frames.
+  if (vi.isFakeTimers()) {
+    await act(async () => { message.destroy(); });
+    for (let frame = 0; frame < 4 && document.querySelector('.ant-message-notice'); frame++) {
+      await act(async () => { vi.advanceTimersToNextFrame(); });
+    }
+    document.querySelectorAll('.ant-message-notice').forEach(notice => fireEvent.animationEnd(notice));
+  }
   clearSession();
   clearChatDrafts();
   vi.mocked(sendChatRunStream).mockClear();
@@ -67,6 +78,7 @@ function setupTimeline() {
     { id: 2, sessionId, role: 'assistant', content: 'Earlier answer', createdAt: '2026-11-23 10:00:02' },
   ];
   const snapshot: ChatSnapshot = {
+    securityInvestigation: false,
     approvals: [
       { id: 'expired', sessionId, name: 'Snapshot-only approval', confirmationStatus: 'expired' },
       { id: 'live', sessionId, name: 'Snapshot label', canConfirm: true, createdAt: '2026-11-23 10:00:03' },
@@ -76,23 +88,24 @@ function setupTimeline() {
   const reads: Record<string, unknown> = {
     '/v1/auth/me': { id: 1 },
     '/v1/host/list': [],
-    '/v1/cluster/list': [],
+    '/v1/cluster/chat-targets': [],
     '/agents/defaults': { defaultAgentKey: 'operations', slots: ['expert', 'operations', 'security']
       .map(key => ({ key, displayName: key, canBePrimary: true })) },
     '/agents/available-providers': [],
     '/v1/ai/config': { providers: {} },
     '/v1/ai/config/readiness': { aiEnabled: true, chatProvider: '', chatModel: '', chatReady: true,
       embeddingProvider: '', embeddingModel: '', embeddingReady: false, sopReady: false, missing: [] },
-    '/v1/ai/providers/catalog': [],
+    '/v1/ai/providers/chat-catalog': [],
     '/v1/ai/workspace/status': { serverTime: '', sessions: [] },
     '/v1/ai/chat/work': [],
     '/v1/ai/chat/queue': [],
-    '/v1/ai/auto-approve': { mode: 'OFF', levels: [] },
+    '/v1/ai/auto-approve': { mode: 'OFF', levels: [], version: 0 },
     '/ai/usage': null,
     [`/v1/ai/chat/context/${sessionId}`]: { sessionId, revision: 7, canRestore: false, activeMessages: messages, revertedMessages: [] },
     [sessionsPath]: [session],
     [sessionPath]: { session },
     [`${sessionPath}/recovery`]: { sessionId, messages, run: null },
+    [`${sessionPath}/evidence`]: { items: [] },
     [`${sessionPath}/compaction`]: null,
     [`${sessionPath}/snapshot`]: snapshot,
     [`${sessionPath}/approval-history`]: [],
@@ -103,9 +116,490 @@ function setupTimeline() {
   return { reads, sessionId, sessionPath, sessionsPath, session, messages };
 }
 
+it('reconciles Stop through the exact run before allowing a new turn despite a stale RUNNING workspace poll', async () => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const run = { sessionId, runId: 'stopping', status: 'RUNNING', finalized: false, content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] };
+  const runPath = `/v1/ai/chat/runs/${run.runId}`;
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run };
+  reads['/v1/ai/workspace/status'] = { sessions: [{ sessionId, runId: run.runId, runStatus: 'RUNNING', active: true }] };
+  reads[runPath] = { ...run, status: 'CANCELLED', finalized: true };
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  let release!: () => void;
+  const ack = new Promise<void>(resolve => { release = resolve; });
+  const post = vi.spyOn(request, 'post').mockImplementation(async () => { await ack; return { code: 200, data: null }; });
+  const controller = new AbortController();
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(controller);
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  fireEvent.click(screen.getByRole('button', { name: 'ai.chat.stop' }));
+  expect(controller.signal.aborted).toBe(true);
+  expect(post).toHaveBeenCalledExactlyOnceWith(`${runPath}/stop`);
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(get.mock.calls.some(([path]) => path === runPath)).toBe(false);
+  expect(screen.queryByRole('button', { name: 'workspace.sendMessage' })).toBeNull();
+  expect(send).toHaveBeenCalledOnce();
+  await act(async () => release());
+  expect(get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'workspace.sendMessage' })).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(5500));
+  expect(screen.getByRole('button', { name: 'workspace.sendMessage' })).toBeTruthy();
+  expect(screen.queryByText('workspace.queue.reconnecting')).toBeNull();
+  expect(send).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('keeps history readable while recovery is down and unlocks only after a verified retry', async () => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const recoveryPath = `${sessionPath}/recovery`;
+  const queued = { sessionId, id: 1, message: 'already queued', state: 'PENDING', delivery: 'queue' };
+  reads['/v1/ai/chat/queue'] = [queued];
+  reads[`${sessionPath}/messages/page`] = { items: messages, hasMore: false };
+  let offline = true;
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === recoveryPath && offline) throw new Error('offline');
+    return { code: 200, data: reads[path] };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  const post = vi.spyOn(request, 'post');
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(screen.getByText('workspace.runAccess.unverified')).toBeTruthy();
+  expect(screen.queryByText('workspace.resourceSessionUnavailable')).toBeNull();
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'new prompt' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  for (const name of ['workspace.sendMessage', 'workspace.sendNow', 'workspace.removeQueued', 'common.edit']) {
+    expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);
+  }
+  const controls = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  act(() => { controls.onSuggestedPrompt('suggestion'); controls.onRetry(); });
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  offline = false;
+  // Production omits the nullable run when the session has no last run.
+  reads[recoveryPath] = { sessionId, messages, runtimeStatus: 'UNKNOWN', responseSource: 'NONE' };
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'common.retry' })); });
+  expect(get.mock.calls.filter(([path]) => path === recoveryPath)).toHaveLength(2);
+  expect(screen.queryByText('workspace.runAccess.unverified')).toBeNull();
+  expect(input.value).toBe('new prompt');
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).toMatchObject({ message: 'new prompt', sessionId });
+});
+
+it('uses only queue IDs to reconcile identical steers after a server event', async () => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const run = { sessionId, runId: 'running', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] };
+  const queuePath = '/v1/ai/chat/queue';
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run };
+  const rows = [18, 19].map(id => ({ id, sessionId, message: 'same steer', delivery: 'steer', state: 'PENDING' }));
+  vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  let index = 0;
+  vi.spyOn(request, 'post').mockImplementation(async () => {
+    const data = rows[index++];
+    reads[queuePath] = rows.slice(0, index);
+    return { code: 200, data };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  for (const row of rows) {
+    fireEvent.change(input, { target: { value: row.message } });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true }); });
+  }
+  const pending = () => vi.mocked(ChatMessages).mock.calls.at(-1)![0].pendingMessages?.map(item => item.queueItemId);
+  expect(pending()).toEqual([18, 19]);
+  reads[queuePath] = [rows[0]];
+  await act(async () => send.mock.calls[0][1]({ type: 'STEER_APPLIED', sessionId, messageId: 700, content: 'same steer' }));
+  expect(pending()).toEqual([18]);
+  expect(document.querySelectorAll('.workspace-queued-item')).toHaveLength(1);
+  expect(screen.getAllByText('same steer').filter(node => node.closest('.workspace-user-message'))).toHaveLength(2);
+});
+
+it('rechecks a temporarily unreadable run in place and withdraws its transcript on explicit denial', async () => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  const run = { sessionId, runId: 'in-progress', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run };
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const post = vi.spyOn(request, 'post');
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'Unsent draft' } });
+  await act(async () => send.mock.calls[0][2](Object.assign(new Error('Unavailable'), { status: 404, unavailable: true })));
+  expect(screen.getByText('workspace.runAccess.temporary')).toBeTruthy();
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(screen.queryByText('workspace.resourceSessionUnavailable')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'common.retry' })); });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls.every(call => call[0] === null)).toBe(true);
+  expect(get.mock.calls.filter(([path]) => path === sessionPath)).toHaveLength(1);
+  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/recovery`)).toHaveLength(2);
+  expect(input.value).toBe('Unsent draft');
+  await act(async () => send.mock.calls[1][2](Object.assign(new Error('Unavailable'), { status: 403, unavailable: true })));
+  expect(screen.getByText('workspace.runAccess.denied')).toBeTruthy();
+  expect(screen.queryByText('Earlier answer')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
+  expect(screen.queryByText('workspace.resourceSessionUnavailable')).toBeNull();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('drops stale trace results, errors and prompt callbacks on A → B → A (success: %s)', async ok => {
+  const { reads, sessionId, sessionPath, sessionsPath } = setupTimeline();
+  const other = `${sessionsPath}/other`;
+  reads[other] = { session: { id: 'other' } };
+  reads[`${other}/recovery`] = { sessionId: 'other', messages: [], run: null };
+  reads['/v1/ai/chat/context/other'] = { sessionId: 'other', activeMessages: [], revision: 1 };
+  const failure = vi.spyOn(message, 'error').mockImplementation(vi.fn());
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `${sessionPath}/trace`) {
+      await wait;
+      if (!ok) throw new Error('late error');
+      return { code: 200, data: [{ id: 9, content: 'late trace' }] };
+    }
+    return { code: 200, data: reads[path] };
+  });
+  function Switch() {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate('/ai/chat?session=other')}>Other</button>
+      <button onClick={() => navigate(-1)}>Back to chat</button></>;
+  }
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /><Switch /></MemoryRouter>); });
+  const previous = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  act(() => previous.onViewProcess(2));
+  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/trace`)).toHaveLength(1);
+  await act(async () => { fireEvent.click(screen.getByText('Other')); });
+  await act(async () => { fireEvent.click(screen.getByText('Back to chat')); });
+  await act(async () => { release(); previous.onSuggestedPrompt('stale prompt'); });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(failure).not.toHaveBeenCalled();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
+it('serializes keyboard and button follow-ups, including while the reader reconnects', async () => {
+  const failure = vi.spyOn(message, 'error').mockImplementation(vi.fn());
+  const { sessionId, sessionPath, reads, messages } = setupTimeline();
+  const targetAgentIds = ['cluster_7', 'ungrouped'];
+  reads['/v1/host/list'] = targetAgentIds.map(id => ({ id, hostname: id }));
+  reads['/v1/cluster/chat-targets'] = [{ id: 7, name: 'Ops', membershipRevision: 1, agentIds: ['cluster_7'] }];
+  sessionStorage.setItem('easyshell-chat-target-preferences', JSON.stringify({ accountId: '1',
+    sessions: [{ sessionId, ids: targetAgentIds, persistence: 'session' }] }));
+  const run = { sessionId, runId: 'ongoing', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run };
+  vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  let finish!: (value: unknown) => void;
+  const post = vi.spyOn(request, 'post').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  act(() => send.mock.calls[0][8]?.(true));
+  expect(screen.getByText('workspace.queue.reconnecting')).toBeTruthy();
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'one' } });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.queueMessage' }));
+  expect(post).toHaveBeenCalledExactlyOnceWith(`${sessionPath}/steer`, expect.objectContaining({
+    message: 'one', deliveryKey: expect.any(String), expectedRunId: run.runId, targetAgentIds,
+  }));
+  fireEvent.change(input, { target: { value: 'two' } });
+  await act(async () => finish({ code: 200, data: { id: 1, sessionId, message: 'one', state: 'PENDING', delivery: 'steer' } }));
+  expect(input.value).toBe('two');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.queueMessage' }));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1]).toMatchObject(['/v1/ai/chat/queue', { message: 'two', deliveryKey: expect.any(String), targetAgentIds }]);
+  expect(post.mock.calls[1][1]).not.toHaveProperty('expectedRunId');
+  fireEvent.change(input, { target: { value: 'three' } });
+  await act(async () => finish({ code: 409, message: 'rejected' }));
+  expect(failure).toHaveBeenCalledOnce();
+  expect(input.value).toBe('three');
+  expect(screen.getByText('workspace.queue.unconfirmed')).toBeTruthy();
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it.each(['composer', 'queued'] as const)('requires exact ASK consent for a %s send and keeps the draft on cancellation', async source => {
+  const { sessionId, sessionPath, reads, messages } = setupTimeline();
+  const run = { sessionId, runId: 'ask-run', status: 'WAITING_INPUT', assistantMessageId: 2, finalized: true };
+  const ask = { id: 'ask-1', version: 7, sessionId, runId: run.runId, state: 'PENDING', requestType: 'ASK', question: 'Choose a host',
+    options: ['First', 'Second'], allowText: true, createdAt: '2026-11-23 10:00:03', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, responseSource: 'MESSAGE' };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [ask], history: [ask], workStates: [] };
+  reads['/v1/ai/chat/queue'] = [{ id: 12, sessionId, state: 'PENDING', delivery: 'queue', message: 'queued text' }];
+  vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: {
+    id: 12, action: 'DISPATCHED', sessionId, runId: 'next',
+  } });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => { render(<ConfigProvider theme={{ token: { motion: false } }}>
+    <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+  </ConfigProvider>); });
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'new question' } });
+  const open = async () => {
+    await act(async () => {
+      if (source === 'composer') fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+      else fireEvent.click(screen.getByRole('button', { name: 'workspace.sendNow' }));
+      await vi.advanceTimersByTimeAsync(50);
+    });
+  };
+  await open();
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.queue.keepQuestion' }));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(screen.queryByRole('button', { name: 'workspace.queue.cancelQuestionConfirm' })).toBeNull();
+  expect(input.value).toBe('new question');
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  await open();
+  // A poll replacing the question while the dialog is open invalidates consent.
+  const replacement = { ...ask, version: ask.version + 1 };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [replacement], history: [replacement], workStates: [] };
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('easyshell:chat-snapshot-refresh', { detail: { sessionId } }));
+  });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.queue.cancelQuestionConfirm' })); });
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(input.value).toBe('new question');
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  await open();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.queue.cancelQuestionConfirm' })); });
+  const expected = { id: replacement.id, version: replacement.version };
+  if (source === 'composer') {
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toMatchObject({ sessionId, message: 'new question', cancelQuestion: expected });
+    expect(post).not.toHaveBeenCalled();
+  } else {
+    expect(send).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/queue/12/send-now', expected);
+  }
+});
+
+it('blocks ordinary and queued sends during a protected approval wait', async () => {
+  const { sessionId, sessionPath, reads } = setupTimeline();
+  reads['/v1/ai/workspace/status'] = { sessions: [
+    { sessionId, runId: 'protected', runStatus: 'WAITING_INPUT', turnStatus: 'WAITING_APPROVAL' },
+  ] };
+  reads[`${sessionPath}/snapshot`] = { approvals: [{ id: 'live', sessionId, name: 'Approve command', canConfirm: true }],
+    questions: [], history: [], workStates: [] };
+  reads['/v1/ai/chat/queue'] = [{ id: 12, sessionId, state: 'PENDING', delivery: 'queue', message: 'queued text' }];
+  vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 409 });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'do not send' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.sendNow' }));
+  expect(post).not.toHaveBeenCalled();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
+it('sends a draft policy with the first ordinary message without any policy or MCP write', async () => {
+  const { reads } = setupTimeline();
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const put = vi.spyOn(request, 'put').mockResolvedValue({ code: 409 });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => {
+    render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+      <MemoryRouter initialEntries={['/ai/chat']}><AiChat /></MemoryRouter>
+    </VerifiedSessionContext.Provider>);
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.autoApprove.title' }));
+  const toggle = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'Inspect web node' } });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]?.autoApprove).toEqual({ mode: 'FRONTEND', levels: ['LOW', 'MEDIUM'] });
+  expect(get.mock.calls.filter(([path]) => path.includes('auto-approve'))).toEqual([]);
+  expect(put.mock.calls.filter(([path]) => path.includes('auto-approve'))).toEqual([]);
+});
+
+it('opens the investigation policy from its protected transcript, without loading external MCP consent', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: true };
+  reads['/v1/ai/auto-approve'] = { mode: 'BACKEND', levels: ['LOW'], version: 8 };
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const put = vi.spyOn(request, 'put').mockResolvedValue({ code: 200, data: { mode: 'OFF', levels: [], version: 9 } });
+  await act(async () => {
+    render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+      <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+    </VerifiedSessionContext.Provider>);
+  });
+  expect(screen.queryByRole('textbox', { name: 'workspace.messageInput' })).toBeNull();
+  fireEvent.click(screen.getByTestId('security-scan-auto-approve'));
+  const toggle = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  await act(async () => { fireEvent.click(toggle); });
+  expect(put).toHaveBeenCalledWith('/v1/ai/auto-approve', { mode: 'OFF', levels: [], version: 8 }, { params: { sessionId } });
+  expect(get.mock.calls.filter(([path]) => path.includes('auto-approve'))).toEqual([
+    ['/v1/ai/auto-approve', { params: { sessionId } }],
+  ]);
+});
+
+it('never posts an old pending decision when returning to a tab after revocation', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const path = '/v1/ai/auto-approve';
+  let original!: (value: unknown) => void;
+  reads[path] = new Promise(done => { original = done; });
+  reads[`${sessionPath}/snapshot`] = { securityInvestigation: false, approvals: [
+    { id: 'low', sessionId, name: 'Check disk space', riskLevel: 'LOW', approvalStatus: 'pending', canConfirm: true, source: 'ai_auto' },
+  ], questions: [], history: [], workStates: [] };
+  const get = vi.spyOn(request, 'get').mockImplementation(async url => (
+    Object.hasOwn(reads, url) ? { code: 200, data: await reads[url] } : { code: 404 }
+  ));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 409 });
+  await act(async () => {
+    render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+      <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+    </VerifiedSessionContext.Provider>);
+  });
+  expect(post).not.toHaveBeenCalled();
+  hidden.mockReturnValue(true);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    original({ mode: 'FRONTEND', levels: ['LOW'], version: 5 });
+  });
+  expect(post).not.toHaveBeenCalled();
+  let resolve!: (value: unknown) => void;
+  reads[path] = new Promise(done => { resolve = done; });
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(get.mock.calls.filter(([url]) => url === path)).toHaveLength(2);
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => { resolve({ mode: 'OFF', levels: [], version: 6 }); });
+  expect(screen.getByText('Check disk space')).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('requires explicit review before sending ALWAYS for a reusable operations approval', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  reads['/v1/ai/auto-approve'] = { mode: 'FRONTEND', levels: ['LOW'], version: 5 };
+  reads[`${sessionPath}/snapshot`] = { securityInvestigation: false, approvals: [
+    { id: 'repair', sessionId, name: 'Repair service', riskLevel: 'LOW', approvalStatus: 'pending',
+      canConfirm: true, source: 'ai_ops', eligible: true },
+  ], questions: [], history: [], workStates: [] };
+  reads['/v1/task/repair'] = { confirmation: { scriptPreview: 'check service', targets: [{ agentId: 'host-1' }] } };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: {} });
+  await act(async () => {
+    render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+      <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+    </VerifiedSessionContext.Provider>);
+  });
+  const dock = screen.getByRole('region', { name: 'workspace.pendingApprovalsTitle' });
+  await act(async () => { fireEvent.click(within(dock).getByRole('button', { name: 'aiOps.alwaysAllow' })); });
+  const review = screen.getByRole('dialog');
+  expect(within(review).getByText('check service')).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(within(review).getByRole('button', { name: 'common.confirm' })); });
+  expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
+});
+
+it.each([false, true])('sends the exact one-turn source from the composer without changing scope (bound: %s)', async bound => {
+  const { reads, session, sessionId, sessionPath } = setupTimeline();
+  vi.useRealTimers();
+  vi.stubGlobal('innerWidth', 375);
+  const selection = '3a537932959e4b159473f71086dd2c67:9007199254740993';
+  reads['/v1/knowledge/connectors/available'] = [{ selection, name: 'Team handbook' }];
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
+  if (bound) reads[sessionPath] = {
+    session: { ...session, resourceAgentId: 'host-agent' },
+    resourceAgent: { id: 'host-agent', resourceId: 'host-1', resourceType: 'HOST', resourceGeneration: 1, displayName: 'Host',
+      qualification: { historyReadable: true, resourceState: 'ACTIVE', conversationAvailable: true,
+        executionAvailable: false, reason: 'READ_ONLY_AVAILABLE' } },
+  };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+  const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'Search our handbook' } });
+  const click = async (name: string) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  };
+  await click('workspace.composer.addContext');
+  await click(chatConnectorLabels('en-US').useSource);
+  await click('Team handbook');
+  await click('common.confirm');
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'common.remove: Team handbook' })).toBeTruthy();
+  if (bound) fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  else await click('workspace.sendMessage');
+  expect(send).toHaveBeenCalledOnce();
+  const [body, , , , , admit] = send.mock.calls[0];
+  expect(body).toMatchObject({ sessionId, message: 'Search our handbook', connectorId: selection, executionMode: 'BUILD' });
+  expect(body).not.toHaveProperty('autoApprove');
+  if (bound) expect(body).not.toHaveProperty('targetAgentIds');
+  expect(screen.queryByRole('button', { name: 'common.remove: Team handbook' })).toBeNull();
+  expect(readChatDraft('1', sessionId)?.value).toBe('Search our handbook');
+  await act(async () => admit?.({ sessionId, runId: 'source-run', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] }));
+  expect(readChatDraft('1', sessionId)).toBeNull();
+});
+
+it.each(['', '  \t'])('keeps reference identities out of history and queue edits, and saves the original marker with the revised question (indent %j)', async indent => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const marker = `@block:local:Guide_a-1:00045:${'ab'.repeat(32)}:31`;
+  const original = `${indent}Next question`;
+  const revised = `${indent}Revised question${indent ? '\n' : ''}`;
+  messages[0].content = '@record:ops:9007199254740993 Earlier prompt';
+  const queued = { id: 12, state: 'PENDING', delivery: 'queue', sessionId, message: `${marker} ${original}` };
+  reads['/v1/ai/chat/queue'] = [queued];
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const patch = vi.spyOn(request, 'patch').mockResolvedValue({ code: 200, data: { ...queued, message: `${marker} ${revised}` } });
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+  expect(screen.getByText('Earlier prompt')).toBeTruthy();
+  const row = screen.getByText('Next question').closest<HTMLElement>('.workspace-queued-item')!;
+  fireEvent.click(within(row).getByRole('button', { name: 'common.edit' }));
+  const dialog = within(screen.getByRole('dialog'));
+  const edit = dialog.getByRole<HTMLTextAreaElement>('textbox');
+  expect(edit.value).toBe(original);
+  expect(document.body.textContent).not.toMatch(/@record:|@block:/);
+  fireEvent.change(edit, { target: { value: '@knowledge:kb_team conflicting question' } });
+  const save = dialog.getByRole<HTMLButtonElement>('button', { name: 'common.save' });
+  expect(save.disabled).toBe(true);
+  fireEvent.change(edit, { target: { value: revised } });
+  await act(async () => { fireEvent.click(save); });
+  expect(patch).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/queue/12', { message: `${marker} ${revised}` });
+  expect(screen.getByText('Revised question', { selector: '.workspace-queued-text' })).toBeTruthy();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
 it.each(['', 'My saved draft'])('consumes the rule-cluster link once with existing text %j, without sending', async existing => {
   const { reads } = setupTimeline();
-  writeChatDraft(existing);
+  writeChatDraft('1', null, existing);
   const post = vi.spyOn(request, 'post');
   vi.spyOn(request, 'get').mockImplementation(async path => (
     Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
@@ -219,6 +713,7 @@ it('renders only the live reply for CONTENT, updates approvals, and hands off to
   expect(screen.getByText('Earlier answer')).toBeTruthy();
   expect(within(screen.getByText('Snapshot-only approval').closest('[data-approval-task-id]')!)
     .getByText('components.approval.expired')).toBeTruthy();
+  expect(screen.getByText('Snapshot label')).toBeTruthy();
   fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'New prompt' } });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
   expect(send).toHaveBeenCalledOnce();
@@ -289,10 +784,12 @@ it('renders only the live reply for CONTENT, updates approvals, and hands off to
   act(() => vi.advanceTimersToNextFrame());
   expect(terminalCommits.length).toBeGreaterThan(0);
   expect(terminalCommits).toEqual(terminalCommits.map(() => ({ rows: 1, busy: false })));
+  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/evidence`).map(([, config]) => config?.params))
+    .toEqual([{ messageId: 2 }, { messageId: 4 }]);
   expect(unexpectedReads).toEqual([]);
 });
 
-it.each(['STOP', 'interrupt', 'off-view completion'] as const)('retains %s until exact context evidence and fences editing actions', async ending => {
+it.each(['STOP', 'interrupt', 'off-view completion', 'terminal denial'] as const)('retains %s until exact context evidence and fences editing actions', async ending => {
   const { reads, sessionId, sessionPath, sessionsPath, session, messages } = setupTimeline();
   const other = { ...session, id: 'other', title: 'Other session' };
   const otherPath = `${sessionsPath}/${other.id}`;
@@ -367,6 +864,14 @@ it.each(['STOP', 'interrupt', 'off-view completion'] as const)('retains %s until
   expect(send).toHaveBeenCalledOnce();
 
   // A fresh context may include trusted history but not the display-only reply.
+  if (ending === 'terminal denial') {
+    heldRun = Promise.resolve({ code: 403, data: null });
+    await advance(5_000);
+    expect(get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(1);
+    expect(screen.queryByText(body)).toBeNull();
+    expect(screen.queryByText('Earlier answer')).toBeNull();
+    return;
+  }
   // Stale reads must not manufacture a boundary for the local row.
   await menuFor(body);
   expect(screen.queryByRole('menuitem', { name: 'workspace.context.branchThrough' })).toBeNull();
@@ -464,8 +969,7 @@ it.each([false, true])('settles slow deleted-session recovery without navigating
   const draftRevision = crypto.randomUUID();
   sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
   sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key, accountId: '1', generation: 'generation', draftRevision }));
-  localStorage.setItem('easyshell.chat.draft', 'Previously submitted');
-  localStorage.setItem('easyshell.chat.draft-revision', draftRevision);
+  writeChatDraft('1', null, 'Previously submitted', draftRevision);
   let finishLookup!: (value: unknown) => void;
   const lookup = new Promise(resolve => { finishLookup = resolve; });
   const get = vi.spyOn(request, 'get').mockImplementation(async path => {
@@ -475,11 +979,12 @@ it.each([false, true])('settles slow deleted-session recovery without navigating
   const post = vi.spyOn(request, 'post');
   await act(async () => { render(<MemoryRouter><AiChat /></MemoryRouter>); });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(localStorage.getItem('easyshell.chat.draft-revision')).toBe(draftRevision);
+  expect(readChatDraft('1', null)?.revision).toBe(draftRevision);
   if (newerDraft) {
     fireEvent.change(screen.getByDisplayValue('Previously submitted'), { target: { value: 'New draft' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-    expect(localStorage.getItem('easyshell.chat.draft-revision')).toBeNull();
+    expect(readChatDraft('1', null)?.value).toBe('New draft');
+    expect(readChatDraft('1', null)?.revision).not.toBe(draftRevision);
   }
   await act(async () => {
     finishLookup({ code: 200, data: { status: 'ASSOCIATED', sessionUnavailable: true, runId: 'run', sessionId: 'deleted', run: null } });
@@ -488,7 +993,7 @@ it.each([false, true])('settles slow deleted-session recovery without navigating
   expect(post).not.toHaveBeenCalled();
   expect(sendChatRunStream).not.toHaveBeenCalled();
   expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
-  expect(localStorage.getItem('easyshell.chat.draft')).toBe(newerDraft ? 'New draft' : null);
+  expect(readChatDraft('1', null)?.value ?? null).toBe(newerDraft ? 'New draft' : null);
   if (newerDraft) expect(screen.getByDisplayValue('New draft')).toBeTruthy();
 });
 
@@ -497,7 +1002,7 @@ it('confirms leaving an expired submission and keeps the original draft without 
   const key = crypto.randomUUID();
   sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
   sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key, accountId: '1', generation: 'generation' }));
-  localStorage.setItem('easyshell.chat.draft', 'Preserve this draft');
+  writeChatDraft('1', null, 'Preserve this draft');
   reads['/v1/ai/chat/runs/submission'] = { status: 'UNKNOWN', canRetire: true };
   vi.spyOn(request, 'get').mockImplementation(async path => (
     Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
@@ -555,7 +1060,7 @@ it('projects AWAITING_INPUT risk confirmation onto the dock and matching tool ro
     await act(async () => {
       fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /components\.approval\.confirmExecute/ }));
     });
-    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/snap-task');
+    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/snap-task', { decision: 'ONCE' });
     expect(send).not.toHaveBeenCalled();
     expect(resumedEvents).toContainEqual({ sessionId, runId: 'resumed-run-1', afterRunId: 'suspended-run-0' });
 
@@ -729,9 +1234,10 @@ it('keeps a HIGH approval card continuously mounted across suspended stream end 
 });
 
 it('auto-approves MEDIUM tasks without flashing a pending dock card while still surfacing HIGH cards once', async () => {
-  window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({ enabled: true, levels: ['LOW', 'MEDIUM'] }));
+  window.localStorage.setItem('easyshell-chat-auto-approve:user:1', JSON.stringify({ enabled: false }));
   try {
     const { reads, sessionId, sessionPath } = setupTimeline();
+    reads['/v1/ai/auto-approve'] = { mode: 'FRONTEND', levels: ['LOW', 'MEDIUM'], version: 5 };
     let releasePendingSnapshot = false;
     let approvedOnServer = false;
     const snapshotGate = new Promise<void>(resolve => {
@@ -749,9 +1255,10 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
         return {
           code: 200,
           data: {
+            securityInvestigation: false,
             approvals: approvedOnServer
-              ? []
-              : [{ id: 'task-med-1', name: 'Reload nginx', riskLevel: 'MEDIUM', approvalStatus: 'pending', sessionId, canConfirm: true }],
+              ? [{ id: 'task-high', name: 'High risk action', riskLevel: 'HIGH', approvalStatus: 'pending', sessionId, canConfirm: true, source: 'ai_auto' }]
+              : [{ id: 'task-med-1', name: 'Reload nginx', riskLevel: 'MEDIUM', approvalStatus: 'pending', sessionId, canConfirm: true, source: 'ai_auto' }],
             questions: [],
             history: [],
             workStates: [],
@@ -761,16 +1268,18 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
       return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
     });
     const post = vi.spyOn(request, 'post').mockImplementation(async path => {
-      if (path === '/v1/ai/chat/approve/task-med-1') {
+      if (path === '/v1/ai/auto-approve/confirm') {
         approvedOnServer = true;
-        return { code: 200, data: { suspended: true, resumedRunId: 'resumed-auto-1', suspendedRunId: 'run-auto-1' } };
+        return { code: 200, data: null };
       }
       return { code: 200, data: null };
     });
     const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
 
     await act(async () => {
-      render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+      render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+        <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+      </VerifiedSessionContext.Provider>);
     });
 
     fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run medium command' } });
@@ -786,6 +1295,7 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
     });
 
     // While awaiting snapshot hydration under auto-approve, pending dock card does NOT flash.
+    expect(post.mock.calls.filter(([path]) => path.includes('approve'))).toEqual([]);
     expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
 
     // Snapshot resolves with MEDIUM & canConfirm=true -> auto-approves immediately without flashing the pending dock!
@@ -794,9 +1304,12 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
       await vi.advanceTimersByTimeAsync(20);
     });
 
-    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/task-med-1');
+    expect(post.mock.calls.filter(([path]) => path.includes('approve'))).toEqual([
+      ['/v1/ai/auto-approve/confirm', { sessionId, taskId: 'task-med-1', version: 5 }],
+    ]);
     expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
+    expect(document.querySelectorAll('.workspace-shell-approval-dock [data-approval-task-id="task-high"]')).toHaveLength(1);
   } finally {
-    window.localStorage.removeItem('easyshell-chat-auto-approve');
+    window.localStorage.removeItem('easyshell-chat-auto-approve:user:1');
   }
 });

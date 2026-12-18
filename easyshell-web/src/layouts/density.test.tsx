@@ -55,13 +55,13 @@ const injectedVars = (): string =>
     .join('\n');
 
 describe('布局框架常量', () => {
-  it('整体框架尺寸与 §4.10.4 逐字一致', () => {
-    expect(SIDEBAR_WIDTH).toBe(216);
+  it('keeps the context pane, mode rail and drawer aligned', () => {
+    expect(SIDEBAR_WIDTH).toBe(248);
     expect(SIDEBAR_COLLAPSED_WIDTH).toBe(56);
     expect(HEADER_HEIGHT).toBe(52);
     expect(CONTENT_PADDING).toBe(20);
     expect(CONTENT_MAX_WIDTH).toBe(1600);
-    expect(MOBILE_DRAWER_WIDTH).toBe(240);
+    expect(MOBILE_DRAWER_WIDTH).toBe(360);
     expect(ICON_BUTTON_SIZE).toBe(28);
   });
 

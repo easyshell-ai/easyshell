@@ -2,11 +2,13 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Input, Modal, Spin, Tabs, Typography } from 'antd';
 import {
   ApiOutlined, ApartmentOutlined, ArrowRightOutlined, BulbOutlined, DatabaseOutlined, FileTextOutlined, RobotOutlined,
-  SafetyCertificateOutlined, SearchOutlined, TeamOutlined, ToolOutlined,
+  FolderOpenOutlined, SafetyCertificateOutlined, SearchOutlined, TeamOutlined, ToolOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { getSettingCatalog } from '../api/system';
+import { normalizeLanguage } from '../i18n/localeResources';
+import libraryLabels from '../i18n/attachmentLibrary.json';
 import { KNOWLEDGE_EXPERIENCE_PATH } from '../router/paths';
 import type { SettingDefinitionVO } from '../types';
 import { OPEN_SETTINGS_EVENT, type SettingsCategory } from '../utils/settingsNavigation';
@@ -14,6 +16,7 @@ import './SettingsModal.css';
 
 const AppearanceSettings = lazy(() => import('../pages/system/AppearanceSettings'));
 const UsageSettings = lazy(() => import('../pages/system/UsageSettings'));
+const AttachmentLibrary = lazy(() => import('../components/conversation/AttachmentLibrary'));
 const SystemConfig = lazy(() => import('../pages/system/config'));
 const AiConfig = lazy(() => import('../pages/system/AiProviderSettings'));
 const BotConfig = lazy(() => import('../pages/system/bot'));
@@ -21,7 +24,7 @@ const RiskConfig = lazy(() => import('../pages/system/risk'));
 const AgentConfig = lazy(() => import('../pages/system/agents'));
 const Users = lazy(() => import('../pages/system/users'));
 
-const CATEGORY_KEYS = ['general', 'ai', 'agents', 'security', 'channels', 'system', 'advanced', 'memory', 'usage'] as const;
+const CATEGORY_KEYS = ['general', 'ai', 'agents', 'security', 'channels', 'system', 'advanced', 'memory', 'usage', 'storage'] as const;
 type CategoryKey = typeof CATEGORY_KEYS[number];
 
 const MEMORY_SETTING_KEYS = [
@@ -79,6 +82,7 @@ export default function SettingsModal({ open, onClose }: {
   const [query, setQuery] = useState('');
   const [focusKey, setFocusKey] = useState<string>();
   const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const storage = libraryLabels[normalizeLanguage(i18n?.resolvedLanguage || i18n?.language)].storage;
   const categories = useMemo(() => [
     { key: 'general', label: t('settingsDialog.general'), icon: <BulbOutlined /> },
     { key: 'ai', label: t('settingsDialog.ai'), icon: <RobotOutlined /> },
@@ -87,9 +91,10 @@ export default function SettingsModal({ open, onClose }: {
     { key: 'channels', label: t('settingsDialog.bot'), icon: <ApiOutlined /> },
     { key: 'advanced', label: t('settingsDialog.advanced'), icon: <ToolOutlined /> },
     { key: 'memory', label: t('settingsDialog.memory'), icon: <DatabaseOutlined /> },
+    { key: 'storage', label: storage, icon: <FolderOpenOutlined /> },
     { key: 'usage', label: t('settingsDialog.usage'), icon: <FileTextOutlined /> },
     { key: 'system', label: t('settingsDialog.system'), icon: <TeamOutlined /> },
-  ], [t]);
+  ], [storage, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -154,7 +159,8 @@ export default function SettingsModal({ open, onClose }: {
     onClose();
   };
 
-  const content = selected === 'general' ? <AppearanceSettings />
+  const content = selected === 'storage' ? <AttachmentLibrary />
+    : selected === 'general' ? <AppearanceSettings />
     : selected === 'ai' ? <AiConfig highlightKey={focusKey} />
       : selected === 'agents' ? <AgentConfig />
         : selected === 'security' ? <RiskConfig />

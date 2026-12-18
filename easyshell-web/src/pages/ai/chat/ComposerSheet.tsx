@@ -1,29 +1,48 @@
-import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, useCallback, useEffect, useRef, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { CheckOutlined } from '@ant-design/icons';
 import { Drawer, Popover } from 'antd';
 import { useTranslation } from 'react-i18next';
 
-export function ComposerSheet({ title, open, onClose, children, footer }: {
+export function ComposerSheet({ title, open, onClose, afterClose, children, footer, compact = false }: {
   title: string;
   open: boolean;
   onClose: () => void;
+  afterClose?: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closePending = useRef(false);
+  const finishClose = useCallback(() => {
+    if (open || !closePending.current) return;
+    closePending.current = false;
+    afterClose?.();
+  }, [open, afterClose]);
+  useEffect(() => {
+    if (open) closePending.current = true;
+    // Escape during entry can unmount the panel before the animation callback fires.
+    else if (!panelRef.current) finishClose();
+  }, [open, finishClose]);
+
   return (
     <Drawer
+      panelRef={panelRef}
       title={title}
       placement="bottom"
       size="auto"
       push={false}
       open={open}
       onClose={onClose}
+      // A picker with its own close handler restores focus to the trigger or the draft.
+      focusable={afterClose ? { focusTriggerAfterClose: false, trap: true } : undefined}
+      afterOpenChange={visible => { if (!visible) finishClose(); }}
       closable={{ 'aria-label': t('common.close'), placement: 'end' }}
       destroyOnHidden
       footer={footer}
       classNames={{
-        wrapper: 'workspace-composer-sheet-wrap',
+        wrapper: `workspace-composer-sheet-wrap${compact ? ' is-compact' : ''}`,
         section: 'workspace-composer-sheet',
         header: 'workspace-composer-sheet-header',
         body: 'workspace-composer-sheet-body',

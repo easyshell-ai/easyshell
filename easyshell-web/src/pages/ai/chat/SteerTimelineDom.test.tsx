@@ -46,17 +46,12 @@ describe('ChatMessages steer timeline real DOM order', () => {
     pendingApprovals: [],
     approvalLoading: false,
     parallelProgress: [],
-    checkpointSteps: new Set<number>(),
     onCopyMessage: vi.fn(),
     onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(),
     onViewProcess: vi.fn(),
     onApprove: vi.fn(),
     onReject: vi.fn(),
-    onConfirmPlan: vi.fn(),
-    onRejectPlan: vi.fn(),
-    onApproveCheckpoint: vi.fn(),
-    onRejectCheckpoint: vi.fn(),
   };
 
   it('keeps pre-steer tools above submitted steer, admitted steer, post-steer live tokens, and refreshed history', () => {

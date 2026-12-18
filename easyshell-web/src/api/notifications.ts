@@ -1,6 +1,6 @@
 import request from './request';
 import type { ApiResponse } from '../types';
-import { OPS_INCIDENTS_PATH, chatSessionPath, opsIncidentPath } from '../router/paths';
+import { OPS_INCIDENTS_PATH, chatSessionPath, opsIncidentPath, scheduleHistoryPath } from '../router/paths';
 
 export const CHAT_NOTIFICATIONS_CHANGED = 'easyshell-chat-notifications-changed';
 
@@ -10,6 +10,7 @@ export type ChatNotificationKind =
   | 'QUESTION_PENDING'
   | 'APPROVAL_PENDING'
   | 'AI_OPS'
+  | 'INSPECTION_DECISION_UNKNOWN'
   | 'SECURITY_ALERT'
   | 'MONITOR_ALERT'
   | 'EXPERIENCE_GENERATION'
@@ -23,6 +24,7 @@ export interface ChatNotification {
   groupSessionId?: string | null;
   runId?: string | null;
   requestId?: string | null;
+  pendingTaskId?: string | null;
   kind: ChatNotificationKind;
   title: string;
   body?: string | null;
@@ -36,6 +38,15 @@ export interface ChatNotification {
 export interface ChatNotificationList {
   items: ChatNotification[];
   unread: number;
+  nextCursor?: string | null;
+}
+
+export function resolveApprovalNotificationPath(item: Pick<ChatNotification, 'kind' | 'pendingTaskId' | 'sessionId'>): string | null {
+  if (item.kind !== 'APPROVAL_PENDING') return null;
+  if (item.sessionId?.trim()) return chatSessionPath(item.sessionId);
+  const taskId = item.pendingTaskId ?? '';
+  // An explicit empty scope shows the unavailable review instead of unrelated requests.
+  return `/approvals?kind=task&taskId=${/^task_[a-f0-9]{16}$/.test(taskId) ? encodeURIComponent(taskId) : ''}`;
 }
 
 export function resolveOpsNotificationPath(item: Pick<ChatNotification, 'kind' | 'requestId' | 'sessionId'>): string | null {
@@ -43,6 +54,19 @@ export function resolveOpsNotificationPath(item: Pick<ChatNotification, 'kind' |
   const incident = /^ai-ops(-wait)?:([1-9]\d*)$/.exec(item.requestId ?? '');
   if (incident?.[1] && item.sessionId) return chatSessionPath(item.sessionId);
   return incident ? opsIncidentPath(incident[2]) : OPS_INCIDENTS_PATH;
+}
+
+function inspectionId(value?: string | null): number | null {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+export function resolveInspectionNotificationPath(item: Pick<ChatNotification, 'kind' | 'requestId' | 'body'>): string | null {
+  if (item.kind !== 'INSPECTION_DECISION_UNKNOWN') return null;
+  const scheduleId = inspectionId(item.body);
+  const reportId = inspectionId(item.requestId);
+  return scheduleId && reportId ? scheduleHistoryPath(scheduleId, { reportId }) : '/ai/inspection?tab=reports';
 }
 
 /**
@@ -81,18 +105,24 @@ export function resolveSecurityNotificationPath(
   return null;
 }
 
-export function getChatNotifications(excludeSessionId?: string | null): Promise<ApiResponse<ChatNotificationList>> {
+export type NotificationView = 'unread' | 'all';
+
+export function getChatNotifications(excludeSessionId: string | null, view: NotificationView | null,
+  cursor: string | null, signal: AbortSignal): Promise<ApiResponse<ChatNotificationList>> {
   return request.get('/v1/ai/chat/notifications', {
-    params: { limit: 50, ...(excludeSessionId ? { excludeSessionId } : {}) },
+    params: view
+      ? { excludeSessionId, limit: 10, unreadOnly: view === 'unread', cursor }
+      : { excludeSessionId, summaryOnly: true },
+    signal,
   });
 }
 
-export function markChatNotificationsRead(ids: string[]): Promise<ApiResponse<{ changed: number; unread: number }>> {
-  return request.post('/v1/ai/chat/notifications/read', { ids });
+export function markChatNotificationsRead(ids: string[], excludeSessionId?: string | null): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read', { ids }, { params: { excludeSessionId } });
 }
 
-export function markAllChatNotificationsRead(): Promise<ApiResponse<{ changed: number; unread: number }>> {
-  return request.post('/v1/ai/chat/notifications/read-all', {});
+export function markAllChatNotificationsRead(excludeSessionId?: string | null): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read-all', {}, { params: { excludeSessionId } });
 }
 
 export function markSessionNotificationsRead(sessionId: string): Promise<ApiResponse<{ changed: number; unread: number }>> {

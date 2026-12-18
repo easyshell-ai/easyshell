@@ -54,18 +54,18 @@ export function sortChatMessages<T extends AiChatMessage>(messages: T[]): T[] {
 }
 
 /**
- * Keep only pending turns whose server row has not appeared yet. A row that was
- * not in the submission baseline and carries the same text is the persisted copy;
- * identical older text therefore never hides a new optimistic send. Matches are
- * claimed one-to-one so a repeated text needs one persisted row per optimistic row.
+ * Queue-backed steers are reconciled by row ID. Only untracked legacy and
+ * dispatched turns use the one-to-one match against new history rows.
  */
 export function filterPendingMessages(
   pending: PendingChatMessage[],
   messages: AiChatMessage[],
 ): PendingChatMessage[] {
   const claimed = new Set<number>();
-  const ordered = [...pending].sort((left, right) => left.submittedAt - right.submittedAt || left.id - right.id);
+  // Stable ties preserve submission order; synthetic IDs count down.
+  const ordered = [...pending].sort((left, right) => left.submittedAt - right.submittedAt);
   return ordered.filter(item => {
+    if (item.trackQueue) return true;
     const baseline = new Set(item.baselineMessageIds);
     const match = messages.find(message => message.role === 'user'
       && !baseline.has(message.id)

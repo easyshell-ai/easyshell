@@ -5,6 +5,18 @@ export function getClusterList(): Promise<ApiResponse<ClusterVO[]>> {
   return request.get('/v1/cluster/list');
 }
 
+export interface ChatClusterTarget {
+  id: number;
+  name: string;
+  description?: string | null;
+  membershipRevision: number;
+  agentIds: string[];
+}
+
+export function getChatClusterTargets(signal?: AbortSignal): Promise<ApiResponse<ChatClusterTarget[]>> {
+  return request.get('/v1/cluster/chat-targets', { signal });
+}
+
 /** Clusters that currently contain one host. */
 export function getAgentClusters(agentId: string): Promise<ApiResponse<ClusterVO[]>> {
   return request.get(`/v1/cluster/by-agent/${encodeURIComponent(agentId)}`);

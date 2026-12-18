@@ -27,6 +27,7 @@ const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
   [/\/v1\/agents\/[^/]+\/files$/, 'array'], // useFileManager：FileInfo[]
   [/\/v1\/task\/list$/, 'array'],
   [/\/v1\/cluster\/list$/, 'array'],
+  [/\/v1\/cluster\/chat-targets$/, 'array'],
   [/\/v1\/script\/(list|templates|user-scripts)$/, 'array'],
   [/\/v1\/script\/[^/]+\/parameters$/, 'array'],
   [/\/v1\/tag\/list$/, 'array'],

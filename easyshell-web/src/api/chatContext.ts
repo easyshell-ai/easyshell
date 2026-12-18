@@ -18,7 +18,7 @@ export type ChatForkView = Pick<ChatContextView, 'sessionId' | 'revision' | 'bra
 const contextPath = (sessionId: string) => `/v1/ai/chat/context/${encodeURIComponent(sessionId)}`;
 
 export function getChatContext(sessionId: string, signal?: AbortSignal): Promise<ApiResponse<ChatContextView>> {
-  return request.get(contextPath(sessionId), { signal });
+  return request.get(contextPath(sessionId), { signal, reject4xxEnvelope: true });
 }
 export function revertChatContext(sessionId: string, messageId: number, expectedRevision: number): Promise<ApiResponse<ChatContextView>> {
   return request.post(`${contextPath(sessionId)}/revert`, { messageId, expectedRevision });

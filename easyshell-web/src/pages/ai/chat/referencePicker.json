@@ -1,0 +1,92 @@
+{
+  "en-US": {
+    "add": "Reference a record or section", "record": "Record", "block": "Section",
+    "readOnly": "Read-only context for this turn.",
+    "type": "Reference type", "period": "Time range",
+    "OPS_INCIDENT": "Ops incident", "OPS_PLAN": "Current Ops plan", "SECURITY_SCAN": "Formal investigation", "local": "Local knowledge",
+    "TODAY": "Today", "YESTERDAY": "Yesterday", "RANGE": "Last 7 days",
+    "filter": "Filter loaded items by name", "query": "Search local knowledge", "search": "Search",
+    "hint": "Enter a keyword to find a section."
+  },
+  "zh-CN": {
+    "add": "引用记录或章节", "record": "记录", "block": "章节",
+    "readOnly": "仅供本轮对话只读参考。",
+    "type": "引用类型", "period": "时间范围",
+    "OPS_INCIDENT": "运维事件", "OPS_PLAN": "当前运维计划", "SECURITY_SCAN": "正式调查", "local": "本地知识库",
+    "TODAY": "今天", "YESTERDAY": "昨天", "RANGE": "最近 7 天",
+    "filter": "按名称筛选已加载的条目", "query": "搜索本地知识库", "search": "搜索",
+    "hint": "输入关键词查找章节。"
+  },
+  "zh-TW": {
+    "add": "引用記錄或章節", "record": "記錄", "block": "章節",
+    "readOnly": "僅供本輪對話唯讀參考。",
+    "type": "引用類型", "period": "時間範圍",
+    "OPS_INCIDENT": "維運事件", "OPS_PLAN": "目前的維運計畫", "SECURITY_SCAN": "正式調查", "local": "本機知識庫",
+    "TODAY": "今天", "YESTERDAY": "昨天", "RANGE": "最近 7 天",
+    "filter": "依名稱篩選已載入的項目", "query": "搜尋本機知識庫", "search": "搜尋",
+    "hint": "輸入關鍵字尋找章節。"
+  },
+  "ja-JP": {
+    "add": "記録またはセクションを参照", "record": "記録", "block": "セクション",
+    "readOnly": "今回の質問でのみ、読み取り専用で参照します。",
+    "type": "参照の種類", "period": "期間",
+    "OPS_INCIDENT": "運用インシデント", "OPS_PLAN": "現在の運用プラン", "SECURITY_SCAN": "正式な調査", "local": "ローカルナレッジ",
+    "TODAY": "今日", "YESTERDAY": "昨日", "RANGE": "過去 7 日間",
+    "filter": "読み込み済みの項目を名前で絞り込む", "query": "ローカルナレッジを検索", "search": "検索",
+    "hint": "キーワードを入力してセクションを検索します。"
+  },
+  "ko-KR": {
+    "add": "기록 또는 섹션 참조", "record": "기록", "block": "섹션",
+    "readOnly": "이번 질문에서만 읽기 전용으로 참조합니다.",
+    "type": "참조 유형", "period": "기간",
+    "OPS_INCIDENT": "운영 인시던트", "OPS_PLAN": "현재 운영 계획", "SECURITY_SCAN": "정식 조사", "local": "로컬 지식",
+    "TODAY": "오늘", "YESTERDAY": "어제", "RANGE": "최근 7일",
+    "filter": "불러온 항목을 이름으로 필터링", "query": "로컬 지식 검색", "search": "검색",
+    "hint": "키워드를 입력하여 섹션을 찾으세요."
+  },
+  "de-DE": {
+    "add": "Eintrag oder Abschnitt referenzieren", "record": "Eintrag", "block": "Abschnitt",
+    "readOnly": "Nur für diese Frage und nur zum Lesen.",
+    "type": "Art der Referenz", "period": "Zeitraum",
+    "OPS_INCIDENT": "Betriebsvorfall", "OPS_PLAN": "Aktueller Betriebsplan", "SECURITY_SCAN": "Formelle Untersuchung", "local": "Lokales Wissen",
+    "TODAY": "Heute", "YESTERDAY": "Gestern", "RANGE": "Letzte 7 Tage",
+    "filter": "Geladene Einträge nach Namen filtern", "query": "Lokales Wissen durchsuchen", "search": "Suchen",
+    "hint": "Geben Sie ein Stichwort ein, um einen Abschnitt zu finden."
+  },
+  "fr-FR": {
+    "add": "Citer une entrée ou une section", "record": "Entrée", "block": "Section",
+    "readOnly": "En lecture seule, uniquement pour cette question.",
+    "type": "Type de référence", "period": "Période",
+    "OPS_INCIDENT": "Incident d’exploitation", "OPS_PLAN": "Plan d’exploitation actuel", "SECURITY_SCAN": "Enquête formelle", "local": "Connaissances locales",
+    "TODAY": "Aujourd’hui", "YESTERDAY": "Hier", "RANGE": "7 derniers jours",
+    "filter": "Filtrer les éléments chargés par nom", "query": "Rechercher dans les connaissances locales", "search": "Rechercher",
+    "hint": "Saisissez un mot-clé pour trouver une section."
+  },
+  "es-ES": {
+    "add": "Citar un registro o una sección", "record": "Registro", "block": "Sección",
+    "readOnly": "Solo lectura para esta pregunta.",
+    "type": "Tipo de referencia", "period": "Periodo",
+    "OPS_INCIDENT": "Incidente operativo", "OPS_PLAN": "Plan operativo actual", "SECURITY_SCAN": "Investigación formal", "local": "Conocimiento local",
+    "TODAY": "Hoy", "YESTERDAY": "Ayer", "RANGE": "Últimos 7 días",
+    "filter": "Filtrar por nombre los elementos cargados", "query": "Buscar en el conocimiento local", "search": "Buscar",
+    "hint": "Escribe una palabra clave para buscar una sección."
+  },
+  "pt-BR": {
+    "add": "Citar um registro ou uma seção", "record": "Registro", "block": "Seção",
+    "readOnly": "Somente leitura para esta pergunta.",
+    "type": "Tipo de referência", "period": "Período",
+    "OPS_INCIDENT": "Incidente operacional", "OPS_PLAN": "Plano operacional atual", "SECURITY_SCAN": "Investigação formal", "local": "Conhecimento local",
+    "TODAY": "Hoje", "YESTERDAY": "Ontem", "RANGE": "Últimos 7 dias",
+    "filter": "Filtrar itens carregados por nome", "query": "Pesquisar no conhecimento local", "search": "Pesquisar",
+    "hint": "Digite uma palavra-chave para encontrar uma seção."
+  },
+  "ru-RU": {
+    "add": "Сослаться на запись или раздел", "record": "Запись", "block": "Раздел",
+    "readOnly": "Только для чтения и только для этого вопроса.",
+    "type": "Тип ссылки", "period": "Период",
+    "OPS_INCIDENT": "Инцидент эксплуатации", "OPS_PLAN": "Текущий план работ", "SECURITY_SCAN": "Расследование", "local": "Локальная база знаний",
+    "TODAY": "Сегодня", "YESTERDAY": "Вчера", "RANGE": "Последние 7 дней",
+    "filter": "Фильтр по имени среди загруженных записей", "query": "Поиск по локальной базе знаний", "search": "Найти",
+    "hint": "Введите ключевое слово, чтобы найти раздел."
+  }
+}

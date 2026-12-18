@@ -128,6 +128,7 @@ describe('deliverQueueSendNow', () => {
 });
 
 describe('requestQueueSendNow waiting-question confirmation', () => {
+  const cancelQuestion = { id: 'ask-8', version: 4 };
   beforeEach(() => {
     Object.values(api).forEach(mock => mock.mockReset());
     api.sendChatQueueNow.mockResolvedValue({ code: 200, data: null });
@@ -146,7 +147,7 @@ describe('requestQueueSendNow waiting-question confirmation', () => {
     const gate = { inFlight: { current: false }, confirming: { current: false } };
 
     const sending = requestQueueSendNow(item, deps(), {
-      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+      requiresQuestionCancelConfirm: true, cancelQuestion, confirmQuestionCancel: confirm, gate,
     });
 
     expect(api.sendChatQueueNow).not.toHaveBeenCalled();
@@ -165,11 +166,11 @@ describe('requestQueueSendNow waiting-question confirmation', () => {
     const gate = { inFlight: { current: false }, confirming: { current: false } };
 
     await expect(requestQueueSendNow(item, deps(), {
-      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+      requiresQuestionCancelConfirm: true, cancelQuestion, confirmQuestionCancel: confirm, gate,
     })).resolves.toBe(true);
 
     expect(confirm).toHaveBeenCalledOnce();
-    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12, cancelQuestion);
     expect(gate.confirming.current).toBe(false);
     expect(gate.inFlight.current).toBe(false);
   });
@@ -180,18 +181,38 @@ describe('requestQueueSendNow waiting-question confirmation', () => {
     const gate = { inFlight: { current: false }, confirming: { current: false } };
 
     const first = requestQueueSendNow(item, deps(), {
-      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+      requiresQuestionCancelConfirm: true, cancelQuestion, confirmQuestionCancel: confirm, gate,
     });
     const second = requestQueueSendNow(item, deps(), {
-      requiresQuestionCancelConfirm: true, confirmQuestionCancel: confirm, gate,
+      requiresQuestionCancelConfirm: true, cancelQuestion, confirmQuestionCancel: confirm, gate,
     });
     expect(await second).toBe(false);
 
     resolveConfirm(true);
     await expect(first).resolves.toBe(true);
     expect(confirm).toHaveBeenCalledOnce();
-    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12);
+    expect(api.sendChatQueueNow).toHaveBeenCalledExactlyOnceWith(12, cancelQuestion);
     expect(gate.inFlight.current).toBe(false);
+  });
+
+  it('does not infer consent for an unknown or changed question', async () => {
+    const confirmQuestionCancel = vi.fn().mockResolvedValue(true);
+    const options = { requiresQuestionCancelConfirm: true, confirmQuestionCancel };
+    await expect(requestQueueSendNow(item, deps(), options)).resolves.toBe(false);
+    await expect(requestQueueSendNow(item, deps(), { ...options, cancelQuestion, canDeliver: () => false })).resolves.toBe(false);
+    expect(api.sendChatQueueNow).not.toHaveBeenCalled();
+  });
+
+  it('drops the receipt when its view has retired', async () => {
+    let current = true;
+    const handlers = deps();
+    api.sendChatQueueNow.mockImplementation(async () => {
+      current = false;
+      return { code: 200, data: { id: item.id, action: 'DISPATCHED', runId: 'later' } };
+    });
+    await requestQueueSendNow(item, handlers, { isCurrent: () => current });
+    expect(handlers.notifyResumed).not.toHaveBeenCalled();
+    expect(handlers.refreshQueue).not.toHaveBeenCalled();
   });
 
   it('sends directly without confirmation outside WAITING_INPUT', async () => {

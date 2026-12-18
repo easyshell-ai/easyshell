@@ -25,6 +25,32 @@ afterEach(() => {
 });
 
 describe('useChatResumeSignals', () => {
+  it('reattaches a detached RUNNING run without skipping to a different queued run', () => {
+    const props: Parameters<typeof useChatResumeSignals>[0] = {
+      sessionId: 'chat', isStreaming: true, hasPendingQueue: true, waitingForInput: false,
+      workspaceStatus: status('run-1', 'RUNNING'),
+    };
+    const view = renderHook((current: Parameters<typeof useChatResumeSignals>[0]) => useChatResumeSignals(current), { initialProps: props });
+    view.rerender({ ...props, isStreaming: false });
+    expect(events).toEqual([{ sessionId: 'chat', runId: 'run-1' }]);
+    view.rerender(props);
+    view.rerender({ ...props, isStreaming: false, settledRunId: 'run-1' });
+    expect(events.at(-1)).toEqual({ sessionId: 'chat', afterRunId: 'run-1' });
+  });
+
+  it('waits for an exact stop result before signalling queued work against a stale running poll', () => {
+    const props: Parameters<typeof useChatResumeSignals>[0] = {
+      sessionId: 'chat', isStreaming: true, streamingRunId: 'run-1', hasPendingQueue: true,
+      waitingForInput: false, workspaceStatus: status('run-1', 'RUNNING'),
+    };
+    const view = renderHook(useChatResumeSignals, { initialProps: props });
+    view.rerender({ ...props, isStreaming: false, disabled: true });
+    window.dispatchEvent(new Event('online'));
+    expect(events).toEqual([]);
+    view.rerender({ ...props, isStreaming: false, settledRunId: 'run-1' });
+    window.dispatchEvent(new Event('online'));
+    expect(events).toEqual([{ sessionId: 'chat', afterRunId: 'run-1' }]);
+  });
   it('attaches to a server-started RUNNING run once without any queue request', () => {
     const view = renderHook((props: Parameters<typeof useChatResumeSignals>[0]) => useChatResumeSignals(props), {
       initialProps: {

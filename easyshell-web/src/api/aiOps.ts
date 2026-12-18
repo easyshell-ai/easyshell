@@ -1,5 +1,5 @@
 import request from './request';
-import type { ApiResponse } from '../types';
+import type { ApiResponse, OpsSession } from '../types';
 import type { AutoApproveLevel } from './autoApprove';
 
 const root = '/v1/ai/ops';
@@ -31,6 +31,9 @@ export interface OpsNetworkBinding {
 export interface OpsPlan extends OpsPlanInput {
   id: number;
   actorId?: number;
+  approvalRevision: number;
+  wakeEnabled: boolean;
+  wakeVersion: number;
   firingIncidents?: number;
   version?: number;
   submittedVersion?: number | null;
@@ -58,11 +61,21 @@ export interface OpsConfigurationSession {
 
 export interface OpsApprovalSettings {
   version: number;
+  approvalRevision: number;
   levels: AutoApproveLevel[];
 }
 
 export function saveOpsApprovals(id: number, settings: OpsApprovalSettings): Promise<ApiResponse<OpsApprovalSettings>> {
   return request.put(`${planPath(id)}/auto-approve`, settings);
+}
+
+export interface OpsPassiveEvidence {
+  aggregation: 'HOST' | 'ANY' | 'AVERAGE';
+  clusterId: number | null;
+  scope: string | null;
+  expected: number;
+  covered: number;
+  members: { agentId: string; generation: number; sampleId: string; sampledAt: string; value: number }[];
 }
 
 export interface OpsEvidence {
@@ -75,16 +88,22 @@ export interface OpsEvidence {
   unit?: string | null;
   comparator: string;
   threshold: number;
+  passive?: OpsPassiveEvidence | null;
 }
 
 export interface OpsIncident {
   id: number;
   planId: number;
+  subscriptionId?: number | null;
   sessionId?: string | null;
   previousSessionId?: string | null;
+  start?: OpsStart | null;
+  availableSessionIds?: string[] | null;
   hostId?: string | null;
+  generation?: number | null;
   target?: string | null;
   observationAgentId?: string | null;
+  observationGeneration?: number | null;
   status: string;
   repairStatus?: string | null;
   startedAt: string;
@@ -134,12 +153,71 @@ export function listOpsPlanMonitors(id: number): Promise<ApiResponse<OpsPlanMoni
   return request.get(`${planPath(id)}/monitors`);
 }
 
+interface NativeTrial {
+  status: string;
+  trusted: boolean;
+  observedAt?: string;
+}
+
+export interface OpsNativeMonitor {
+  monitor: OpsPlanMonitor;
+  probeVersion: number;
+  locked: boolean;
+  retired: boolean;
+  sample?: NativeTrial;
+  trialPassed: boolean;
+  changes: {
+    version: number;
+    action: string;
+    actorId: number;
+    sourceSessionId?: string;
+    reason?: string;
+    changedAt?: string;
+    definition?: { metric: string; comparator: string; threshold: number; intervalSeconds: number };
+    trial?: NativeTrial;
+  }[];
+}
+
+const nativePath = (plan: number, probe: number) => `${planPath(plan)}/monitors/${probe}`;
+
+export function getOpsNativeMonitor(plan: number, probe: number): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.get(nativePath(plan, probe));
+}
+
+export function setOpsNativeEnabled(plan: number, probe: number, enabled: boolean): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.put(`${nativePath(plan, probe)}/enabled`, { enabled });
+}
+
+export function setOpsNativeLocked(plan: number, probe: number, locked: boolean): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.put(`${nativePath(plan, probe)}/lock`, { locked });
+}
+
+export function runOpsNativeMonitor(plan: number, probe: number): Promise<ApiResponse<{ status: string }>> {
+  return request.post(`${nativePath(plan, probe)}/run`);
+}
+
 export function listOpsPlanHosts(id: number): Promise<ApiResponse<string[]>> {
   return request.get(`${planPath(id)}/hosts`);
 }
 
-export function saveOpsPlan(input: OpsPlanInput, id?: number): Promise<ApiResponse<OpsPlan>> {
-  return id == null ? request.post(`${root}/plans`, input) : request.put(planPath(id), input);
+export function saveOpsPlan(input: OpsPlanInput, ...[id, options]:
+  [id: undefined, submission: { key: string; draftVersion?: number }] |
+  [id: number, revisions: { version: number; approvalRevision?: number }]): Promise<ApiResponse<OpsPlan>> {
+  if (id == null) {
+    const { key, draftVersion } = options;
+    return request.post(`${root}/plans`, input, { headers: {
+      'Idempotency-Key': key,
+      ...(draftVersion == null ? {} : { 'X-Chat-Draft': key, 'X-Chat-Draft-Version': String(draftVersion) }),
+    } });
+  }
+  if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('Missing plan version');
+  const headers: Record<string, string> = { 'X-Plan-Version': String(options.version) };
+  if (input.autoApproveLevels != null) {
+    const revision = options.approvalRevision;
+    if (revision == null || !Number.isSafeInteger(revision) || revision < 0) throw new Error('Missing plan approval revision');
+    headers['X-Approval-Revision'] = String(revision);
+  }
+  return request.put(planPath(id), input, { headers });
 }
 
 export function deleteOpsPlan(id: number): Promise<ApiResponse<void>> {
@@ -291,6 +369,10 @@ export function setOpsRuleLocked(planId: number, ruleId: number, locked: boolean
   return request.put(`${rulePath(planId, ruleId)}/lock`, { locked });
 }
 
+export function setOpsRuleEnabled(planId: number, ruleId: number, enabled: boolean): Promise<ApiResponse<OpsRule>> {
+  return request.put(`${rulePath(planId, ruleId)}/enabled`, { enabled });
+}
+
 export function rollbackOpsRule(planId: number, ruleId: number, version: number, reason?: string): Promise<ApiResponse<OpsRule>> {
   return request.post(`${rulePath(planId, ruleId)}/rollback`, { version, reason });
 }
@@ -307,35 +389,41 @@ export function revokeOpsAuthorization(id: number): Promise<ApiResponse<void>> {
   return request.post(`${root}/authorizations/${id}/revoke`);
 }
 
-export function isOpsSession(id?: string | null): boolean {
-  return isOpsIncidentSession(id) || isOpsConfigurationSession(id);
-}
-
-export function isOpsConfigurationSession(id?: string | null): boolean {
-  return id?.startsWith('ops_config_') === true;
-}
-
-export function isOpsIncidentSession(id?: string | null): boolean {
-  return id?.startsWith('ops_incident_') === true;
-}
-
-export function isOpsApproval(approval: { sessionId?: string | null; source?: string | null; eligible?: boolean }): boolean {
-  return isOpsSession(approval.sessionId) || approval.source === 'ai_ops' || approval.eligible === true;
+export function isOpsApproval(approval: { opsSession?: OpsSession | null; source?: string | null; eligible?: boolean }): boolean {
+  return approval.opsSession != null || approval.source === 'ai_ops' || approval.eligible === true;
 }
 
 export const isCollectorApproval = (approval: { source?: string | null }) => approval.source === 'ai_ops_collector';
 
 export interface OpsInquiry {
   id: number;
+  taskId?: string;
   question: string;
   answer: string;
   createdAt: string;
 }
 
-export function listOpsInquiries(sessionId: string): Promise<ApiResponse<OpsInquiry[]>> {
-  return request.get(`${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`);
+export interface OpsInquirySnapshot {
+  taskId: string;
+  binding: string;
+  revision: string;
+  replies: OpsInquiry[];
+  state: 'READY' | 'RUNNING' | 'COMPLETED' | 'UNKNOWN' | 'FAILED';
+  replyId?: number | null;
 }
 
-export function askAboutOpsApproval(sessionId: string, taskId: string, question: string, signal: AbortSignal): Promise<ApiResponse<OpsInquiry>> {
-  return request.post(`${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`, { question, taskId }, { signal, timeout: 120_000 });
+const inquiryPath = (sessionId: string) => `${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`;
+
+export function listOpsInquiries(sessionId: string, taskId: string, signal: AbortSignal, key?: string): Promise<ApiResponse<OpsInquirySnapshot>> {
+  return request.get(inquiryPath(sessionId), {
+    params: { taskId }, signal, reject4xxEnvelope: true,
+    headers: { 'Cache-Control': 'no-store', ...(key && { 'Idempotency-Key': key }) },
+  });
+}
+
+export function askAboutOpsApproval(sessionId: string, input: { taskId: string; question: string; revision: string },
+                                    key: string, signal: AbortSignal): Promise<ApiResponse<OpsInquirySnapshot>> {
+  return request.post(inquiryPath(sessionId), input, {
+    headers: { 'Idempotency-Key': key }, signal, reject4xxEnvelope: true, timeout: 120_000,
+  });
 }

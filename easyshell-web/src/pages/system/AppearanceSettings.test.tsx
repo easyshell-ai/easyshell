@@ -11,6 +11,26 @@ beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 describe('appearance preferences', () => {
+  it('keeps a palette through mode and accent changes, then restores the complete default', () => {
+    const view = render(<ThemeProvider><AppearanceSettings /></ThemeProvider>);
+    const button = (name: string) => screen.getByRole('button', { name });
+    expect(button('OpenCode').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button('VS Code'));
+    expect(localStorage.getItem('easyshell-accent-color')).toBe('#007acc');
+    fireEvent.click(button('Dark'));
+    fireEvent.click(button('IntelliJ IDEA'));
+    expect(localStorage.getItem('easyshell-accent-color')).toBe('#3574f0');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    fireEvent.click(button('Teal'));
+    view.unmount();
+    render(<ThemeProvider><AppearanceSettings /></ThemeProvider>);
+    expect(button('IntelliJ IDEA').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Teal').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button('Reset theme to default'));
+    expect(button('OpenCode').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Light').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Coral').getAttribute('aria-pressed')).toBe('true');
+  });
   it('previews and immediately saves modes, presets and custom colors, keeping invalid drafts local', () => {
     const view = render(<ThemeProvider><AppearanceSettings /></ThemeProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'Dark' }));

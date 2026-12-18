@@ -18,6 +18,6 @@ export interface TurnStats {
   costMicrousd?: number | null;
 }
 
-export function getTurnStats(sessionId: string): Promise<ApiResponse<TurnStats | null>> {
-  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/turn-stats`);
+export function getTurnStats(sessionId: string, signal?: AbortSignal): Promise<ApiResponse<TurnStats | null>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/turn-stats`, { signal });
 }

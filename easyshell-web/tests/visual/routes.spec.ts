@@ -26,11 +26,9 @@ for (const route of ROUTES) {
 
     await bootstrap(page, 'dark');
     if (route.path === '/ai/chat') {
-      // Workspace consumes ClusterVO.name/agents, not the old list fixture shape.
-      await page.route('**/api/v1/cluster/list', route => route.fulfill({ json: { code: 200, data: [
-        { id: 71, name: '视觉测试集群', agents: [] },
+      await page.route('**/api/v1/cluster/chat-targets', route => route.fulfill({ json: { code: 200, data: [
+        { id: 71, name: '视觉测试集群', membershipRevision: 1, agentIds: [] },
       ] } }));
-      await page.route('**/api/v1/cluster/71', route => route.fulfill({ json: { code: 200, data: { id: 71, name: '视觉测试集群', agents: [] } } }));
       await page.route('**/api/v1/ai/config', route => route.fulfill({ json: { code: 200, data: { defaultProvider: 'openai', providers: {} } } }));
       await page.route('**/api/agents/available-providers', route => route.fulfill({ json: { code: 200, data: [] } }));
       await page.route('**/api/v1/ai/config/models*', route => route.fulfill({ json: { code: 200, data: [] } }));

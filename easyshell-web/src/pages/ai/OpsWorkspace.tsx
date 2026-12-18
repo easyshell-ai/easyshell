@@ -4,9 +4,9 @@ import { ConfigProvider, Spin, Tabs } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import PageShell from '../../layouts/PageShell';
+import OpsPlans from './OpsPlans';
 import './ai-ops.css';
 
-const OpsPlans = lazy(() => import('./OpsPlans'));
 const OpsIncidents = lazy(() => import('./OpsIncidents'));
 const LazyFallback = () => <div className="ops-inline-loading" role="status"><Spin size="small" /></div>;
 
@@ -28,7 +28,7 @@ export default function OpsWorkspace() {
         }}
         items={[
           { key: 'plans', label: t('aiOps.plans'), children: <Activity mode={active === 'plans' ? 'visible' : 'hidden'}>
-            <Suspense fallback={<LazyFallback />}><OpsPlans /></Suspense>
+            <OpsPlans />
           </Activity> },
           { key: 'operations', label: t('aiOps.incidents'), children: <Activity mode={active === 'operations' ? 'visible' : 'hidden'}>
             <Suspense fallback={<LazyFallback />}><OpsIncidents /></Suspense>

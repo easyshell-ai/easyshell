@@ -60,7 +60,7 @@ function insertServerMessage(
 
 /**
  * STEER_ADMITTED is emitted at a model round boundary right after Phase A seals the pre-steer
- * assistant segment (if any) and persists the admitted steer user row(s), BEFORE the post-steer
+ * assistant segment (if any) and persists the admitted inputs, BEFORE the post-steer
  * model turn streams its first token. Live, replay, and compact reset all deduplicate by server id.
  */
 export function applySteerAdmitted(
@@ -97,7 +97,7 @@ export function applySteerAdmitted(
       {
         id: steer.messageId,
         sessionId,
-        role: 'user',
+        role: steer.role ?? 'user',
         content: steer.content,
         createdAt: steer.createdAt || '',
       },
@@ -115,7 +115,7 @@ export function applySteerAdmitted(
  * insertion is keyed by the server message id.
  *
  * Server ids are monotonic. When a later row is already present (the final assistant
- * reply of a recovered turn), the steer user turn belongs before it, not after it.
+ * reply of a recovered turn), the steer belongs before it, not after it.
  */
 export function appendSteerApplied(
   messages: AiChatMessage[],
@@ -131,7 +131,7 @@ export function appendSteerApplied(
     {
       id: event.messageId,
       sessionId,
-      role: 'user',
+      role: event.messageRole ?? 'user',
       content: event.content,
       createdAt: '',
     },

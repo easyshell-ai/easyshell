@@ -1,0 +1,41 @@
+.approval-filters .approval-search { width: 260px; }
+.approval-filters .ant-select { width: 150px; }
+.approval-tasks .ant-table { min-width: 0; }
+.approval-tasks .ant-table-content { scrollbar-gutter: auto; }
+.approval-tasks .ant-table-thead > tr > th,
+.approval-tasks .ant-tag,
+.approval-actions .ant-btn {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.approval-actions .ant-space-item { min-inline-size: 0; }
+.approval-actions .ant-btn { height: auto; min-block-size: 30px; padding-inline: 8px; }
+.approval-tasks code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--es-color-text-secondary);
+}
+.approval-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+  font-size: var(--es-font-size);
+}
+.approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--es-color-text-secondary);
+  font-size: var(--es-font-size-sm);
+}
+.approval-summary .ant-btn { justify-self: start; min-block-size: 36px; }
+@media (max-width: 767px) {
+  .approval-filters { flex: 1; }
+  .approval-filters .approval-search { flex: 1 1 100%; min-width: 0; }
+  .approval-filters .ant-select { flex: 1 1 104px; min-width: 0; }
+}

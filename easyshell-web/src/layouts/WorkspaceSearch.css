@@ -1,0 +1,27 @@
+.es-switcher.ant-modal { top: min(10dvh, 96px); }
+.es-switcher .ant-input-affix-wrapper { min-height: 42px; gap: 6px; }
+.es-switcher-list {
+  margin-top: 10px;
+  max-height: min(50dvh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.es-switcher-list [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.es-switcher-list small { margin-inline-start: auto; max-width: 40%; text-align: end; color: var(--es-color-text-secondary); }
+.es-switcher-list [role="option"]:hover { background: var(--es-color-fill-tertiary); }
+.es-switcher-list [aria-selected="true"] { background: var(--es-color-primary-bg); color: var(--es-color-primary-text); }
+.es-switcher [role="status"] { padding: 14px 0; text-align: center; color: var(--es-color-text-secondary); }
+@media (max-width: 767px) {
+  .es-switcher-list [role="option"] { min-height: 44px; }
+  .es-switcher .ant-input { font-size: 16px; }
+}

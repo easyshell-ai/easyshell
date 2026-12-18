@@ -1,16 +1,17 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tooltip, theme, Input, Select, Tabs,
+  Alert, Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tooltip, theme, Input, Select, Tabs, Spin,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getScriptList, getUserScripts, getScript, deleteScript } from '../../api/script';
+import { getScriptList, getScript, deleteScript } from '../../api/script';
+import { useOpsResource } from '../../hooks/useOpsResource';
 import PageShell from '../../layouts/PageShell';
 import MarketPanel from '../market/MarketPanel';
-import type { Script } from '../../types';
+import type { ScriptSummary } from '../../types';
 import { normalizeScriptOS, scriptOSOptions } from '../../utils/scriptOS';
 import ScriptOSTags from './ScriptOSTags';
 import './script.css';
@@ -26,49 +27,27 @@ const ScriptPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'market' ? 'market' : 'library';
-  const [scripts, setScripts] = useState<Script[]>([]);
-  const [loading, setLoading] = useState(true);
+  const library = useOpsResource(getScriptList, undefined, activeTab === 'library');
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [osFilter, setOSFilter] = useState<string>();
-  const [viewScript, setViewScript] = useState<Script | null>(null);
+  const [viewId, setViewId] = useState<number>();
+  const loadDetail = useCallback(async () => {
+    if (!viewId) throw new Error('No script selected');
+    const response = await getScript(viewId);
+    if (response.data?.id !== viewId) throw new Error('Script unavailable');
+    return response;
+  }, [viewId]);
+  const detail = useOpsResource(loadDetail, undefined, viewId != null);
+  const viewScript = detail.data;
 
-  const filteredScripts = scripts.filter(script => {
+  const filteredScripts = (library.data ?? []).filter(script => {
     if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
     if (osFilter && !normalizeScriptOS(script.supportedOS).includes(osFilter)) return false;
     const term = query.trim().toLowerCase();
     if (!term) return true;
-    return `${script.name} ${script.description || ''} ${script.content || ''}`.toLowerCase().includes(term);
+    return `${script.name} ${script.description || ''}`.toLowerCase().includes(term);
   });
-
-  const openView = (record: Script) => {
-    setViewScript(record);
-    getScript(record.id).then((response) => {
-      if (response.code === 200 && response.data) setViewScript(response.data);
-    }).catch(() => { /* keep the summary view when details cannot be loaded */ });
-  };
-
-  const fetchData = useCallback(() => {
-    setLoading(true);
-    getUserScripts()
-      .then((response) => {
-        if (response.code === 200) setScripts(response.data || []);
-      })
-      .catch(() => {
-        getScriptList()
-          .then((response) => {
-            if (response.code === 200) setScripts((response.data || []).filter(script => !script.isTemplate));
-          })
-          .catch(() => {
-            // The empty state is the truthful result when both list endpoints fail.
-          });
-      })
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
 
   const changeTab = (key: string) => {
     const next = new URLSearchParams(searchParams);
@@ -78,20 +57,20 @@ const ScriptPage: React.FC = () => {
   };
 
   const handleCreate = () => navigate('/script/new');
-  const handleEdit = (record: Script) => navigate(`/script/edit/${record.id}`);
+  const handleEdit = (record: ScriptSummary) => navigate(`/script/edit/${record.id}`);
 
   const handleDelete = (id: number) => {
     deleteScript(id).then((res) => {
       if (res.code === 200) {
         message.success(t('common.deleteSuccess'));
-        fetchData();
+        library.reload();
       } else {
         message.error(res.message || t('common.deleteFailed'));
       }
     }).catch(() => message.error(t('common.deleteFailed')));
   };
 
-  const columns: ColumnsType<Script> = [
+  const columns: ColumnsType<ScriptSummary> = [
     {
       title: t('script.name'), dataIndex: 'name', key: 'name', width: 260, ellipsis: true,
       render: (name: string) => <span title={name}>{name}</span>,
@@ -102,7 +81,7 @@ const ScriptPage: React.FC = () => {
     },
     {
       title: t('script.operatingSystems'), dataIndex: 'supportedOS', width: 190,
-      render: (values: Script['supportedOS']) => <ScriptOSTags values={values} />,
+      render: (values: ScriptSummary['supportedOS']) => <ScriptOSTags values={values} />,
     },
     { title: t('script.description'), dataIndex: 'description', key: 'description', ellipsis: true },
     { title: t('script.version'), dataIndex: 'version', key: 'version', width: 80 },
@@ -112,7 +91,7 @@ const ScriptPage: React.FC = () => {
     },
     {
       title: t('common.actions'), key: 'action', width: 82,
-      render: (_: unknown, record: Script) => (
+      render: (_: unknown, record: ScriptSummary) => (
         <Space size={2} wrap={false} className="script-row-actions">
           <Tooltip title={t('script.run')}>
             <Button type="text" size="small" aria-label={t('script.run')} icon={<PlayCircleOutlined />}
@@ -122,7 +101,7 @@ const ScriptPage: React.FC = () => {
             trigger={['click']}
             menu={{
               items: [
-                { key: 'view', label: t('common.view'), icon: <EyeOutlined />, onClick: () => openView(record) },
+                { key: 'view', label: t('common.view'), icon: <EyeOutlined />, onClick: () => setViewId(record.id) },
                 { key: 'edit', label: t('common.edit'), icon: <EditOutlined />, onClick: () => handleEdit(record) },
                 { type: 'divider' as const },
                 {
@@ -180,12 +159,14 @@ const ScriptPage: React.FC = () => {
                 </div>
                 <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
                   <div className="script-table-wrap">
-                    <Table<Script>
+                    {library.error && <Alert type="error" showIcon title={t('script.fetchError')}
+                      action={<Button size="small" onClick={library.reload}>{t('common.retry')}</Button>} />}
+                    <Table<ScriptSummary>
                       className="script-table ops-table"
                       columns={columns}
                       dataSource={filteredScripts}
                       rowKey="id"
-                      loading={loading}
+                      loading={library.loading}
                       scroll={{ x: 960 }}
                       pagination={{ pageSize: 20 }}
                     />
@@ -204,11 +185,14 @@ const ScriptPage: React.FC = () => {
 
       <Modal
         title={viewScript?.name || t('common.view')}
-        open={!!viewScript}
-        onCancel={() => setViewScript(null)}
-        footer={<Button onClick={() => setViewScript(null)}>{t('common.close')}</Button>}
+        open={viewId != null}
+        onCancel={() => setViewId(undefined)}
+        footer={<Button onClick={() => setViewId(undefined)}>{t('common.close')}</Button>}
         width="min(700px, calc(100vw - 24px))"
       >
+        {detail.loading && <Spin />}
+        {detail.error && <Alert type="error" showIcon title={t('script.workbench.loadFailed')}
+          action={<Button size="small" onClick={detail.reload}>{t('common.retry')}</Button>} />}
         {viewScript && (
           <>
             <p style={{ color: token.colorTextSecondary, marginBottom: 12 }}>{viewScript.description}</p>

@@ -18,7 +18,7 @@ const config: AiConfigVO = {
   defaultProvider: 'openai',
   providers: { openai: { provider: 'openai', apiKey: '***', baseUrl: 'https://example.test', model: 'gpt-4o', maxTokens: 8192 } },
   channels: {},
-  orchestrator: { maxConsecutiveErrors: 3, sopEnabled: true, memoryEnabled: true, systemPromptOverride: '' },
+  orchestrator: { sopEnabled: true, memoryEnabled: true, systemPromptOverride: '' },
 };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(getSettingCatalog).mockResolvedValue({ code: 200, data: [{ key: 'ai.enabled', supportStatus: 'SUPPORTED', writeSurfaces: ['AI_CONFIG'], applicability: null }] } as never); });
 afterEach(async () => { cleanup(); await act(async () => { message.destroy(); await new Promise(resolve => setTimeout(resolve, 350)); }); });
@@ -66,6 +66,7 @@ it('saves the current DTO fields while preserving provider output settings and m
   expect(screen.queryByText('aiConfig.quota.title')).toBeNull();
   expect(screen.queryByText('aiConfig.orchestrator.maxIterations')).toBeNull();
   expect(screen.queryByText('aiConfig.orchestrator.maxToolCalls')).toBeNull();
+  expect(screen.queryByText('aiConfig.orchestrator.maxConsecutiveErrors')).toBeNull();
   fireEvent.click(save);
   await waitFor(() => expect(saveAiConfig).toHaveBeenCalledOnce());
   const request = vi.mocked(saveAiConfig).mock.calls[0][0];

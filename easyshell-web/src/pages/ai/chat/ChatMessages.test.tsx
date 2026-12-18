@@ -1,7 +1,9 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import Transcript from './ChatMessages';
+import request from '../../../api/request';
+import { createLiveReplyStore } from './liveReplyStore';
 import type { AiChatCompaction, StreamSegment } from './types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -25,7 +27,7 @@ vi.mock('./components', async importOriginal => ({
   </div>,
 }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 type TestProps = Omit<React.ComponentProps<typeof Transcript>, 'liveReply' | 'streamingHasDelegate'> & {
   streamingContent: string;
   streamingSegments: StreamSegment[];
@@ -47,8 +49,7 @@ function props(): React.ComponentProps<typeof ChatMessages> {
     streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
     parallelProgress: [], currentSessionId: 'source', onCopyMessage: vi.fn(), onRetry: vi.fn(),
     onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
-    onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
-    onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
+    onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
   };
 }
 
@@ -60,12 +61,151 @@ it('shows facts without an assistant body in both the stream and persisted histo
   const view = render(<ChatMessages {...input} loading streamingSegments={[segment]} />);
   expect(screen.getByText('chatFacts.form_ready')).toBeTruthy();
   const messages = [{ ...input.messages[1], content: '', segments: [segment] }];
-  view.rerender(<ChatMessages {...input} messages={messages} />);
+  view.rerender(<ChatMessages {...input} messages={messages} trustedContextMessages={new Set(messages)} />);
   expect(screen.getAllByText('chatFacts.form_ready')).toHaveLength(1);
 });
 
+it('renders a subagent result as labeled plain text without author actions, tools or evidence', () => {
+  const input = props();
+  const body = '@record:ops:42 [Inspect](https://example.test)\n<button>Run</button>';
+  const content = `${body}\npassword=secret`;
+  input.messages[0].content = content;
+  input.messages.push({
+    id: 3, sessionId: 'source', role: 'background', content, createdAt: '',
+    segments: [{ kind: 'tool', toolCallId: 'ignored', toolName: 'executeScript' }],
+  });
+  const read = vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: { items: [] } });
+  render(<ChatMessages {...input} trustedContextMessages={new Set(input.messages)} />);
+
+  const report = screen.getByRole('article', { name: 'workspace.subagentResult' });
+  expect(within(report).getByText('workspace.subagentResult')).toBeTruthy();
+  expect(report.matches('.workspace-user-message, .workspace-assistant-message')).toBe(false);
+  expect(report.querySelector('.workspace-message-body')?.textContent).toBe(`${body}\npassword=***`);
+  expect(report.querySelector('a, button, .workspace-message-actions, [data-testid="tool-call"]')).toBeNull();
+  expect(fireEvent.contextMenu(report)).toBe(true);
+  expect(screen.getAllByRole('button', { name: 'workspace.context.revert' })).toHaveLength(1);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('queries inherited answers in the active branch and provisional answers only by verified run ID', async () => {
+  const input = props();
+  const branch = 'branch';
+  const provisional = { ...input.messages[1], id: Date.now(), sessionId: branch, content: 'Local answer' };
+  const messages = [...input.messages, provisional];
+  const trusted = new Set(input.messages);
+  const read = vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: { items: [] } });
+  try {
+    const view = render(<ChatMessages {...input} currentSessionId={branch} messages={messages} trustedContextMessages={trusted} />);
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sources and tools' }));
+    expect(await screen.findByText('No sources were recorded for this reply.')).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/sessions/branch/evidence',
+      expect.objectContaining({ params: { messageId: 2 } }));
+    view.rerender(<ChatMessages {...input} currentSessionId={branch} messages={messages} trustedContextMessages={trusted}
+      terminalReply={{ sessionId: branch, message: provisional, runId: 'server-run' }} />);
+    expect(read).toHaveBeenLastCalledWith('/v1/ai/chat/sessions/branch/evidence',
+      expect.objectContaining({ params: { runId: 'server-run' } }));
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+const receiptResponse = { code: 200, data: { items: [
+  { kind: 'ACTION', value: { domain: 'SECURITY_SCAN', status: 'COMPLETED', ref: 'security_scan:83', canStop: false, coverage: 'COMPLETE' } },
+  { kind: 'TRACE', value: { iteration: 7, called: ['scan'] } },
+] } };
+
+it('recovers only the receipt under a persisted question after cancellation, leaving live and terminal output to the run', async () => {
+  const input = props();
+  const messages = [{ ...input.messages[0], content: 'Investigate' }];
+  const transcript = { ...input, messages, trustedContextMessages: new Set(messages) };
+  const read = vi.spyOn(request, 'get').mockResolvedValue(receiptResponse);
+  const view = render(<ChatMessages {...transcript} loadingMessages />);
+  view.rerender(<ChatMessages {...transcript} isStreaming />);
+  view.rerender(<ChatMessages {...transcript} loading streamingRunId="run-1" streamingContent="Looking" />);
+  expect(screen.getAllByRole('button', { name: /Sources and tools/ })).toHaveLength(1);
+  expect(read).not.toHaveBeenCalled();
+  view.rerender(<ChatMessages {...transcript} terminalReply={{ sessionId: 'source', runId: 'run-1' }} />);
+  expect(await screen.findByRole('button', { name: /Security scans #83/ })).toBeTruthy();
+  expect(read).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/sessions/source/evidence',
+    expect.objectContaining({ params: { runId: 'run-1' } }));
+
+  view.rerender(<ChatMessages {...transcript} />);
+  const toggle = await screen.findByRole('button', { name: /Security scans #83/ });
+  expect(screen.getByText('Investigate').closest('article')?.nextElementSibling?.contains(toggle)).toBe(true);
+  fireEvent.click(toggle);
+  expect(screen.getByRole('link', { name: 'View investigation (read-only)' }).getAttribute('href'))
+    .toBe('/security/scans/83?view=evidence');
+  expect(screen.queryByText(/Step 7/)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenLastCalledWith('/v1/ai/chat/sessions/source/evidence',
+    expect.objectContaining({ params: { messageId: 1 } }));
+});
+
+it('uses full context turn boundaries across page slices and loads only unanswered users and the latest answer', async () => {
+  const input = props();
+  const [question, answer] = input.messages;
+  const history = Array.from({ length: 10 }, (_, i) => [
+    { ...question, id: i * 3 + 1 }, { ...answer, id: i * 3 + 2, role: 'tool' as const }, { ...answer, id: i * 3 + 3 },
+  ]).flat();
+  const cancelled = { ...question, id: 31, content: 'Cancelled turn' };
+  const messages = [...history, cancelled, { ...question, id: 32 }, { ...answer, id: 33 }];
+  const trustedContextMessages = new Set(messages);
+  const read = vi.spyOn(request, 'get').mockResolvedValueOnce(receiptResponse)
+    .mockResolvedValue({ code: 200, data: { items: [] } });
+  const view = render(<ChatMessages {...input} messages={[messages[31]]} trustedContextMessages={trustedContextMessages} hasOlderMessages />);
+  expect(read).not.toHaveBeenCalled();
+  view.rerender(<ChatMessages {...input} messages={messages.slice(-3)} trustedContextMessages={trustedContextMessages} hasOlderMessages />);
+  const toggle = await screen.findByRole('button', { name: /Security scans #83/ });
+  fireEvent.click(toggle);
+  view.rerender(<ChatMessages {...input} messages={messages.slice(-3)} trustedContextMessages={trustedContextMessages} loadingOlderMessages />);
+  view.rerender(<ChatMessages {...input} messages={messages} trustedContextMessages={new Set(messages)} />);
+  expect(screen.getByRole('button', { name: /Security scans #83/, expanded: true })).toBe(toggle);
+  expect(read.mock.calls.map(([, config]) => config?.params)).toEqual([{ messageId: 31 }, { messageId: 33 }]);
+});
+
+it('never probes pending, inherited, foreign, invalid or untrusted user identities', () => {
+  const input = props();
+  const user = input.messages[0];
+  const pending = { ...user, id: -1, pendingState: 'sending' as const, submittedAt: 0, baselineMessageIds: [] };
+  const messages = [
+    { ...user, sourceSessionId: 'parent' }, { ...user, id: 2, sessionId: 'other' }, { ...user, id: 3, toolName: 'scan' },
+    { ...user, id: Number.MAX_SAFE_INTEGER + 1 }, { ...user, id: 0 }, { ...pending, id: 4 },
+  ];
+  const read = vi.spyOn(request, 'get').mockResolvedValue(receiptResponse);
+  const view = render(<ChatMessages {...input} messages={[user]} />);
+  view.rerender(<ChatMessages {...input} messages={[...messages, { ...user, id: 5 }]}
+    trustedContextMessages={new Set([...messages, { ...user, id: 5 }, pending])} pendingMessages={[pending]} />);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('aborts an unanswered lookup on session change and hands off to an answer when it arrives', async () => {
+  const input = props();
+  const question = input.messages[0];
+  let release!: (response: typeof receiptResponse) => void;
+  const read = vi.spyOn(request, 'get').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValueOnce({ code: 200, data: { items: [] } }).mockResolvedValueOnce(receiptResponse);
+  const view = render(<ChatMessages {...input} messages={[question]} trustedContextMessages={new Set([question])} />);
+  const signal = read.mock.calls[0][1]?.signal;
+  const other = input.messages.map(message => ({ ...message, sessionId: 'other' }));
+  view.rerender(<ChatMessages {...input} currentSessionId="other" messages={[other[0]]}
+    trustedContextMessages={new Set([other[0]])} terminalReply={{ sessionId: 'source', runId: 'previous' }} />);
+  expect(signal?.aborted).toBe(true);
+  await act(async () => release(receiptResponse));
+  expect(screen.queryByRole('button', { name: /Sources and tools/ })).toBeNull();
+  view.rerender(<ChatMessages {...input} currentSessionId="other" messages={other} trustedContextMessages={new Set(other)} />);
+  const toggle = await screen.findByRole('button', { name: /Security scans #83/ });
+  expect(toggle.closest('.workspace-assistant-message')).toBeTruthy();
+  expect(read.mock.calls.map(([path, config]) => [path, config?.params])).toEqual([
+    ['/v1/ai/chat/sessions/source/evidence', { messageId: 1 }],
+    ['/v1/ai/chat/sessions/other/evidence', { messageId: 1 }],
+    ['/v1/ai/chat/sessions/other/evidence', { messageId: 2 }],
+  ]);
+});
+
 it('shows investigation progress after tool evidence and a terminal timeout without a live spinner', () => {
-  const input = { ...props(), currentSessionId: 'ops_incident_timeout-fixture' };
+  const input = { ...props(), currentSessionId: 'opaque-timeout-fixture', opsIncident: true };
   const view = render(<ChatMessages {...input} loading
     streamingSegments={[{ kind: 'tool', call: { toolName: 'readOpsIncident', toolArgs: '{}' } }]} />);
   expect(screen.getByText('workspace.investigationRunning')).toBeTruthy();
@@ -74,7 +214,12 @@ it('shows investigation progress after tool evidence and a terminal timeout with
     streamingSegments={[{ kind: 'tool', call: { toolName: 'readOpsIncident', toolArgs: '{}' } }]} />);
   expect(within(screen.getByRole('status')).getByText('workspace.modelReasoningRunning')).toBeTruthy();
   expect(screen.getByTestId('tool-call')).toBeTruthy();
-  view.rerender(<ChatMessages {...input} investigationFailure="MODEL_STREAM_TIMEOUT" />);
+  const failure = { sessionId: input.currentSessionId, runId: 'r', status: 'FAILED' as const, errorCode: 'MODEL_STREAM_TIMEOUT' };
+  view.rerender(<ChatMessages {...input} runState={{ ...failure, finalized: false }} />);
+  expect(screen.queryByText('errors.MODEL_STREAM_TIMEOUT')).toBeNull();
+  view.rerender(<ChatMessages {...input} runState={{ ...failure, sessionId: 'other' }} />);
+  expect(screen.queryByText('errors.MODEL_STREAM_TIMEOUT')).toBeNull();
+  view.rerender(<ChatMessages {...input} runState={failure} />);
   expect(screen.getByText('workspace.investigationFailed')).toBeTruthy();
   expect(screen.getByText('errors.MODEL_STREAM_TIMEOUT')).toBeTruthy();
   expect(screen.queryByText('workspace.investigationRunning')).toBeNull();
@@ -160,6 +305,8 @@ it('replaces the initial wait with an actual plan or agent header, not a hidden 
   expect(screen.queryByText(thinking)).toBeNull();
   view.rerender(<ChatMessages {...input} loading streamingPlan={{ summary: 'live plan', steps: [] }} />);
   expect(screen.getByText('live plan')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'ai.chat.confirm_plan' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'ai.chat.reject_plan' })).toBeNull();
   expect(screen.queryByText(thinking)).toBeNull();
 });
 
@@ -266,7 +413,6 @@ it('offers BEFORE for user messages and THROUGH for completed assistant replies 
   await choose('workspace.context.revert');
   expect(callbacks.onRevertMessage).toHaveBeenCalledWith(1);
   expect(callbacks.messages).toHaveLength(2);
-  expect(callbacks.onConfirmPlan).not.toHaveBeenCalled();
   fireEvent.click(more()[0]);
   await choose('chat.copy');
   expect(callbacks.onCopyMessage).toHaveBeenCalledWith('password=***');
@@ -375,6 +521,35 @@ it('renders plain, segmented and streaming assistant text through MarkdownConten
   expect(screen.getByText('token=***').tagName).toBe('CODE');
   expect(screen.getByText('tail').tagName).toBe('STRONG');
   expect(document.body.textContent).not.toContain('segment-secret');
+});
+
+it.each(['plain', 'segmented'])('keeps %s Markdown images out of the live and reopened DOM while preserving text links', mode => {
+  const input = props();
+  const [question, answer] = input.messages;
+  const reply = createLiveReplyStore();
+  const handoff = '/host?credentialId=31&attemptId=47';
+  const text = `[查看卸载进度](${handoff}) [Guide](https://docs.example.test/guide)\n\n`
+    + '![remote](https://images.example.test/pixel.png) ![local][preview]\n\n[preview]: /preview.png';
+  const tool = { toolName: 'searchKnowledge', toolArgs: '{}', toolResult: 'done' };
+  const live = render(<Transcript {...input} messages={[question]} loading isStreaming
+    liveReply={reply.reader} streamingHasDelegate={false} />);
+  const publish = (content: string) => act(() => reply.publish(content, mode === 'segmented'
+    ? [{ kind: 'tool', call: tool }, { kind: 'text', text: content }] : []));
+  const check = (row: HTMLElement) => {
+    expect(within(row).getByRole('link', { name: '查看卸载进度' }).getAttribute('href')).toBe(handoff);
+    expect(within(row).getByRole('link', { name: 'Guide' }).getAttribute('href')).toBe('https://docs.example.test/guide');
+    expect(row.querySelector('img')).toBeNull();
+    expect(document.querySelector('link[as="image"]')).toBeNull();
+  };
+  publish(text.slice(0, text.indexOf('pixel.png')));
+  publish(text);
+  check(live.container.querySelector<HTMLElement>('.workspace-live-reply')!);
+  live.unmount();
+
+  const stored = { ...answer, content: text, segments: mode === 'segmented'
+    ? [{ kind: 'tool' as const, ...tool }, { kind: 'text' as const, text }] : undefined };
+  const reopened = render(<ChatMessages {...input} messages={[question, stored]} />);
+  check(reopened.container.querySelector<HTMLElement>('.workspace-assistant-message')!);
 });
 
 it('anchors legacy child sessions at their creation turn instead of the transcript bottom', () => {

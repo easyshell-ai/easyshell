@@ -45,7 +45,9 @@ async function hashDist(html: Buffer) {
 }
 
 interface CorrectnessOptions {
+  theme?: 'light' | 'dark';
   build?: typeof buildFixture;
+  reconnectAtCheckpoint?: boolean;
   beforeSubmitReply?: () => Promise<void>;
   beforeFrame?: (frame: Frame) => Promise<void>;
   interruptSubmission?: boolean;
@@ -172,6 +174,14 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
         connections.push({ after, accept: request.headers.accept });
         if (submissions === 1 && connections.length === 1 && url.search === '?after=0'
           && request.headers.accept === 'text/event-stream') return serveStream(response);
+        if (options?.reconnectAtCheckpoint && connections.length === 2 && submissions === 1 && !isTerminal()
+          && request.headers.accept === 'text/event-stream' && 'checkpoint' in scenario
+          && written.at(-1)?.contentIndex === scenario.checkpoint && after === String(written.length)) {
+          // A reload resumed the same run while its producer was paused.
+          response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+          response.write(': heartbeat\n\n');
+          return;
+        }
       }
       if (url.pathname === '/api' || url.pathname.startsWith('/api/') || request.method !== 'GET') {
         unexpected.push(`unhandled HTTP ${request.method} ${url.pathname}`);
@@ -228,10 +238,10 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
     '/api/agents/available-providers': [],
     '/api/v1/ai/config': { defaultProvider: 'openai', providers: {} },
     '/api/v1/ai/config/readiness': { aiEnabled: true, chatReady: true },
-    '/api/v1/ai/auto-approve': { enabled: false },
+    '/api/v1/ai/auto-approve': { mode: 'OFF', levels: [], version: 0 },
     '/api/v1/ai/config/models': [],
-    '/api/v1/ai/providers/catalog': [],
-    '/api/v1/cluster/list': [],
+    '/api/v1/ai/providers/chat-catalog': { legacyDiscovery: false, groups: [] },
+    '/api/v1/cluster/chat-targets': [],
     '/api/v1/host/list': [],
     '/api/v1/task/page': emptyPage,
     '/api/v1/workflow/runs': emptyPage,
@@ -241,20 +251,21 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
     [`${chat}/sessions`]: [session],
     [`${chat}/queue`]: [],
     [sessionPath]: { session: { ...session, resourceAgentId: null }, resourceAgent: null },
-    [`${sessionPath}/snapshot`]: { approvals: [], questions: [], history: [], workStates: [] },
+    [`${sessionPath}/snapshot`]: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false },
     [`${sessionPath}/approvals`]: [],
     [`${sessionPath}/approval-history`]: [],
+    [`${sessionPath}/evidence`]: { items: [] },
     [`${sessionPath}/shell-invocations`]: [],
     [`${sessionPath}/todos`]: [],
     [`${sessionPath}/turn-stats`]: null,
     [`${sessionPath}/compaction`]: null,
   };
   try {
-    await context.addInitScript(() => {
+    await context.addInitScript(theme => {
       sessionStorage.setItem('token', 'synthetic-local-token');
       localStorage.setItem('locale', 'zh-CN');
-      localStorage.setItem('easyshell-theme-mode', 'dark');
-    });
+      localStorage.setItem('easyshell-theme-mode', theme);
+    }, options?.theme ?? 'dark');
     await context.routeWebSocket('**/*', socket => socket.close());
     await context.route('**/*', async route => {
       const req = route.request();

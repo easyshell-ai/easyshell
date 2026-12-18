@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { message } from 'antd';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import enUS from '../../i18n/locales/en-US.json';
@@ -126,6 +126,21 @@ describe('task cross-module entry', () => {
     await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('requested'));
     await screen.findByText(i18next.t('task.detailLoadFailed'));
     expect(screen.queryByText('Wrong detail')).toBeNull();
+  });
+  it('carries the pending task ID, not the confirmation ID, to the task review tab', async () => {
+    const id = 'scheduled+run&1';
+    vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: {
+      task: { id, name: 'Scheduled run', status: 6, approvalStatus: 'pending' }, jobs: [],
+      confirmation: { id: 'confirmation-1', status: 'pending', confirmable: true, expiresAt: '2030-01-01T00:00:00' },
+    } } as never);
+    const router = createMemoryRouter([
+      { path: '/task', element: <TaskPage /> },
+      { path: '/approvals', element: <div>Approval center</div> },
+    ], { initialEntries: [`/task?taskId=${encodeURIComponent(id)}`] });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole('button', { name: i18next.t('task.confirmation.review') }));
+    await screen.findByText('Approval center');
+    expect(router.state.location.search).toBe('?kind=task&taskId=scheduled%2Brun%261');
   });
   it('shows a confirmed request and opens its actual dispatched task', async () => {
     vi.mocked(getTaskDetail).mockResolvedValueOnce({ code: 200, data: { task: { id: 'request-1', name: 'Risk request', status: 0 }, jobs: [], confirmation: { id: 'c1', status: 'consumed', dispatchedTaskId: 'actual-1', expiresAt: '2026-11-12T12:00:00', confirmable: false } } } as never)

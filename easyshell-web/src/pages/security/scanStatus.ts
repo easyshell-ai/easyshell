@@ -48,6 +48,16 @@ export function resolveScanStatusPresentation(
   const { status, launchState, findingCount } = input;
   const expandZero = options?.expandZeroFindingsCompleted ?? false;
 
+  if (launchState === 'UNKNOWN') {
+    return {
+      key: 'UNKNOWN',
+      labelKey: 'security.invest.status.UNKNOWN',
+      descKey: 'security.invest.status.desc.UNKNOWN',
+      tagColor: 'volcano',
+      tone: 'warm',
+      isTerminal: false,
+    };
+  }
   if (status === 'PENDING') {
     if (launchState === 'NOT_STARTED') {
       return {
@@ -66,16 +76,6 @@ export function resolveScanStatusPresentation(
         descKey: 'security.invest.status.desc.SUBMITTED',
         tagColor: 'processing',
         tone: 'active',
-        isTerminal: false,
-      };
-    }
-    if (launchState === 'UNKNOWN') {
-      return {
-        key: 'UNKNOWN',
-        labelKey: 'security.invest.status.UNKNOWN',
-        descKey: 'security.invest.status.desc.UNKNOWN',
-        tagColor: 'volcano',
-        tone: 'warm',
         isTerminal: false,
       };
     }

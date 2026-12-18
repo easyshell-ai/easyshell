@@ -1,5 +1,9 @@
-import { BellOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, LoadingOutlined, MessageOutlined, ReloadOutlined, SafetyOutlined, SecurityScanOutlined, LineChartOutlined } from '@ant-design/icons';
-import { Alert, Badge, Button, Empty, Pagination, Segmented, Space, Spin, Tabs, Tag, Tooltip, theme } from 'antd';
+import {
+  ArrowRightOutlined, BellOutlined, CheckCircleOutlined, CheckOutlined, ClockCircleOutlined,
+  CloseCircleOutlined, CloseOutlined, ExclamationCircleOutlined, LineChartOutlined, LoadingOutlined,
+  MessageOutlined, RadarChartOutlined, ReloadOutlined, SafetyOutlined, SecurityScanOutlined,
+} from '@ant-design/icons';
+import { Alert, Badge, Button, Empty, Pagination, Segmented, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -8,16 +12,18 @@ import { getTaskPage } from '../../api/task';
 import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workflow/api';
 import type { Task } from '../../types';
 import type { WorkflowRunControlSummary } from '../../pages/workflow/types';
-import { taskStatusMap } from '../../utils/status';
+import { provisionStatusMap, taskStatusMap } from '../../utils/status';
 import { Link, useLocation } from 'react-router-dom';
 
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
-import { resolveOpsNotificationPath, resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
+import {
+  resolveApprovalNotificationPath, resolveInspectionNotificationPath, resolveOpsNotificationPath, resolveSecurityNotificationPath,
+  type ChatNotification, type NotificationView,
+} from '../../api/notifications';
 import { isGeneratingExperience } from '../../api/memory';
 import { KNOWLEDGE_EXPERIENCE_PATH } from '../../router/paths';
 import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
-import { provisionStatusMap } from '../../utils/status';
 import { localizeMonitorNotice, localizeOperationsNotice } from './operationsNotifications';
 
 type View = 'active' | 'completed' | 'history';
@@ -60,44 +66,29 @@ async function loadCenter(view: View, page: number): Promise<Snapshot> {
   };
 }
 
-export default function TaskCenter() {
+function TasksPane({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
-  const location = useLocation();
-  const currentSessionId = new URLSearchParams(location.search).get('session');
-  const notes = useChatNotifications(currentSessionId);
-  const [open, setOpen] = useState(false);
-  const [mainView, setMainView] = useState<MainView>('notifications');
   const [view, setView] = useState<View>('active');
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [state, setState] = useState<Snapshot>({ entries: [], approvals: 0, pages: 1, error: false });
-  const [hasActive, setHasActive] = useState(false);
   const generation = useRef(0);
   const busy = useRef(false);
-  // Closed bell still discovers background work, with bounded activity queries.
-  const effectiveView = open && mainView === 'tasks' ? view : 'active';
-  const effectivePage = open && mainView === 'tasks' ? page : 0;
   const refresh = useCallback(async () => {
     if (document.visibilityState === 'hidden' || busy.current) return;
     const current = generation.current;
     busy.current = true;
     setLoading(true);
     try {
-      const next = await loadCenter(effectiveView, effectivePage);
+      const next = await loadCenter(view, page);
       if (current !== generation.current) return;
       setState(next);
-      if (effectiveView === 'active') setHasActive(next.entries.length > 0 || next.approvals > 0);
     } catch {
       if (current === generation.current) setState(previous => ({ ...previous, error: true }));
     } finally {
       if (current === generation.current) { busy.current = false; setLoading(false); }
     }
-  }, [effectiveView, effectivePage]);
-
-  useEffect(() => {
-    if (open) void notes.refresh();
-  }, [open, notes.refresh]);
+  }, [view, page]);
 
   useEffect(() => {
     busy.current = false;
@@ -108,34 +99,7 @@ export default function TaskCenter() {
     return () => { generation.current++; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
   }, [refresh]);
 
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    const timer = window.setTimeout(() => panelRef.current?.focus(), 0);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.clearTimeout(timer);
-    };
-  }, [open]);
-
-  const notificationsPane = <div className="task-center-notifications">
-    <div className="task-center-notifications-head">
-      <span>{t('nav.taskCenter.notifications')}{notes.unread > 0 ? ` · ${notes.unread}` : ''}</span>
-      <Space size={4}>
-        {notes.unread > 0 && <Button type="link" size="small" onClick={() => void notes.markAllRead()}>{t('nav.taskCenter.readAll')}</Button>}
-        <Tooltip title={t('common.refresh')}><Button type="text" size="small" icon={<ReloadOutlined />} aria-label={t('common.refresh')} onClick={() => void notes.refresh()} /></Tooltip>
-      </Space>
-    </div>
-    {!notes.items.length && <div className="task-center-notification-empty">{t('nav.taskCenter.noNotifications')}</div>}
-    {notes.items.map(item => <NotificationRow key={item.id} item={item} onClose={() => setOpen(false)} onRead={() => void notes.markRead([item.id])} />)}
-  </div>;
-
-  const tasksPane = <div className="task-center-tasks-pane">
+  return <div className="task-center-tasks-pane">
     <div className="task-center-tabbar">
       <Segmented size="small" value={view} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(next as View); setPage(0); }}
         options={[
@@ -148,12 +112,12 @@ export default function TaskCenter() {
     {!!state.approvals && <div className="task-center-pending">
       <ExclamationCircleOutlined />
       <span>{t('nav.taskCenter.pendingApprovals', { count: state.approvals })}</span>
-      <Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.riskReview')}</Link>
+      <Link to="/approvals" onClick={onClose}>{t('nav.taskCenter.riskReview')}</Link>
     </div>}
     <Spin spinning={loading}>
       <div className="task-center-items">
         {!loading && !state.entries.length && !state.error && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('nav.taskCenter.empty')} />}
-        {state.entries.map(entry => <Link className="task-center-item" key={entry.key} to={entry.href} onClick={() => setOpen(false)}>
+        {state.entries.map(entry => <Link className="task-center-item" key={entry.key} to={entry.href} onClick={onClose}>
           {entry.review ? <ExclamationCircleOutlined /> : entry.active ? <LoadingOutlined /> : <CheckCircleOutlined />}
           <span className="task-center-main"><strong>{entry.key.startsWith('task-') ? entry.name : `${t('nav.taskCenter.workflowRun')} ${entry.name}`}</strong><small>{t(entry.statusKey, { defaultValue: t('common.unknown') })} · {dayjs(entry.createdAt).format('MM-DD HH:mm')}</small></span>
           {entry.progress && <Tag>{entry.progress}</Tag>}
@@ -163,15 +127,83 @@ export default function TaskCenter() {
       {state.pages > 1 && <Pagination size="small" simple current={page + 1} total={state.pages * 5} pageSize={5} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: state.pages, error: false }); setPage(next - 1); }} />}
     </Spin>
   </div>;
+}
 
-  const content = <div
+export default function TaskCenter() {
+  const { t } = useTranslation();
+  const location = useLocation();
+  const session = new URLSearchParams(location.search).get('session');
+  const [open, setOpen] = useState(false);
+  const [mainView, setMainView] = useState<MainView>('notifications');
+  const [filter, setFilter] = useState<NotificationView>('unread');
+  const notes = useChatNotifications(session, open && mainView === 'notifications' ? filter : null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const bellRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const close = () => setOpen(false);
+  const dismiss = useCallback(() => {
+    setOpen(false);
+    bellRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    panelRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, dismiss]);
+
+  const refresh = () => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+    void notes.refresh();
+  };
+  const notificationsPane = open && mainView === 'notifications' && <div className="task-center-notifications">
+    <div className="task-center-notifications-head">
+      <Segmented value={filter} onChange={setFilter} aria-label={t('nav.taskCenter.notifications')}
+        options={[
+          { value: 'unread', label: t('nav.taskCenter.unread') },
+          { value: 'all', label: t('nav.taskCenter.all') },
+        ]} />
+      {notes.unread > 0 && <Tooltip title={t('nav.taskCenter.readAll')}>
+        <Button className="task-center-read-all" type="text" icon={<CheckOutlined />} loading={notes.saving}
+          aria-label={t('nav.taskCenter.readAll')} onClick={() => void notes.markAllRead()}>
+          <span className="task-center-read-label">{t('nav.taskCenter.readAll')}</span>
+        </Button>
+      </Tooltip>}
+      <Tooltip title={t('common.refresh')}>
+        <Button type="text" icon={<ReloadOutlined spin={notes.loading && !notes.appending} />}
+          aria-label={t('common.refresh')} disabled={notes.saving} onClick={refresh} />
+      </Tooltip>
+    </div>
+    {notes.readError && <Alert type="error" showIcon title={t('nav.taskCenter.readFailed')} />}
+    <div className="task-center-items" ref={listRef} key={filter} aria-busy={notes.loading}>
+      {notes.loadError === 'first' && <Alert type="error" showIcon title={t('nav.taskCenter.notificationsFailed')}
+        action={<Button size="small" onClick={refresh}>{t('common.retry')}</Button>} />}
+      {!notes.loaded && !notes.loadError && <div className="task-center-placeholder"><Spin /></div>}
+      {notes.loaded && !notes.items.length && !notes.loadError && <div className="task-center-placeholder" role="status">
+        {filter === 'unread' ? <CheckCircleOutlined /> : <BellOutlined />}
+        <span>{t(filter === 'unread' ? 'nav.taskCenter.noUnread' : 'nav.taskCenter.noNotifications')}</span>
+        {filter === 'unread' && <Button type="link" onClick={() => setFilter('all')}>{t('nav.taskCenter.viewAll')}</Button>}
+      </div>}
+      {notes.items.map(item => <NotificationRow key={item.id} item={item} onClose={close} onRead={() => void notes.markRead(item.id)} />)}
+      {notes.loadError === 'more' && <div role="alert" className="task-center-load-error">{t('nav.taskCenter.notificationsFailed')}</div>}
+      {notes.hasMore && <Button type="text" block className="task-center-load-more" loading={notes.appending}
+        disabled={notes.saving} onClick={() => void notes.loadMore()}>
+        {t(notes.loadError === 'more' ? 'common.retry' : 'nav.taskCenter.loadMore')}
+      </Button>}
+    </div>
+  </div>;
+
+  const content = open && <div
     ref={panelRef}
     className="task-center-panel"
     role="dialog"
     aria-modal="false"
-    aria-label={t('nav.taskCenter.title')}
+    aria-label={t('nav.taskCenter.notifications')}
     tabIndex={-1}
-    style={{ background: token.colorBgElevated, color: token.colorText }}
   >
     <Tabs
       className="task-center-tabs"
@@ -179,40 +211,47 @@ export default function TaskCenter() {
       activeKey={mainView}
       onChange={key => setMainView(key as MainView)}
       size="small"
+      tabBarExtraContent={<Button type="text" aria-label={t('common.close')} icon={<CloseOutlined />} onClick={dismiss} />}
       items={[
         {
           key: 'notifications',
-          label: <span>{t('nav.taskCenter.notifications')}{notes.unread > 0 && <Badge count={notes.unread} size="small" style={{ marginInlineStart: 6 }} />}</span>,
+          label: <span>{t('nav.taskCenter.notifications')}{notes.unread > 0 && <span className="task-center-count">{notes.unread}</span>}</span>,
           children: notificationsPane,
         },
-        { key: 'tasks', label: t('nav.taskCenter.title'), children: tasksPane },
+        { key: 'tasks', label: t('taskCenter.tasks'), children: mainView === 'tasks' && <TasksPane onClose={close} /> },
       ]}
     />
     <div className="task-center-footer">
-      <Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.title')}</Link>
+      <Link to="/task" onClick={close}>{t('nav.taskCenter.title')} <ArrowRightOutlined aria-hidden /></Link>
     </div>
   </div>;
   return <>
     <Badge
-      count={notes.unread > 0 ? notes.unread : 0}
-      dot={notes.unread === 0 && (hasActive || notes.hasGeneratingExperience || state.error)}
+      count={notes.unread}
       size="small"
       offset={[-2, 2]}
     >
       <Button
+        ref={bellRef}
         className="es-header-control"
         type="text"
         icon={<BellOutlined />}
-        aria-label={t('nav.taskCenter.title')}
+        aria-label={t('nav.taskCenter.notifications')}
+        aria-description={t('nav.taskCenter.unreadCount', { count: notes.unread })}
+        aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => {
+          setMainView('notifications');
+          setFilter('unread');
+          setOpen(value => !value);
+        }}
       />
     </Badge>
     {open && createPortal(
       <div
         className="task-center-overlay"
         onMouseDown={event => {
-          if (event.target === event.currentTarget) setOpen(false);
+          if (event.target === event.currentTarget) dismiss();
         }}
       >
         {content}
@@ -248,6 +287,9 @@ function hostOperationBody(item: ChatNotification, t: NotificationTranslate): st
 }
 
 function localizedNotification(item: ChatNotification, t: NotificationTranslate): { title: string; body: string | null } {
+  if (item.kind === 'INSPECTION_DECISION_UNKNOWN') {
+    return { title: t('notifications.inspectionDecisionUnknown.title'), body: t('reports.postprocessStates.decision_unknown') };
+  }
   if (item.kind === 'EXPERIENCE_GENERATION') {
     const match = /^(\d+),(\d+),(\d+),(\d+)$/.exec(item.body ?? '');
     const [, total, saved, skipped, failed] = match ?? [];
@@ -300,7 +342,8 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
 function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
   const { t } = useTranslation();
   const unread = item.state === 'UNREAD';
-  const relatedHref = resolveOpsNotificationPath(item) ?? resolveSecurityNotificationPath(item);
+  const relatedHref = resolveInspectionNotificationPath(item) ?? resolveApprovalNotificationPath(item)
+    ?? resolveOpsNotificationPath(item) ?? resolveSecurityNotificationPath(item);
   const href = item.kind === 'EXPERIENCE_GENERATION' ? KNOWLEDGE_EXPERIENCE_PATH : relatedHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const requestState = requestStateKey(item.requestState);
@@ -308,19 +351,24 @@ function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; on
   const copy = localizedNotification(item, t);
   const icon = item.kind === 'EXPERIENCE_GENERATION'
     ? isGeneratingExperience(item.title) ? <LoadingOutlined /> : item.title === 'COMPLETED' ? <CheckCircleOutlined /> : <ExclamationCircleOutlined />
-    : item.kind === 'MONITOR_ALERT' || item.kind === 'AI_OPS' ? <LineChartOutlined />
+    : item.kind === 'AI_OPS' ? <RadarChartOutlined />
+    : item.kind === 'INSPECTION_DECISION_UNKNOWN' ? <ExclamationCircleOutlined />
+    : item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
     : item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
     : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
       : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />
         : item.kind === 'APPROVAL_PENDING' ? <SafetyOutlined /> : <CheckCircleOutlined />;
   return <Link className={`task-center-notification${unread ? ' is-unread' : ''}`} to={href}
-    onClick={() => { onRead(); onClose(); }}>
-    {icon}
+    onClick={() => { if (unread) onRead(); onClose(); }}>
+    <span className="task-center-notice-icon" aria-hidden="true">{icon}</span>
     <span className="task-center-main">
-      <strong>{copy.title}{state ? ` · ${state}` : ''}</strong>
-      <small className="notification-detail">{copy.body || ''}</small>
-      <small className="notification-time">{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</small>
+      <strong>{copy.title}</strong>
+      {copy.body && <small className="notification-detail">{copy.body}</small>}
+      <small className="notification-time">
+        {state && <span>{state} · </span>}
+        <time dateTime={item.createdAt}>{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</time>
+      </small>
     </span>
-    {unread && <span className="task-center-unread-dot" aria-hidden="true" />}
+    {unread && <span className="task-center-unread-dot"><span className="es-sr-only">{t('nav.taskCenter.unread')}</span></span>}
   </Link>;
 }

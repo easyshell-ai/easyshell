@@ -1,0 +1,72 @@
+{
+  "en-US": {
+    "useSource": "Use external knowledge source",
+    "sharing": "For this question only, we share your search terms with this source.",
+    "conflict": "Remove the external source or the other selected resources before sending.",
+    "empty": "No external sources are available.",
+    "undo": "Undo"
+  },
+  "zh-CN": {
+    "useSource": "使用外部知识源",
+    "sharing": "仅本次提问会将问题中的检索词发送给该知识源。",
+    "conflict": "发送前，请移除外部知识源或其他已选资源。",
+    "empty": "暂无可用的外部知识源。",
+    "undo": "撤销"
+  },
+  "zh-TW": {
+    "useSource": "使用外部知識來源",
+    "sharing": "僅本次提問會將問題中的搜尋詞傳送給此知識來源。",
+    "conflict": "傳送前，請移除外部知識來源或其他已選資源。",
+    "empty": "目前沒有可用的外部知識來源。",
+    "undo": "復原"
+  },
+  "ja-JP": {
+    "useSource": "外部のナレッジソースを使用",
+    "sharing": "今回の質問に限り、質問から抽出した検索語をこのソースと共有します。",
+    "conflict": "送信前に、外部ソースまたは他の選択済みリソースを削除してください。",
+    "empty": "利用できる外部ソースはありません。",
+    "undo": "元に戻す"
+  },
+  "ko-KR": {
+    "useSource": "외부 지식 소스 사용",
+    "sharing": "이번 질문에 한해 질문에서 추출한 검색어를 이 소스와 공유합니다.",
+    "conflict": "보내기 전에 외부 소스 또는 선택한 다른 리소스를 제거하세요.",
+    "empty": "사용 가능한 외부 소스가 없습니다.",
+    "undo": "실행 취소"
+  },
+  "de-DE": {
+    "useSource": "Externe Wissensquelle verwenden",
+    "sharing": "Nur für diese Frage werden Suchbegriffe daraus an diese Quelle gesendet.",
+    "conflict": "Entfernen Sie vor dem Senden die externe Quelle oder die anderen ausgewählten Ressourcen.",
+    "empty": "Keine externen Quellen verfügbar.",
+    "undo": "Rückgängig"
+  },
+  "fr-FR": {
+    "useSource": "Utiliser une source de connaissances externe",
+    "sharing": "Les mots-clés de votre question sont transmis à cette source pour cette question uniquement.",
+    "conflict": "Avant l’envoi, retirez la source externe ou les autres ressources sélectionnées.",
+    "empty": "Aucune source externe disponible.",
+    "undo": "Annuler"
+  },
+  "es-ES": {
+    "useSource": "Usar una fuente de conocimiento externa",
+    "sharing": "Los términos de búsqueda de tu pregunta se comparten con esta fuente solo para esta consulta.",
+    "conflict": "Antes de enviar, quita la fuente externa o los demás recursos seleccionados.",
+    "empty": "No hay fuentes externas disponibles.",
+    "undo": "Deshacer"
+  },
+  "pt-BR": {
+    "useSource": "Usar fonte de conhecimento externa",
+    "sharing": "Os termos de busca da sua pergunta são compartilhados com esta fonte apenas para esta consulta.",
+    "conflict": "Antes de enviar, remova a fonte externa ou os outros recursos selecionados.",
+    "empty": "Nenhuma fonte externa disponível.",
+    "undo": "Desfazer"
+  },
+  "ru-RU": {
+    "useSource": "Использовать внешний источник знаний",
+    "sharing": "Поисковые слова из вопроса передаются этому источнику только для ответа на этот вопрос.",
+    "conflict": "Перед отправкой удалите внешний источник или другие выбранные ресурсы.",
+    "empty": "Нет доступных внешних источников.",
+    "undo": "Отменить"
+  }
+}

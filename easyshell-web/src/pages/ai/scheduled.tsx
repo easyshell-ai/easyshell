@@ -9,6 +9,7 @@ import {
   Input,
   Select,
   Space,
+  Spin,
   Typography,
   Dropdown,
   message,
@@ -22,13 +23,17 @@ import {
   DeleteOutlined,
   DownOutlined,
   EllipsisOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { operationError } from '../../i18n/visibleError';
 import { useTheme } from '../../contexts/themeContext';
 import { useMediaQuery } from '../../hooks/useResponsive';
+import { useOpsResource } from '../../hooks/useOpsResource';
+import type { ScheduleHistorySource } from '../../router/paths';
 import OpsListToolbar from './OpsListToolbar';
 import OpsStats from './OpsStats';
+import ModelSettingsField from './ModelSettingsField';
 import DetailDrawer from '../../components/common/DetailDrawer';
 import ScheduledHistory from './ScheduledHistory';
 import {
@@ -46,10 +51,10 @@ import {
 import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
-import { getScriptList } from '../../api/script';
+import { getScript, getScriptList } from '../../api/script';
 import { getUserDirectory } from '../../api/system';
 import { getMe } from '../../api/auth';
-import type { AiScheduledTask, AiScheduledTaskRequest, ApiResponse, BuiltInTemplate, Agent, ClusterVO, TagVO, Script, UserDirectoryVO } from '../../types';
+import type { AiScheduledTask, AiScheduledTaskRequest, ApiResponse, Agent, ClusterVO, TagVO, Script, UserDirectoryVO } from '../../types';
 import {
   SECURITY_POLICY_EVENTS,
   buildSecurityPolicyJson,
@@ -58,9 +63,12 @@ import {
   type SecurityPolicySeverity,
 } from '../security/securityPolicy';
 import FrequencyPicker from '../../components/schedule/FrequencyPicker';
+import { CalendarPreview, NextRunTime, OverlapSelect, ZoneSelect } from '../../components/schedule/CalendarFields';
+import { occurrenceInstant, viewerZone } from '../../utils/timeZone';
 import { describeCronSchedule } from '../../components/schedule/cronSchedule';
 import { taskTypeMap } from '../../utils/status';
 import { formatDateTime } from '../../utils/format';
+import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import CodeMirror from '@uiw/react-codemirror';
 import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
@@ -72,24 +80,34 @@ const { Title, Text } = Typography;
 const { TextArea } = Input;
 
 const SECURITY_TASK_TYPE = 'SECURITY_SCAN';
+const isSecurityType = (type: string) => type.toUpperCase() === SECURITY_TASK_TYPE;
 const IN_APP_CHANNEL = 'inapp';
 const SECURITY_SEVERITIES: SecurityPolicySeverity[] = ['HIGH', 'MEDIUM', 'LOW'];
 const DEFAULT_SECURITY_EVENTS: SecurityPolicyEvent[] = [...SECURITY_POLICY_EVENTS];
 const usesAiNotification = (strategy?: string) => strategy === 'on_alert' || strategy === 'ai_decide';
 
-type ScheduledTaskWithPolicy = AiScheduledTask & {
-  securityPolicyJson?: string | null;
-  definitionVersion?: number | null;
-};
+type ScriptSource = 'library' | 'manual';
 
-type ScheduledTaskRequestWithPolicy = AiScheduledTaskRequest & {
-  securityPolicyJson?: string;
-};
+// Only existing plans without a saved script resolve their original script at run time.
+function OriginalScript({ type, onReplace }: { type: string; onReplace: () => void }) {
+  const { t } = useTranslation();
+  const { data, loading, reload } = useOpsResource(getTemplates);
+  const script = data?.find(template => template.type === type)?.script;
+  return <div className="ops-original-script">
+    <details className="ops-raw">
+      <summary>{t('scheduled.previewBuiltIn', { type: t(`scheduled.taskType.${type}`) })}</summary>
+      {loading ? <Text role="status">{t('common.loading')}</Text>
+        : script ? <pre>{script}</pre>
+          : <Alert type="warning" showIcon title={t('scheduled.templateUnavailable')}
+            action={<Button size="small" onClick={reload}>{t('common.retry')}</Button>} />}
+    </details>
+    <Button size="small" onClick={onReplace}>{t('scheduled.replaceScript')}</Button>
+  </div>;
+}
 
-type ScriptSource = 'default' | 'library' | 'manual';
-type TemplateDraft = Pick<AiScheduledTask, 'description' | 'scriptTemplate' | 'aiPrompt'> & {
-  scriptSource: ScriptSource; libraryId?: number;
-};
+function scriptOption(script: Pick<Script, 'id' | 'name' | 'version'>) {
+  return { value: script.id, label: script.version == null ? script.name : `${script.name} · v${script.version}` };
+}
 
 // --- CronBuilder Component (react-js-cron wrapper for Spring 6-field cron) ---
 
@@ -121,7 +139,8 @@ const toSpring6Field = (fiveField: string): string => {
 const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
   const { t, i18n } = useTranslation();
   const chinese = i18n.language.startsWith('zh');
-  const [mode, setMode] = useState<'visual' | 'raw'>('visual');
+  const [mode, setMode] = useState<'visual' | 'raw'>(() =>
+    value && (!/^0\s/.test(value) || /[LW#]/.test(value)) ? 'raw' : 'visual');
   const [cronError, setCronError] = useState<CronError>();
 
   const fiveFieldValue = useMemo(() => springTo5Field(value), [value]);
@@ -214,9 +233,81 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
   );
 };
 
+function validVersion(version: number | null | undefined): version is number {
+  return version != null && Number.isInteger(version) && version > 0 && version <= 2_147_483_647;
+}
+
+// Scheduled scripts are snapshots. Only concrete values may reach unattended execution.
+const parameterSlot = /\{\{\s*\w+\s*}}/;
+
+function RunButton({ task, blocked, openHistory, refresh }: {
+  task: AiScheduledTask; blocked?: string; openHistory: () => void; refresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const definitionVersion = task.definitionVersion ?? 0;
+  const disabledReason = blocked || (!validVersion(definitionVersion) ? t('errors.VERSION_CONFLICT') : undefined);
+  const scope = `easyshell-schedule-run:${task.createdBy}:${task.id}:${definitionVersion}`;
+  const [retry, setRetry] = useState(() => !disabledReason && !!sessionStorage.getItem(scope));
+  const [running, setRunning] = useState(false);
+  const pending = useRef(false);
+
+  const handleRun = async () => {
+    if (disabledReason || pending.current) return;
+    pending.current = true;
+    setRunning(true);
+    const history = <Button size="small" type="link" onClick={openHistory}>{t('scheduled.occurrence.title')}</Button>;
+    const uncertain = () => {
+      setRetry(true);
+      message.warning(<>{t('scheduledRuns.unconfirmed')} {history}</>);
+    };
+    let key: string | undefined;
+    try {
+      // A lost response must never turn a retry into a new run or target a different definition.
+      const intent = sessionStorage.getItem(scope) || newIdempotencyKey();
+      sessionStorage.setItem(scope, intent);
+      key = intent;
+      const res = await runScheduledTask(task.id, { key, definitionVersion });
+      const rejected = res.code >= 400 && res.code < 500 && ![408, 425, 429].includes(res.code);
+      if (res.code !== 200 && !rejected) {
+        uncertain();
+        return;
+      }
+      if (sessionStorage.getItem(scope) === key) sessionStorage.removeItem(scope);
+      setRetry(false);
+      if (res.code === 200) {
+        message.info(<>{t('scheduledRuns.submitted')} {history}</>);
+        refresh();
+      } else {
+        message.error(operationError(t, res, 'scheduled.runError'));
+      }
+    } catch {
+      if (key) uncertain();
+      else message.error(t('scheduled.runError'));
+    } finally {
+      pending.current = false;
+      setRunning(false);
+    }
+  };
+  const label = retry ? t('scheduledRuns.retry') : t('scheduled.runNow');
+  return <Tooltip title={disabledReason || (retry ? t('scheduledRuns.unconfirmed') : undefined)}>
+    <Button type="text" size="small" icon={running ? <LoadingOutlined aria-hidden /> : undefined}
+      aria-label={label} aria-busy={running} disabled={!!disabledReason || running}
+      onClick={event => { if (event.detail < 2) void handleRun(); }}>
+      {label}
+    </Button>
+  </Tooltip>;
+}
+
 // --- Main Component ---
 
-const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+interface ScheduleProps {
+  embedded?: boolean;
+  historyId?: number;
+  source?: ScheduleHistorySource;
+  clearHistory?: () => void;
+}
+
+const AiScheduled: React.FC<ScheduleProps> = ({ embedded = false, historyId, source, clearHistory }) => {
   const { token } = theme.useToken();
   const { isDark } = useTheme();
   const { t, i18n } = useTranslation();
@@ -231,13 +322,16 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(0);
   const [saveError, setSaveError] = useState('');
-  const [templates, setTemplates] = useState<BuiltInTemplate[]>([]);
-  const drafts = useRef(new Map<string, TemplateDraft>());
+  const [replaceOriginal, setReplaceOriginal] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingTask, setEditingTask] = useState<AiScheduledTask | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [runningIds, setRunningIds] = useState<Set<number>>(new Set());
-  const [occurrenceTask, setOccurrenceTask] = useState<AiScheduledTask | null>(null);
+  const [selectedTask, setOccurrenceTask] = useState<AiScheduledTask | null>(null);
+  const occurrenceTask = historyId == null ? selectedTask : tasks.find(task => task.id === historyId);
+  const closeHistory = () => {
+    setOccurrenceTask(null);
+    if (historyId != null) clearHistory?.();
+  };
   const [form] = Form.useForm();
   const [accounts, setAccounts] = useState<UserDirectoryVO[]>([]);
   const [currentAccountId, setCurrentAccountId] = useState<number>();
@@ -259,18 +353,18 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [tags, setTags] = useState<TagVO[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(true);
-  const [scripts, setScripts] = useState<Script[]>([]);
-
   const shellExtensions = useMemo(() => [StreamLanguage.define(shell)], []);
   const scriptSource = Form.useWatch('scriptSource', { form, preserve: true }) as ScriptSource;
-  const libraryId = Form.useWatch('libraryId', { form, preserve: true });
-  const libraryScript = scripts.find(script => script.id === libraryId);
+  const watchedLibraryId = Form.useWatch('libraryId', { form, preserve: true });
+  // Form watchers are batched. A reopened editor must not fetch or preview the previous selection.
+  const libraryId = modalVisible && watchedLibraryId === form.getFieldValue('libraryId') ? watchedLibraryId : undefined;
 
   const targetType = Form.useWatch('targetType', form);
   const notifyStrategy = Form.useWatch('notifyStrategy', { form, preserve: true });
   const analysisEnabled = Form.useWatch('analysisEnabled', form);
   const taskType = Form.useWatch('taskType', form);
   const watchedTimeZone = Form.useWatch('timeZone', form);
+  const overlap = Form.useWatch('overlapPolicy', form);
   const cron = Form.useWatch('cronExpression', form);
   const enabled = Form.useWatch('enabled', form);
   const targetIds = Form.useWatch('targetIds', form);
@@ -287,6 +381,18 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     ? [values.securityHighChannels, values.securityMediumChannels, values.securityLowChannels].some(list => list?.length)
     : !!values.securityChannels?.length, { form, preserve: true });
   const isSecurityScan = taskType === SECURITY_TASK_TYPE;
+  const editingScript = editingTask && !isSecurityType(editingTask.taskType) ? editingTask : null;
+  const original = editingScript && editingScript.taskType !== 'custom' && !editingScript.scriptTemplate?.trim()
+    ? editingScript : null;
+  const keepOriginal = original !== null && !replaceOriginal;
+  const usingLibrary = !isSecurityScan && !keepOriginal && scriptSource === 'library';
+  const catalog = useOpsResource(getScriptList, undefined, modalVisible && usingLibrary);
+  // List responses contain metadata only. Bind preview and submission to the same authorized detail response.
+  const loadScript = useCallback(() => getScript(libraryId), [libraryId]);
+  const detail = useOpsResource(loadScript, undefined, libraryId != null);
+  const libraryScript = detail.data?.id === libraryId && !detail.data?.isTemplate && detail.data?.content?.trim() ? detail.data : undefined;
+  const unresolvedScript = usingLibrary && libraryId != null && !libraryScript;
+  const needsParameters = usingLibrary && !!libraryScript && parameterSlot.test(libraryScript.content);
   const notificationSummary = !isSecurityScan ? notificationLabels[notifyStrategy]
     : !hasSecurityChannels ? t('security.policy.dashboardOnly')
     : !securityEvents?.length ? t('security.policy.noEvents')
@@ -323,32 +429,12 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     return () => { active = false; };
   }, [revision]);
 
-  const fetchTemplates = useCallback(() => {
-    getTemplates()
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setTemplates(res.data);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   const fetchTargets = useCallback(() => {
     Promise.all([
       getHostList().then(r => { if (r.code === 200) setHosts(r.data || []); }),
       getClusterList().then(r => { if (r.code === 200) setClusters(r.data || []); }),
       getTagList().then(r => { if (r.code === 200) setTags(r.data || []); }),
     ]).catch(() => {}).finally(() => setLoadingTargets(false));
-  }, []);
-
-  const fetchScripts = useCallback(() => {
-    getScriptList()
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setScripts(res.data);
-        }
-      })
-      .catch(() => {});
   }, []);
 
   const targetOptions = useMemo(() => {
@@ -365,10 +451,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   }, [targetType, hosts, clusters, tags]);
 
   useEffect(() => {
-    fetchTemplates();
     fetchTargets();
-    fetchScripts();
-  }, [fetchTemplates, fetchTargets, fetchScripts]);
+  }, [fetchTargets]);
 
   useEffect(() => {
     getAiConfig()
@@ -391,8 +475,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleCreate = (initialTaskType = 'inspect') => {
-    drafts.current.clear();
+  const handleCreate = (initialTaskType = 'custom') => {
+    setReplaceOriginal(false);
     setSaveError('');
     setEditingTask(null);
     setPolicyBase({});
@@ -401,12 +485,13 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     form.resetFields();
     form.setFieldsValue({
       taskType: initialTaskType,
-      scriptSource: 'default',
+      scriptSource: 'library',
       analysisEnabled: false,
       targetType: 'agent',
       enabled: true,
       cronExpression: '0 0 2 * * ?',
-      timeZone: 'Asia/Shanghai',
+      timeZone: viewerZone(),
+      overlapPolicy: 'FIRST',
       notifyStrategy: 'none',
       securityNotifyMode: 'threshold',
       securityMinimumSeverity: 'MEDIUM',
@@ -420,40 +505,41 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   };
 
   const handleEdit = (task: AiScheduledTask) => {
-    drafts.current.clear();
+    setReplaceOriginal(false);
+    form.resetFields();
     setSaveError('');
     setEditingTask(task);
-    const securityTask = task as ScheduledTaskWithPolicy;
-    const parsed = parseSecurityPolicy(
-      securityTask.taskType === SECURITY_TASK_TYPE ? securityTask.securityPolicyJson : null,
-    );
+    const security = isSecurityType(task.taskType);
+    const parsed = parseSecurityPolicy(security ? task.securityPolicyJson : null);
     setPolicyBase(parsed.base);
     setPolicyNotifyBase(parsed.notifyBase);
     setPolicyProblem(
-      securityTask.taskType === SECURITY_TASK_TYPE
+      security
         ? parsed.invalid
           ? 'invalid'
           : parsed.missing
             ? 'missing'
-            : parsed.values.minimumSeverity == null ||
-                parsed.values.channels == null ||
-                parsed.values.events == null
+            : parsed.values.events == null || (!parsed.values.channelsBySeverity
+                && (parsed.values.minimumSeverity == null || parsed.values.channels == null))
               ? 'notificationMissing'
               : null
         : null,
     );
     form.setFieldsValue({
       name: task.name,
-      scriptSource: task.scriptTemplate?.trim() || task.taskType === 'custom' ? 'manual' : 'default',
+      scriptSource: task.scriptTemplate?.trim() ? 'manual' : 'library',
       libraryId: undefined,
       description: task.description,
-      taskType: task.taskType,
+      taskType: security ? SECURITY_TASK_TYPE : 'custom',
       cronExpression: task.cronExpression,
       timeZone: task.timeZone || 'Asia/Shanghai',
+      overlapPolicy: task.overlapPolicy ?? 'BOTH',
       targetType: task.targetType,
       targetIds: task.targetIds ? task.targetIds.split(',').map(s => s.trim()).filter(Boolean) : [],
       scriptTemplate: task.scriptTemplate,
       aiPrompt: task.aiPrompt,
+      scriptSettings: { provider: task.provider, model: task.model, reasoningEffort: task.reasoningEffort },
+      securitySettings: parsed.values.aiSettings,
       analysisEnabled: Boolean(task.aiPrompt?.trim()),
       enabled: task.enabled,
       notifyStrategy: task.notifyStrategy || 'none',
@@ -467,9 +553,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
       securityHighChannels: parsed.values.channelsBySeverity?.HIGH ?? [],
       securityMediumChannels: parsed.values.channelsBySeverity?.MEDIUM ?? [],
       securityLowChannels: parsed.values.channelsBySeverity?.LOW ?? [],
-      securityEvents: parsed.values.events?.length
-        ? parsed.values.events
-        : DEFAULT_SECURITY_EVENTS,
+      securityEvents: parsed.values.events ?? DEFAULT_SECURITY_EVENTS,
     });
     setModalVisible(true);
   };
@@ -478,19 +562,24 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     setSaveError('');
     try {
       const values = await form.validateFields();
+      if (editingTask && !validVersion(editingTask.definitionVersion)) {
+        setSaveError(t('errors.VERSION_CONFLICT'));
+        return;
+      }
       const isSecurity = values.taskType === SECURITY_TASK_TYPE;
       const objective = (values.securityObjective ?? '').trim();
       if (isSecurity && !objective) {
         message.warning(t('security.policy.objectiveRequired'));
         return;
       }
-      setSubmitting(true);
-      const data: ScheduledTaskRequestWithPolicy = {
+      const data: AiScheduledTaskRequest = {
+        ...(editingTask ? { definitionVersion: editingTask.definitionVersion! } : {}),
         name: values.name,
         description: values.description,
         taskType: values.taskType,
         cronExpression: values.cronExpression,
         timeZone: values.timeZone,
+        overlapPolicy: values.overlapPolicy,
         targetType: values.targetType,
         targetIds: Array.isArray(values.targetIds) ? values.targetIds.join(',') : (values.targetIds || ''),
         enabled: values.enabled,
@@ -498,6 +587,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
       if (isSecurity) {
         const useBySeverity = values.securityNotifyMode === 'bySeverity';
         data.securityPolicyJson = buildSecurityPolicyJson({
+          aiSettings: values.securitySettings,
           objective,
           scope: values.securityScope,
           minimumSeverity: useBySeverity ? undefined : values.securityMinimumSeverity,
@@ -512,23 +602,46 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                 MEDIUM: Array.isArray(values.securityMediumChannels) ? values.securityMediumChannels : [],
                 LOW: Array.isArray(values.securityLowChannels) ? values.securityLowChannels : [],
               }
-            : undefined,
+            : null,
           events: Array.isArray(values.securityEvents) ? values.securityEvents : [],
           base: policyBase,
           notifyBase: policyNotifyBase,
         });
       } else {
-        data.scriptTemplate = values.scriptSource === 'library'
-          ? scripts.find(script => script.id === values.libraryId)?.content
-          : values.scriptSource === 'manual' ? values.scriptTemplate : '';
+        if (keepOriginal) {
+          data.taskType = original.taskType;
+          data.scriptTemplate = original.scriptTemplate ?? '';
+        } else if (values.scriptSource === 'library') {
+          if (!libraryScript || libraryScript.id !== values.libraryId) {
+            setSaveError(t('scheduled.scriptUnavailable'));
+            return;
+          }
+          data.scriptTemplate = libraryScript.content;
+        } else if (values.scriptSource === 'manual' && values.scriptTemplate?.trim()) {
+          data.scriptTemplate = values.scriptTemplate;
+          if (editingScript && data.scriptTemplate === editingScript.scriptTemplate) data.taskType = editingScript.taskType;
+        } else {
+          setSaveError(t('scheduled.scriptRequired'));
+          return;
+        }
+        if (data.scriptTemplate && parameterSlot.test(data.scriptTemplate)) {
+          setSaveError(t('scheduled.resolveParameters'));
+          return;
+        }
         data.aiPrompt = values.analysisEnabled
           ? values.aiPrompt?.trim() || t('scheduled.defaultAnalysisPrompt')
           : '';
+        if (values.analysisEnabled) {
+          data.provider = values.scriptSettings?.provider ?? '';
+          data.model = values.scriptSettings?.model ?? '';
+          data.reasoningEffort = values.scriptSettings?.reasoningEffort ?? '';
+        }
         data.notifyStrategy = values.notifyStrategy || 'none';
         data.notifyChannels = data.notifyStrategy !== 'none' ? (values.notifyChannels ?? []).join(',') : '';
         data.notifyAiPrompt = data.notifyStrategy === 'ai_decide' ? values.notifyAiPrompt || '' : '';
       }
 
+      setSubmitting(true);
       const res = editingTask ? await updateScheduledTask(editingTask.id, data) : await createScheduledTask(data);
 
       if (res.code === 200) {
@@ -575,59 +688,6 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     }
   };
 
-  const handleRun = async (task: AiScheduledTask) => {
-    const { id } = task;
-    setRunningIds(prev => new Set(prev).add(id));
-    try {
-      const res = await runScheduledTask(id);
-      if (res.code === 200) {
-        message.success(<>{t('scheduled.runSuccess')} <Button size="small" type="link" onClick={() => setOccurrenceTask(task)}>
-          {t('scheduled.occurrence.title')}
-        </Button></>);
-        fetchTasks();
-      } else {
-        message.error(operationError(t, res, 'scheduled.runError'));
-      }
-    } catch {
-      message.error(t('scheduled.runError'));
-    } finally {
-      setRunningIds(prev => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    }
-  };
-
-  const handleTaskTypeChange = (nextTaskType: string) => {
-    // Only the template fields vary by script type. The form preserves the hidden
-    // policy / notification controls; handleSubmit sends just the active branch.
-    drafts.current.set(taskType, {
-      description: form.getFieldValue('description') ?? '',
-      scriptTemplate: form.getFieldValue('scriptTemplate'),
-      scriptSource: form.getFieldValue('scriptSource'),
-      libraryId: form.getFieldValue('libraryId'),
-      aiPrompt: form.getFieldValue('aiPrompt'),
-    });
-    const draft = drafts.current.get(nextTaskType);
-    if (draft) {
-      form.setFieldsValue(draft);
-      return;
-    }
-    if (nextTaskType === SECURITY_TASK_TYPE) return;
-    form.setFieldsValue({ scriptSource: nextTaskType === 'custom' ? 'manual' : 'default', libraryId: undefined });
-    const tpl = templates.find((t) => t.type === nextTaskType);
-    if (tpl) {
-      form.setFieldsValue({
-        scriptTemplate: tpl.script,
-        aiPrompt: t(`scheduled.templatePrompt.${tpl.type}`, { defaultValue: tpl.aiPrompt }),
-        description: t(`scheduled.templateDescription.${tpl.type}`, { defaultValue: tpl.description }),
-      });
-    } else {
-      form.setFieldsValue({ scriptTemplate: '', aiPrompt: '' });
-    }
-  };
-
   // The security page links here with the existing task page query, so "new" and "edit"
   // both stay in this single plan-management surface instead of creating a second one.
   useEffect(() => {
@@ -644,7 +704,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
       .then((res) => {
         if (res.code !== 200 || !res.data) message.error(operationError(t, res, 'scheduled.fetchError'));
         else if (res.data.createdBy !== currentAccountId) message.warning(t('scheduled.creatorOnly'));
-        else handleEdit(res.data as ScheduledTaskWithPolicy);
+        else handleEdit(res.data);
       })
       .catch(() => message.error(t('scheduled.fetchError')));
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -687,12 +747,14 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     <span title={task.cronExpression}>{scheduleLabel(task.cronExpression)}</span>
     <small>{task.timeZone || 'Asia/Shanghai'}</small>
   </div>;
-  const times = (task: AiScheduledTask) => <div className="ops-cell ops-times">
-    <span>{t('monitor.nextRun')} {task.enabled && !task.creatorReviewRequired
-      ? task.nextRunAt ? <time dateTime={task.nextRunAt}>{task.nextRunAt.slice(0, 16).replace('T', ' ')}</time> : t('common.unknown')
-      : '—'}</span>
-    <small>{t('scheduled.col.lastRun')} {task.lastRunAt ? <time dateTime={task.lastRunAt}>{formatDateTime(task.lastRunAt)}</time> : '—'}</small>
-  </div>;
+  const times = (task: AiScheduledTask) => {
+    const next = occurrenceInstant(task.nextRunAt, task.nextRunAtEpochMs);
+    return <div className="ops-cell ops-times">
+      <span>{t('monitor.nextRun')} {!task.enabled || task.creatorReviewRequired ? '—'
+        : next ? <NextRunTime instant={next} zone={task.timeZone} /> : t('common.unknown')}</span>
+      <small>{t('scheduled.col.lastRun')} {task.lastRunAt ? <time dateTime={task.lastRunAt}>{formatDateTime(task.lastRunAt)}</time> : '—'}</small>
+    </div>;
+  };
   const taskStatus = (task: AiScheduledTask) => task.creatorReviewRequired
     ? <span className="ops-plan-state" data-tone="warning">{t('scheduled.creatorReview')}</span>
     : <Tooltip title={!task.enabled && currentAccountId !== task.createdBy ? t('scheduled.creatorOnly') : undefined}>
@@ -701,14 +763,12 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         onChange={checked => handleToggleEnabled(task, checked)} />
     </Tooltip>;
   const actions = (task: AiScheduledTask) => {
-    const blocked = currentAccountId !== task.createdBy ? t('scheduled.creatorOnly')
+    const blocked = currentAccountId == null || currentAccountId !== task.createdBy ? t('scheduled.creatorOnly')
       : task.creatorReviewRequired ? t('scheduled.creatorReview') : undefined;
     return <div className="ops-row-actions">
       <Button type="text" className="ops-row-action" size="small" onClick={() => setOccurrenceTask(task)}>{t('scheduled.occurrence.title')}</Button>
-      <Tooltip title={blocked}>
-        <Button type="text" size="small" loading={runningIds.has(task.id)} disabled={!!blocked}
-          onClick={() => void handleRun(task)}>{t('scheduled.runNow')}</Button>
-      </Tooltip>
+      <RunButton key={`${task.createdBy}:${task.id}:${task.definitionVersion}:${!!blocked}`} task={task} blocked={blocked}
+        openHistory={() => setOccurrenceTask(task)} refresh={fetchTasks} />
       <Dropdown trigger={['click']} menu={{ items: [
         { key: 'edit', icon: <EditOutlined />, label: t('common.edit'),
           disabled: currentAccountId !== task.createdBy, onClick: () => handleEdit(task) },
@@ -772,6 +832,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         cancelButtonProps={{ disabled: submitting }}
         closable={!submitting}
         onOk={handleSubmit}
+        okButtonProps={{ disabled: unresolvedScript || needsParameters }}
         confirmLoading={submitting}
         okText={editingTask ? t('common.save') : t('common.create')}
         cancelText={t('common.cancel')}
@@ -795,12 +856,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
               <Input aria-label={t('scheduled.field.name')} placeholder={t('scheduled.field.namePlaceholder')} />
             </Form.Item>
             <Form.Item name="taskType" label={t('scheduled.field.taskType')} rules={[{ required: true, message: t('scheduled.field.taskTypeRequired') }]}>
-              <Select aria-label={t('scheduled.field.taskType')} onChange={handleTaskTypeChange}>
-                <Select.Option value="inspect">{t('scheduled.taskType.inspect')}</Select.Option>
-                <Select.Option value="detect">{t('scheduled.taskType.detect')}</Select.Option>
-                <Select.Option value="security">{t('scheduled.taskType.security')}</Select.Option>
-                <Select.Option value="disk">{t('scheduled.taskType.disk')}</Select.Option>
-                <Select.Option value="docker_health">{t('scheduled.taskType.docker_health')}</Select.Option>
+              <Select aria-label={t('scheduled.field.taskType')}>
                 <Select.Option value="custom">{t('scheduled.taskType.custom')}</Select.Option>
                 <Select.Option value={SECURITY_TASK_TYPE}>{t('scheduled.taskType.securityScan')}</Select.Option>
               </Select>
@@ -809,6 +865,53 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
           <Form.Item name="description" label={t('scheduled.field.description')}>
             <TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder={t('scheduled.field.descriptionPlaceholder')} />
           </Form.Item>
+
+          {!isSecurityScan && <Form.Item label={t('scheduled.field.scriptTemplate')} required className="ops-script-source">
+            {keepOriginal ? <OriginalScript type={original.taskType} onReplace={() => setReplaceOriginal(true)} /> : <>
+              <Form.Item name="scriptSource" noStyle>
+                <Segmented<ScriptSource> block aria-label={t('task.scriptSource')} options={[
+                  { value: 'library', label: t('nav.script_library') },
+                  { value: 'manual', label: t('task.manualInput') },
+                ]} />
+              </Form.Item>
+              {scriptSource === 'library' && <>
+                <Form.Item name="libraryId" noStyle rules={[{ required: true, message: t('task.pleaseSelectScript') }]}>
+                  <Select aria-label={t('task.selectScript')} placeholder={t('task.pleaseSelectScript')}
+                    allowClear showSearch={{ optionFilterProp: 'label' }} loading={catalog.loading || (unresolvedScript && detail.loading)}
+                    options={catalog.data?.map(script => scriptOption(libraryScript?.id === script.id ? libraryScript : script))} />
+                </Form.Item>
+                {catalog.error && <Alert type="error" showIcon title={t('script.fetchError')}
+                  action={<Button size="small" onClick={catalog.reload}>{t('common.retry')}</Button>} />}
+                {!catalog.error && catalog.data?.length === 0 && <Text type="secondary">{t('scheduled.libraryEmpty')}</Text>}
+                {unresolvedScript && !detail.loading && <Alert type="error" showIcon title={t('scheduled.scriptUnavailable')}
+                  action={<Button size="small" onClick={detail.reload}>{t('common.retry')}</Button>} />}
+                {needsParameters && <Alert type="warning" showIcon title={t('scheduled.resolveParameters')}
+                  action={<Button size="small" onClick={() => {
+                    if (!form.getFieldValue('scriptTemplate')?.trim()) form.setFieldValue('scriptTemplate', libraryScript.content);
+                    form.setFieldValue('scriptSource', 'manual');
+                  }}>{t('task.manualInput')}</Button>} />}
+                {libraryScript && <details key={libraryScript.id} className="ops-raw">
+                  <summary>{t('scheduled.scriptSnapshot')}</summary>
+                  <pre>{libraryScript.content}</pre>
+                </details>}
+              </>}
+              {scriptSource === 'manual' && <div style={{
+                border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, overflow: 'hidden',
+              }}>
+                <Form.Item name="scriptTemplate" noStyle getValueProps={value => ({ value: value ?? '' })}
+                  rules={[{ required: true, whitespace: true, message: t('scheduled.scriptRequired') }]}>
+                  <CodeMirror height="160px" extensions={shellExtensions} theme={isDark ? 'dark' : 'light'}
+                    placeholder={t('task.pleaseInputScript')} readOnly={submitting}
+                    style={{ overflow: 'auto' }} basicSetup={{
+                      lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: false,
+                    }} />
+                </Form.Item>
+              </div>}
+              {original && <Button type="link" size="small" onClick={() => setReplaceOriginal(false)}>
+                {t('scheduled.keepScript')}
+              </Button>}
+            </>}
+          </Form.Item>}
 
           <div className="ops-target-fields">
             <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]}>
@@ -826,60 +929,29 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
 
           <div className="ops-form-section">
             <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
-              {isSecurityScan ? <FrequencyPicker timeZone={watchedTimeZone || 'Asia/Shanghai'} /> : <CronBuilder />}
+              {isSecurityScan ? <FrequencyPicker /> : <CronBuilder />}
             </Form.Item>
-            <Form.Item name="timeZone" label={t('scheduled.field.timeZone')} rules={[{ required: true }]}>
-              <Select showSearch options={[
-                { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
-                { value: 'UTC', label: 'UTC' },
-                { value: 'Asia/Tokyo', label: 'Asia/Tokyo (UTC+9)' },
-                { value: 'Europe/London', label: 'Europe/London' },
-                { value: 'America/New_York', label: 'America/New_York' },
-              ]} />
-            </Form.Item>
+            <div className="ops-target-fields ops-calendar-fields">
+              <Form.Item name="timeZone" label={t('scheduled.field.timeZone')} rules={[{ required: true }]}>
+                <ZoneSelect aria-label={t('scheduled.field.timeZone')} />
+              </Form.Item>
+              <Form.Item name="overlapPolicy" label={t('calendar.overlap')} rules={[{ required: true }]}>
+                <OverlapSelect aria-label={t('calendar.overlap')} />
+              </Form.Item>
+            </div>
+            {modalVisible && <CalendarPreview cron={cron} zone={watchedTimeZone} overlap={overlap} />}
             <Form.Item className="ops-switch-field" name="enabled" label={t('scheduled.field.enabled')} valuePropName="checked">
               <Switch />
             </Form.Item>
           </div>
 
-          {!isSecurityScan && <Form.Item label={t('scheduled.field.scriptTemplate')} className="ops-script-source">
-            <Form.Item name="scriptSource" noStyle>
-              <Segmented block options={[
-                ...(taskType === 'custom' ? [] : [{ value: 'default', label: t('scheduled.builtInScript') }]),
-                { value: 'library', label: t('nav.script_library') },
-                { value: 'manual', label: t('task.manualInput') },
-              ]} />
-            </Form.Item>
-            {scriptSource === 'library' && <>
-              <Form.Item name="libraryId" noStyle rules={[{ validator: (_, id) =>
-                scripts.find(script => script.id === id)?.content?.trim()
-                  ? Promise.resolve() : Promise.reject(new Error(t('task.pleaseSelectScript'))) }]}>
-                <Select aria-label={t('task.selectScript')} placeholder={t('task.pleaseSelectScript')}
-                  allowClear showSearch={{ optionFilterProp: 'label' }}
-                  options={scripts.map(script => ({ value: script.id, disabled: !script.content?.trim(),
-                    label: `${script.name}${script.version != null ? ` · v${script.version}` : ''}` }))} />
-              </Form.Item>
-              {libraryScript && <details key={libraryScript.id} className="ops-raw">
-                <summary>{t('scheduled.scriptSnapshot')}</summary>
-                <pre>{libraryScript.content}</pre>
-              </details>}
-            </>}
-            {scriptSource === 'manual' && <div style={{
-              border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, overflow: 'hidden',
-            }}>
-              <Form.Item name="scriptTemplate" noStyle getValueProps={value => ({ value: value ?? '' })}
-                rules={[{ required: true, whitespace: true, message: t('scheduled.scriptRequired') }]}>
-                <CodeMirror height="160px" extensions={shellExtensions} theme={isDark ? 'dark' : 'light'}
-                  style={{ overflow: 'auto' }} basicSetup={{
-                    lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: false,
-                  }} />
-              </Form.Item>
-            </div>}
-          </Form.Item>}
-
           <Form.Item className="ops-switch-field" name="analysisEnabled" label={t('reports.detail.aiAnalysis')} valuePropName="checked" hidden={isSecurityScan}>
             <Switch aria-label={t('reports.detail.aiAnalysis')} />
           </Form.Item>
+
+          {!isSecurityScan && analysisEnabled && <Form.Item name="scriptSettings" noStyle>
+            <ModelSettingsField disabled={submitting} />
+          </Form.Item>}
 
           <Form.Item name="aiPrompt" label={t('scheduled.field.aiPrompt')} hidden={isSecurityScan || !analysisEnabled}>
             <TextArea
@@ -963,6 +1035,10 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                   aria-label={t('security.policy.scope')}
                   placeholder={t('security.policy.scopePlaceholder')}
                 />
+              </Form.Item>
+
+              <Form.Item name="securitySettings" noStyle>
+                <ModelSettingsField disabled={submitting} />
               </Form.Item>
 
               <Form.Item
@@ -1117,8 +1193,10 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         </Form>
       </Modal>
 
-      <DetailDrawer title={t('scheduled.occurrence.title')} open={!!occurrenceTask} onClose={() => setOccurrenceTask(null)}>
-        {occurrenceTask && <ScheduledHistory key={occurrenceTask.id} task={occurrenceTask} />}
+      <DetailDrawer title={t('scheduled.occurrence.title')} open={!!occurrenceTask || historyId != null} onClose={closeHistory}>
+        {occurrenceTask ? <ScheduledHistory key={occurrenceTask.id} task={occurrenceTask} source={historyId ? source : undefined} />
+          : historyId == null ? null : loading ? <Spin /> : <Alert type="warning" showIcon title={listError || t('reports.postprocessStates.schedule_missing')}
+            action={listError && <Button onClick={fetchTasks}>{t('common.retry')}</Button>} />}
       </DetailDrawer>
     </div>
   );

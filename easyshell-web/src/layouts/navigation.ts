@@ -1,10 +1,12 @@
-import { OPS_PLANS_PATH } from '../router/paths';
+import { KNOWLEDGE_EXPERIENCE_PATH, OPS_INCIDENTS_PATH, OPS_PLANS_PATH } from '../router/paths';
 
 /** Presentation metadata only: URLs and page ownership remain in the router. */
 export interface NavigationDestination {
   path: string;
   label: string;
+  menuLabel?: string;
   hidden?: boolean;
+  menuParent?: string;
 }
 export interface NavigationSection {
   key: string;
@@ -13,32 +15,39 @@ export interface NavigationSection {
   showGroupCrumb?: boolean;
   destinations: NavigationDestination[];
 }
-const destination = (path: string, label: string): NavigationDestination => ({ path, label });
+const destination = (path: string, label: string, menuLabel?: string): NavigationDestination => ({ path, label, menuLabel });
 export const primaryNavigationDestinations: NavigationDestination[] = [
-  destination('/ai/chat', 'nav.ai_chat'), destination('/overview', 'nav.dashboard'),
+  destination('/ai/chat', 'nav.ai_chat'),
+  destination(OPS_PLANS_PATH, 'nav.ai_ops'),
+  destination('/knowledge', 'nav.knowledge'),
 ];
 export const navigationSections: NavigationSection[] = [
-  { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
-  { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
+  { key: 'resources', label: 'nav.rail.resources', showGroupCrumb: true, destinations: [
+    destination('/overview', 'nav.dashboard'),
+    destination('/host', 'nav.host'),
+    destination('/cluster', 'nav.cluster'),
+    destination('/terminal', 'nav.terminal'),
+    destination('/files', 'nav.files'),
     destination('/script', 'nav.script_library'),
-    { ...destination('/market', 'nav.script_market'), hidden: true },
+    { ...destination('/market', 'nav.script_market'), hidden: true, menuParent: '/script' },
     destination('/workflow', 'nav.workflow'),
-    { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
-    destination(OPS_PLANS_PATH, 'nav.ai_ops'),
-    destination('/ai/inspection', 'nav.ai_scheduled'),
-    destination('/security', 'nav.security'),
-    destination('/knowledge', 'nav.knowledge'),
-    { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
-    { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
+    { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true, menuParent: '/workflow' },
   ] },
-  { key: 'common_tools', label: 'nav.group.common_tools', showGroupCrumb: true, destinations: [
-    destination('/terminal', 'nav.terminal'), destination('/files', 'nav.files'), destination('/monitor', 'nav.monitor'),
+  { key: 'ops', label: 'nav.ai_ops', showGroupCrumb: true, destinations: [
+    destination('/monitor', 'nav.monitor'),
+    destination('/security', 'nav.security', 'nav.rail.ops.security'),
+    destination('/ai/inspection', 'nav.ai_scheduled', 'nav.rail.ops.schedules'),
   ] },
-  { key: 'operations', label: 'nav.group.operations', destinations: [
-    destination('/task', 'nav.task_center'), destination('/approvals', 'nav.approval_center'),
-    { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
+  { key: 'review', label: 'nav.rail.review', destinations: [
+    destination('/approvals', 'nav.approval_center'),
+    { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true, menuParent: '/approvals' },
+    { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true, menuParent: '/approvals' },
+    destination('/task', 'nav.task_center'),
+    destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', showGroupCrumb: true, destinations: [
+    destination('/ai-capabilities', 'header.ai_capabilities'),
+    destination('/system/agents', 'nav.system_agents'),
     destination('/system/appearance', 'nav.system_appearance'),
     destination('/system/usage', 'nav.system_usage'),
     destination('/system/config', 'nav.system_config'), destination('/system/ai', 'nav.system_ai'), destination('/system/users', 'nav.system_users'),
@@ -46,6 +55,42 @@ export const navigationSections: NavigationSection[] = [
   ] },
 ];
 export const navigationDestinations = [...primaryNavigationDestinations, ...navigationSections.flatMap(section => section.destinations)];
+
+const visibleIn = (group: string) => navigationSections.find(section => section.key === group)!
+  .destinations.filter(item => !item.hidden);
+
+export const workspaces = [
+  { key: 'chat', label: 'nav.ai_chat', items: [destination('/ai/chat', 'nav.ai_chat')] },
+  { key: 'ops', label: 'nav.ai_ops', items: [
+    destination(OPS_PLANS_PATH, 'aiOps.plans', 'nav.rail.ops.plans'),
+    destination(OPS_INCIDENTS_PATH, 'aiOps.incidents', 'nav.rail.ops.logs'),
+    ...visibleIn('ops'),
+  ] },
+  { key: 'resources', label: 'nav.rail.resources', items: visibleIn('resources') },
+  { key: 'knowledge', label: 'nav.knowledge', items: [
+    destination('/knowledge', 'knowledge.sectionLibrary'),
+    destination(KNOWLEDGE_EXPERIENCE_PATH, 'knowledge.sectionExperience'),
+    destination('/knowledge?section=skills', 'knowledge.sectionSkills'),
+    destination('/knowledge?section=mcp', 'nav.rail.mcp'),
+  ] },
+  { key: 'review', label: 'nav.rail.review', items: visibleIn('review') },
+  { key: 'settings', label: 'nav.system', items: visibleIn('settings') },
+] as const;
+
+export type Workspace = typeof workspaces[number];
+
+export function workspaceLocation(url: string) {
+  const { menuPath } = resolveNavigation(url);
+  const workspace = workspaces.find(mode => mode.items.some(item => item.path === menuPath)) ?? workspaces[0];
+  const query = new URLSearchParams(url.split('?')[1]);
+  let selected = menuPath;
+  if (menuPath === OPS_PLANS_PATH && query.get('tab') === 'operations') selected = OPS_INCIDENTS_PATH;
+  if (menuPath === '/knowledge' && !query.has('entry')) {
+    const section = query.get('section');
+    selected = workspace.items.find(item => item.path === `/knowledge?section=${section}`)?.path ?? menuPath;
+  }
+  return { workspace, selected };
+}
 interface DetailRoute { pattern: string; destination: string; label: string }
 const detailRoutes: DetailRoute[] = [
   { pattern: '/host/:agentId', destination: '/host', label: 'nav.host_detail' },
@@ -76,13 +121,13 @@ const NAVIGATION_ALIASES: Record<string, string> = {
 };
 
 export function resolveNavigation(url: string) {
-  const raw = url.split(/[?#]/)[0];
+  const raw = url.split(/[?#]/)[0].replace(/\/+$/, '');
   const pathname = NAVIGATION_ALIASES[raw] ?? raw;
   const direct = navigationDestinations.find(item => matches(item.path, pathname));
   const detail = direct ? undefined : detailRoutes.find(item => matches(item.pattern, pathname));
   const selected = direct ?? navigationDestinations.find(item => item.path === detail?.destination);
   const section = selected ? navigationSections.find(item => item.destinations.includes(selected)) : undefined;
-  return { selected, detail, section };
+  return { selected, detail, section, menuPath: selected?.menuParent ?? selected?.path };
 }
 export interface NavigationCrumb { label: string; path?: string }
 export function getNavigationBreadcrumbs(pathname: string): NavigationCrumb[] {

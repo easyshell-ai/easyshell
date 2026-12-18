@@ -121,7 +121,7 @@ export const taskTypeMap: Record<string, StatusEntryWithLabel> = {
   security: { color: 'orange', label: 'status.taskType.security' },
   disk: { color: 'purple', label: 'status.taskType.disk' },
   docker_health: { color: 'geekblue', label: 'status.taskType.dockerHealth' },
-  custom: { color: 'default', label: 'status.taskType.custom' },
+  custom: { color: 'default', label: 'scheduled.taskType.custom' },
 };
 
 /**

@@ -3,7 +3,6 @@ import { operationErrorLabels } from './operationErrorLabels';
 const CODE_PREFIX = /^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?=$|[:\s])/;
 const BARE_CODE = /^[A-Z][A-Z0-9_]{2,}$/;
 const TRANSLATION_KEY = /^[a-z][\w-]*(?:\.[\w-]+)+$/;
-const MODEL_STREAM_TIMEOUT = 'The model response timed out. Saved messages and tool results remain available.';
 
 const errorLabels: Record<string, string> = {
   AGENT_MIGRATION_TARGET_UNVERIFIED: 'hostLifecycle.migration.targetUnverified',
@@ -37,7 +36,6 @@ type TranslateError = (key: string, options?: { defaultValue: string }) => strin
 export function visibleError(t: TranslateError,
   message: unknown, fallback: string, errorCode?: unknown): string {
   const text = typeof message === 'string' ? message.trim() : '';
-  if (text === MODEL_STREAM_TIMEOUT) return t('errors.MODEL_STREAM_TIMEOUT', { defaultValue: text });
   const code = businessErrorCode({ errorCode, message: text });
   const machineText = CODE_PREFIX.test(text) || BARE_CODE.test(text);
   if (!machineText && TRANSLATION_KEY.test(text)) return t(text, { defaultValue: fallback });

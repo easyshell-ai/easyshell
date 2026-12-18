@@ -55,7 +55,7 @@ const ChatQueueStrip: React.FC<ChatQueueStripProps> = ({
       {!steer && <Button type="text" size="small" onClick={() => onSendNow(item)} disabled={deliveryLocked || item.state !== 'PENDING'}>
         {t('workspace.sendNow')}
       </Button>}
-      <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued')}
+      <Button type="text" size="small" disabled={deliveryLocked} icon={<CloseOutlined />} aria-label={t('workspace.removeQueued')}
         onClick={() => onRemove(item.id)} />
     </div>;
   };

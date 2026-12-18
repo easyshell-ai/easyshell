@@ -30,7 +30,11 @@ type ApprovalItem = WorkflowApproval & { canApprove?: boolean; canReject?: boole
 const missingContext = (item: ApprovalItem) => !item.title || !item.nodeType || !item.runId;
 
 /** Workflow approvals: requests awaiting the user, with approve and reject actions, like pages/ai/approval.tsx. */
-const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+const WorkflowApprovalsPage: React.FC<{
+  embedded?: boolean;
+  active?: boolean;
+  onListLoaded?: (allItems?: WorkflowApproval[]) => void;
+}> = ({ embedded = false, active = true, onListLoaded }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
@@ -54,6 +58,7 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
         if (res.code === 200 && res.data) {
           const items = res.data;
           setApprovals(items);
+          onListLoaded?.(statusFilter === 'all' ? items : undefined);
           setDetail((previous) => previous ? items.find((item) => item.id === previous.id) ?? null : null);
           setUnavailable(false);
           setStaleIds([]);
@@ -63,13 +68,16 @@ const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
       })
       .catch(() => { if (current === generation.current) setUnavailable(true); })
       .finally(() => { if (current === generation.current) setLoading(false); });
-  }, [t, statusFilter]);
+  }, [statusFilter, onListLoaded]);
 
   useEffect(() => {
+    if (!active) return;
     fetchApprovals();
-    const timer = window.setInterval(fetchApprovals, 15000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') fetchApprovals();
+    }, 15000);
     return () => { generation.current++; window.clearInterval(timer); };
-  }, [fetchApprovals]);
+  }, [active, fetchApprovals]);
 
   const decide = useCallback(
     async (approval: ApprovalItem, decision: 'approved' | 'rejected') => {

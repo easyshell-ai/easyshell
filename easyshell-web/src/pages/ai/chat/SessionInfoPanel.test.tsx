@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { getActualUsage } from '../../../api/usage';
+import { getTurnStats } from '../../../api/turnStats';
 import SessionInfoPanel from './SessionInfoPanel';
 import type { AiChatCompaction } from './types';
 
@@ -10,7 +12,54 @@ vi.mock('../../../api/usage', () => ({
 vi.mock('../../../api/turnStats', () => ({
   getTurnStats: vi.fn().mockResolvedValue({ code: 200, data: null }),
 }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it('pauses both reads when hidden and reconciles once on returning', async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  render(<SessionInfoPanel sessionId="active" isStreaming />);
+  await act(() => vi.advanceTimersByTimeAsync(20000));
+  expect(getTurnStats).not.toHaveBeenCalled();
+  expect(getActualUsage).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(getTurnStats).toHaveBeenCalledTimes(1);
+  expect(getActualUsage).toHaveBeenCalledTimes(1);
+});
+
+it('discards a late reply from another session while retaining the current metrics', async () => {
+  let release!: () => void;
+  vi.mocked(getTurnStats).mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ code: 200, data: { sessionId: 'old', steps: 999 } } as never);
+  })).mockResolvedValueOnce({ code: 200, data: { sessionId: 'new', steps: 321 } } as never);
+  const view = render(<SessionInfoPanel sessionId="old" isStreaming />);
+  await act(async () => {});
+  view.rerender(<SessionInfoPanel sessionId="new" isStreaming={false} />);
+  expect(vi.mocked(getTurnStats).mock.calls[0][1]?.aborted).toBe(true);
+  expect(await screen.findByText('321')).toBeTruthy();
+  await act(async () => release());
+  expect(screen.queryByText('999')).toBeNull();
+  expect(screen.getByText('321')).toBeTruthy();
+});
+
+it('aborts both outstanding reads and hides previous metadata on withdrawn access', async () => {
+  vi.mocked(getTurnStats).mockImplementationOnce(() => new Promise(() => {}));
+  vi.mocked(getActualUsage).mockImplementationOnce(() => new Promise(() => {}));
+  const view = render(<SessionInfoPanel sessionId="session" compaction={compaction} isStreaming />);
+  await act(async () => {});
+  view.rerender(<SessionInfoPanel sessionId={null} compaction={compaction} isStreaming={false} />);
+  expect(vi.mocked(getTurnStats).mock.calls[0][1]?.aborted).toBe(true);
+  expect(vi.mocked(getActualUsage).mock.calls[0][1]?.aborted).toBe(true);
+  expect(screen.queryByText('workspace.compaction.completedTitle')).toBeNull();
+});
 
 const compaction: AiChatCompaction = {
   id: 3, sessionId: 'session', status: 'COMPLETED', reason: 'MANUAL',
