@@ -258,7 +258,8 @@ class BoundResourceChatRunnerTest {
                 call("1", "listHosts", "{}"), call("2", "executeScript", "{}"))), Flux.just(text("done")));
         collect(true);
         verify(hosts).findAllById(List.of("h1"));
-        verifyNoInteractions(dependency(AgentRepository.class), dependency(com.easyshell.server.ai.tool.HostListTool.class),
+        assertThat(dependencies).doesNotContainKey(AgentRepository.class);
+        verifyNoInteractions(dependency(com.easyshell.server.ai.tool.HostListTool.class),
                 dependency(com.easyshell.server.ai.tool.ScriptExecuteTool.class));
     }
 

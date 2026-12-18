@@ -13,6 +13,7 @@ import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.resource.*;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostAclService;
 import reactor.core.publisher.Flux;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -772,6 +773,70 @@ class AiChatServiceResourceBindingTest {
         verifyNoInteractions(dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
     }
 
+    @Test void bothAdmissionsRejectAPartialSelectionBeforeReservation() {
+        stored(null);
+        var input = request(null);
+        input.setTargetAgentIds(List.of("allowed", "denied"));
+        var acl = dependency(HostAclService.class);
+        when(acl.requireActiveGenerations(2L, input.getTargetAgentIds()))
+                .thenThrow(BusinessException.coded(403, "HOST_SELECTION_UNAVAILABLE"));
+        assertThatThrownBy(() -> service.chatStream(input, 2L, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(403));
+        assertThatThrownBy(() -> service.startRun(input, 2L, "ip"))
+                .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(403));
+        verify(acl, times(2)).requireActiveGenerations(2L, input.getTargetAgentIds());
+        verifyNoInteractions(dependency(WorkspaceTargetResolver.class), dependency(AiChatMessageRepository.class),
+                dependency(OrchestratorEngine.class));
+        verify(sessions, never()).save(any());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void legacySubscriptionCannotAdoptANewHostGeneration(boolean investigation) {
+        var session = stored(null);
+        var input = request(null);
+        if (investigation) {
+            input.setInteractiveChat(true);
+            waiting = new ChatWaitFixture("s", 2L);
+            waiting.jdbc.update("""
+                    INSERT INTO ai_ops_start(session_id,plan_id,plan_version,incident_id,actor_id,status)
+                    VALUES('s',1,1,42,2,'COMPLETED')
+                    """);
+            ReflectionTestUtils.setField(service, "jdbc", waiting.jdbc);
+            var reviews = mock(IncidentReviews.class);
+            ReflectionTestUtils.setField(service, "incidentReviews", reviews);
+            when(reviews.reserve(eq(input), eq(2L), any(), any()))
+                    .thenReturn(new IncidentReviews.Admission(session, "ops:42", false, null));
+        }
+        input.setTargetAgentIds(List.of("a", "b"));
+        var acl = dependency(HostAclService.class);
+        when(acl.requireActiveGenerations(2L, input.getTargetAgentIds()))
+                .thenReturn(Map.of("a", 1L, "b", 2L)).thenReturn(Map.of("a", 1L, "b", 3L));
+        var stream = service.chatStream(input, 2L, "ip");
+        assertThatThrownBy(stream::blockLast).isInstanceOfSatisfying(ChatAdmissionRejection.class,
+                error -> assertThat(error.getCode()).isEqualTo(409));
+        verify(acl, times(2)).requireActiveGenerations(2L, input.getTargetAgentIds());
+        verifyNoInteractions(dependency(WorkspaceTargetResolver.class), dependency(AiChatMessageRepository.class),
+                dependency(OrchestratorEngine.class));
+    }
+
+    @Test void captureCannotReplaceAnAdmittedHostWithANewGeneration() {
+        var session = stored(null);
+        var input = request(null);
+        input.setTargetAgentIds(List.of("host"));
+        when(dependency(SensitiveDataFilter.class).filter("hello")).thenReturn("hello");
+        when(dependency(HostAclService.class).requireActiveGenerations(2L, input.getTargetAgentIds()))
+                .thenReturn(Map.of("host", 1L));
+        var changed = new ResourceScope("ra", ResourceType.HOST, "host", 2, 2L, "ip",
+                List.of(new ResourceScope.HostTarget("host", 2)));
+        var context = new AiToolContext(2L, "ip", "s", new AiToolContext.Hosts(new HostSelection(List.of(changed))));
+        doReturn(new WorkspaceTargetResolver.Capture(null, context)).when(dependency(WorkspaceTargetResolver.class))
+                .capture(session, input.getTargetAgentIds(), 2L, "ip");
+        assertThatThrownBy(() -> service.startRun(input, 2L, "ip")).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo("HOST_SELECTION_CHANGED"));
+        verifyNoInteractions(dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
+        assertThat(leases.isHeld("s")).isFalse();
+    }
+
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void workspaceUsesUnifiedEngineWithTheExactSelectionAndAttachmentEvenWhenEmpty(boolean empty) {
         var session = stored(null); session.setWorkspaceClusterId(41L);
@@ -794,14 +859,15 @@ class AiChatServiceResourceBindingTest {
         request.setAgentKey("security");
         request.setAttachmentIds(List.of("attachment"));
         request.setTargetAgentIds(empty ? List.of() : List.of("a", "b"));
-        when(dependency(com.easyshell.server.service.HostAclService.class)
-                .canAccess(eq(2L), anyString())).thenReturn(true);
+        when(dependency(HostAclService.class).requireActiveGenerations(2L, request.getTargetAgentIds()))
+                .thenReturn(empty ? Map.of() : Map.of("a", 1L, "b", 2L));
 
         service.chat(request, 2L, "ip");
 
         var engine = org.mockito.ArgumentCaptor.forClass(com.easyshell.server.ai.orchestrator.OrchestratorRequest.class);
         verify(dependency(OrchestratorEngine.class)).process(engine.capture(), any());
         assertThat(engine.getValue().getToolContext()).isSameAs(context);
+        verify(dependency(HostAclService.class)).requireActiveGenerations(2L, request.getTargetAgentIds());
         assertThat(engine.getValue().getAgentKey()).isEqualTo("security");
         assertThat(engine.getValue().getTargetAgentIds()).isNull();
         verify(dependency(com.easyshell.server.ai.attachment.AttachmentService.class))

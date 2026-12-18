@@ -9,25 +9,18 @@ import com.easyshell.server.ai.tool.MonitoringTool;
 import com.easyshell.server.ai.tool.ScheduledTaskTool;
 import com.easyshell.server.ai.tool.ClusterManageTool;
 import com.easyshell.server.ai.tool.AuditQueryTool;
-import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.common.exception.BusinessException;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.List;
-import java.lang.reflect.InvocationTargetException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AiChatServiceOrchestratorEngineBindingTest {
 
@@ -66,25 +59,4 @@ class AiChatServiceOrchestratorEngineBindingTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(classes = {AiChatService.class, OrchestratorEngine.class})
-    void rejectsAnyTargetWithoutViewPermission(Class<?> type) throws Exception {
-        Constructor<?> constructor = type.getDeclaredConstructors()[0];
-        Map<Class<?>, Object> dependencies = new HashMap<>();
-        Object[] args = new Object[constructor.getParameterCount()];
-        for (int i = 0; i < args.length; i++) {
-            args[i] = dependencies.computeIfAbsent(constructor.getParameterTypes()[i], MockitoType -> mock(MockitoType));
-        }
-        Object instance = constructor.newInstance(args);
-        if (instance instanceof AiChatService) org.springframework.test.util.ReflectionTestUtils.setField(instance,
-                "liteUsers",mock(com.easyshell.server.security.LiteUserAccess.class));
-        HostAclService acl = (HostAclService) dependencies.get(HostAclService.class);
-        when(acl.canAccess(11L, "allowed")).thenReturn(true);
-        Method check = type.getDeclaredMethod("requireTargetAccess", List.class, Long.class);
-        check.setAccessible(true);
-        check.invoke(instance, List.of("allowed"), 11L);
-        assertThatThrownBy(() -> check.invoke(instance, List.of("allowed", "denied"), 11L))
-                .isInstanceOf(InvocationTargetException.class).hasCauseInstanceOf(BusinessException.class);
-        verify(acl).canAccess(11L, "denied");
-    }
 }

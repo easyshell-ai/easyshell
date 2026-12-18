@@ -5,6 +5,7 @@ import com.easyshell.server.ai.resource.*;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.*;
 import com.easyshell.server.ai.usage.ActualUsageRecorder;
+import com.easyshell.server.service.HostAclService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
@@ -47,6 +48,8 @@ class ResourcePrimaryExecutionTest {
         var context = selected ? new AiToolContext(original.userId(), original.sourceIp(), original.sessionId(),
                 new AiToolContext.Selected(ResourceSelection.select(ResourceScopes.parentProof(original.scope()), List.of("host"))))
                 : original;
+        var acl = (HostAclService) ReflectionTestUtils.getField(engine, "hostAclService");
+        if (selected) when(acl.matchesGenerations(7L, Map.of("host", 2L))).thenReturn(true);
         var reads = mock(ScopedReadToolFactory.class);
         var access = mock(ScopedToolAccess.class);
         engine.setScopedReadTools(reads);
@@ -77,6 +80,8 @@ class ResourcePrimaryExecutionTest {
         var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
         assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.CONTENT && "scoped answer".equals(event.getContent()));
         verify(reads).createBound(same(context));
+        if (selected) verify(acl).matchesGenerations(7L, Map.of("host", 2L));
+        verifyNoMoreInteractions(acl);
         verify(access, atLeast(2)).requireBoundReadable(same(context));
         verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.RUNNING
                 && o.sessionId().equals("parent") && o.agentIdentityId().equals("expert")

@@ -31,9 +31,11 @@ import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.ChatAdmission;
 import com.easyshell.server.ai.security.ChatAdmissionRejection;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.service.FindingGenerations;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
@@ -276,16 +278,18 @@ public class AiChatService {
         var admitted = validateLegacyStreamRequest(request, userId, sourceIp);
         // Legacy POST transport starts at most once, even if its returned Flux is subscribed twice.
         var started = reactor.core.publisher.Mono.fromSupplier(() -> {
-            if (admitted != null) sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
-            return startRun(request, userId, sourceIp);
+            if (admitted.context() != null) sessionAccess.revalidateChatContext(admitted.context(), userId, sourceIp);
+            return startRun(request, userId, sourceIp, null, ChatLaunch.Entry.ORDINARY, admitted).snapshot();
         }).cache();
         return started.flatMapMany(run -> runEvents(run.runId(), userId, 0))
                 .map(event -> EVENT_JSON.convertValue(event.event(), AgentEvent.class));
     }
 
+    private record StreamAdmission(ChatAdmission context, Map<String, Long> targets) {}
+
     /** Synchronous HTTP admission without creating a session, reserving a lease or scheduling work.
      * Subscription repeats admission against current state before any message/model side effect. */
-    private com.easyshell.server.ai.security.ChatAdmission validateLegacyStreamRequest(
+    private StreamAdmission validateLegacyStreamRequest(
             AiChatRequest request, Long userId, String sourceIp) {
         if (request == null) throw new BusinessException(400, "Chat request required");
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
@@ -293,7 +297,9 @@ public class AiChatService {
         var site = validateSiteSelection(request, false);
         if (request.isSiteSubmission() && (request.getIncidentRef() != null || site.links().incidentRef() != null)) {
             liteUsers.requireActive(userId);
-            return null; // Only the subscription may reserve or choose a writable review session.
+            // Only subscription may reserve a review session. An implicit follow-up may still use explicit hosts.
+            return new StreamAdmission(null, request.getIncidentRef() == null
+                    ? requireTargetAccess(request.getTargetAgentIds(), userId) : null);
         }
         var admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
                 request.getTargetAgentIds(), userId, sourceIp);
@@ -302,14 +308,12 @@ public class AiChatService {
         } else {
             sessionWorkspaces.initializeRoot(new AiChatSession(), request.getWorkspaceClusterId(), userId);
         }
-        if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.GlobalChat) {
-            requireTargetAccess(request.getTargetAgentIds(), userId);
-        }
+        var targets = requireTargetAccess(request.getTargetAgentIds(), userId);
         attachments.resolveForChat(attachmentIds(request), normalizedSessionId(request.getSessionId()), userId);
         if (admission.session() != null && continuations != null) {
             continuations.checkMessage(admission.session().getId(), userId, request.getCancelQuestion());
         }
-        return admission;
+        return new StreamAdmission(admission, targets);
     }
 
     private record UserInput(String content, List<String> attachments, List<ChatTargetRef> targets,
@@ -430,6 +434,11 @@ public class AiChatService {
     private StartedRun startRun(AiChatRequest request, Long userId, String sourceIp,
                                 SubmissionBinding bindBeforeExecution,
                                 ChatLaunch launch) {
+        return startRun(request, userId, sourceIp, bindBeforeExecution, launch, null);
+    }
+
+    private StartedRun startRun(AiChatRequest request, Long userId, String sourceIp,
+                                SubmissionBinding bindBeforeExecution, ChatLaunch launch, StreamAdmission stream) {
         boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
         var investigation = launch instanceof ChatLaunch.Investigation start ? start : null;
         var generation = launch instanceof ChatLaunch.Generation start ? start.ref() : null;
@@ -441,7 +450,7 @@ public class AiChatService {
                 || !request.isInteractiveChat() || request.isQueuedChat() || request.getIncidentRef() != null
                 || normalizedSessionId(request.getSessionId()) != null)) throw approvalRequiresSubmission();
         if (investigation == null) sessionAccess.requireOrdinaryTurn(request.getSessionId());
-        var prepared = prepareChatRun(request, userId, sourceIp, launch);
+        var prepared = prepareChatRun(request, userId, sourceIp, launch, stream);
         var registered = prepared.owner();
         var saved = new AtomicReference<AiChatMessage>();
         Flux<AgentEvent> source = Flux.defer(() -> {
@@ -687,10 +696,11 @@ public class AiChatService {
         if (runId != null) chatRuns.stop(runId);
     }
 
-    private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp, ChatLaunch launch) {
+    private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp, ChatLaunch launch,
+                                       StreamAdmission stream) {
         var registered = new RegisteredRun(false);
         try {
-            return prepareChatRun(request, userId, sourceIp, registered, launch);
+            return prepareChatRun(request, userId, sourceIp, registered, launch, stream);
         } catch (RuntimeException | Error failure) {
             registered.failBeforeStart(failure);
             throw failure;
@@ -698,7 +708,7 @@ public class AiChatService {
     }
 
     private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp,
-            RegisteredRun registered, ChatLaunch launch) {
+            RegisteredRun registered, ChatLaunch launch, StreamAdmission stream) {
         boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
         var report = launch instanceof ChatLaunch.Report delivery ? delivery.notification() : null;
         boolean taskStart = operationsStartup || launch instanceof ChatLaunch.Investigation;
@@ -710,7 +720,8 @@ public class AiChatService {
         if (launch instanceof ChatLaunch.Generation generation) {
             return prepareGeneration(request, generation, sourceIp, orchRequest, registered);
         }
-        com.easyshell.server.ai.security.ChatAdmission admission;
+        ChatAdmission admission;
+        Map<String, Long> admittedTargets;
         boolean configurationFollowUp;
         IncidentReviews.Admission incident;
         SiteInput site;
@@ -752,8 +763,9 @@ public class AiChatService {
                 }
             }
             attachments.resolveForChat(attachmentIds, normalizedSessionId(request.getSessionId()), userId);
-            if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.GlobalChat) {
-                requireTargetAccess(request.getTargetAgentIds(), userId);
+            admittedTargets = requireTargetAccess(request.getTargetAgentIds(), userId);
+            if (stream != null && !Objects.equals(stream.targets(), admittedTargets)) {
+                throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
             }
         } catch (BusinessException rejection) {
             if (rejection.getCode() < 400 || rejection.getCode() >= 500) throw rejection;
@@ -766,7 +778,7 @@ public class AiChatService {
             throw new com.easyshell.server.ai.security.ChatAdmissionRejection(400, "Enter a message to use the selected resources");
         }
         boolean extensionSelection = selection.skillId() != null || selection.mcpId() != null;
-        if (extensionSelection && (!(admission instanceof com.easyshell.server.ai.security.ChatAdmission.GlobalChat)
+        if (extensionSelection && (!(admission instanceof ChatAdmission.GlobalChat)
                 || executionMode(request) != ChatExecutionMode.BUILD && (selection.skillId() != null || !request.isSiteSubmission())
                 || request.getTargetAgentIds() != null
                 || request.getWorkspaceClusterId() != null
@@ -780,7 +792,7 @@ public class AiChatService {
         orchRequest.setInvestigationRetry(launch instanceof ChatLaunch.Investigation start && start.failedRunId() != null);
         orchRequest.setRelayChat(request.isRelayChat() && ChatSessionLinks.NONE.equals(site.links())
                 && !Boolean.FALSE.equals(request.getEnableTools()));
-        if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
+        if (admission instanceof ChatAdmission.BoundChat bound) {
             reserveChatRun(bound.session().getId(), registered.finalized, configurationFollowUp, report);
             UserInput input = report == null ? new UserInput(originalMessage, attachmentIds,
                     capturedTargetRefs(bound.context()), executionMode(request), site.links(),
@@ -812,6 +824,7 @@ public class AiChatService {
 
         final WorkspaceTargetResolver.Capture workspaceCapture =
                 workspaceTargets.capture(session, request.getTargetAgentIds(), userId, sourceIp);
+        if (admittedTargets != null) requireExactSelection(workspaceCapture, admittedTargets);
 
         orchRequest.setExecutionMode(executionMode(request));
         orchRequest.setSessionId(sid);
@@ -832,14 +845,11 @@ public class AiChatService {
             orchRequest.setToolContext(workspaceCapture.context().withExecutionMode(executionMode(request)));
             orchRequest.setEnableTools(enableTools && (workspaceCapture.hasHosts() || orchRequest.isSiteInteractive()
                     || orchRequest.isRelayChat()));
-            orchRequest.setTargetAgentIds(null);
-        } else {
-            orchRequest.setTargetAgentIds(request.getTargetAgentIds());
         }
 
         String username = liteUsers.requireActive(userId).getUsername();
         Long workspaceClusterId = session.getWorkspaceClusterId();
-        var subscriptionAdmission = new com.easyshell.server.ai.security.ChatAdmission.GlobalChat(session);
+        var subscriptionAdmission = new ChatAdmission.GlobalChat(session);
         UserInput input = report == null ? new UserInput(originalMessage, attachmentIds,
                 capturedTargetRefs(workspaceCapture == null ? null : workspaceCapture.context()),
                 orchRequest.getExecutionMode(), site.links(), runId -> {
@@ -1506,12 +1516,20 @@ public class AiChatService {
                 : request.getExecutionMode();
     }
 
-    private void requireTargetAccess(List<String> ids, Long userId) {
-        liteUsers.requireActive(userId);
-        if (ids == null) return;
-        for (String id : ids) {
-            if (!hostAclService.canAccess(userId, id))
-                throw new BusinessException(403, "无权访问目标主机");
+    private Map<String, Long> requireTargetAccess(List<String> ids, long userId) {
+        // Session admission already validates the actor. Null means no explicit selection.
+        return ids == null ? null : hostAclService.requireActiveGenerations(userId, ids);
+    }
+
+    private static void requireExactSelection(WorkspaceTargetResolver.Capture capture, Map<String, Long> admitted) {
+        var scope = capture == null ? null : capture.context().scope();
+        if (!(scope instanceof AiToolContext.Hosts || scope instanceof AiToolContext.Selected)) {
+            throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
+        }
+        var selected = ResourceScopes.selectedHosts(scope);
+        if (selected.size() != admitted.size() || selected.stream().anyMatch(host ->
+                !Objects.equals(admitted.get(host.hostId()), host.generation()))) {
+            throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
         }
     }
 

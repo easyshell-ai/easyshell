@@ -6,8 +6,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
-import java.util.OptionalLong;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.OptionalLong;
 
 /**
  * Lite host access boundary: every active account can reach every active host. There are no
@@ -41,6 +43,26 @@ public class HostAclService {
     public Map<String, Long> inventory(long userId, Integer status) {
         requireActiveUser(userId);
         return identities.liveInventory(status);
+    }
+
+    /** Capture the complete explicit selection. Empty grants no hosts; never substitute fleet inventory. */
+    public Map<String, Long> requireActiveGenerations(long userId, Collection<String> ids) {
+        if (ids == null) throw BusinessException.coded(400, "HOST_SELECTION_INVALID");
+        var requested = new LinkedHashSet<String>();
+        for (String id : ids) {
+            if (id == null || id.isBlank() || !requested.add(id)) {
+                throw BusinessException.coded(400, "HOST_SELECTION_INVALID");
+            }
+        }
+        try {
+            requireActiveUser(userId);
+            if (requested.isEmpty()) return Map.of();
+            var current = identities.activeGenerations(requested);
+            if (requested.equals(current.keySet())) return current;
+        } catch (DataAccessException unavailable) {
+            // Unavailable identity or account data cannot authorize even a partial selection.
+        }
+        throw BusinessException.coded(403, "HOST_SELECTION_UNAVAILABLE");
     }
 
     /** Read-side proof for one complete set of generation-bound targets. */
