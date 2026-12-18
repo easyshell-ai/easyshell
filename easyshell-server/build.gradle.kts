@@ -50,7 +50,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-jackson2")
 
     // Database
-    runtimeOnly("com.mysql:mysql-connector-j")
+    implementation("com.mysql:mysql-connector-j")
 
     // Flyway 1.2.0 initially managed the five new workflow tables only.
     // See WorkflowSchemaFilterProvider for how Hibernate and Flyway ownership is separated.

@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.ai.diagnostics.ChatReadTrace;
+import com.easyshell.server.ai.diagnostics.ChatReadTrace.Phase;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.dto.AiChatSessionCreateRequest;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
@@ -102,7 +104,7 @@ public class AiChatController {
                 .header("X-Accel-Buffering", "no")
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache")
                 .header(HttpHeaders.CONNECTION, "keep-alive")
-                .body(flux);
+                .body(ChatReadTrace.stream(Phase.STREAM, flux));
     }
 
     static Flux<ServerSentEvent<AgentEvent>> withHeartbeats(Flux<AgentEvent> events, Duration interval) {
@@ -163,7 +165,8 @@ public class AiChatController {
     public R<AiChatService.RecoverySnapshot> recoverySnapshot(@PathVariable String sessionId,
                                                                @RequestParam(defaultValue = "100") int messageLimit,
                                                                Authentication auth) {
-        return R.ok(aiChatService.recoverySnapshot(sessionId, (Long) auth.getPrincipal(), messageLimit));
+        return ChatReadTrace.read(Phase.RECOVERY, () ->
+                R.ok(aiChatService.recoverySnapshot(sessionId, (Long) auth.getPrincipal(), messageLimit)));
     }
 
     @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -198,7 +201,7 @@ public class AiChatController {
                                 .comment("heartbeat").build())
                         .takeUntilOther(shared.ignoreElements())));
         return ResponseEntity.ok().header("X-Accel-Buffering", "no")
-                .header(HttpHeaders.CACHE_CONTROL, "no-cache").body(heartbeat);
+                .header(HttpHeaders.CACHE_CONTROL, "no-cache").body(ChatReadTrace.stream(Phase.EVENTS, heartbeat));
     }
 
     @PostMapping("/runs/{runId}/stop")
@@ -314,10 +317,12 @@ public class AiChatController {
     public R<AiChatSnapshotService.Snapshot> getSessionSnapshot(
             @PathVariable String sessionId,
             @RequestParam(defaultValue = "true") boolean includeWork, Authentication auth) {
-        Long userId = (Long) auth.getPrincipal();
-        aiChatService.requireSessionOwner(sessionId, userId);
-        return R.ok(includeWork ? aiChatSnapshotService.snapshot(sessionId, userId)
-                : aiChatSnapshotService.snapshot(sessionId, userId, false));
+        return ChatReadTrace.read(Phase.SNAPSHOT, () -> {
+            Long userId = (Long) auth.getPrincipal();
+            aiChatService.requireSessionOwner(sessionId, userId);
+            return R.ok(includeWork ? aiChatSnapshotService.snapshot(sessionId, userId)
+                    : aiChatSnapshotService.snapshot(sessionId, userId, false));
+        });
     }
 
     @PreAuthorize("hasRole('USER')")

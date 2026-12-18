@@ -8,6 +8,8 @@ import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.context.ChatKeyLocks;
 import com.easyshell.server.ai.context.ModelHistory;
+import com.easyshell.server.ai.diagnostics.ChatReadTrace;
+import com.easyshell.server.ai.diagnostics.ChatReadTrace.Phase;
 import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.evidence.IncidentReviews;
 import com.easyshell.server.ai.knowledge.external.ConnectorService;
@@ -630,9 +632,12 @@ public class AiChatService {
         int limit = Math.max(1, Math.min(200, messageLimit));
         var links = business.read(sessionId);
         return responseProjections.call(sessionId, () -> {
+            ChatReadTrace.enter(Phase.RUN);
             var run = chatRuns.latest(sessionId);
             Long messageId = run == null ? null : run.assistantMessageId();
+            ChatReadTrace.enter(Phase.HISTORY);
             var page = messageContexts.page(sessionId, userId, null, limit, null, messageId);
+            ChatReadTrace.enter(Phase.PROJECTION);
             List<AiChatMessageVO> messages = List.copyOf(page.items());
             boolean persisted = page.assistantState() == AiMessageContextService.AssistantState.ACTIVE;
             // A completed run excluded by revert remains audit history, not a live response to replay.
