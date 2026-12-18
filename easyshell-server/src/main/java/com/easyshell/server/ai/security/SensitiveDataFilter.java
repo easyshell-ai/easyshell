@@ -68,8 +68,15 @@ public class SensitiveDataFilter {
      * @return redacted text
      */
     public String filter(String text) {
+        return evidence(text).text();
+    }
+
+    public record Evidence(String text, boolean retained) {}
+
+    /** A fail-closed redaction is safe to display, but cannot prove a complete observation. */
+    public Evidence evidence(String text) {
         if (text == null || text.isEmpty()) {
-            return text;
+            return new Evidence(text, false);
         }
 
         String trimmed = text.trim();
@@ -78,10 +85,12 @@ public class SensitiveDataFilter {
                 Object parsed = JSON.readerFor(Object.class)
                         .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .readValue(trimmed);
-                return JSON.writeValueAsString(filterJson(parsed));
+                var retention = new Retention();
+                Object value = filterJson(parsed, retention);
+                return new Evidence(JSON.writeValueAsString(value), retention.complete);
             } catch (Exception e) {
                 // Never return malformed or ambiguous JSON containing unfiltered data.
-                return MASK;
+                return new Evidence(MASK, false);
             }
         }
         String filtered = maskPrivateKeyBlocks(maskQuotedJsonFields(text));
@@ -103,7 +112,7 @@ public class SensitiveDataFilter {
             log.debug("Filtered sensitive data: {} pattern(s) matched", replacements);
         }
 
-        return filtered;
+        return new Evidence(filtered, !filtered.isBlank() && !MASK.equals(filtered.strip()));
     }
 
     private String maskQuotedJsonFields(String text) {
@@ -194,26 +203,36 @@ public class SensitiveDataFilter {
 
     /** Filter structured data before serialization, including keys and sensitive fields. */
     public Object filterJson(Object value) {
+        return filterJson(value, new Retention());
+    }
+
+    private static final class Retention {
+        boolean complete = true;
+    }
+
+    private Object filterJson(Object value, Retention retention) {
         if (value instanceof String text) {
-            return filter(text);
+            var masked = evidence(text);
+            if (!text.isBlank() && !masked.retained()) retention.complete = false;
+            return masked.text();
         }
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> result = new LinkedHashMap<>();
             for (var entry : map.entrySet()) {
                 String name = String.valueOf(entry.getKey());
-                String safeName = filter(name);
+                String safeName = (String) filterJson(name, retention);
                 if (result.containsKey(safeName)) {
                     throw new IllegalArgumentException("Filtered JSON keys conflict");
                 }
                 Object item = entry.getValue();
-                result.put(safeName, isSensitiveField(name) && item != null ? MASK : filterJson(item));
+                result.put(safeName, isSensitiveField(name) && item != null ? MASK : filterJson(item, retention));
             }
             return result;
         }
         if (value instanceof List<?> list) {
             List<Object> result = new ArrayList<>();
             for (Object item : list) {
-                result.add(filterJson(item));
+                result.add(filterJson(item, retention));
             }
             return result;
         }

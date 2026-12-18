@@ -21,6 +21,17 @@ class SensitiveDataFilterTest {
     }
 
     @Test
+    void nestedFailuresInvalidateEvidenceButDeliberateFieldRedactionDoesNot() {
+        var lost = filter.evidence("[\"[WARN] disk full\"]");
+        assertThat(lost.text()).isEqualTo("[\"***\"]");
+        assertThat(lost.retained()).isFalse();
+        assertThat(filter.evidence("{\"results\":[{\"value\":\"{bad\"}]}").retained()).isFalse();
+        var retained = filter.evidence("{\"results\":[{\"password\":\"{bad\",\"cpu\":52}]}");
+        assertThat(retained.retained()).isTrue();
+        assertThat(retained.text()).contains("52").doesNotContain("{bad");
+    }
+
+    @Test
     void collisionsAndMalformedJsonFailClosed() throws Exception {
         String input = "{\"sk-abcdefghijklmnopqrst\":1,\"sk-abcdefghijklmnopqrstu\":2}";
         assertThat(filter.filter(input)).isEqualTo("***");
