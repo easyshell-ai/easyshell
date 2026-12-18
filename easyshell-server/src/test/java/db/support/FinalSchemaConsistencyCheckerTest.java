@@ -34,7 +34,7 @@ class FinalSchemaConsistencyCheckerTest {
                 s.execute("ALTER TABLE monitor_subscription DROP COLUMN authorized_metric");
                 s.execute("ALTER TABLE ai_ops_plan ADD COLUMN wake_after_run_id BIGINT");
                 s.execute("ALTER TABLE ai_ops_plan ALTER COLUMN approval_revision SET DEFAULT 7");
-                s.execute("ALTER TABLE ai_chat_business_draft DROP CONSTRAINT uk_business_draft_step");
+                s.execute("ALTER TABLE ai_chat_business_draft DROP CONSTRAINT uk_business_draft_ordinal");
                 s.execute("ALTER TABLE ai_ops_plan_submission DROP CONSTRAINT uk_ai_ops_plan_submission_plan");
                 s.execute("ALTER TABLE ai_session_approval DROP COLUMN scan_id");
                 s.execute("ALTER TABLE ai_mcp_session_consent DROP COLUMN updated_at");
@@ -65,7 +65,7 @@ class FinalSchemaConsistencyCheckerTest {
             assertTrue(failures.contains("MISSING_COLUMN:monitor_subscription.authorized_metric"));
             assertTrue(failures.contains("UNEXPECTED_COLUMN:ai_ops_plan.wake_after_run_id"));
             assertTrue(failures.contains("INVALID_COLUMN:ai_ops_plan.approval_revision"));
-            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_chat_business_draft.actor_id,submission_digest,step_key"));
+            assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_chat_business_draft.actor_id,submission_digest,step_ordinal"));
             assertTrue(failures.contains("MISSING_UNIQUE_SLOT:ai_ops_plan_submission.plan_id"));
             assertTrue(failures.contains("MISSING_COLUMN:ai_session_approval.scan_id"));
             assertTrue(failures.contains("MISSING_COLUMN:ai_mcp_session_consent.updated_at"));

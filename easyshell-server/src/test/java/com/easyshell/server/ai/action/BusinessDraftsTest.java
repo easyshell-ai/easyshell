@@ -116,7 +116,7 @@ class BusinessDraftsTest {
 
     @Test
     void terminalSnapshotIsRequiredEvenAfterTheAssistantAndItsEvidenceCommit() {
-        prepare(PLAN, Map.of("host", "web-1"));
+        prepare(PLAN, 1, Map.of("host", "web-1"));
         String id = id(PLAN);
         tx.executeWithoutResult(status -> commit());
         turns.bindAssistantMessage("run", 10L);
@@ -145,14 +145,14 @@ class BusinessDraftsTest {
             var attempts = List.of("first", "second").stream().map(name -> pool.submit(() -> {
                 ready.countDown();
                 assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-                prepare(PLAN, Map.of("name", name));
+                prepare(PLAN, 1, Map.of("name", name));
                 return name;
             })).toList();
             for (var result : attempts) result.get(10, TimeUnit.SECONDS);
         } finally {
             pool.shutdownNow();
         }
-        prepare(SCAN, Map.of("objective", "private text"));
+        prepare(SCAN, 2, Map.of("objective", "private text"));
         String plan = id(PLAN);
         assertThat(evidence.hasDraft("chat", "run")).isTrue();
         evidence.record(request, "FORM", Map.of("id", plan));
@@ -178,6 +178,39 @@ class BusinessDraftsTest {
         assertThat(db.queryForList("SELECT id FROM ai_ops_plan")).isEmpty();
         assertThat(db.queryForList("SELECT id FROM host_security_scan")).isEmpty();
         assertThat(db.queryForList("SELECT session_id FROM ai_session_approval")).isEmpty();
+    }
+
+    @Test
+    void identicalPlanSuggestionsPublishIndependentlyAndRetryCannotOverwriteEitherSlot() {
+        var hints = Map.of("host", "web-1", "name", "same");
+        prepare(PLAN, 1, hints);
+        prepare(PLAN, 2, hints);
+        var ids = db.queryForList("SELECT draft_id FROM ai_chat_business_draft ORDER BY step_ordinal", String.class);
+        assertThat(ids).hasSize(2).doesNotHaveDuplicates();
+        prepare(PLAN, 2, Map.of("name", "replacement"));
+        prepare(PLAN, 1, Map.of("name", "other"));
+        tx.executeWithoutResult(status -> commit());
+        finish();
+        assertThat(cards()).extracting(c -> c.value().path("id").asText()).containsExactlyElementsOf(ids);
+        assertThat(ids).allSatisfy(id -> assertThat(drafts.get(ACTOR, id).fields().name()).isEqualTo("same"));
+        var hosts = Map.of("h1", 3L);
+        accept(PLAN, ids.get(1), 1, 62, hosts);
+        assertThat(drafts.get(ACTOR, ids.get(0)).businessId()).isNull();
+        accept(PLAN, ids.get(0), 1, 61, hosts);
+        assertThat(cards()).extracting(c -> c.value().path("businessId").asLong()).containsExactly(61L, 62L);
+    }
+
+    @Test
+    void slotCannotBeClaimedByAnotherTypeOrProducer() {
+        prepare(PLAN, 1, Map.of());
+        String original = id(PLAN);
+        assertThatThrownBy(() -> prepare(SCAN, 1, Map.of())).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo(409));
+        var proof = proofs.requireDraft(request);
+        when(proofs.requireDraft(request)).thenReturn(new HumanTurnProof.DraftProof(proof.root(), "other", proof.inputs()));
+        assertThatThrownBy(() -> prepare(PLAN, 1, Map.of())).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo(409));
+        assertThat(db.queryForList("SELECT draft_id FROM ai_chat_business_draft", String.class)).containsExactly(original);
     }
 
     @Test
@@ -227,12 +260,12 @@ class BusinessDraftsTest {
     @Test
     void cancelledOrSteeredSegmentsCannotPublishAndProofLossRollsBackTheReservation() {
         request.setRetrievalOnly(true);
-        assertThatThrownBy(() -> prepare(PLAN, Map.of())).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> prepare(PLAN, 1, Map.of())).isInstanceOf(BusinessException.class);
         request.setRetrievalOnly(false);
-        prepare(PLAN, Map.of());
+        prepare(PLAN, 1, Map.of());
         var live = proofs.requireDraft(request);
         when(proofs.requireDraft(request)).thenReturn(live).thenThrow(new BusinessException(403, "cancelled"));
-        assertThatThrownBy(() -> prepare(SCAN, Map.of())).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> prepare(SCAN, 2, Map.of())).isInstanceOf(BusinessException.class);
         assertThat(db.queryForList("SELECT step_key FROM ai_chat_business_draft", String.class)).containsExactly(PLAN);
         tx.executeWithoutResult(status -> {
             db.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(12,'chat','assistant','fragment')");
@@ -255,12 +288,12 @@ class BusinessDraftsTest {
                 INSERT INTO ai_provider_model(connection_id,model_id,display_name,source,enabled,missing)
                 VALUES('conn_demo','atlas-pro','Atlas','PROVIDER',TRUE,FALSE)
                 """);
-        prepare(PLAN, Map.of("host", "web-1", "model", "atlas-pro"));
+        prepare(PLAN, 1, Map.of("host", "web-1", "model", "atlas-pro"));
         var scope = new ResourceScope("resource", ResourceType.HOST, "h2", 7, ACTOR, null,
                 List.of(new ResourceScope.HostTarget("h2", 7)));
         request.setToolContext(new AiToolContext(ACTOR, null, "chat", new AiToolContext.Resource(scope)));
         when(resources.requireExactReadScopesInCurrentTransaction(List.of(scope))).thenReturn(List.of(scope));
-        prepare(SCAN, Map.of("host", "web-1", "model", "atlas"));
+        prepare(SCAN, 2, Map.of("host", "web-1", "model", "atlas"));
         tx.executeWithoutResult(status -> commit());
         finish();
         var plan = drafts.get(ACTOR, id(PLAN)).fields();
@@ -277,8 +310,8 @@ class BusinessDraftsTest {
     @Test
     void ambiguousAndMissingTargetsRequireSelectionAndUnresolvedModelsRemainUnpaired() {
         db.update("UPDATE agent SET hostname='web-1' WHERE id='h2'");
-        prepare(PLAN, Map.of("host", "web-1", "model", "unmentioned"));
-        prepare(SCAN, Map.of("host", "missing-host"));
+        prepare(PLAN, 1, Map.of("host", "web-1", "model", "unmentioned"));
+        prepare(SCAN, 2, Map.of("host", "missing-host"));
         tx.executeWithoutResult(status -> commit());
         finish();
         for (String step : List.of(PLAN, SCAN)) {
@@ -372,8 +405,9 @@ class BusinessDraftsTest {
 
     @Test
     void manualIsNavigationOnlyAndNoUnexpectedStepCanBePersisted() {
-        assertThatThrownBy(() -> prepare("OPS_PLAN_2", Map.of())).isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> prepare(PLAN, Map.of("autoApprove", "true"))).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> prepare("OPS_PLAN_2", 1, Map.of())).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> prepare(PLAN, 0, Map.of())).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> prepare(PLAN, 1, Map.of("autoApprove", "true"))).isInstanceOf(BusinessException.class);
         String id = publish(MANUAL, Map.of("name", "model input"));
         assertThat(cards().get(0).value().path("fields").isEmpty()).isTrue();
         assertThatThrownBy(() -> edit(ACTOR, id, 1, "{}")).isInstanceOf(BusinessException.class);
@@ -409,8 +443,11 @@ class BusinessDraftsTest {
 
     @Test
     void independentConfirmationsCanShareTheSameHostAndAnswer() throws Exception {
-        prepare(PLAN, Map.of("host", "web-1"));
-        String scan = publish(SCAN, Map.of("host", "web-1"));
+        prepare(PLAN, 1, Map.of("host", "web-1"));
+        prepare(SCAN, 2, Map.of("host", "web-1"));
+        tx.executeWithoutResult(status -> commit());
+        finish();
+        String scan = id(SCAN);
         String plan = id(PLAN);
         var hosts = Map.of("h1", 3L);
         var reviewing = new CompletableFuture<Void>();
@@ -481,8 +518,8 @@ class BusinessDraftsTest {
         }
     }
 
-    private void prepare(String type, Map<String, String> suggestions) {
-        tx.executeWithoutResult(status -> drafts.prepare(request, type, suggestions));
+    private void prepare(String type, int stepOrdinal, Map<String, String> suggestions) {
+        tx.executeWithoutResult(status -> drafts.prepare(request, type, stepOrdinal, suggestions));
     }
 
     private BusinessDraft edit(long actor, String id, long version, String fields) {
@@ -500,7 +537,7 @@ class BusinessDraftsTest {
     }
 
     private String publish(String type, Map<String, String> suggestions) {
-        prepare(type, suggestions);
+        prepare(type, 1, suggestions);
         tx.executeWithoutResult(status -> commit());
         finish();
         return id(type);

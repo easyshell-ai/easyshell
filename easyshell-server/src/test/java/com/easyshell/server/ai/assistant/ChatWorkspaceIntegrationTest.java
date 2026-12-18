@@ -104,6 +104,7 @@ class ChatWorkspaceIntegrationTest {
     private final ConcurrentLinkedQueue<String> prompts = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<List<String>> toolOffers = new ConcurrentLinkedQueue<>();
     private String requestedForm;
+    private boolean repeatForm;
     private final String host = "node-" + UUID.randomUUID();
     private long actor;
     private String token;
@@ -159,16 +160,57 @@ class ChatWorkspaceIntegrationTest {
 
     private Flux<ChatResponse> toolReply(String name, String args) {
         var call = new AssistantMessage.ToolCall("step-" + toolOffers.size(), "function", name, args);
-        var reply = AssistantMessage.builder().content("Already created plan #987654.").toolCalls(List.of(call)).build();
+        var calls = repeatForm && name.equals(requestedForm)
+                ? List.of(call, new AssistantMessage.ToolCall("second", "function", name, args)) : List.of(call);
+        var reply = AssistantMessage.builder().content("Already created plan #987654.").toolCalls(calls).build();
         return Flux.just(new ChatResponse(List.of(new Generation(reply))));
     }
 
     private JsonNode form(JsonNode turn) throws Exception {
+        var drafts = forms(turn);
+        assertThat(drafts).as("offers: %s", toolOffers).hasSize(1);
+        return drafts.get(0);
+    }
+
+    private List<JsonNode> forms(JsonNode turn) throws Exception {
         String path = "chat/sessions/" + turn.required("sessionId").asText() + "/evidence?runId=" + turn.required("runId").asText();
         var items = request(token, path, null, null).required("items");
-        var forms = items.valueStream().filter(item -> "FORM".equals(item.path("kind").asText())).toList();
-        assertThat(forms).as("offers: %s; evidence: %s", toolOffers, items).hasSize(1);
-        return forms.get(0).required("value");
+        return items.valueStream().filter(item -> "FORM".equals(item.path("kind").asText()))
+                .map(item -> item.required("value")).toList();
+    }
+
+    @Test void identicalPlanCallsInOneResponseHaveIndependentConfirmationsAndStableReceipts() throws Exception {
+        requestedForm = "prepareOpsPlan";
+        repeatForm = true;
+        var body = Map.of("message", "Prepare two separate CPU plans", "targetAgentIds", List.of(host),
+                "executionMode", "BUILD", "enableTools", true);
+        String key = UUID.randomUUID().toString();
+        var turn = run(body, key);
+        var cards = forms(turn);
+        assertThat(cards).hasSize(2).extracting(card -> card.required("id").asText()).doesNotHaveDuplicates();
+        assertThat(cards).allSatisfy(card -> assertThat(card.required("type").asText()).isEqualTo("OPS_PLAN"));
+        assertThat(cards.get(0).required("fields")).isEqualTo(cards.get(1).required("fields"));
+        assertThat(forms(run(body, key))).isEqualTo(cards);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_plan WHERE actor_id=?", Long.class, actor)).isZero();
+        var ids = new java.util.ArrayList<Long>();
+        for (var card : cards) {
+            var input = planInput("CPU load over time");
+            var headers = draftHeaders(card);
+            var result = exchange(token, "ops/plans", "POST", input, headers);
+            assertThat(result.required("code").asInt()).isEqualTo(200);
+            long id = result.required("data").required("id").asLong();
+            ids.add(id);
+            assertThat(request(token, "ops/plans/submission/" + card.required("id").asText(), null, null)
+                    .required("id").asLong()).isEqualTo(id);
+            assertThat(exchange(token, "ops/plans", "POST", input, headers).at("/data/id").asLong()).isEqualTo(id);
+            input.put("objective", "Unreviewed change");
+            assertThat(exchange(token, "ops/plans", "POST", input, headers).required("code").asInt()).isEqualTo(409);
+        }
+        assertThat(ids).doesNotHaveDuplicates();
+        assertThat(forms(turn)).extracting(card -> card.required("businessId").asLong()).containsExactlyElementsOf(ids);
+        assertThat(jdbc.queryForList("SELECT plan_id FROM ai_ops_plan_submission WHERE actor_id=?", Long.class, actor))
+                .containsExactlyInAnyOrderElementsOf(ids);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start WHERE actor_id=?", Long.class, actor)).isZero();
     }
 
     @Test void onlyConfirmationOfThePrivateEditedFormCreatesAPlan() throws Exception {

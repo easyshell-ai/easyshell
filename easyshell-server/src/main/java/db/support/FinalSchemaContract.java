@@ -89,7 +89,7 @@ public final class FinalSchemaContract {
             Map.entry("ai_chat_business_draft", Set.of("id", "draft_id", "actor_id", "submission_digest", "step_key",
                     "session_id", "turn_id", "run_id", "user_message_id", "assistant_message_id", "version",
                     "fields_json", "targets_json", "stale_targets", "business_id", "business_digest", "chat_provider",
-                    "chat_model", "cancelled_at")),
+                    "chat_model", "cancelled_at", "step_ordinal")),
             Map.entry(DRAFT_RECEIPT, Set.of("draft_id", "actor_id", "session_id", "turn_id", "producer_run_id",
                     "assistant_message_id", "step_key", "draft_version", "business_id", "business_digest", "receipt_json",
                     "state", "created_at", "next_attempt_at", "watch_at", "run_id")),
@@ -565,6 +565,7 @@ public final class FinalSchemaContract {
             if (!rows.next()) failures.add("MISSING_CHECK:" + INQUIRY_REQUEST + ".ck_ops_inquiry_request_state");
         }
         checkDraftReceipt(c, failures);
+        BusinessDraftOrdinalMigration.verify(c, failures);
         checkRequestEvidence(c, failures);
         checkBusinessColumns(c, failures);
         checkSendGuards(c, failures);
@@ -576,8 +577,6 @@ public final class FinalSchemaContract {
         for (var slot : List.of(
                 Map.entry("ai_chat_business_draft", List.of("id")),
                 Map.entry("ai_chat_business_draft", List.of("draft_id")),
-                Map.entry("ai_chat_business_draft", List.of("actor_id", "submission_digest", "step_key")),
-                Map.entry("ai_chat_business_draft", List.of("step_key", "business_id")),
                 Map.entry(DRAFT_RECEIPT, List.of("run_id")),
                 Map.entry(DRAFT_EVENT, List.of("run_id")),
                 Map.entry(DRAFT_EVENT, List.of("draft_id", "event_key")),

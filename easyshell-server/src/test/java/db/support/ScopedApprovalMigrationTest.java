@@ -30,7 +30,7 @@ class ScopedApprovalMigrationTest {
             """;
 
     @ParameterizedTest
-    @CsvSource({"finalmigration, 1.2.101, 90", "migration, 1.2.130, 129"})
+    @CsvSource({"finalmigration, 1.2.102, 91", "migration, 1.2.131, 130"})
     void emptyChainStartsWithoutInheritedApprovals(String location, String current, int count) throws Exception {
         var source = source();
         try (var connection = source.getConnection()) {
@@ -52,7 +52,7 @@ class ScopedApprovalMigrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"finalmigration, 1.2.88, 1.2.101", "migration, 1.2.117, 1.2.130"})
+    @CsvSource({"finalmigration, 1.2.88, 1.2.102", "migration, 1.2.117, 1.2.131"})
     void upgradeClosesOldApprovalsOnceAndKeepsWorkAndLaterOptIns(String location, String prior, String current)
             throws Exception {
         var source = source();
@@ -80,7 +80,7 @@ class ScopedApprovalMigrationTest {
             db.execute("ALTER TABLE host_security_scan ADD COLUMN first_ai_run_id VARCHAR(64) NULL");
             db.execute("ALTER TABLE ai_schedule_occurrence ADD COLUMN trigger_kind VARCHAR(24) NULL");
             var upgraded = Flyway.configure().dataSource(source).locations(path).load();
-            assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(13);
+            assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(14);
             assertThat(db.queryForObject("SELECT COUNT(*) FROM host_security_script_generation", Long.class)).isZero();
             verifySchema(location, current, upgraded, connection);
             assertThat(Flyway.configure().dataSource(source).locations(path).load().migrate().migrationsExecuted).isZero();

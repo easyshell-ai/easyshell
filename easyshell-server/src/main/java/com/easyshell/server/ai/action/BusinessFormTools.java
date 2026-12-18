@@ -88,7 +88,7 @@ public class BusinessFormTools {
                 || !Objects.equals(original.actor(), request.getUserId())) return;
         for (var source : sources) {
             for (var form : source.forms()) {
-                registry.register(Origin.BUSINESS_FORM, new Preparation(request, request.getToolContext(), original, form));
+                registry.register(Origin.BUSINESS_FORM, new Preparation(request, request.getToolContext(), original, form, 0));
             }
         }
     }
@@ -110,15 +110,21 @@ public class BusinessFormTools {
                 && request.getSelectedMcpId() == null && !ChatResourceSelection.parse(request.getUserMessage()).selected();
     }
 
-    /** Never bind a model-provided step, action ID or submission key. Each callback is single-use. */
+    /** The catalog holds a non-executable offer. Only dispatch assigns a single-use batch slot. */
     @RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
     public final class Preparation implements ToolCallback {
         private final OrchestratorRequest request;
         private final AiToolContext context;
         private final HumanTurnProof.Proof original;
         private final Form form;
+        private final int stepOrdinal;
         private boolean attempted;
         private boolean prepared;
+
+        public Preparation atStep(int ordinal) {
+            if (stepOrdinal != 0 || ordinal < 1) throw new IllegalArgumentException("Invalid form step");
+            return new Preparation(request, context, original, form, ordinal);
+        }
 
         @Override public ToolDefinition getToolDefinition() { return form.definition(); }
         public Step step() { return form.step(); }
@@ -138,12 +144,12 @@ public class BusinessFormTools {
         @Override
         public synchronized String call(String input) {
             if (request.getRun().isCancelled()) throw new CancellationException();
-            if (!current()) return "{\"status\":\"RESTRICTED\"}";
+            if (stepOrdinal == 0 || !current()) return "{\"status\":\"RESTRICTED\"}";
             if (!attempted) {
                 var suggestions = suggestions(input);
                 if (suggestions == null) return "{\"status\":\"INVALID_ARGUMENTS\"}";
                 attempted = true;
-                drafts.prepare(request, form.step().name(), suggestions);
+                drafts.prepare(request, form.step().name(), stepOrdinal, suggestions);
                 if (request.getRun().isCancelled()) throw new CancellationException();
                 prepared = true;
             }

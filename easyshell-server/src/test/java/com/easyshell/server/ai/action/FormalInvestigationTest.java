@@ -78,13 +78,17 @@ class FormalInvestigationTest {
     @Test
     void onlyTypedOptionalSuggestionsCanReachTheDraftAndRepeatedCallsCannotOverwriteIt() {
         var request = request("用 model-X 给主机 host-A 做一次安全调查");
-        var callback = bind(registered(request)).dispatch().get(SCAN);
+        var offer = (BusinessFormTools.Preparation) bind(registered(request)).dispatch().get(SCAN);
+        assertThat(offer.call("{}")).contains("RESTRICTED");
+        assertThatThrownBy(() -> offer.atStep(0)).isInstanceOf(IllegalArgumentException.class);
+        var callback = offer.atStep(2);
+        assertThatThrownBy(() -> callback.atStep(3)).isInstanceOf(IllegalArgumentException.class);
         assertThat(callback.getToolDefinition().inputSchema()).contains("\"additionalProperties\":false",
                 "\"host\"", "\"model\"", "\"objective\"", "\"scope\"")
                 .doesNotContain("host-A", "session", "actor", "step", "approval", "targetIds", "\"name\"");
         for (var input : List.of("null", "[]", "{}{}", "{\"host\":42}", "{\"scope\":null}",
                 "{\"objective\":\"first\",\"objective\":\"another\"}", "{\"host\":[\"host-A\"]}",
-                "{\"autoApprove\":true}", "{\"step\":\"OPS_PLAN\"}", "{\"targetIds\":[\"host-B\"]}",
+                "{\"autoApprove\":true}", "{\"step\":\"OPS_PLAN\"}", "{\"stepOrdinal\":\"1\"}", "{\"targetIds\":[\"host-B\"]}",
                 "{\"component\":\"<button>\"}", "{\"api\":\"/start\"}", "{\"provider\":\"other\"}")) {
             assertThat(callback.call(input)).as(input).contains("INVALID_ARGUMENTS");
         }
@@ -95,7 +99,7 @@ class FormalInvestigationTest {
         assertThat(result).contains("PREPARED", "\"submitted\":false")
                 .doesNotContain("host-A", "RUNNING", "model-X", "key", "session");
         assertThat(callback.call("{\"objective\":\"overwrite\"}")).isEqualTo(result);
-        verify(drafts).prepare(request, "SECURITY_SCAN", Map.of("objective", "Check logins", "scope", "Yesterday",
+        verify(drafts).prepare(request, "SECURITY_SCAN", 2, Map.of("objective", "Check logins", "scope", "Yesterday",
                 "host", "host-A", "model", "model-X"));
         verifyNoMoreInteractions(drafts);
     }
@@ -103,13 +107,13 @@ class FormalInvestigationTest {
     @Test
     void anUncertainWriteCannotBeRetriedAndCancellationClosesTheCallback() {
         var request = request("Security");
-        var callback = bind(registered(request)).dispatch().get(SCAN);
-        doThrow(new IllegalStateException("lost response")).when(drafts).prepare(request, "SECURITY_SCAN", Map.of());
+        var callback = ((BusinessFormTools.Preparation) bind(registered(request)).dispatch().get(SCAN)).atStep(1);
+        doThrow(new IllegalStateException("lost response")).when(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of());
         assertThatThrownBy(() -> callback.call("{}")).isInstanceOf(IllegalStateException.class);
         assertThat(callback.call("{}")).contains("UNAVAILABLE");
         request.getRun().cancel();
         assertThatThrownBy(() -> callback.call("{}")).isInstanceOf(CancellationException.class);
-        verify(drafts).prepare(request, "SECURITY_SCAN", Map.of());
+        verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of());
         verifyNoMoreInteractions(drafts);
     }
 
@@ -126,14 +130,14 @@ class FormalInvestigationTest {
         assertThat(cold.dispatch().get("manageTools").call("{\"operation\":\"bind\",\"ids\":[\"prepareSecurityInvestigation\"]}")).contains("UNAVAILABLE");
         assertThat(discovery.freeze().names()).containsExactly("toolCatalog", "manageTools");
         assertThat(pending.narrow(offered, false, true).names()).containsExactly("toolCatalog", "manageTools");
-        assertThat(offered.dispatch().get(SCAN).call("{}")).contains("RESTRICTED");
+        assertThat(((BusinessFormTools.Preparation) offered.dispatch().get(SCAN)).atStep(1).call("{}")).contains("RESTRICTED");
         verifyNoInteractions(drafts);
     }
 
     @Test
     void proofScopeAndTheOriginalQuestionAreCheckedAgainAtUse() {
         var request = request("Host security");
-        var callback = bind(registered(request)).dispatch().get(SCAN);
+        var callback = ((BusinessFormTools.Preparation) bind(registered(request)).dispatch().get(SCAN)).atStep(1);
         var original = request.getToolContext();
         request.setToolContext(new AiToolContext(14L, null, "session", new AiToolContext.Global()));
         assertThat(callback.call("{}")).contains("RESTRICTED");

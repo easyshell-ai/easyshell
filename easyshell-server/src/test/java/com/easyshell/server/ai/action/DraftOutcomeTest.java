@@ -36,9 +36,9 @@ class DraftOutcomeTest {
 
     private void receipt(String step) {
         jdbc.update("""
-                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,session_id,turn_id,
+                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,step_ordinal,session_id,turn_id,
                     run_id,user_message_id,assistant_message_id,version,fields_json,targets_json,business_id,business_digest)
-                VALUES(?,701,?,?,'chat','source','producer',9,10,2,'{}','{}',41,?)
+                VALUES(?,701,?,?,1,'chat','source','producer',9,10,2,'{}','{}',41,?)
                 """, draft, "b".repeat(64), step, digest);
         jdbc.update("""
                 INSERT INTO ai_chat_draft_receipt(draft_id,actor_id,session_id,turn_id,producer_run_id,

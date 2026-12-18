@@ -84,9 +84,9 @@ class DraftPublicationTest {
                     ('chat','producer',701,701,'CHAT','STEER',4,NULL,NULL,NULL,12,'steer',FALSE,?)
                 """, HexFormat.of().formatHex(digest.digest("steer".getBytes(StandardCharsets.UTF_8))));
         jdbc.update("""
-                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,session_id,turn_id,
+                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,step_ordinal,session_id,turn_id,
                     run_id,user_message_id,fields_json,targets_json)
-                VALUES(?,701,REPEAT('a',64),'OPS_PLAN','chat','turn','producer',1,?,?)
+                VALUES(?,701,REPEAT('a',64),'OPS_PLAN',1,'chat','turn','producer',1,?,?)
                 """, ID, DraftInputs.encode(DraftInputs.empty()), DraftInputs.encode(DraftTargets.Snapshot.EMPTY));
     }
 

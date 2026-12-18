@@ -107,8 +107,8 @@ class LiteIdentityMySqlTest {
                 jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status,provision_log) VALUES('synthetic-existing-lite',22,'root','password','PENDING','preserved historical evidence')");
                 var upgrade=Flyway.configure().dataSource(source).cleanDisabled(true).load();
                 // The two migrations through 1.2.0 are already applied.
-                assertEquals(127, upgrade.migrate().migrationsExecuted);
-                assertEquals("1.2.130", upgrade.info().current().getVersion().getVersion());
+                assertEquals(128, upgrade.migrate().migrationsExecuted);
+                assertEquals("1.2.131", upgrade.info().current().getVersion().getVersion());
                 assertEquals("PENDING",jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
                 assertEquals("preserved historical evidence",jdbc.queryForObject("SELECT provision_log FROM host_credential WHERE ip='synthetic-existing-lite'",String.class));
                 assertEquals(0,count(jdbc,"host_provision_attempt"));assertEquals(0,upgrade.migrate().migrationsExecuted);
@@ -133,13 +133,13 @@ class LiteIdentityMySqlTest {
                             : new org.flywaydb.core.api.callback.Callback[0])
                     .cleanDisabled(true).load();
             // The 1.1.2 baseline already contains the first SQL migration.
-            assertEquals(scenario.equals("legacy") ? 128 : 129, latest.migrate().migrationsExecuted);
+            assertEquals(scenario.equals("legacy") ? 129 : 130, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.migrate().migrationsExecuted);
             assertEquals(0, latest.info().pending().length);
             latest.validate();
             assertEquals(scenario.equals("legacy") ? 54 : 55, java.util.Arrays.stream(latest.info().applied())
                     .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL).count());
-            assertEquals("1.2.130", latest.info().current().getVersion().getVersion());
+            assertEquals("1.2.131", latest.info().current().getVersion().getVersion());
             provisionSchemaProof(jdbc,source);
             assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=SCHEMA() "
                     + "AND table_name IN ('host_acl_state','host_acl_grant','workflow_run_v3_birth')", Integer.class));

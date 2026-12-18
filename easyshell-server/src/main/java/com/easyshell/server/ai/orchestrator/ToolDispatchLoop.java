@@ -1,7 +1,8 @@
 package com.easyshell.server.ai.orchestrator;
 
-import com.easyshell.server.ai.extension.McpChatTools;
+import com.easyshell.server.ai.action.BusinessFormTools.Preparation;
 import com.easyshell.server.ai.capability.CapabilityRegistry;
+import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -25,7 +26,9 @@ final class ToolDispatchLoop {
         }
     }
 
-    record Batch(List<ToolResponseMessage.ToolResponse> responses, Suspension suspension) {}
+    record Batch(List<ToolResponseMessage.ToolResponse> responses, Suspension suspension, List<Preparation> preparations) {
+        Batch { preparations = List.copyOf(preparations); }
+    }
 
     interface Host {
         boolean cancelled();
@@ -58,6 +61,7 @@ final class ToolDispatchLoop {
     Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
                    AiToolContext context, Host host, boolean allowSuspension) {
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
+        List<Preparation> preparations = new ArrayList<>();
         for (int index = 0; index < toolCalls.size(); index++) {
             AssistantMessage.ToolCall call = toolCalls.get(index);
             if (host.cancelled()) break;
@@ -70,6 +74,12 @@ final class ToolDispatchLoop {
                 continue;
             }
             host.beforeCall(call, invocationId);
+            if (callback instanceof Preparation offer) {
+                // Count assembled positions, including any unbound or rejected siblings.
+                var preparation = offer.atStep(index + 1);
+                preparations.add(preparation);
+                callback = preparation;
+            }
             if (callback instanceof McpChatTools.Lookup lookup) {
                 long started = System.currentTimeMillis();
                 try {
@@ -82,7 +92,7 @@ final class ToolDispatchLoop {
                     host.onSuspended(call, invocationId, "QUESTION", pendingId);
                     return new Batch(responses,
                             new Suspension("QUESTION", pendingId, call, invocationId,
-                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
                 } catch (Exception failure) {
                     if (host.cancelled()) break;
                     String error = host.failureResponse(call, failure);
@@ -105,7 +115,7 @@ final class ToolDispatchLoop {
                 if (task != null) {
                     host.onSuspended(call, invocationId, "RISK_CONFIRMATION", task);
                     return new Batch(responses, new Suspension("RISK_CONFIRMATION", task, call, invocationId,
-                            List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                            List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
                 }
             }
             if (failure != null) {
@@ -121,7 +131,7 @@ final class ToolDispatchLoop {
                     host.onSuspended(call, invocationId, "QUESTION", pendingId);
                     return new Batch(responses,
                             new Suspension("QUESTION", pendingId, call, invocationId,
-                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
                 }
                 if (questions == null || questions.isWaitingResult(call.name(), result)) {
                     throw new IllegalStateException("Unverified pending question");
@@ -132,6 +142,6 @@ final class ToolDispatchLoop {
             responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
                     result == null ? "" : result));
         }
-        return new Batch(responses, null);
+        return new Batch(responses, null, preparations);
     }
 }

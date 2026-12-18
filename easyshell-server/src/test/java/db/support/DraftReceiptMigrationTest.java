@@ -55,7 +55,7 @@ class DraftReceiptMigrationTest {
                     "MISSING_COLUMN:ai_chat_business_draft.chat_provider", "MISSING_COLUMN:ai_chat_business_draft.chat_model");
 
             var upgrade = Flyway.configure().dataSource(source).locations(path).load();
-            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(4);
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5);
             upgrade.validate();
             assertThat(inventory(track, connection)).isEmpty();
             verifyExplicitTitleOptIn(db);
@@ -185,8 +185,8 @@ class DraftReceiptMigrationTest {
     private static void verifyCancellationReceipt(JdbcTemplate db) {
         db.update("""
                 INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,session_id,turn_id,
-                    run_id,user_message_id,assistant_message_id,fields_json,targets_json,cancelled_at)
-                VALUES('c',42,REPEAT('c',64),'OPS_PLAN','chat','turn','producer',1,2,'{}','[]','2026-12-18 14:30:00.123456')
+                    run_id,user_message_id,assistant_message_id,fields_json,targets_json,cancelled_at,step_ordinal)
+                VALUES('c',42,REPEAT('c',64),'OPS_PLAN','chat','turn','producer',1,2,'{}','[]','2026-12-18 14:30:00.123456',1)
                 """);
         String insert = """
                 INSERT INTO ai_chat_draft_receipt(draft_id,actor_id,session_id,turn_id,producer_run_id,

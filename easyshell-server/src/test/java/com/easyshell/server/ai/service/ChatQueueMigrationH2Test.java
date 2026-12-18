@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("Chat queue schema and repository")
 class ChatQueueMigrationH2Test {
     @ParameterizedTest
-    @CsvSource({"finalmigration, 1.2.19, 1.2.89, 1.2.97, 1.2.101", "migration, 1.2.49, 1.2.118, 1.2.126, 1.2.130"})
+    @CsvSource({"finalmigration, 1.2.19, 1.2.89, 1.2.97, 1.2.102", "migration, 1.2.49, 1.2.118, 1.2.126, 1.2.131"})
     void preservesLegacyDeliveryAndNeverInventsOwnership(String track, String beforeDelivery,
                                                          String beforeClaims, String beforeDigest, String latest) throws Exception {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
@@ -65,7 +65,7 @@ class ChatQueueMigrationH2Test {
                     : FinalSchemaContract.verifyBusinessActions(connection))
                     .contains("MISSING_COLUMN:ai_chat_input.delivered_digest");
             var upgrade = Flyway.configure().dataSource(dataSource).locations(path).load();
-            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(4);
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5);
             assertThat(upgrade.info().current().getVersion().getVersion()).isEqualTo(latest);
             upgrade.validate();
             assertThat(upgrade.migrate().migrationsExecuted).isZero();

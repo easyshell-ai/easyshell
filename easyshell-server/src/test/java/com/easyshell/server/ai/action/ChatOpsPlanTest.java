@@ -61,12 +61,12 @@ class ChatOpsPlanTest {
     void manualConfigurationIsNavigationOnlyAndTakesNoModelArguments() {
         var turn = registered("我要自己配置监控规则");
         turn.freeze().dispatch().get("manageTools").call("{\"operation\":\"bind\",\"ids\":[\"openManualOpsPlan\"]}");
-        var link = turn.freeze().dispatch().get("openManualOpsPlan");
+        var link = ((BusinessFormTools.Preparation) turn.freeze().dispatch().get("openManualOpsPlan")).atStep(1);
         assertThat(link.getToolDefinition().description()).contains("Navigation only");
         assertThat(link.call("{\"url\":\"/plan\"}")).contains("INVALID_ARGUMENTS");
         assertThat(link.call("{\"objective\":\"My rules\"}")).contains("INVALID_ARGUMENTS");
         assertThat(link.call("{}")).contains("PREPARED");
-        verify(drafts).prepare(request, "MANUAL_PLAN", Map.of());
+        verify(drafts).prepare(request, "MANUAL_PLAN", 1, Map.of());
         verifyNoMoreInteractions(drafts);
     }
 

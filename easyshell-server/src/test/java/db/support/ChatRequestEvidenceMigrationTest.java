@@ -32,6 +32,9 @@ class ChatRequestEvidenceMigrationTest {
             var upgrade = Flyway.configure().dataSource(source).locations(path).target(target).load();
             assertThat(upgrade.migrate().migrationsExecuted).isOne();
             assertThat(upgrade.info().current().getChecksum()).isEqualTo(-916207509);
+            upgrade.validate();
+            upgrade = Flyway.configure().dataSource(source).locations(path).load();
+            upgrade.migrate();
             assertThat(db.queryForList("SELECT * FROM ai_chat_request_evidence")).isEmpty();
             assertThat(db.queryForObject("SELECT outcome FROM ai_chat_actual_usage", String.class)).isEqualTo("UNKNOWN");
             assertThat(inventory(track, connection)).isEmpty();

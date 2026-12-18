@@ -33,11 +33,11 @@ public class BusinessDrafts {
     private final DraftTargets targets;
     private final DraftPublication publication;
 
-    /** The registered callback supplies a fixed step. Neither model call IDs nor arguments identify it. */
+    /** The server assigns one slot per assembled call, across all form types. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void prepare(OrchestratorRequest request, String type, Map<String, String> suggestions) {
+    public void prepare(OrchestratorRequest request, String type, int stepOrdinal, Map<String, String> suggestions) {
         if (request.readOnlyTurn() || AssistantTools.retrievalOnly(request) || request.getToolContext() == null
-                || type == null || !STEPS.contains(type)) throw new BusinessException(403, "CHAT_DRAFT_RESTRICTED");
+                || stepOrdinal < 1 || type == null || !STEPS.contains(type)) throw new BusinessException(403, "CHAT_DRAFT_RESTRICTED");
         // Resolve the lock from server-owned identifiers, then check the full proof under that lock.
         var locked = jdbc.queryForList("""
                 SELECT run_id FROM ai_chat_human_turn WHERE actor_id=? AND session_id=? AND turn_id=(
@@ -47,19 +47,21 @@ public class BusinessDrafts {
         var admission = proofs.requireDraft(request);
         var proof = admission.root();
         if (!locked.get(0).equals(proof.runId())) throw conflict();
-        var existing = jdbc.queryForList("""
-                SELECT run_id FROM ai_chat_business_draft WHERE actor_id=? AND submission_digest=? AND step_key=?
-                """, String.class, proof.actor(), proof.submissionDigest(), type);
-        if (existing.equals(List.of(admission.producer()))) return;
+        record Owner(String producer, String type) {}
+        var existing = jdbc.query("""
+                SELECT run_id,step_key FROM ai_chat_business_draft WHERE actor_id=? AND submission_digest=? AND step_ordinal=?
+                """, (rs, n) -> new Owner(rs.getString("run_id"), rs.getString("step_key")),
+                proof.actor(), proof.submissionDigest(), stepOrdinal);
+        if (existing.equals(List.of(new Owner(admission.producer(), type)))) return;
         if (!existing.isEmpty()) throw conflict();
         var hints = suggestions == null ? Map.<String, String>of() : suggestions;
         var selected = MANUAL.equals(type) ? DraftTargets.Snapshot.EMPTY
                 : targets.initial(request.getToolContext(), hints.get("host"));
         var fields = inputs.suggest(type, hints, List.copyOf(selected.generations().keySet()));
         jdbc.update("""
-                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,session_id,
-                    turn_id,run_id,user_message_id,fields_json,targets_json,chat_provider,chat_model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-                """, UUID.randomUUID().toString(), proof.actor(), proof.submissionDigest(), type, proof.sessionId(),
+                INSERT INTO ai_chat_business_draft(draft_id,actor_id,submission_digest,step_key,step_ordinal,session_id,
+                    turn_id,run_id,user_message_id,fields_json,targets_json,chat_provider,chat_model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, UUID.randomUUID().toString(), proof.actor(), proof.submissionDigest(), type, stepOrdinal, proof.sessionId(),
                 proof.turnId(), admission.producer(), proof.messageId(), encode(fields), encode(selected),
                 request.getProvider(), request.getModel());
         if (!admission.equals(proofs.requireDraft(request)) || request.readOnlyTurn()) throw conflict();

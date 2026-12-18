@@ -336,7 +336,7 @@ class ProgressivePrimaryLoopTest {
                         "{\"objective\":\"check logins\",\"scope\":\"private details\"}"))));
         var order = inOrder(assistant, drafts);
         order.verify(assistant).prepare(request);
-        order.verify(drafts).prepare(request, "SECURITY_SCAN", Map.of("objective", "check logins", "scope", "private details"));
+        order.verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of("objective", "check logins", "scope", "private details"));
         assertThat(provided(0)).containsAll(READS).contains("listHosts").doesNotContain(SCAN, "startSecurityInvestigation");
         assertThat(provided(1)).containsExactlyElementsOf(Stream.concat(provided(0).stream(), Stream.of(SCAN)).toList());
         assertThat(provided(2)).isEqualTo(provided(1));
@@ -367,7 +367,7 @@ class ProgressivePrimaryLoopTest {
         assertThat(results(1).get("find")).contains("NEXT_STEP", PLAN);
         assertThat(provided(1)).contains(PLAN);
         assertThat(prompts.get(1).getInstructions().toString()).doesNotContain("Already created", "987654");
-        verify(drafts).prepare(request, "OPS_PLAN", Map.of());
+        verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of());
         assertNotice(request, events, "form_ready");
     }
 
@@ -383,8 +383,11 @@ class ProgressivePrimaryLoopTest {
         assertThat(results(1).get("find")).contains("NEXT_STEP", PLAN, SCAN);
         assertThat(results(1).get("guess")).contains("NOT_BOUND");
         assertThat(provided(1)).contains(PLAN, SCAN);
-        verify(drafts).prepare(request, "OPS_PLAN", Map.of("name", "watch", "objective", "monitor CPU"));
-        verify(drafts).prepare(request, "SECURITY_SCAN", Map.of());
+        var order = inOrder(drafts);
+        order.verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of("name", "watch", "objective", "monitor CPU"));
+        order.verify(drafts).prepare(request, "OPS_PLAN", 2, Map.of());
+        order.verify(drafts).prepare(request, "OPS_PLAN", 3, Map.of());
+        order.verify(drafts).prepare(request, "SECURITY_SCAN", 4, Map.of());
         verifyNoMoreInteractions(drafts);
         assertThat(new ObjectMapper().writeValueAsString(request.getTurnState())).doesNotContain("private-grant", "monitor CPU");
         assertNotice(request, events, "form_ready");
@@ -398,7 +401,35 @@ class ProgressivePrimaryLoopTest {
                 Flux.just(output("", call("plan", PLAN))));
         assertThat(results(1).get("guess")).contains("NOT_BOUND");
         assertThat(provided(1)).contains(PLAN).doesNotContain("unknownRead");
-        verify(drafts).prepare(request, "OPS_PLAN", Map.of());
+        verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of());
+    }
+
+    @Test void assembledPositionsIncludeUnboundAndInvalidFormsButOnlyAuthorizedCallsPrepare() {
+        var request = turn(INVESTIGATE);
+        bindForms(request);
+        var first = new AssistantMessage.ToolCall("99", "function", SCAN, "{\"objective\":");
+        var tail = new AssistantMessage.ToolCall("99", "function", SCAN, "\"check logins\"}");
+        var invalid = new AssistantMessage.ToolCall("3", "function", SCAN, "{\"stepOrdinal\":\"1\"}");
+        var events = run(request, binding(SCAN, MANUAL), Flux.just(
+                output("", first, call("2", PLAN), invalid), output("", tail, call("1", MANUAL), call("0", SCAN))));
+        assertThat(provided(1)).contains(SCAN, MANUAL).doesNotContain(PLAN);
+        var order = inOrder(drafts);
+        order.verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of("objective", "check logins"));
+        order.verify(drafts).prepare(request, "MANUAL_PLAN", 4, Map.of());
+        order.verify(drafts).prepare(request, "SECURITY_SCAN", 5, Map.of());
+        verifyNoMoreInteractions(drafts);
+        assertNotice(request, events, "form_ready");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"suffix,unknownTool,{}", "suffix,prepareOpsPlan,{", "first,prepareOpsPlan,{}", "'',prepareOpsPlan,{}"})
+    void unknownOrMalformedSuffixBlocksAllFormOccurrences(String id, String name, String arguments) {
+        var request = turn(INVESTIGATE);
+        bindForms(request);
+        var suffix = new AssistantMessage.ToolCall(id, "function", name, arguments);
+        var events = run(request, binding(PLAN), Flux.just(output("", call("first", PLAN), call("second", PLAN), suffix)));
+        assertNotice(request, events, "form_unavailable");
+        verifyNoInteractions(drafts);
     }
 
     @Test void aTextOnlyFormClaimIsNeverAnInvocationResult() {
@@ -433,7 +464,7 @@ class ProgressivePrimaryLoopTest {
         doAnswer(invocation -> {
             request.getRun().cancel();
             return null;
-        }).when(drafts).prepare(request, "OPS_PLAN", Map.of());
+        }).when(drafts).prepare(request, "OPS_PLAN", 1, Map.of());
         var events = stream(request, binding(PLAN, SCAN),
                 Flux.just(output("Running", call("plan", PLAN), call("scan", SCAN))));
         request.getRun().quiescence().join();
@@ -443,7 +474,7 @@ class ProgressivePrimaryLoopTest {
         assertThat(events).filteredOn(e -> e.getType() == AgentEvent.Type.TOOL_RESULT)
                 .extracting(AgentEvent::getToolName).containsExactly("manageTools");
         assertThat(request.getRun().response()).isEmpty();
-        verify(drafts).prepare(request, "OPS_PLAN", Map.of());
+        verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of());
         verifyNoMoreInteractions(drafts);
     }
 
@@ -457,14 +488,20 @@ class ProgressivePrimaryLoopTest {
         verifyNoInteractions(drafts);
     }
 
-    @Test void anUncertainPreparationDoesNotTriggerAnotherModelRequestOrLeakAnException() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void anUncertainSiblingFailsTheWholeAnswerWithoutRetryOrDiagnosticLeak(int uncertainStep) {
         var request = turn(INVESTIGATE);
         bindForms(request);
-        doThrow(new IllegalStateException("private diagnostic")).when(drafts).prepare(any(), any(), any());
-        var events = run(request, binding(SCAN), Flux.just(output("Started", call("first", SCAN), call("retry", SCAN))));
+        doThrow(new IllegalStateException("private diagnostic")).when(drafts)
+                .prepare(request, "SECURITY_SCAN", uncertainStep, Map.of());
+        var events = run(request, binding(SCAN), Flux.just(output("Started", call("first", SCAN), call("second", SCAN))));
         assertNotice(request, events, "form_unavailable");
+        assertThat(request.getRun().isFailed()).isTrue();
         assertThat(events.toString()).doesNotContain("private diagnostic", "Started");
-        verify(drafts).prepare(request, "SECURITY_SCAN", Map.of());
+        verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of());
+        verify(drafts).prepare(request, "SECURITY_SCAN", 2, Map.of());
+        verifyNoMoreInteractions(drafts);
     }
 
     @Test void losingProvenanceDuringPreparationCannotPublishAReadyForm() {
@@ -473,7 +510,7 @@ class ProgressivePrimaryLoopTest {
         doAnswer(inv -> {
             when(proofs.offerDraft(request)).thenThrow(new BusinessException(403, "stale"));
             return null;
-        }).when(drafts).prepare(any(), any(), any());
+        }).when(drafts).prepare(any(), any(), anyInt(), any());
         var events = run(request, binding(SCAN), Flux.just(output("Started", call("first", SCAN))));
         assertNotice(request, events, "form_unavailable");
         assertThat(request.getRun().isFailed()).isTrue();

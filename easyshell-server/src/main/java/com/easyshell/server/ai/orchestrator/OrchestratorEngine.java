@@ -963,7 +963,7 @@ public class OrchestratorEngine {
             StringBuilder iterationText = new StringBuilder();
             boolean bufferForForms = false;
             boolean rejectBatch = false;
-            List<Preparation> preparations = List.of();
+            boolean offeredFormCalled = false;
 
             boolean llmSuccess = false;
             if (!request.getRun().isCancelled()) {
@@ -1076,10 +1076,9 @@ public class OrchestratorEngine {
                     // Unoffered names and missing or reused IDs must not hide a read or mixed batch.
                     if (!attempted.isEmpty()) {
                         if (guarded || bufferForForms) iterationText.setLength(0);
-                        preparations = attempted.stream().map(snapshot.dispatch()::get)
-                                .filter(Preparation.class::isInstance).map(Preparation.class::cast).toList();
-                        rejectBatch = mixedFormBatch(attempted, !preparations.isEmpty());
-                        if (!preparations.isEmpty()) {
+                        offeredFormCalled = attempted.stream().map(snapshot.dispatch()::get).anyMatch(Preparation.class::isInstance);
+                        rejectBatch = mixedFormBatch(attempted, offeredFormCalled);
+                        if (offeredFormCalled) {
                             allowInteraction = false;
                             break;
                         }
@@ -1102,19 +1101,13 @@ public class OrchestratorEngine {
 
             var assembled = accumulator.finish();
             var toolCalls = assembled.calls();
-            if (!preparations.isEmpty()) {
-                // Duplicate suggestions for one step must not block a different step.
-                var steps = new HashSet<String>();
-                toolCalls = toolCalls.stream().filter(call -> !BusinessFormTools.isForm(call.name())
-                        || steps.add(call.name())).toList();
-            }
 
             String text = iterationText.toString();
             if (scoped != null && !guarded) text = scoped.append(text);
 
             if (toolCalls.isEmpty()) {
-                if (!preparations.isEmpty()) {
-                    if (!publishFormAnswer(request, sink, preparations)) return;
+                if (offeredFormCalled) {
+                    if (!publishFormAnswer(request, sink, List.of())) return;
                     break;
                 }
                 boolean empty = iterationText.toString().isBlank();
@@ -1244,10 +1237,10 @@ public class OrchestratorEngine {
                     allowInteraction && continuations != null);
             // A first site read and a terminal failure can share one batch.
             guarded |= primary && AssistantTools.guardSiteAnswer(request);
-            if (!preparations.isEmpty()) {
+            if (offeredFormCalled) {
                 // The server owns the answer. Do not ask the provider to interpret, repeat or submit a draft.
                 totalToolCalls = totalCalls[0];
-                if (!publishFormAnswer(request, sink, preparations)) return;
+                if (!publishFormAnswer(request, sink, batch.preparations())) return;
                 break;
             }
             if (batch.suspension() != null) {
