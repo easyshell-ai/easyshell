@@ -80,6 +80,7 @@ import {
   securityScanDetailPath,
 } from './securityNavigation';
 import { securityReportStatusColor } from './securityReportStatus';
+import { scanStepText, scanWaitingText } from './scanProgress';
 import './security.css';
 
 const targetStateColor: Record<SecurityScanTargetState, string> = {
@@ -181,8 +182,8 @@ function ScanEvidence({ scanId, session }: ScanViewProps) {
                 <h2 className="security-scan-hero-title">
                   {extractScanSnapshotText(scan, 'objective') || t('security.invest.detail.noObjective')}
                 </h2>
-                {scan.status === 'WAITING' && scan.waitingSummary && (
-                  <p className="security-scan-hero-desc">{scan.waitingSummary}</p>
+                {scan.status === 'WAITING' && scan.waiting && (
+                  <p className="security-scan-hero-desc">{scanWaitingText(t, scan.waiting)}</p>
                 )}
                 <div className="security-scan-hero-meta">
                   <span>{t('security.scans.createdAt')} {formatTime(scan.createdAt, t('security.scans.never'))}</span>
@@ -801,7 +802,7 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
               <Alert
                 type="warning"
                 showIcon
-                title={scan.waitingSummary || t('security.invest.detail.waitingDefaultSummary')}
+                title={scanWaitingText(t, scan.waiting) ?? t('security.invest.detail.waitingDefaultSummary')}
               />
             )}
 
@@ -1046,7 +1047,7 @@ function ScanMetrics({ scan, findingsTotal }: { scan: SecurityScan; findingsTota
       <div className="security-scan-metric">
         <span>{t('security.invest.detail.latestStep')}</span>
         <strong className="security-scan-metric-text">
-          {scan.latestStep || t('security.invest.detail.noLatestStep')}
+          {scanStepText(t, scan.latestStep) ?? t('security.invest.detail.noLatestStep')}
         </strong>
         <small>{t('security.invest.detail.updatedAt')} {formatTime(scan.updatedAt, t('security.scans.never'))}</small>
       </div>

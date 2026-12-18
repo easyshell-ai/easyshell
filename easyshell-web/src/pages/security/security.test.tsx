@@ -858,6 +858,21 @@ describe('security risk dashboard', () => {
     await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(41));
   });
 
+  it('renders the structured wait and latest host task in the scan list, including pending status zero', async () => {
+    vi.mocked(getSecurityScans).mockResolvedValue(response({ ...scanPage, items: [
+      { ...scanSummaryManual, status: 'WAITING', waiting: { kind: 'PLAN_CONFIRMATION' },
+        latestStep: { kind: 'HOST_TASK', summary: 'Check configuration', status: 0 } },
+      { ...scanSummaryScheduled, waiting: { kind: 'OTHER' }, latestStep: null },
+    ] }));
+    mountPage();
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+    const active = await screen.findByTestId('security-scan-row-42');
+    expect(active.textContent).toContain('security.invest.progress.PLAN_CONFIRMATION');
+    expect(active.textContent).toContain('Check configuration');
+    expect(active.textContent).toContain('status.task.pending');
+    expect(screen.getByTestId('security-scan-row-41').textContent).not.toContain('security.invest.progress.OTHER');
+  });
+
   it('filters and sorts the scan risk register without leaving the page', async () => {
     mountInvestigation();
     await screen.findByTestId('security-scan-detail-42');
@@ -2382,7 +2397,7 @@ describe('security scan launch', () => {
     const waiting: SecurityScan = {
       ...scanDetail,
       status: 'WAITING',
-      waitingSummary: '等待命令风险二次确认',
+      waiting: { kind: 'RISK_CONFIRMATION' },
       canStop: true,
     };
     const approval: SessionApproval = {
@@ -2420,7 +2435,7 @@ describe('security scan launch', () => {
     const waiting: SecurityScan = {
       ...scanDetail,
       status: 'WAITING',
-      waitingSummary: '等待命令风险二次确认',
+      waiting: { kind: 'RISK_CONFIRMATION' },
       actorUserId,
       canStart: true,
       canStop: false,
@@ -2432,7 +2447,7 @@ describe('security scan launch', () => {
     }]));
 
     mountInvestigation();
-    expect(await screen.findByText('等待命令风险二次确认')).toBeTruthy();
+    expect(await screen.findByText('security.invest.progress.RISK_CONFIRMATION')).toBeTruthy();
     expect(await screen.findByText(highFinding.title)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'scheduled.occurrence.title' }).getAttribute('href'))
       .toBe('/ai/inspection?tab=schedules&history=5&scanId=42');
@@ -2521,7 +2536,7 @@ describe('security scan launch', () => {
     const waiting: SecurityScan = {
       ...scanDetail,
       status: 'WAITING',
-      waitingSummary: '等待命令风险二次确认',
+      waiting: { kind: 'RISK_CONFIRMATION' },
     };
     const approval: SessionApproval = {
       id: 'task-auto-1',
@@ -2560,7 +2575,7 @@ describe('security scan launch', () => {
     const waiting: SecurityScan = {
       ...scanDetail,
       status: 'WAITING',
-      waitingSummary: '等待命令风险二次确认',
+      waiting: { kind: 'RISK_CONFIRMATION' },
     };
     const approval: SessionApproval = {
       id: 'task-stale-policy-1',

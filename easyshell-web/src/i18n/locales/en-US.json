@@ -1586,6 +1586,17 @@
       "vulnerabilities": "Vulnerabilities"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "Task evidence: {{summary}}",
+        "AI_RECORD": "AI record: {{summary}}",
+        "HOST_TASK": "Host task: {{summary}}",
+        "QUESTION": "Waiting for an answer to the investigation question",
+        "RISK_CONFIRMATION": "Waiting for confirmation of command risks",
+        "PLAN_CONFIRMATION": "Waiting for approval of the execution plan",
+        "REPEATED_CALL": "Waiting for confirmation to repeat a tool call",
+        "OTHER": "Waiting for manual action",
+        "withExpiry": "{{reason}} · Expires at {{time}}"
+      },
       "detailCrumb": "Investigation detail",
       "launchCta": "Start AI investigation",
       "backToSecurity": "Back to Host Security",
@@ -1716,7 +1727,6 @@
         "sectionLabel": "Active investigations & recent outcomes",
         "activeTitle": "Active / pending investigations: {{count}}",
         "latestStep": "Latest step: {{step}}",
-        "waitingReason": "Waiting on: {{summary}}",
         "viewDetail": "View detail",
         "handleWaiting": "Handle waiting item",
         "explicitStart": "Explicit start",

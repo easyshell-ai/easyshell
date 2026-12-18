@@ -1503,6 +1503,17 @@
       "vulnerabilities": "Vulnerabilidades"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "Evidencia de la tarea: {{summary}}",
+        "AI_RECORD": "Registro de la IA: {{summary}}",
+        "HOST_TASK": "Tarea del host: {{summary}}",
+        "QUESTION": "Esperando respuesta a la pregunta de la investigación",
+        "RISK_CONFIRMATION": "Esperando confirmación de los riesgos del comando",
+        "PLAN_CONFIRMATION": "Esperando la aprobación del plan de ejecución",
+        "REPEATED_CALL": "Esperando confirmación para volver a llamar a la herramienta",
+        "OTHER": "Esperando una intervención manual",
+        "withExpiry": "{{reason}} · Caduca el {{time}}"
+      },
       "detailCrumb": "Detalles de investigación",
       "launchCta": "Investigación de IA",
       "backToSecurity": "Regreso a la Seguridad Anfitriona",
@@ -1633,7 +1644,6 @@
         "sectionLabel": "Investigaciones activas y resultados recientes",
         "activeTitle": "Investigaciones activas / pendientes: {{count}}",
         "latestStep": "Último paso: {{step}}",
-        "waitingReason": "Esperando: {{summary}}",
         "viewDetail": "Ver detalle",
         "handleWaiting": "Tema de espera de la mano",
         "explicitStart": "Comienzo de explícito",

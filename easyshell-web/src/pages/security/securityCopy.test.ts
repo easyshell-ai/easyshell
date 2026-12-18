@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadLocale } from '../../i18n/localeResources';
+import { loadLocale, SUPPORTED_LANGUAGES } from '../../i18n/localeResources';
 
 function read(locale: Record<string, unknown>, path: string): unknown {
   let current: unknown = locale;
@@ -11,6 +11,19 @@ function read(locale: Record<string, unknown>, path: string): unknown {
 }
 
 describe('security copy', () => {
+  it.each(SUPPORTED_LANGUAGES)('has localized progress and expiry labels for $code', async ({ code }) => {
+    const locale = await loadLocale(code);
+    for (const kind of ['TASK_EVIDENCE', 'AI_RECORD', 'HOST_TASK']) {
+      expect(read(locale, `security.invest.progress.${kind}`)).toContain('{{summary}}');
+    }
+    for (const kind of ['QUESTION', 'RISK_CONFIRMATION', 'PLAN_CONFIRMATION', 'REPEATED_CALL', 'OTHER']) {
+      expect(read(locale, `security.invest.progress.${kind}`)).toMatch(/\S/);
+    }
+    const expiry = read(locale, 'security.invest.progress.withExpiry');
+    expect(expiry).toContain('{{reason}}');
+    expect(expiry).toContain('{{time}}');
+  });
+
   it('names verification as a script flow and removes the old fixed-version wording', async () => {
     const zh = await loadLocale('zh-CN');
     const en = await loadLocale('en-US');

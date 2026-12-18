@@ -1503,6 +1503,17 @@
       "vulnerabilities": "脆弱性"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "タスクの証拠：{{summary}}",
+        "AI_RECORD": "AI の記録：{{summary}}",
+        "HOST_TASK": "ホストのタスク：{{summary}}",
+        "QUESTION": "調査に関する質問への回答待ち",
+        "RISK_CONFIRMATION": "コマンドのリスクの再確認待ち",
+        "PLAN_CONFIRMATION": "実行計画の承認待ち",
+        "REPEATED_CALL": "ツールの再呼び出しの確認待ち",
+        "OTHER": "手動対応待ち",
+        "withExpiry": "{{reason}}（有効期限：{{time}}）"
+      },
       "detailCrumb": "調査の細部",
       "launchCta": "人工知能調査の開始",
       "backToSecurity": "ホストセキュリティに戻る",
@@ -1633,7 +1644,6 @@
         "sectionLabel": "活動的な調査及び最近の結果",
         "activeTitle": "活動的/保留中の調査:{{count}}",
         "latestStep": "最新ステップ:{{step}}",
-        "waitingReason": "待機時間:{{summary}}",
         "viewDetail": "詳細を見る",
         "handleWaiting": "ハンドル待ち品目",
         "explicitStart": "Explicitの開始",

@@ -636,6 +636,14 @@ public class AiChatRuns {
         return run == null ? null : run.id;
     }
 
+    public synchronized Set<String> activeSessionIds(Set<String> requested) {
+        var active = new HashSet<String>();
+        for (var run : runs.values()) {
+            if (!run.finished && requested.contains(run.sessionId)) active.add(run.sessionId);
+        }
+        return active;
+    }
+
     private synchronized Run activeRun(String sessionId) {
         Run active = null;
         for (Run run : runs.values()) if (run.sessionId.equals(sessionId) && !run.finished) active = run;

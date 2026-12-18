@@ -19,8 +19,9 @@ const pending = {
 };
 const scan: SecurityScan = {
   id: 42, actorUserId: 1, aiSessionId: 'session-42', scanType: 'MANUAL',
-  status: 'WAITING', launchState: 'STARTED', canStop: true, waitingSummary: 'Confirmation requested',
-  objective: 'Inspect the web host', aiSummary: 'One risk recorded', latestStep: 'Reviewed configuration',
+  status: 'WAITING', launchState: 'STARTED', canStop: true, waiting: { kind: 'RISK_CONFIRMATION' },
+  objective: 'Inspect the web host', aiSummary: 'One risk recorded',
+  latestStep: { kind: 'TASK_EVIDENCE', summary: 'Reviewed configuration' },
   coverage: null, requestSnapshot: {}, definitionSnapshot: {},
   targets: [{ agentId: 'web-1', generation: 4, state: 'WAITING', lastTaskId: 'task-42', lastSeenAt: null }],
   findingCount: 1, observationCount: 3, reportState: 'READY', notificationState: null,
@@ -78,6 +79,24 @@ function mount(path = evidence, overrides: Record<string, unknown> = {}) {
 }
 
 describe('security scan evidence', () => {
+  it('shows local expiry and status without interpreting the task name as a result', async () => {
+    const expiresAt = '2026-11-22T01:02:03+08:00';
+    const local = new Date(expiresAt);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const time = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ${pad(local.getHours())}:${pad(local.getMinutes())}:03`;
+    mount(evidence, { [readScan]: { ...scan, waiting: { kind: 'REPEATED_CALL', expiresAt },
+      latestStep: { kind: 'HOST_TASK', summary: 'Success', status: 4 } } });
+    expect(await screen.findByText(`Waiting for confirmation to repeat a tool call · Expires at ${time}`)).toBeTruthy();
+    expect(screen.getByText('Host task: Success · Failed')).toBeTruthy();
+  });
+
+  it('shows the AI record and omits invalid expiry without dropping the wait reason', async () => {
+    mount(evidence, { [readScan]: { ...scan, waiting: { kind: 'QUESTION', expiresAt: 'invalid' },
+      latestStep: { kind: 'AI_RECORD', summary: 'Manual review', status: null } } });
+    expect(await screen.findByText('Waiting for an answer to the investigation question')).toBeTruthy();
+    expect(screen.getByText('AI record: Manual review')).toBeTruthy();
+  });
+
   it('keeps an unbound submission out of chat, approval and launch controls', async () => {
     const { requests } = mount(workbench, {
       [readScan]: { ...scan, launchState: 'UNKNOWN', status: 'PENDING', canStart: true, canStop: true, aiRunId: null },
@@ -114,9 +133,9 @@ describe('security scan evidence', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const { requests, replies } = mount();
     expect(await screen.findByText('Read-only evidence')).toBeTruthy();
-    expect(screen.getByText('Confirmation requested')).toBeTruthy();
+    expect(screen.getByText('Waiting for confirmation of command risks')).toBeTruthy();
     expect(screen.getByText('One risk recorded')).toBeTruthy();
-    expect(screen.getByText('Reviewed configuration')).toBeTruthy();
+    expect(screen.getByText('Task evidence: Reviewed configuration')).toBeTruthy();
     expect(screen.getByText('Generated')).toBeTruthy();
     const refresh = screen.getByRole('button', { name: /Refresh/ });
     const details = screen.getByRole('button', { name: /Technical details/ });

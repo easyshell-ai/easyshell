@@ -1586,6 +1586,17 @@
       "vulnerabilities": "漏洞库"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "任务证据：{{summary}}",
+        "AI_RECORD": "AI 记录：{{summary}}",
+        "HOST_TASK": "主机任务：{{summary}}",
+        "QUESTION": "等待回答调查问题",
+        "RISK_CONFIRMATION": "等待命令风险二次确认",
+        "PLAN_CONFIRMATION": "等待确认执行计划",
+        "REPEATED_CALL": "等待确认是否重复调用工具",
+        "OTHER": "等待人工处理",
+        "withExpiry": "{{reason}}（有效期至 {{time}}）"
+      },
       "detailCrumb": "调查详情",
       "launchCta": "发起 AI 调查",
       "backToSecurity": "返回安全中心",
@@ -1716,7 +1727,6 @@
         "sectionLabel": "活动调查与近期结果",
         "activeTitle": "进行中/待处理调查：{{count}}",
         "latestStep": "最新进展：{{step}}",
-        "waitingReason": "等待处理：{{summary}}",
         "viewDetail": "查看详情",
         "handleWaiting": "继续处理等待项",
         "explicitStart": "显式启动",

@@ -5,7 +5,6 @@ import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.AiChatRuns;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
-import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
@@ -42,7 +41,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -54,13 +52,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /** Read projections for the security console; every active Lite account sees the same data. */
 @Service
 public class HostSecurityQueryService {
     private static final int MAX_PAGE_SIZE = 200;
     private static final int MAX_BRIEF_TARGETS = 5;
-    private static final int MAX_STEP_SUMMARY = 200;
     private static final List<HostSecurityScanStatus> ACTIVE_STATUSES = List.of(
             HostSecurityScanStatus.PENDING, HostSecurityScanStatus.RUNNING, HostSecurityScanStatus.WAITING);
 
@@ -222,11 +220,13 @@ public class HostSecurityQueryService {
         Map<String, SnapshotHost> snapshotHosts = parseSnapshotHosts(defNode);
         Map<String, Agent> agentMap = loadAgents(rawTargets.stream()
                 .map(t -> t.getId().getAgentId()).toList());
+        Map<String, Long> generations = loadGenerations(rawTargets.stream()
+                .filter(t -> t.getId().getGeneration() != null).map(t -> t.getId().getAgentId()));
 
         List<HostSecurityScanTargetVO> targetViews = rawTargets.stream().map(target -> {
             String agentId = target.getId().getAgentId();
-            Agent agent = agentMap.get(agentId);
-            SnapshotHost snap = snapshotHosts.get(agentId);
+            Agent agent = agentId == null ? null : agentMap.get(agentId);
+            SnapshotHost snap = agentId == null ? null : snapshotHosts.get(agentId);
             return HostSecurityScanTargetVO.from(
                     target,
                     agent == null ? null : blankToNull(agent.getHostname()),
@@ -234,12 +234,13 @@ public class HostSecurityQueryService {
                     agent == null ? null : Integer.valueOf(1).equals(agent.getStatus()),
                     snap == null ? null : snap.hostname(),
                     snap == null ? null : snap.ip(),
-                    isGenerationCurrent(agentId, target.getId().getGeneration()));
+                    isGenerationCurrent(generations, agentId, target.getId().getGeneration()));
         }).toList();
 
         long observationCount = observations.countByScanId(scan.getId());
         var launch = ScanLaunchFacts.resolve(scan, observationCount, submissions, chatRuns, jdbc);
         boolean unknown = launch.state() == HostSecurityLaunchState.UNKNOWN;
+        var progress = unknown || jdbc == null ? null : HostSecurityProgress.read(List.of(scan), jdbc, sensitive).get(scan.getId());
         boolean owner = viewerId != null && viewerId.equals(scan.getActorUserId());
         boolean canResume = !unknown && owner && submissions != null
                 && HostSecurityScanService.retryableAttempt(jdbc, scan, scan.getAiRunId(), null)
@@ -274,9 +275,9 @@ public class HostSecurityQueryService {
                 .occurrenceId(scan.getOccurrenceId())
                 .reportState(scan.getReportState())
                 .notificationState(scan.getNotificationState())
-                .latestStep(unknown ? null : resolveLatestStep(scan))
-                .waitingSummary(unknown ? null : resolveWaitingSummary(scan))
-                .inFlightTasks(unknown ? 0 : countInFlightJobs(scan))
+                .latestStep(progress == null ? null : progress.latestStep())
+                .waiting(progress == null ? null : progress.waiting())
+                .inFlightTasks(progress == null ? 0 : progress.inFlightTasks())
                 .createdAt(scan.getCreatedAt())
                 .startedAt(scan.getStartedAt())
                 .finishedAt(scan.getFinishedAt())
@@ -316,13 +317,18 @@ public class HostSecurityQueryService {
             }
         }
         Map<String, Agent> agentMap = loadAgents(allAgentIds);
+        var launches = ScanLaunchFacts.page(result.getContent(), chatRuns, jdbc);
+        var visibleProgress = result.getContent().stream().filter(scan -> scan.getStatus() != null
+                && !scan.getStatus().terminal() && launches.get(scan.getId()).state() != HostSecurityLaunchState.UNKNOWN).toList();
+        Map<Long, HostSecurityProgress.View> progress = visibleProgress.isEmpty() || jdbc == null
+                ? Map.of() : HostSecurityProgress.read(visibleProgress, jdbc, sensitive);
 
         List<HostSecurityScanSummaryVO> items = result.getContent().stream().map(scan -> {
             JsonNode reqNode = HostSecurityJson.readTree(json, scan.getRequestSnapshotJson());
             JsonNode defNode = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
             Map<String, SnapshotHost> snapshotHosts = parseSnapshotHosts(defNode);
             long fCount = findingCounts.getOrDefault(scan.getId(), 0L);
-            var launch = ScanLaunchFacts.resolve(scan, fCount, submissions, chatRuns, jdbc);
+            var launch = launches.get(scan.getId());
             boolean owner = viewerId != null && viewerId.equals(scan.getActorUserId());
             List<HostSecurityScanTarget> sTargets = targetsByScan.getOrDefault(scan.getId(), List.of());
             List<HostSecurityScanTargetBriefVO> briefs = sTargets.stream()
@@ -341,8 +347,7 @@ public class HostSecurityQueryService {
                         return new HostSecurityScanTargetBriefVO(aid, hostname, ip, online);
                     })
                     .toList();
-            boolean isActive = launch.state() != HostSecurityLaunchState.UNKNOWN
-                    && scan.getStatus() != null && !scan.getStatus().terminal();
+            var activity = progress.get(scan.getId());
             return new HostSecurityScanSummaryVO(
                     scan.getId(),
                     scan.getScanType(),
@@ -363,8 +368,8 @@ public class HostSecurityQueryService {
                     scan.getScheduledTaskId(),
                     scan.getReportState(),
                     scan.getUpdatedAt(),
-                    isActive ? resolveLatestStep(scan) : null,
-                    isActive && scan.getStatus() == HostSecurityScanStatus.WAITING ? resolveWaitingSummary(scan) : null,
+                    activity == null ? null : activity.latestStep(),
+                    activity == null ? null : activity.waiting(),
                     briefs);
         }).toList();
         return new HostSecurityScanPageVO(items, result.getNumber(), result.getSize(),
@@ -398,15 +403,18 @@ public class HostSecurityQueryService {
 
         Map<String, Agent> agentMap = loadAgents(result.getContent().stream()
                 .map(HostSecurityFinding::getAgentId).toList());
+        Map<String, Long> generations = loadGenerations(result.getContent().stream()
+                .filter(f -> f.getGeneration() != null).map(HostSecurityFinding::getAgentId));
 
         List<HostSecurityFindingSummaryVO> summaries = result.getContent().stream().map(finding -> {
-            Agent agent = agentMap.get(finding.getAgentId());
+            String agentId = finding.getAgentId();
+            Agent agent = agentId == null ? null : agentMap.get(agentId);
             return HostSecurityFindingSummaryVO.from(
                     finding,
                     agent == null ? null : blankToNull(agent.getHostname()),
                     HostSecurityScanService.effectiveIp(agent),
                     agent == null ? null : Integer.valueOf(1).equals(agent.getStatus()),
-                    isGenerationCurrent(finding.getAgentId(), finding.getGeneration()));
+                    isGenerationCurrent(generations, agentId, finding.getGeneration()));
         }).toList();
 
         return new HostSecurityFindingPageVO(summaries,
@@ -474,84 +482,6 @@ public class HostSecurityQueryService {
         return new HostSecurityOverviewVO(findings.count(), unresolved, activeScans, bySeverity, byDisposition);
     }
 
-    private String resolveLatestStep(HostSecurityScan scan) {
-        if (scan.getId() == null) return null;
-        try {
-            var latestObs = observations.findTopByScanIdOrderByReceivedAtDescIdDesc(scan.getId());
-            if (latestObs != null && latestObs.isPresent()) {
-                HostSecurityObservation obs = latestObs.get();
-                String summary = sanitizeExcerpt(obs.getEvidenceSummary(), MAX_STEP_SUMMARY);
-                if (summary != null) {
-                    return (obs.getTaskId() != null ? "任务证据: " : "AI 记录: ") + summary;
-                }
-            }
-        } catch (RuntimeException ignored) {
-        }
-        if (jdbc != null && isSafeSessionToken(scan.getAiSessionId())) {
-            try {
-                String pattern = "%\"sessionId\":\"" + scan.getAiSessionId() + "\"%";
-                String taskStep = jdbc.query(
-                        "SELECT name, status FROM task WHERE provenance_json LIKE ? ORDER BY created_at DESC LIMIT 1",
-                        rs -> rs.next() ? sanitizeExcerpt(rs.getString(1), 120) + " (status=" + rs.getInt(2) + ")" : null,
-                        pattern);
-                if (taskStep != null) return "主机任务: " + taskStep;
-            } catch (RuntimeException ignored) {
-            }
-        }
-        return null;
-    }
-
-    private String resolveWaitingSummary(HostSecurityScan scan) {
-        if (jdbc == null || scan.getAiSessionId() == null) return null;
-        try {
-            return jdbc.query(
-                    "SELECT wait_kind, expires_at FROM ai_chat_continuation "
-                            + "WHERE session_id=? AND state='WAITING' ORDER BY created_at DESC LIMIT 1",
-                    rs -> {
-                        if (!rs.next()) return null;
-                        String kind = rs.getString(1);
-                        Timestamp expires = rs.getTimestamp(2);
-                        String label = switch (kind == null ? "" : kind) {
-                            case "RISK_CONFIRMATION" -> "等待命令风险二次确认";
-                            case "QUESTION" -> "等待回答调查问题";
-                            case "PLAN_CONFIRMATION" -> "等待确认执行计划";
-                            default -> "等待人工处理";
-                        };
-                        return expires == null ? label
-                                : label + "（有效期至 " + expires.toLocalDateTime().withNano(0) + "）";
-                    },
-                    scan.getAiSessionId());
-        } catch (RuntimeException ignored) {
-            return null;
-        }
-    }
-
-    private int countInFlightJobs(HostSecurityScan scan) {
-        if (jdbc == null || !isSafeSessionToken(scan.getAiSessionId())) return 0;
-        try {
-            String pattern = "%\"sessionId\":\"" + scan.getAiSessionId() + "\"%";
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM task WHERE status IN (0, 1) AND provenance_json LIKE ?",
-                    Integer.class, pattern);
-            return count == null ? 0 : count;
-        } catch (RuntimeException ignored) {
-            return 0;
-        }
-    }
-
-    private static boolean isSafeSessionToken(String sessionId) {
-        return sessionId != null && sessionId.matches("[A-Za-z0-9._:-]{1,64}");
-    }
-
-    private String sanitizeExcerpt(String raw, int max) {
-        if (raw == null || raw.isBlank()) return null;
-        String clean = sensitive == null ? raw : sensitive.filter(raw);
-        if (clean == null) return null;
-        String oneLine = clean.replaceAll("\\s+", " ").trim();
-        if (oneLine.isEmpty()) return null;
-        return oneLine.length() <= max ? oneLine : oneLine.substring(0, max - 1) + "…";
-    }
-
     private record SnapshotHost(String hostname, String ip) {
     }
 
@@ -579,6 +509,17 @@ public class HostSecurityQueryService {
         if (identities == null || agentId == null || generation == null) return null;
         OptionalLong active = identities.activeGeneration(agentId);
         return active.isPresent() && active.getAsLong() == generation;
+    }
+
+    private Map<String, Long> loadGenerations(Stream<String> agentIds) {
+        if (identities == null) return Map.of();
+        List<String> ids = agentIds.filter(id -> id != null && !id.isBlank()).distinct().toList();
+        return ids.isEmpty() ? Map.of() : identities.activeGenerations(ids);
+    }
+
+    private Boolean isGenerationCurrent(Map<String, Long> generations, String agentId, Long generation) {
+        if (identities == null || agentId == null || generation == null) return null;
+        return generation.equals(generations.get(agentId));
     }
 
     private Map<String, Agent> loadAgents(Collection<String> agentIds) {

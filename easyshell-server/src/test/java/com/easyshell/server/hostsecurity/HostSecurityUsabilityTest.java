@@ -80,6 +80,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -220,6 +221,7 @@ class HostSecurityUsabilityTest {
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 3L));
         when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(4L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_legacy");
@@ -229,11 +231,13 @@ class HostSecurityUsabilityTest {
         when(chatSubmissions.lookup(7L, "security-scan-start:11"))
                 .thenThrow(new BusinessException(404, "not found"));
 
+        assertThat(queryService.scanDetail(scan, alice.id()).targets().get(0).generationCurrent()).isTrue();
         assertThatThrownBy(() -> scanService.start(11L, alice, "127.0.0.1"))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> {
                     assertThat(failure.getCode()).isEqualTo(409);
                     assertThat(failure.getMessage()).contains("TARGET_GENERATION_CHANGED: host-1");
                 });
+        verify(identities).activeGeneration("host-1");
         verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
         verify(chatSubmissions, never()).submitInvestigation(any(), any(), any(), any(), any());
     }
@@ -492,8 +496,10 @@ class HostSecurityUsabilityTest {
         web1.setStatus(1);
         when(agents.findAllById(anyCollection())).thenReturn(List.of(web1));
         when(agents.findById("agent-aaa111")).thenReturn(Optional.of(web1));
-        when(agents.findIdsMatching("%10.0.1%")).thenReturn(List.of("agent-aaa111"));
-        when(identities.activeGeneration("agent-aaa111")).thenReturn(OptionalLong.of(4L));
+        var matches = List.of("agent-aaa111", "off-page");
+        when(agents.findIdsMatching("%10.0.1%")).thenReturn(matches);
+        when(identities.activeGenerations(List.of("agent-aaa111"))).thenReturn(Map.of("agent-aaa111", 4L));
+        when(identities.activeGeneration("agent-aaa111")).thenReturn(OptionalLong.of(5L));
 
         // Legacy scan without hostname/ip in definitionSnapshot keeps snapshotHostname=null
         HostSecurityScan legacyScan = manualScan(30L, "session-30");
@@ -522,7 +528,7 @@ class HostSecurityUsabilityTest {
         f.setDisposition(HostSecurityDisposition.OPEN);
         f.setTitle("SSH password auth enabled");
         f.setSeverityRationale("PasswordAuthentication yes observed on internal interface only");
-        when(findings.searchByHostMatch(isNull(), isNull(), eq("%10.0.1%"), eq(List.of("agent-aaa111")),
+        when(findings.searchByHostMatch(isNull(), isNull(), eq("%10.0.1%"), eq(matches),
                 isNull(), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(f), PageRequest.of(0, 20), 1));
 
@@ -531,8 +537,12 @@ class HostSecurityUsabilityTest {
         assertThat(page.items().get(0).hostname()).isEqualTo("prod-web-01");
         assertThat(page.items().get(0).hostIp()).isEqualTo("10.0.1.15");
         assertThat(page.items().get(0).generationCurrent()).isTrue();
+        verify(identities, times(2)).activeGenerations(List.of("agent-aaa111"));
+        verify(identities, never()).activeGeneration(any());
 
         var detail = queryService.findingDetail(f);
+        verify(identities).activeGeneration("agent-aaa111");
+        assertThat(detail.generationCurrent()).isFalse();
         assertThat(detail.severityRationale()).contains("PasswordAuthentication yes");
     }
 

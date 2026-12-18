@@ -3,6 +3,7 @@ package com.easyshell.server.hostsecurity.model.vo;
 import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.service.HostSecurityProgress;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.Builder;
 
@@ -38,8 +39,8 @@ public record HostSecurityScanVO(
         String occurrenceId,
         String reportState,
         String notificationState,
-        String latestStep,
-        String waitingSummary,
+        HostSecurityProgress.Step latestStep,
+        HostSecurityProgress.Waiting waiting,
         int inFlightTasks,
         LocalDateTime createdAt,
         LocalDateTime startedAt,

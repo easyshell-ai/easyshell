@@ -1503,6 +1503,17 @@
       "vulnerabilities": "취약점"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "작업 증거: {{summary}}",
+        "AI_RECORD": "AI 기록: {{summary}}",
+        "HOST_TASK": "호스트 작업: {{summary}}",
+        "QUESTION": "조사 질문에 대한 답변 대기 중",
+        "RISK_CONFIRMATION": "명령 위험 재확인 대기 중",
+        "PLAN_CONFIRMATION": "실행 계획 승인 대기 중",
+        "REPEATED_CALL": "도구 재호출 확인 대기 중",
+        "OTHER": "수동 조치 대기 중",
+        "withExpiry": "{{reason}} · 만료 시각: {{time}}"
+      },
       "detailCrumb": "Investigation 세부사항",
       "launchCta": "AI 조사 시작",
       "backToSecurity": "호스트 보안",
@@ -1633,7 +1644,6 @@
         "sectionLabel": "활성 조사 및 최근 결과",
         "activeTitle": "능동태 / 보류 조사 : {{count}}",
         "latestStep": "최신 단계: {{step}}",
-        "waitingReason": "대기 중: {{summary}}",
         "viewDetail": "더 보기",
         "handleWaiting": "핸들 대기 아이템",
         "explicitStart": "Explicit 시작",

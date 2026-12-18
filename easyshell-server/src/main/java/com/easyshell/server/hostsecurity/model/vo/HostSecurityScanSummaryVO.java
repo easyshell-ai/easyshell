@@ -3,6 +3,7 @@ package com.easyshell.server.hostsecurity.model.vo;
 import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.service.HostSecurityProgress;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -28,8 +29,8 @@ public record HostSecurityScanSummaryVO(
         Long scheduledTaskId,
         String reportState,
         LocalDateTime updatedAt,
-        String latestStep,
-        String waitingSummary,
+        HostSecurityProgress.Step latestStep,
+        HostSecurityProgress.Waiting waiting,
         List<HostSecurityScanTargetBriefVO> targets) {
 
     public HostSecurityScanSummaryVO(Long id, HostSecurityScanType scanType, Long actorUserId,

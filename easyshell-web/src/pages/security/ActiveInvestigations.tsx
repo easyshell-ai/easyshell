@@ -11,6 +11,7 @@ import HostIdentity from './HostIdentity';
 import { summarizeScanTargets } from './hostIdentity';
 import { isTerminalScanStatus, resolveScanStatusPresentation } from './scanStatus';
 import { securityScanDetailPath } from './securityNavigation';
+import { scanStepText, scanWaitingText } from './scanProgress';
 
 const DISMISSED_STORAGE_KEY = 'easyshell.security.dismissedScanFeedback.v1';
 const MAX_COLLAPSED_ACTIVE = 3;
@@ -239,6 +240,8 @@ export default function ActiveInvestigations({
           <div className="security-active-list">
             {visibleActive.map((scan) => {
               const statusInfo = resolveScanStatusPresentation(scan);
+              const waiting = scan.status === 'WAITING' && scanWaitingText(t, scan.waiting);
+              const step = !waiting && scanStepText(t, scan.latestStep);
               const targetsSummary = summarizeScanTargets(scan.targets, scan.targetCount, 2);
               const canExplicitStart =
                 scan.canStart === true && scan.launchState !== 'UNKNOWN';
@@ -286,15 +289,11 @@ export default function ActiveInvestigations({
 
                     <div className="security-active-desc">
                       <span>{t(statusInfo.descKey)}</span>
-                      {scan.status === 'WAITING' && scan.waitingSummary ? (
-                        <strong className="security-active-waiting">
-                          {t('security.invest.active.waitingReason', {
-                            summary: scan.waitingSummary,
-                          })}
-                        </strong>
-                      ) : scan.latestStep ? (
+                      {waiting ? (
+                        <strong className="security-active-waiting">{waiting}</strong>
+                      ) : step ? (
                         <span className="security-active-step">
-                          {t('security.invest.active.latestStep', { step: scan.latestStep })}
+                          {t('security.invest.active.latestStep', { step })}
                         </span>
                       ) : null}
                     </div>

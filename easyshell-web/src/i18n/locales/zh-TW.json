@@ -1503,6 +1503,17 @@
       "vulnerabilities": "漏洞庫"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "任務證據：{{summary}}",
+        "AI_RECORD": "AI 記錄：{{summary}}",
+        "HOST_TASK": "主機任務：{{summary}}",
+        "QUESTION": "等待回答調查問題",
+        "RISK_CONFIRMATION": "等待再次確認命令風險",
+        "PLAN_CONFIRMATION": "等待確認執行計畫",
+        "REPEATED_CALL": "等待確認是否重複呼叫工具",
+        "OTHER": "等待人工處理",
+        "withExpiry": "{{reason}}（有效期限至 {{time}}）"
+      },
       "detailCrumb": "調查詳情",
       "launchCta": "開始AI調查",
       "backToSecurity": "返回主機安全",
@@ -1633,7 +1644,6 @@
         "sectionLabel": "積極調查和最近的成果",
         "activeTitle": "正在調查/待調查:{{count}}",
         "latestStep": "最近一步:{{step}}",
-        "waitingReason": "等待時間: {{summary}}",
         "viewDetail": "檢視細節",
         "handleWaiting": "處理等待專案",
         "explicitStart": "明確開始",

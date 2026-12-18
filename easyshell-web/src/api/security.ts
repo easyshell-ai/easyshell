@@ -317,7 +317,19 @@ export interface SecurityScanTarget {
   lastSeenAt: string | null;
 }
 
-export interface SecurityScan {
+export interface SecurityScanProgress {
+  latestStep?: {
+    kind: 'TASK_EVIDENCE' | 'AI_RECORD' | 'HOST_TASK';
+    summary: string;
+    status?: number | null;
+  } | null;
+  waiting?: {
+    kind: 'QUESTION' | 'RISK_CONFIRMATION' | 'PLAN_CONFIRMATION' | 'REPEATED_CALL' | 'OTHER';
+    expiresAt?: string | null;
+  } | null;
+}
+
+export interface SecurityScan extends SecurityScanProgress {
   id: number;
   scanType: SecurityScanType;
   actorUserId: number | null;
@@ -354,10 +366,6 @@ export interface SecurityScan {
   objective?: string | null;
   scope?: string | null;
   updatedAt?: string | null;
-  /** Real latest step summary from durable task/observation/run facts (never fabricated). */
-  latestStep?: string | null;
-  /** Pending confirmation or question summary when status is WAITING. */
-  waitingSummary?: string | null;
   /** Count of session Shell tasks still running on hosts (distinguished from AI run stop). */
   inFlightTasks?: number;
 }
@@ -376,7 +384,7 @@ export type SecurityScanCreateRequest = SecurityScanFields & (
 );
 
 /** Bounded scan-list projection; request/definition snapshots stay detail-only. */
-export interface SecurityScanSummary {
+export interface SecurityScanSummary extends SecurityScanProgress {
   id: number;
   scanType: SecurityScanType;
   actorUserId: number | null;
@@ -396,8 +404,6 @@ export interface SecurityScanSummary {
   scheduledTaskId?: number | null;
   reportState?: string | null;
   updatedAt?: string | null;
-  latestStep?: string | null;
-  waitingSummary?: string | null;
   /** Up to 5 targets for list display; use targetCount for the total. */
   targets?: SecurityScanTargetBrief[];
 }

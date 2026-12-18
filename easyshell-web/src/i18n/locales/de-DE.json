@@ -1503,6 +1503,17 @@
       "vulnerabilities": "Schwachstellen"
     },
     "invest": {
+      "progress": {
+        "TASK_EVIDENCE": "Aufgabennachweis: {{summary}}",
+        "AI_RECORD": "KI-Eintrag: {{summary}}",
+        "HOST_TASK": "Hostaufgabe: {{summary}}",
+        "QUESTION": "Warten auf eine Antwort zur Untersuchung",
+        "RISK_CONFIRMATION": "Warten auf Bestätigung der Befehlsrisiken",
+        "PLAN_CONFIRMATION": "Warten auf Freigabe des Ausführungsplans",
+        "REPEATED_CALL": "Warten auf Bestätigung des erneuten Werkzeugaufrufs",
+        "OTHER": "Warten auf manuelles Eingreifen",
+        "withExpiry": "{{reason}} · Gültig bis {{time}}"
+      },
       "detailCrumb": "Untersuchungsdetail",
       "launchCta": "Beginn der AI-Untersuchung",
       "backToSecurity": "Zurück zu Host Security",
@@ -1633,7 +1644,6 @@
         "sectionLabel": "Aktive Untersuchungen und aktuelle Ergebnisse",
         "activeTitle": "Aktive / anhängige Untersuchungen: {{count}}",
         "latestStep": "Letzter Schritt: {{step}}",
-        "waitingReason": "Warten auf: {{summary}}",
         "viewDetail": "Detailansicht",
         "handleWaiting": "Warteposten behandeln",
         "explicitStart": "Expliziter Beginn",

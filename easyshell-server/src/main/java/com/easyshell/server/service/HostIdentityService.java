@@ -9,11 +9,18 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Permanent identity ledger. The pair (agentId, generation), never the IP, identifies a host. */
 @Service
 public class HostIdentityService {
+    private static final int GENERATION_BATCH_SIZE = 500;
+    private static final String LIVE_IDENTITY = " FROM host_identity i JOIN agent a ON a.id = i.agent_id "
+            + "WHERE i.active = 1 AND i.generation > 0";
+
     private final JdbcTemplate jdbc;
     private final AgentRepository agents;
     private final ApplicationEventPublisher events;
@@ -102,16 +109,29 @@ public class HostIdentityService {
     /** All hosts with a live identity; one query instead of one per host. */
     public java.util.Set<String> activeAgentIds() {
         return new java.util.HashSet<>(jdbc.query(
-                "SELECT i.agent_id FROM host_identity i JOIN agent a ON a.id = i.agent_id "
-                        + "WHERE i.active = 1 AND i.generation > 0",
+                "SELECT i.agent_id" + LIVE_IDENTITY,
                 (rs, row) -> rs.getString(1)));
+    }
+
+    /** Read projection only. Execution must independently revalidate the frozen identity. */
+    @Transactional(readOnly = true)
+    public Map<String, Long> activeGenerations(Collection<String> agentIds) {
+        if (agentIds == null || agentIds.isEmpty()) return Map.of();
+        List<String> ids = agentIds.stream().filter(id -> id != null && !id.isBlank()).distinct().toList();
+        Map<String, Long> generations = new HashMap<>();
+        for (int start = 0; start < ids.size(); start += GENERATION_BATCH_SIZE) {
+            List<String> batch = ids.subList(start, Math.min(start + GENERATION_BATCH_SIZE, ids.size()));
+            String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+            jdbc.query("SELECT i.agent_id, i.generation" + LIVE_IDENTITY + " AND i.agent_id IN (" + placeholders + ")",
+                    rs -> { generations.put(rs.getString(1), rs.getLong(2)); }, batch.toArray());
+        }
+        return Map.copyOf(generations);
     }
 
     /** Read-only identity check for live sessions; grants no account or dispatch authority. */
     public java.util.OptionalLong activeGeneration(String agentId) {
         if (agentId == null || agentId.isBlank()) return java.util.OptionalLong.empty();
-        var generations = jdbc.query("SELECT i.generation FROM host_identity i JOIN agent a ON a.id = i.agent_id "
-                        + "WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
+        var generations = jdbc.query("SELECT i.generation" + LIVE_IDENTITY + " AND i.agent_id = ?",
                 (rs, row) -> rs.getLong(1), agentId);
         return generations.size() == 1 ? java.util.OptionalLong.of(generations.get(0))
                 : java.util.OptionalLong.empty();

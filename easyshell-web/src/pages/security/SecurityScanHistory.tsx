@@ -25,6 +25,7 @@ import {
 import HostIdentity from './HostIdentity';
 import { summarizeScanTargets } from './hostIdentity';
 import { resolveScanStatusPresentation } from './scanStatus';
+import { scanStepText, scanWaitingText } from './scanProgress';
 import { securityScanChatPath, securityScanDetailPath } from './securityNavigation';
 
 const SCAN_STATUSES: SecurityScanStatus[] = [
@@ -178,6 +179,8 @@ export default function SecurityScanHistory({
                 { expandZeroFindingsCompleted: true },
               );
               const targetSummary = summarizeScanTargets(scan.targets, scan.targetCount, 2);
+              const waiting = scan.status === 'WAITING' && scanWaitingText(t, scan.waiting);
+              const step = scanStepText(t, scan.latestStep);
 
               return (
                 <div
@@ -213,6 +216,12 @@ export default function SecurityScanHistory({
                         {scan.objective || t('security.invest.history.objectiveFallback')}
                       </Typography.Text>
                     </div>
+                    {waiting && <div className="security-active-waiting">{waiting}</div>}
+                    {step && (
+                      <div style={{ overflowWrap: 'anywhere' }}>
+                        <Typography.Text type="secondary">{t('security.invest.active.latestStep', { step })}</Typography.Text>
+                      </div>
+                    )}
 
                     <div style={{ marginTop: 6 }}>
                       <Space size={6} wrap>
