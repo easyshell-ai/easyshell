@@ -284,10 +284,10 @@ export interface AgentBriefVO {
   id: string;
   hostname: string;
   ip: string;
-  cpuUsage: number;
-  memUsage: number;
-  diskUsage: number;
-  lastHeartbeat: string;
+  cpuUsage: number | null;
+  memUsage: number | null;
+  diskUsage: number | null;
+  lastHeartbeat: string | null;
 }
 
 export interface DashboardStats {
@@ -298,9 +298,9 @@ export interface DashboardStats {
   totalScripts: number | null;
   tasksAvailable: boolean;
   totalTasks: number | null;
-  avgCpuUsage: number;
-  avgMemUsage: number;
-  avgDiskUsage: number;
+  avgCpuUsage: number | null;
+  avgMemUsage: number | null;
+  avgDiskUsage: number | null;
   recentTasks: Task[] | null;
   onlineAgentDetails: AgentBriefVO[];
   unstableAgents: number;

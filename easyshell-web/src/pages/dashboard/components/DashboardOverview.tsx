@@ -66,13 +66,12 @@ export default function DashboardOverview({
   const { t } = useTranslation();
   const online = hosts.filter(host => host.status === 1);
   const withMetric = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
-  const average = (values: Array<number | null>) => {
-    const known = values.filter((value): value is number => value != null);
-    return known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null;
-  };
-  const cpu = withMetric(stats?.avgCpuUsage) ?? average(online.map(host => withMetric(host.cpuUsage)));
-  const mem = withMetric(stats?.avgMemUsage) ?? average(online.map(host => withMetric(host.memUsage)));
-  const disk = withMetric(stats?.avgDiskUsage) ?? average(online.map(host => withMetric(host.diskUsage)));
+  // Only the dashboard snapshot validates measurement freshness independently of host status.
+  const fleet = statsError ? null : stats;
+  const cpu = withMetric(fleet?.avgCpuUsage);
+  const mem = withMetric(fleet?.avgMemUsage);
+  const disk = withMetric(fleet?.avgDiskUsage);
+  const samples = new Map(fleet?.onlineAgentDetails?.map(detail => [detail.id, detail]));
   const recentTasks: Task[] = stats?.recentTasks ?? [];
   const successRate = withMetric(stats?.taskSuccessRate);
   const unresolved = securityOverview?.unresolvedFindings ?? 0;
@@ -86,13 +85,18 @@ export default function DashboardOverview({
       if (!clusterByHost.has(member.id)) clusterByHost.set(member.id, cluster.name);
     }
   }
-  const hostLoad = (host: Agent) => Math.max(host.cpuUsage || 0, host.memUsage || 0, host.diskUsage || 0);
-  const fleetHosts = [...filteredHosts]
-    .sort((left, right) => Number(right.status !== 1) - Number(left.status !== 1) || hostLoad(right) - hostLoad(left))
+  const fleetHosts = filteredHosts.map(host => {
+    const sample = host.status === 1 ? samples.get(host.id) : undefined;
+    const cpu = withMetric(sample?.cpuUsage);
+    const mem = withMetric(sample?.memUsage);
+    const disk = withMetric(sample?.diskUsage);
+    return { host, cpu, mem, disk, load: Math.max(cpu ?? -1, mem ?? -1, disk ?? -1) };
+  })
+    .sort((left, right) => Number(right.host.status !== 1) - Number(left.host.status !== 1) || right.load - left.load)
     .slice(0, 6);
-  const highCpu = stats?.highCpuAgents ?? 0;
-  const highMem = stats?.highMemAgents ?? 0;
-  const highDisk = stats?.highDiskAgents ?? 0;
+  const highCpu = fleet?.highCpuAgents ?? 0;
+  const highMem = fleet?.highMemAgents ?? 0;
+  const highDisk = fleet?.highDiskAgents ?? 0;
   const loadAlerts = [
     { key: 'cpu', count: highCpu, tone: 'error' as const, label: t('dashboard.charts.highCpu', { count: highCpu }) },
     { key: 'mem', count: highMem, tone: 'warning' as const, label: t('dashboard.charts.highMemory', { count: highMem }) },
@@ -108,8 +112,8 @@ export default function DashboardOverview({
 
   const pulseItems = [
     {
-      key: 'fleet', label: t('dashboard.charts.fleet'), value: hosts.length,
-      sub: t('dashboard.charts.onlineCount', { count: online.length }),
+      key: 'fleet', label: t('dashboard.charts.fleet'), value: fleet?.totalAgents ?? hosts.length,
+      sub: t('dashboard.charts.onlineCount', { count: fleet?.onlineAgents ?? online.length }),
       icon: <CloudServerOutlined />, tone: 'info',
     },
     {
@@ -166,9 +170,10 @@ export default function DashboardOverview({
               <small>{t('dashboard.charts.average')}</small>
             </div>)}
             <div className="dash-vital-alerts">
-              {loadAlerts.length === 0
-                ? hosts.length > 0 && <Tag color="success">{t('dashboard.charts.balanced')}</Tag>
-                : loadAlerts.map(item => <Tag key={item.key} color={item.tone}>{item.label}</Tag>)}
+              {loadAlerts.map(item => <Tag key={item.key} color={item.tone}>{item.label}</Tag>)}
+              {loadAlerts.length === 0 && hosts.length > 0 && (cpu != null && mem != null && disk != null
+                ? <Tag color="success">{t('dashboard.charts.balanced')}</Tag>
+                : <Tag>{t('dashboard.charts.unavailable')}</Tag>)}
             </div>
           </div>
 
@@ -177,7 +182,7 @@ export default function DashboardOverview({
             {hosts.length > 0 && <Button size="small" onClick={onClearFilters}>{t('common.reset')}</Button>}
           </Empty> : (
             <div className="dash-host-grid">
-              {fleetHosts.map(host => {
+              {fleetHosts.map(({ host, cpu, mem, disk }) => {
                 const onlineHost = host.status === 1;
                 const cluster = clusterByHost.get(host.id);
                 return <button type="button" className="dash-host-card" key={host.id}
@@ -196,9 +201,9 @@ export default function DashboardOverview({
                   </div>
                   <div className="dash-host-metrics">
                     {[
-                      { key: 'cpu', label: t('dashboard.charts.cpu'), value: onlineHost ? withMetric(host.cpuUsage) : null },
-                      { key: 'mem', label: t('dashboard.charts.memory'), value: onlineHost ? withMetric(host.memUsage) : null },
-                      { key: 'disk', label: t('dashboard.charts.disk'), value: onlineHost ? withMetric(host.diskUsage) : null },
+                      { key: 'cpu', label: t('dashboard.charts.cpu'), value: cpu },
+                      { key: 'mem', label: t('dashboard.charts.memory'), value: mem },
+                      { key: 'disk', label: t('dashboard.charts.disk'), value: disk },
                     ].map(metric => <div className="dash-host-metric" key={metric.key} data-tone={metricTone(metric.value)}>
                       <span>{metric.label}</span>
                       <b>{metric.value == null ? '—' : `${Math.round(metric.value)}%`}</b>
