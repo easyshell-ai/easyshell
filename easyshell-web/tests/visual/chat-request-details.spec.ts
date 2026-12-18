@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { mockWorkspaceRuntime } from './workspace-runtime.fixtures';
 
-for (const width of [375, 1440]) {
-  test(`request details use the exact reply and withdraw on lost access at ${width}px`, async ({ page, colorScheme }) => {
+for (const [width, input] of [[320, 'keyboard'], [375, 'pointer'], [1440, 'pointer']] as const) {
+  test(`request details via ${input} use the exact reply and withdraw on lost access at ${width}px`, async ({ page, colorScheme }) => {
     await page.setViewportSize({ width, height: 812 });
     const mock = await mockWorkspaceRuntime(page, colorScheme === 'light' ? 'light' : 'dark');
     const sessionId = 'global-contract';
@@ -30,11 +30,22 @@ for (const width of [375, 1440]) {
       } } });
     });
     await page.goto(`/ai/chat?session=${sessionId}`);
-    await page.locator('article').filter({ hasText: 'Captured reply' }).getByRole('button', { name: '更多操作' }).click();
+    const trigger = page.locator('article').filter({ hasText: 'Captured reply' }).getByRole('button', { name: '更多操作' });
+    const item = page.getByRole('menuitem', { name: '查看执行过程' });
+    if (input === 'keyboard') {
+      await trigger.press('Enter');
+      await expect(item).toBeVisible();
+      await page.keyboard.press('Tab');
+      await expect(item).toBeFocused();
+    } else {
+      await trigger.click();
+    }
     expect(steps).toEqual([]);
-    await page.getByRole('menuitem', { name: '查看执行过程' }).click();
+    if (input === 'keyboard') await page.keyboard.press('Enter');
+    else await item.click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('<script>inert_text()</script>')).toBeVisible();
+    if (input === 'keyboard') await expect(dialog.locator(':focus')).toHaveCount(1);
     await expect(dialog.locator('script')).toHaveCount(0);
     await expect(dialog.getByText('发送状态未知')).toBeVisible();
     await dialog.locator('summary').filter({ hasText: 'getTaskDetail' }).press('Enter');

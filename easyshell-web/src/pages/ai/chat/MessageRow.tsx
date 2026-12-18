@@ -193,7 +193,11 @@ const MessageRow: React.FC<MessageRowProps> = ({
   const menuItems = useMemo<MenuProps['items']>(() => [
     ...(message.role === 'assistant' ? [{
       key: 'process', label: t('chat.viewProcess'), icon: actionIcon(<EyeOutlined />),
-      onClick: () => onViewProcess(message.id),
+      onClick: ({ domEvent }: { domEvent: React.SyntheticEvent }) => {
+        // Enter would also activate the dialog's newly focused close button.
+        if (domEvent.type === 'keydown') domEvent.preventDefault();
+        onViewProcess(message.id);
+      },
     }] : []),
     {
       key: 'copy', label: copied ? t('common.copied') : t('chat.copy'),
