@@ -24,6 +24,8 @@
 .builtin-prompts p { margin: 0 0 12px; color: var(--es-color-text-secondary); }
 .builtin-prompts h4 { margin: 16px 0 4px; font-size: 14px; }
 .builtin-prompts details { border-top: 1px solid var(--es-color-border-secondary); }
+.builtin-prompts .saved-custom-prompts { margin-top: 12px; }
+.saved-custom-prompts .builtin-prompt-text { margin-bottom: 8px; }
 .builtin-prompts summary { padding: 10px 4px; cursor: pointer; border-radius: 6px; }
 .builtin-prompts summary span { margin-inline-start: 4px; color: var(--es-color-text-secondary); font-size: 12px; }
 .builtin-prompts :is(summary, .settings-section-title):hover { background: var(--es-color-fill-quaternary); }

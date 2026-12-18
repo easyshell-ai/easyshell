@@ -41,9 +41,18 @@ class AgentDefinitionSettingsServiceTest {
                 });
                 service.save("operations", new AgentDefinitionCatalog.Edit("My operator", "custom duties", "openai", "test-model"));
                 service.selectDefault("security");
+                for (String key : java.util.List.of("ai.prompt.base", "ai.prompt.task.archived",
+                        "ai.orchestrator.system-prompt-override", "ai.prompt.unrelated")) {
+                    var setting = new SystemConfig();
+                    setting.setConfigKey(key);
+                    setting.setConfigValue("saved");
+                    repository.save(setting);
+                }
             });
             var restarted = new AgentDefinitionSettingsService(repository, new ObjectMapper());
             transactions.executeWithoutResult(status -> {
+                assertThat(repository.savedPromptSettings()).extracting(SystemConfig::getConfigKey)
+                        .containsExactly("ai.orchestrator.system-prompt-override", "ai.prompt.base", "ai.prompt.task.archived");
                 var saved = restarted.resolve("operations");
                 assertThat(saved.displayName()).isEqualTo("My operator");
                 assertThat(saved.systemPrompt()).isEqualTo("custom duties");

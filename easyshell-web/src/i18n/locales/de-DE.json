@@ -3496,6 +3496,14 @@
   "aiConfig": {
     "prompts": {
       "title": "Integrierte Prompts",
+      "custom": {
+        "title": "Gespeicherte eigene Prompts",
+        "hint": "Schreibgeschützt. Der Basisprompt gilt nur für die Hauptorchestrierung. Frühere Prompts sind inaktiv. Agenteneinstellungen gelten unabhängig davon.",
+        "primary": "Nur Hauptorchestrierung",
+        "inactive": "Früherer Prompt · inaktiv",
+        "empty": "Keine eigenen Prompts gespeichert.",
+        "failed": "Gespeicherte eigene Prompts konnten nicht geladen werden"
+      },
       "hint": "Die Prompts dieser Version sind schreibgeschützt. Unter „Agenten“ können Sie die Anweisungen für einzelne Agenten anpassen.",
       "failed": "Integrierte Prompts konnten nicht geladen werden",
       "empty": "Keine integrierten Prompts verfügbar.",

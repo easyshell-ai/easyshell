@@ -3579,6 +3579,14 @@
   "aiConfig": {
     "prompts": {
       "title": "Built-in prompts",
+      "custom": {
+        "title": "Saved custom prompts",
+        "hint": "Read-only. The base prompt applies only to main orchestration. Historical prompts are inactive. Agent settings are independent.",
+        "primary": "Main orchestration only",
+        "inactive": "Inactive · historical",
+        "empty": "No custom prompts saved.",
+        "failed": "Unable to load saved custom prompts"
+      },
       "hint": "These read-only prompts ship with this release. To customize an agent’s instructions, go to Agents.",
       "failed": "Unable to load built-in prompts",
       "empty": "No built-in prompts are available.",

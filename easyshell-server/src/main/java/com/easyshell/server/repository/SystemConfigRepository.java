@@ -15,4 +15,10 @@ public interface SystemConfigRepository extends JpaRepository<SystemConfig, Long
     boolean existsByConfigKey(String configKey);
 
     List<SystemConfig> findByConfigGroup(String configGroup);
+
+    @org.springframework.data.jpa.repository.Query("""
+            select c from SystemConfig c where c.configKey in ('ai.prompt.base','ai.orchestrator.system-prompt-override')
+               or c.configKey like 'ai.prompt.task.%' order by c.configKey
+            """)
+    List<SystemConfig> savedPromptSettings();
 }

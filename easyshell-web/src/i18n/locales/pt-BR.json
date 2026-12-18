@@ -3496,6 +3496,14 @@
   "aiConfig": {
     "prompts": {
       "title": "Prompts integrados",
+      "custom": {
+        "title": "Prompts personalizados salvos",
+        "hint": "Somente leitura. O prompt base se aplica apenas à orquestração principal. Os prompts anteriores estão inativos. As configurações dos agentes são independentes.",
+        "primary": "Apenas orquestração principal",
+        "inactive": "Anterior · inativo",
+        "empty": "Nenhum prompt personalizado salvo.",
+        "failed": "Não foi possível carregar os prompts personalizados salvos"
+      },
       "hint": "Os prompts incluídos nesta versão são somente para leitura. Para personalizar as instruções de um agente, acesse “Agentes”.",
       "failed": "Não foi possível carregar os prompts integrados",
       "empty": "Nenhum prompt integrado disponível.",

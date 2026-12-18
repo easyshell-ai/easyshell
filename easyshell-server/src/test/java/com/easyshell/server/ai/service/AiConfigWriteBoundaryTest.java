@@ -20,6 +20,42 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiConfigWriteBoundaryTest {
+    @Test void savedPromptsAreSeparateFromShippedTextAndDoNotReactivateLegacyRules() throws Exception {
+        var repository = mock(SystemConfigRepository.class);
+        var api = controller(repository, mock(CryptoUtils.class), mock(ChatModelFactory.class), mock(CopilotAuthService.class));
+        assertEquals(com.easyshell.server.ai.chat.BuiltinPrompt.catalog(), api.builtinPrompts().getData());
+        verifyNoInteractions(repository);
+        var base = prompt("ai.prompt.base", "custom base");
+        var retired = prompt("ai.orchestrator.system-prompt-override", "old prompt");
+        when(repository.savedPromptSettings()).thenReturn(java.util.List.of(base, retired,
+                prompt("ai.prompt.task.old", "token=synthetic-value"), prompt("ai.prompt.task.password", "private"),
+                prompt("ai.workspace.agent.expert", "separate"), prompt("AI.PROMPT.BASE", "alias")));
+        var saved = api.savedPrompts().getData();
+        assertEquals(4, saved.size());
+        assertEquals(AiConfigController.PromptScope.PRIMARY_BASE, saved.get(0).scope());
+        assertEquals("custom base", saved.get(0).content());
+        assertTrue(saved.subList(1, 4).stream().allMatch(item -> item.scope() == AiConfigController.PromptScope.NOT_APPLIED));
+        assertFalse(saved.toString().contains("synthetic-value"));
+        assertEquals("***", saved.get(3).content());
+        when(repository.findByConfigKey(retired.getConfigKey())).thenReturn(java.util.Optional.of(retired));
+        var request = new ObjectMapper().readValue("""
+                {"enabled":true,"orchestrator":{"systemPromptOverride":"old prompt"}}
+                """, AiConfigSaveRequest.class);
+        var auth = mock(Authentication.class);
+        when(auth.getPrincipal()).thenReturn(1L);
+        api.saveConfig(request, auth, mock(HttpServletRequest.class));
+        verify(repository, never()).save(same(retired));
+        request.getOrchestrator().setSystemPromptOverride("new prompt");
+        assertThrows(BusinessException.class, () -> api.saveConfig(request, auth, mock(HttpServletRequest.class)));
+    }
+
+    private static com.easyshell.server.model.entity.SystemConfig prompt(String key, String value) {
+        var row = new com.easyshell.server.model.entity.SystemConfig();
+        row.setConfigKey(key);
+        row.setConfigValue(value);
+        return row;
+    }
+
     @Test void configurationResponseOmitsRetiredLimitsDespiteHistoricalRows() throws Exception {
         var repository = mock(SystemConfigRepository.class);
         var legacy = new com.easyshell.server.model.entity.SystemConfig(); legacy.setConfigValue("17");

@@ -56,6 +56,16 @@ export function getBuiltInPrompts(): Promise<ApiResponse<BuiltInPrompt[]>> {
   return request.get('/v1/ai/config/prompts');
 }
 
+export interface SavedCustomPrompt {
+  key: string;
+  scope: 'PRIMARY_BASE' | 'NOT_APPLIED';
+  content: string;
+}
+
+export function getSavedCustomPrompts(): Promise<ApiResponse<SavedCustomPrompt[]>> {
+  return request.get('/v1/ai/config/prompts/custom');
+}
+
 export function saveAiConfig(data: AiConfigSaveRequest): Promise<ApiResponse<null>> {
   return request.put('/v1/ai/config', data);
 }

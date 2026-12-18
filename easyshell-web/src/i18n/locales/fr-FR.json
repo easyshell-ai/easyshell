@@ -3496,6 +3496,14 @@
   "aiConfig": {
     "prompts": {
       "title": "Prompts intégrés",
+      "custom": {
+        "title": "Prompts personnalisés enregistrés",
+        "hint": "Lecture seule. Le prompt de base s’applique uniquement à l’orchestration principale. Les anciens prompts sont inactifs. Les paramètres des agents sont indépendants.",
+        "primary": "Orchestration principale uniquement",
+        "inactive": "Ancien prompt · inactif",
+        "empty": "Aucun prompt personnalisé enregistré.",
+        "failed": "Impossible de charger les prompts personnalisés enregistrés"
+      },
       "hint": "Les prompts fournis avec cette version sont en lecture seule. Pour personnaliser les instructions d’un agent, ouvrez « Agents ».",
       "failed": "Impossible de charger les prompts intégrés",
       "empty": "Aucun prompt intégré disponible.",

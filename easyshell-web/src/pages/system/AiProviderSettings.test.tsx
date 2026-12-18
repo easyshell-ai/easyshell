@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import AiProviderSettings from './AiProviderSettings';
-import { getAiConfig, getAiReadiness, getBuiltInPrompts, saveAiConfig, type BuiltInPrompt } from '../../api/ai';
+import { getAiConfig, getAiReadiness, getBuiltInPrompts, getSavedCustomPrompts, saveAiConfig, type BuiltInPrompt } from '../../api/ai';
 import { clearSession } from '../../api/request';
 import { notifyAiReadinessChanged } from '../../utils/settingsNavigation';
 
@@ -11,7 +11,7 @@ vi.mock('react-i18next', async () => {
 });
 vi.mock('../../api/ai', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/ai')>(),
-  getAiConfig: vi.fn(), getAiReadiness: vi.fn(), getBuiltInPrompts: vi.fn(), saveAiConfig: vi.fn(),
+  getAiConfig: vi.fn(), getAiReadiness: vi.fn(), getBuiltInPrompts: vi.fn(), getSavedCustomPrompts: vi.fn(), saveAiConfig: vi.fn(),
 }));
 vi.mock('./ProviderConnections', () => ({ default: () => <div>provider connections</div> }));
 
@@ -58,7 +58,75 @@ describe('built-in prompts', () => {
     expect(screen.queryByRole('region', { name: 'Core rules' })).toBeNull();
     fireEvent.click(toggle());
     expect(getBuiltInPrompts).toHaveBeenCalledOnce();
+    expect(getSavedCustomPrompts).not.toHaveBeenCalled();
     expect(saveAiConfig).not.toHaveBeenCalled();
+  });
+
+  async function openCustom() {
+    fireEvent.click(toggle());
+    await screen.findByText('shared');
+    const summary = screen.getByText('Saved custom prompts').closest('summary')!;
+    fireEvent.click(summary);
+    return summary;
+  }
+
+  it('loads saved prompts separately and shows the returned scope and redacted text without markup', async () => {
+    const content = 'First line\n  <img src="test"> [REDACTED]';
+    vi.mocked(getBuiltInPrompts).mockResolvedValue({ code: 200, message: '', data: [prompt] });
+    vi.mocked(getSavedCustomPrompts).mockResolvedValue({ code: 200, message: '', data: [
+      { key: 'ai.prompt.base', scope: 'PRIMARY_BASE', content },
+      { key: 'ai.prompt.task.audit', scope: 'NOT_APPLIED', content: 'Archived' },
+      { key: 'ai.orchestrator.system-prompt-override', scope: 'NOT_APPLIED', content: 'Old override' },
+    ] });
+    render(<AiProviderSettings />);
+    const summary = await openCustom();
+    const base = (await screen.findByText('ai.prompt.base')).closest('summary')!;
+    expect(within(base).getByText('Main orchestration only')).toBeTruthy();
+    expect(screen.getAllByText('Inactive · historical')).toHaveLength(2);
+    fireEvent.click(base);
+    expect(screen.getByText(content, { normalizer: text => text }).textContent).toBe(content);
+    expect(summary.closest('details')!.querySelector('img, textarea, input, [contenteditable]')).toBeNull();
+    fireEvent.click(summary);
+    fireEvent.click(summary);
+    expect(getBuiltInPrompts).toHaveBeenCalledOnce();
+    expect(getSavedCustomPrompts).toHaveBeenCalledOnce();
+    expect(saveAiConfig).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown scope and retries only the saved prompts request', async () => {
+    vi.mocked(getBuiltInPrompts).mockResolvedValue({ code: 200, message: '', data: [prompt] });
+    vi.mocked(getSavedCustomPrompts).mockResolvedValueOnce({ code: 200, message: '', data: [
+      { key: 'ai.prompt.base', scope: 'UNKNOWN', content: 'Unverified' } as never,
+    ] }).mockResolvedValueOnce({ code: 200, message: '', data: [] });
+    render(<AiProviderSettings />);
+    await openCustom();
+    await screen.findByText('Unable to load saved custom prompts');
+    expect(screen.queryByText('Unverified')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('No custom prompts saved.');
+    expect(getBuiltInPrompts).toHaveBeenCalledOnce();
+    expect(getSavedCustomPrompts).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates pending and displayed saved prompts across accounts', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof getSavedCustomPrompts>>) => void;
+    const saved = (content: string) => ({ code: 200, message: '', data: [
+      { key: 'ai.prompt.base', scope: 'PRIMARY_BASE' as const, content },
+    ] });
+    vi.mocked(getBuiltInPrompts).mockResolvedValue({ code: 200, message: '', data: [prompt] });
+    vi.mocked(getSavedCustomPrompts).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(saved('Current account'));
+    render(<AiProviderSettings />);
+    await openCustom();
+    await waitFor(() => expect(getSavedCustomPrompts).toHaveBeenCalledOnce());
+    await act(async () => { clearSession(); });
+    await openCustom();
+    await screen.findByText('Current account');
+    await act(async () => { finish(saved('Previous account')); });
+    expect(screen.queryByText('Previous account')).toBeNull();
+    expect(screen.getByText('Current account')).toBeTruthy();
+    await act(async () => { clearSession(); });
+    expect(screen.queryByText('Current account')).toBeNull();
   });
 
   it('keeps failures local, offers a retry and distinguishes an empty catalog', async () => {
