@@ -36,19 +36,18 @@ final class PinnedHostKeyRepository implements HostKeyRepository {
 
     @Override
     public int check(String host, byte[] key) {
+        seenSha256 = null;
         String actual = sha256(key);
-        seenSha256 = actual;
         if (expectedSha256 != null) {
             if (!expectedSha256.equals(actual)) {
                 throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
             }
-            return OK;
-        }
-        if (global != null) {
+        } else if (global != null) {
             int status = global.check(host, key);
             if (status == CHANGED) throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
             if (status != OK) throw new ProvisionFailure("SSH_HOST_KEY_UNTRUSTED");
         }
+        seenSha256 = actual;
         return OK; // first use: TOFU, persisted by the transport after connect
     }
 

@@ -606,25 +606,14 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             if(context.authType.equals("key"))jsch.addIdentity("provision",secret.getBytes(StandardCharsets.UTF_8),null,null);
             Session session=jsch.getSession(context.username,context.address,context.port);
             if(context.authType.equals("password"))session.setPassword(secret);
-            session.setHostKeyRepository(pinned);
-            session.setConfig("StrictHostKeyChecking","yes");
             session.setConfig("PreferredAuthentications",context.authType.equals("key")?"publickey":"password,keyboard-interactive");
             session.setTimeout(10000);
             return new ProvisionSshConnection(){
-                public void connect(int timeout)throws Exception{
-                    try{session.connect(timeout);}
-                    catch(JSchException failure){
-                        String message=failure.getMessage()==null?"":failure.getMessage();
-                        if(message.contains("HostKey")&&(message.contains("changed")||message.contains("reject")))
-                            throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
-                        throw failure;
-                    }
-                    pinHostKey(context,pinned);
+                private String acceptedSha256;
+                public void connect(int timeout)throws JSchException{
+                    acceptedSha256=connectAndPin(session,timeout,context,pinned);
                 }
-                public String hostKeySha256()throws Exception{
-                    String seen=pinned.seenSha256();
-                    return seen!=null?seen:HostAgentArtifacts.sha(Base64.getDecoder().decode(session.getHostKey().getKey()));
-                }
+                public String hostKeySha256(){return acceptedSha256;}
                 public Reply command(String command,int timeout,AttemptContext c)throws Exception{return channelCommand(session,c,command,timeout);}
                 public void upload(byte[] bytes,String destination,int timeout,AttemptContext c)throws Exception{
                     ChannelSftp channel=(ChannelSftp)session.openChannel("sftp");
@@ -645,6 +634,24 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         catch(Exception failed){throw new IllegalStateException("SSH_CONFIGURATION_FAILED");}
     }
 
+    String connectAndPin(Session session, int timeout, AttemptContext context, PinnedHostKeyRepository pinned)
+            throws JSchException {
+        session.setHostKeyRepository(pinned);
+        session.setConfig("StrictHostKeyChecking", "yes");
+        try {
+            session.connect(timeout);
+        } catch (JSchChangedHostKeyException changed) {
+            throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
+        } catch (JSchUnknownHostKeyException | JSchRevokedHostKeyException untrusted) {
+            throw new ProvisionFailure("SSH_HOST_KEY_UNTRUSTED");
+        }
+        // JSch can still reject the key or fail authentication after the repository check.
+        String accepted = pinned.seenSha256();
+        if (accepted == null) throw new ProvisionFailure("SSH_HOST_KEY_MISSING");
+        pinHostKey(context, accepted);
+        return accepted;
+    }
+
     /** Reads the credential pin first, then the historical managed-install proof. */
     String storedHostKey(long credentialId){
         try{
@@ -657,9 +664,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
     }
 
     /** Persists the first accepted key; a concurrent different pin wins as a mismatch. */
-    void pinHostKey(AttemptContext context,PinnedHostKeyRepository pinned){
-        String seen=pinned.seenSha256();
-        if(seen==null)throw new ProvisionFailure("SSH_HOST_KEY_MISSING");
+    private void pinHostKey(AttemptContext context,String seen){
         try{
             String stored=jdbc.query("SELECT host_key_sha256 FROM host_credential WHERE id=?",
                     rs->rs.next()?rs.getString(1):null,context.credentialId);
