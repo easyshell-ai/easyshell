@@ -41,6 +41,58 @@ class AiOpsFollowUpApprovalTest {
     }
 
     @Test
+    void reopeningOnePlanAfterRestartOnlyAppliesToItsOwnPendingDecisions() {
+        long p = insertPlan(List.of("LOW"));
+        long q = insertPlan(List.of());
+        var setup = waitFor(p, "setup-p", null).collector("collector-p", 1);
+        var other = waitFor(q, "setup-q", null).collector("collector-q", 2);
+        var first = waitFor(p, "incident-one", 1L).repair("repair-one");
+        var second = waitFor(p, "incident-two", 2L).repair("repair-two");
+        var otherRepair = waitFor(q, "incident-q", 3L).repair("repair-q");
+        tx.executeWithoutResult(status -> {
+            assertThat(approvals.allows(setup, DispatchSource.chatSession("setup-p", null))).isTrue();
+            assertThat(approvals.allows(first, DispatchSource.chatSession("incident-one", null))).isTrue();
+            assertThat(approvals.allows(second, DispatchSource.chatSession("incident-two", null))).isTrue();
+            assertThat(approvals.allows(other, DispatchSource.chatSession("setup-q", null))).isFalse();
+            assertThat(approvals.allows(otherRepair, DispatchSource.chatSession("incident-q", null))).isFalse();
+        });
+        String change = "UPDATE ai_ops_plan SET definition_json=?,approval_revision=approval_revision+1 WHERE id=?";
+        assertThat(jdbc.update(change, definition(List.of()), p)).isOne();
+        tx.executeWithoutResult(status -> assertThat(approvals.allows(second,
+                DispatchSource.chatSession("incident-two", null))).isFalse());
+        approvals.reconcile();
+        verifyNoInteractions(confirmations);
+        assertThat(jdbc.update(change, definition(List.of("LOW")), p)).isOne();
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("confirmations", confirmations);
+        var restarted = new AiOpsAutoApproval(new AiOpsStore(jdbc, new ObjectMapper().findAndRegisterModules()),
+                beans.getBeanProvider(DispatchConfirmationService.class));
+        restarted.reconcile();
+        verify(confirmations).confirmForOpsPlan("collector-p", OWNER);
+        verify(confirmations).confirmForOpsPlan("repair-one", OWNER);
+        verify(confirmations).confirmForOpsPlan("repair-two", OWNER);
+        verifyNoMoreInteractions(confirmations);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job", Integer.class)).isZero();
+    }
+
+    private long insertPlan(List<String> levels) {
+        return store.insert("""
+                INSERT INTO ai_ops_plan(actor_id,version,name,definition_json,enabled) VALUES(?,1,'Watch',?,TRUE)
+                """, OWNER, definition(levels));
+    }
+
+    private OpsApprovalWait waitFor(long plan, String session, Long probe) {
+        Long incidentId = probe == null ? null : store.insert("""
+                INSERT INTO ai_ops_incident(plan_id,probe_id,probe_version,binding_version,actor_id,target,agent_id,generation,
+                    status,session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
+                VALUES(?,?,1,1,?,'host','host',1,'FIRING',?,'{}','{}','{}',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, plan, probe, OWNER, session);
+        var row = store.plan(plan, false);
+        store.queue(row, incidentId, session, probe == null ? OpsStartOrigin.automatic(row) : OpsStartOrigin.incident());
+        return new OpsApprovalWait(store, session);
+    }
+
+    @Test
     void ownerCanWaitTwiceOnALaterTurnAfterAResumedStartup() {
         var waits = completedStartup(false, true);
         var source = DispatchSource.chatSession(waits.session(), null);
@@ -197,18 +249,9 @@ class AiOpsFollowUpApprovalTest {
 
     private OpsApprovalWait completedStartup(boolean incident, boolean resume) {
         String session = incident ? "opaque-incident" : "opaque-configuration";
-        long plan = store.insert("""
-                INSERT INTO ai_ops_plan(actor_id,version,name,definition_json,enabled) VALUES(?,1,'Watch',?,TRUE)
-                """, OWNER, definition(List.of("LOW")));
-        Long incidentId = incident ? store.insert("""
-                INSERT INTO ai_ops_incident(plan_id,probe_id,probe_version,binding_version,actor_id,target,agent_id,generation,
-                    status,session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
-                VALUES(?,1,1,1,?,'host','host',1,'FIRING',?,'{}','{}','{}',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
-                """, plan, OWNER, session) : null;
-        var row = store.plan(plan, false);
-        store.queue(row, incidentId, session, incident ? OpsStartOrigin.incident() : OpsStartOrigin.automatic(row));
+        var setup = waitFor(insertPlan(List.of("LOW")), session, incident ? 1L : null);
         if (resume) {
-            new OpsApprovalWait(store, session).collector("setup", 1);
+            setup.collector("setup", 1);
             jdbc.update("""
                     UPDATE ai_chat_continuation SET state='RESUMED',successor_run_id='setup-complete',resolved_at=CURRENT_TIMESTAMP(6)
                     WHERE wait_ref='setup'
