@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.action.BusinessFormTools.Preparation;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -59,6 +60,27 @@ class ToolDispatchLoopTest {
             @Override public String unknownResponse(String toolName) { return "unknown " + toolName; }
             @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) { return "failed " + call.name(); }
         };
+    }
+
+    @Test
+    void oversizedTerminalBatchDoesNotPrepareAPrefixOrLimitOrdinaryReads() {
+        var calls = java.util.stream.IntStream.rangeClosed(0, ToolDispatchLoop.MAX_FORM_BATCH)
+                .mapToObj(i -> call(Integer.toString(i), "prepareOpsPlan")).toList();
+        var events = new ArrayList<String>();
+        var loop = new ToolDispatchLoop(questions, null);
+        var offer = mock(Preparation.class);
+        var host = host(new boolean[]{false}, events);
+        var rejected = loop.dispatch(calls, Map.of("prepareOpsPlan", offer), context, host);
+        assertThat(rejected.responses()).hasSameSizeAs(calls).allSatisfy(response ->
+                assertThat(response.responseData()).contains("FORM_BATCH_TOO_LARGE", "\"executed\":false"));
+        assertThat(rejected.preparations()).isEmpty();
+        assertThat(events).isEmpty();
+        verifyNoInteractions(offer);
+
+        var read = callback("latest");
+        var reads = calls.stream().map(c -> call(c.id(), "getTaskStatus")).toList();
+        loop.dispatch(reads, Map.of("getTaskStatus", read), context, host);
+        verify(read, times(reads.size())).call("{}");
     }
 
     @Test

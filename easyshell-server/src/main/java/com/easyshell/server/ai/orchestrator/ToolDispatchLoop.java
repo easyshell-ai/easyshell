@@ -17,6 +17,8 @@ import java.util.Map;
 
 /** Execute a frozen model batch only up to its first durable wait. */
 final class ToolDispatchLoop {
+    // Each terminal form creates a durable editor, with independent proof and receipt checks.
+    static final int MAX_FORM_BATCH = 8;
 
     record Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
                       String invocationId, List<AssistantMessage.ToolCall> remainingCalls) {
@@ -62,6 +64,14 @@ final class ToolDispatchLoop {
                    AiToolContext context, Host host, boolean allowSuspension) {
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
         List<Preparation> preparations = new ArrayList<>();
+        if (toolCalls.size() > MAX_FORM_BATCH
+                && toolCalls.stream().anyMatch(call -> toolMap.get(call.name()) instanceof Preparation)) {
+            String error = "{\"status\":\"FORM_BATCH_TOO_LARGE\",\"executed\":false,\"limit\":" + MAX_FORM_BATCH + "}";
+            for (var call : toolCalls) {
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+            }
+            return new Batch(responses, null, preparations);
+        }
         for (int index = 0; index < toolCalls.size(); index++) {
             AssistantMessage.ToolCall call = toolCalls.get(index);
             if (host.cancelled()) break;
