@@ -34,6 +34,33 @@ class ChatRunStoreTest {
     private final DataSourceTransactionManager transactions = new DataSourceTransactionManager(ds);
     private final JdbcChatRunStore store = new JdbcChatRunStore(repository, new ObjectMapper(), transactions);
 
+    @Test void latestReadsOneSessionInOneQueryWithUnfinishedFirstAndStableTies() {
+        jdbc.update("""
+                INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,finished,oldest_sequence,latest_sequence,
+                    content,content_truncated,events_json,created_at,assistant_message_id) VALUES
+                ('first','s','RUNNING',FALSE,1,0,'',FALSE,'[]','2026-01-02',NULL),
+                ('active','s','RUNNING',FALSE,1,0,'partial',FALSE,'[]','2026-01-02',NULL),
+                ('older','s','RUNNING',FALSE,1,0,'',FALSE,'[]','2026-01-01',NULL),
+                ('done','s','COMPLETED',TRUE,1,0,'',FALSE,'[]','2026-01-03',41),
+                ('last','s','FAILED',TRUE,1,0,'final',FALSE,'[]','2026-01-03',42),
+                ('late-insert','s','COMPLETED',TRUE,1,0,'',FALSE,'[]','2026-01-02',43),
+                ('other','t','RUNNING',FALSE,1,0,'',FALSE,'[]','2026-01-04',NULL),
+                ('other-done','t','COMPLETED',TRUE,1,0,'',FALSE,'[]','2026-01-05',42)
+                """);
+        connections.set(0);
+        assertThat(repository.latest("s")).containsExactly(new ChatRunRepository.Row(
+                "active", "s", "RUNNING", 1, 0, "partial", false, "[]", false, null));
+        assertThat(connections).hasValue(1);
+        jdbc.update("UPDATE ai_chat_run_snapshot SET finished=TRUE,status='INTERRUPTED' WHERE session_id='s' AND finished=FALSE");
+        connections.set(0);
+        assertThat(repository.latest("s")).containsExactly(new ChatRunRepository.Row(
+                "last", "s", "FAILED", 1, 0, "final", false, "[]", true, 42L));
+        assertThat(connections).hasValue(1);
+        assertThat(repository.latest("missing")).isEmpty();
+        assertThat(repository.finalized("s", List.of(42L, 41L)))
+                .extracting(ChatRunRepository.Row::id).containsExactly("done", "last");
+    }
+
     @Test void oneLightweightPageUsesActiveFirstThenTimestampThenRunOrder() {
         var runs = new AiChatRuns(store);
         var sessions = new ArrayList<>(IntStream.range(0, 94).mapToObj(n -> "ok-" + n).toList());

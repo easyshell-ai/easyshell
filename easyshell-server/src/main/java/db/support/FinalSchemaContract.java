@@ -534,6 +534,7 @@ public final class FinalSchemaContract {
         checkSendGuards(c, failures);
         checkIndex(c, failures, "ai_inspect_report", "idx_air_analysis_deadline", "postprocess_state", "analysis_deadline", "id");
         checkIndex(c, failures, "ai_chat_session", "idx_chat_session_owner_parent", "user_id", "parent_session_id", "id");
+        ChatHistoryIndexesMigration.verify(c, failures);
         checkIndex(c, failures, "ai_chat_business_draft", "idx_business_draft_run", "run_id", "session_id", "id");
         for (var slot : List.of(
                 Map.entry("ai_chat_business_draft", List.of("id")),

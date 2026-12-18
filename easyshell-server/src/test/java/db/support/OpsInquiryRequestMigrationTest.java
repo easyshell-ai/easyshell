@@ -35,7 +35,7 @@ class OpsInquiryRequestMigrationTest {
             assertThat(inventory(track, connection)).contains("MISSING_TABLE:ai_ops_inquiry_request");
 
             var upgrade = Flyway.configure().dataSource(source).locations(path).load();
-            assertThat(upgrade.migrate().migrationsExecuted).isOne();
+            assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(2);
             upgrade.validate();
             assertThat(inventory(track, connection)).isEmpty();
             assertThat(db.queryForList("SELECT * FROM ai_ops_inquiry_request")).isEmpty();
