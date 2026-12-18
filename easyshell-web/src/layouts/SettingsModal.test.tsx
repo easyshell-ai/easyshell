@@ -71,6 +71,24 @@ const retiredSop = memoryDefinition('ai.sop.enabled', { section: 'sop', defaultV
 const legacyEmbedding = memoryDefinition('ai.memory.embedding-model', { ownerPage: 'advanced', section: 'embedding', visibility: 'diagnostic' });
 
 describe('settings dialog', () => {
+  it('detaches the catalog and resets search across separate openings', async () => {
+    const dialog = (open: boolean) => <MemoryRouter>
+      <ConfigProvider theme={{ token: { motion: false } }}><SettingsModal open={open} onClose={vi.fn()} /></ConfigProvider>
+    </MemoryRouter>;
+    vi.mocked(getSettingCatalog).mockImplementationOnce(() => new Promise(() => {}));
+    const { rerender } = render(dialog(true));
+    fireEvent.change(await screen.findByLabelText('搜索设置'), { target: { value: 'retrieval' } });
+    const signal = vi.mocked(getSettingCatalog).mock.lastCall?.[0];
+    expect(signal?.aborted).toBe(false);
+    rerender(dialog(false));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    window.history.replaceState(null, '', '/overview?settings=usage');
+    rerender(dialog(true));
+    expect(await screen.findByText('usage pane')).toBeTruthy();
+    expect((screen.getByLabelText('搜索设置') as HTMLInputElement).value).toBe('');
+  });
+
   it('shows categories on the left and the selected page on the right', async () => {
     showDialog();
     expect(await screen.findByText('appearance pane')).toBeTruthy();

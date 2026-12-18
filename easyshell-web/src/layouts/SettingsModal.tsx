@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Input, Modal, Spin, Tabs, Typography } from 'antd';
 import {
   ApiOutlined, ApartmentOutlined, ArrowRightOutlined, BulbOutlined, DatabaseOutlined, FileTextOutlined, RobotOutlined,
@@ -72,11 +72,34 @@ function pageForOwner(owner?: string): CategoryKey {
   }
 }
 
-/** ChatGPT/OpenCode-style settings dialog: categories on the left, settings on the right. */
 export default function SettingsModal({ open, onClose }: {
   open: boolean;
   onClose: () => void;
 }) {
+  const { t } = useTranslation();
+  const close = () => {
+    writeCategory(null);
+    onClose();
+  };
+  return <Modal open={open} onCancel={close} footer={null} centered width="var(--settings-dialog-width)"
+    title={t('settingsDialog.title')} destroyOnHidden
+    className="settings-dialog"
+    classNames={{
+      container: 'settings-dialog-panel',
+      header: 'settings-dialog-header',
+      body: 'settings-dialog-viewport',
+      close: 'settings-dialog-close',
+    }}
+    styles={{
+      container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
+      header: { marginBottom: 0 },
+      body: { padding: 0 },
+    }}>
+    <SettingsContent open={open} close={close} />
+  </Modal>;
+}
+
+function SettingsContent({ open, close }: { open: boolean; close: () => void }) {
   const { t, i18n } = useTranslation();
   const [active, setActive] = useState<CategoryKey>(() => readCategory());
   const [query, setQuery] = useState('');
@@ -98,12 +121,11 @@ export default function SettingsModal({ open, onClose }: {
 
   useEffect(() => {
     if (!open) return;
-    setActive(readCategory());
-    setQuery('');
-    setFocusKey(undefined);
-    getSettingCatalog().then(response => {
-      if (response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
-    }).catch(() => setCatalog([]));
+    const request = new AbortController();
+    getSettingCatalog(request.signal).then(response => {
+      if (!request.signal.aborted && response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
+    }).catch(() => { if (!request.signal.aborted) setCatalog([]); });
+    return () => request.abort();
   }, [open]);
 
   useEffect(() => {
@@ -112,6 +134,8 @@ export default function SettingsModal({ open, onClose }: {
 
   useEffect(() => {
     const selectCategory = (event: Event) => {
+      setFocusKey(undefined);
+      setQuery('');
       const category = (event as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
       if (category && CATEGORY_KEYS.includes(category)) setActive(category);
       else setActive(readCategory());
@@ -123,10 +147,10 @@ export default function SettingsModal({ open, onClose }: {
   const selected = categories.some(item => item.key === active) ? active : 'general';
   const selectedLabel = categories.find(item => item.key === selected)?.label;
 
-  const labelFor = (definition: SettingDefinitionVO) => {
+  const labelFor = useCallback((definition: SettingDefinitionVO) => {
     const label = definition.labelKey && i18n.exists(definition.labelKey) ? t(definition.labelKey) : '';
     return label || (definition.descriptionKey && i18n.exists(definition.descriptionKey) ? t(definition.descriptionKey) : definition.key);
-  };
+  }, [i18n, t]);
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -154,11 +178,6 @@ export default function SettingsModal({ open, onClose }: {
     setQuery('');
   };
 
-  const close = () => {
-    writeCategory(null);
-    onClose();
-  };
-
   const content = selected === 'storage' ? <AttachmentLibrary />
     : selected === 'general' ? <AppearanceSettings />
     : selected === 'ai' ? <AiConfig highlightKey={focusKey} />
@@ -170,21 +189,7 @@ export default function SettingsModal({ open, onClose }: {
                  : selected === 'memory' ? <MemorySettings focusKey={focusKey} onNavigate={close} />
                   : <UsageSettings />;
 
-  return <Modal open={open} onCancel={close} footer={null} centered width="var(--settings-dialog-width)"
-    title={t('settingsDialog.title')} destroyOnHidden
-    className="settings-dialog"
-    classNames={{
-      container: 'settings-dialog-panel',
-      header: 'settings-dialog-header',
-      body: 'settings-dialog-viewport',
-      close: 'settings-dialog-close',
-    }}
-    styles={{
-      container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
-      header: { marginBottom: 0 },
-      body: { padding: 0 },
-    }}>
-    <div className="settings-dialog-body">
+  return <div className="settings-dialog-body">
       <div className="settings-dialog-side">
         <div className="settings-dialog-search">
           <Input allowClear size="small" prefix={<SearchOutlined />} value={query}
@@ -216,8 +221,7 @@ export default function SettingsModal({ open, onClose }: {
           {content}
         </Suspense>
       </section>
-    </div>
-  </Modal>;
+    </div>;
 }
 
 function SystemAndAccount({ focusKey }: { focusKey?: string }) {
