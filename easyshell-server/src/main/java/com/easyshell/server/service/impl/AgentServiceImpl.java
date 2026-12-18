@@ -129,28 +129,34 @@ public class AgentServiceImpl implements AgentService {
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
         requireExactId(credential.agentId(), agent.getId());
 
+        // A later arrival may have acquired the identity lock first.
+        if (agent.getLastHeartbeatEpochMs() != null && agent.getLastHeartbeatEpochMs() > received.toEpochMilli()) {
+            return null;
+        }
         agent.setStatus(1);
         agent.setConnectionIp(remoteIp);
         agent.observeHeartbeat(received);
         boolean captured = AgentHeartbeatSample.capture(agent, identity, request, observedAt);
-        var runtime = request.getRuntime();
-        runtimeService.record(agent, runtime, identity == null ? null : identity.generation());
+        // A stale envelope proves connectivity, not the current configuration or a completed restart.
+        var runtime = captured ? request.getRuntime() : null;
+        if (runtime != null) runtimeService.record(agent, runtime, identity.generation());
 
         agentRepository.save(agent);
+        if (!captured) return null;
 
-        var key = new SnapshotKey(agent.getId(), identity == null ? 0 : identity.generation());
+        var key = new SnapshotKey(agent.getId(), identity.generation());
         Instant previous = lastSnapshot.getIfPresent(key);
         if (previous == null || !received.isBefore(previous.plusSeconds(60))) {
             MetricSnapshot snapshot = new MetricSnapshot();
             snapshot.setAgentId(request.getAgentId());
-            snapshot.setCpuUsage(captured ? agent.getCpuUsage() : null);
-            snapshot.setMemUsage(captured ? agent.getMemUsage() : null);
-            snapshot.setDiskUsage(captured ? agent.getDiskUsage() : null);
-            snapshot.setRecordedAt(captured ? agent.getMetricSampledAt() : observedAt);
+            snapshot.setCpuUsage(agent.getCpuUsage());
+            snapshot.setMemUsage(agent.getMemUsage());
+            snapshot.setDiskUsage(agent.getDiskUsage());
+            snapshot.setRecordedAt(agent.getMetricSampledAt());
             metricSnapshotRepository.save(snapshot);
             rememberSnapshot(key, received);
         }
-        return runtime == null || identity == null ? null : new HeartbeatObservation(identity.generation(),
+        return runtime == null ? null : new HeartbeatObservation(identity.generation(),
                 observedAt, runtime.getHostUptimeSeconds(), runtime.getUptimeSeconds());
     }
 
