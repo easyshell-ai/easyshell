@@ -6,7 +6,7 @@ import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
 const mocks = vi.hoisted(() => ({ available: vi.fn(), config: vi.fn(), models: vi.fn(), copilot: vi.fn(), catalog: vi.fn(),
   epoch: 0, listeners: new Set<() => void>() }));
 vi.mock('../api/agent', () => ({ getAvailableProviders: mocks.available }));
-vi.mock('../api/ai', () => ({ getAiConfig: mocks.config, getProviderModels: mocks.models, getProviderCatalog: mocks.catalog, copilotGetStatus: mocks.copilot }));
+vi.mock('../api/ai', () => ({ getAiConfig: mocks.config, getProviderModels: mocks.models, getChatModelCatalog: mocks.catalog, copilotGetStatus: mocks.copilot }));
 vi.mock('../api/request', () => ({ getSessionEpoch: () => mocks.epoch, subscribeSessionEpoch: (listener: () => void) => {
   mocks.listeners.add(listener); return () => mocks.listeners.delete(listener);
 } }));
@@ -23,7 +23,7 @@ beforeEach(() => {
     { id: 'connected-model', name: 'Connected model' }, { id: 'connected-model', name: 'Connected model' }, { id: '' },
   ] });
   mocks.copilot.mockReset().mockResolvedValue({ code: 200, data: { authenticated: false } });
-  mocks.catalog.mockReset().mockResolvedValue({ code: 200, data: [] });
+  mocks.catalog.mockReset().mockResolvedValue({ code: 200, data: { legacyDiscovery: true, groups: [] } });
 });
 afterEach(cleanup);
 
@@ -41,18 +41,13 @@ describe('workspace model configuration', () => {
   });
 
   it('adds catalog connections as independent provider groups', async () => {
-    mocks.catalog.mockResolvedValue({ code: 200, data: [{
-      connection: { id: 'conn_a', displayName: 'Company gateway', enabled: true },
+    mocks.catalog.mockResolvedValue({ code: 200, data: { legacyDiscovery: false, groups: [{
+      provider: 'conn_a', label: 'Company gateway',
       models: [
-        { id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', enabled: true, missing: false },
-        { id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: null, enabled: false, missing: false },
-        { id: 3, connectionId: 'conn_a', modelId: 'bge-m3', enabled: true, missing: false, capabilities: { chat: false } },
-        { id: 4, connectionId: 'conn_a', modelId: 'text-embedding-3-small', enabled: true, missing: false, capabilities: { chat: false } },
-        { id: 6, connectionId: 'conn_a', modelId: 'embed-chat', enabled: true, missing: false, capabilities: { maxTools: 0 } },
-        { id: 7, connectionId: 'conn_a', modelId: 'other', enabled: true, missing: false, capabilities: { chat: false } },
-        { id: 5, connectionId: 'conn_a', modelId: 'model-c', enabled: true, missing: true },
+        { model: 'model-a', label: 'Model A' },
+        { model: 'embed-chat', label: 'embed-chat', capabilities: { maxTools: 0 } },
       ],
-    }] });
+    }] } });
     const { result } = renderHook(useWorkspaceModels);
     await act(async () => {});
     expect(result.current.groups).toEqual([{
@@ -62,6 +57,16 @@ describe('workspace model configuration', () => {
       ],
     }]);
     expect(mocks.catalog).toHaveBeenCalledTimes(1);
+    expect(mocks.available).not.toHaveBeenCalled();
+    expect(mocks.config).not.toHaveBeenCalled();
+    expect(mocks.models).not.toHaveBeenCalled();
+  });
+
+  it('keeps a managed empty catalog empty even if legacy credentials are available', async () => {
+    mocks.catalog.mockResolvedValue({ code: 200, data: { legacyDiscovery: false, groups: [] } });
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current).toMatchObject({ status: 'empty', groups: [], configurationUnavailable: false });
     expect(mocks.available).not.toHaveBeenCalled();
     expect(mocks.config).not.toHaveBeenCalled();
     expect(mocks.models).not.toHaveBeenCalled();
@@ -152,10 +157,9 @@ describe('workspace model configuration', () => {
     await act(async () => {});
     expect(result.current.status).toBe('ready');
 
-    mocks.catalog.mockResolvedValue({ code: 200, data: [{
-      connection: { id: 'conn_new', displayName: 'New provider', enabled: true },
-      models: [{ id: 1, connectionId: 'conn_new', modelId: 'model-new', displayName: 'New model', enabled: true, missing: false }],
-    }] });
+    mocks.catalog.mockResolvedValue({ code: 200, data: { legacyDiscovery: false, groups: [{
+      provider: 'conn_new', label: 'New provider', models: [{ model: 'model-new', label: 'New model' }],
+    }] } });
     act(() => { window.dispatchEvent(new Event(AI_READINESS_CHANGED_EVENT)); });
     await act(async () => {});
 

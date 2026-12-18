@@ -62,6 +62,10 @@ public class ProviderConnectionService {
 
     public record ConnectionCatalog(ConnectionView connection, List<ModelView> models) { }
 
+    public record ChatCatalog(boolean legacyDiscovery, List<ChatGroup> groups) { }
+    public record ChatGroup(String provider, String label, List<ChatOption> models) { }
+    public record ChatOption(String model, String label, ModelCapabilities capabilities) { }
+
     public record ModelRef(String connectionId, String modelId) { }
 
     public record Runtime(String connectionId, String displayName, String protocol, String authType,
@@ -93,19 +97,48 @@ public class ProviderConnectionService {
     }
 
     public List<ConnectionCatalog> catalog() {
-        var connections = repository.listConnections(false).stream()
-                .filter(connection -> connection.enabled())
-                .toList();
-        if (connections.isEmpty()) return List.of();
-        List<String> ids = connections.stream().map(ProviderConnectionRepository.ConnectionRow::id).toList();
-        Map<String, List<ProviderConnectionRepository.ModelRow>> models = new LinkedHashMap<>();
-        for (var model : repository.modelsForConnections(ids)) {
-            models.computeIfAbsent(model.connectionId(), ignored -> new ArrayList<>()).add(model);
-        }
+        var connections = repository.listConnections(false).stream().filter(ProviderConnectionRepository.ConnectionRow::enabled).toList();
+        var models = enabledModels(connections);
         return connections.stream()
                 .map(connection -> new ConnectionCatalog(view(connection),
                         models.getOrDefault(connection.id(), List.of()).stream().map(this::view).toList()))
                 .toList();
+    }
+
+    /** Only the server can distinguish an empty managed catalog from a legacy installation. */
+    public ChatCatalog chatCatalog() {
+        var connections = repository.listConnections(false);
+        if (connections.isEmpty()) return new ChatCatalog(legacyDiscoveryAllowed(defaultRef(DEFAULT_CHAT_KEY)), List.of());
+        var models = enabledModels(connections);
+        var groups = new ArrayList<ChatGroup>();
+        for (var connection : connections) {
+            if (!connection.enabled()) continue;
+            var options = new ArrayList<ChatOption>();
+            for (var row : models.getOrDefault(connection.id(), List.of())) {
+                var limits = capabilities(row, ModelCapabilities.parameters(row.paramsJson()));
+                if (Boolean.FALSE.equals(limits.chat())) continue;
+                String label = row.displayName();
+                options.add(new ChatOption(row.modelId(), label == null || label.isBlank() ? row.modelId() : label, limits));
+            }
+            if (!options.isEmpty()) groups.add(new ChatGroup(connection.id(), connection.displayName(), options));
+        }
+        return new ChatCatalog(false, groups);
+    }
+
+    private boolean legacyDiscoveryAllowed(ModelRef stored) {
+        return stored == null && !migrated();
+    }
+
+    private Map<String, List<ProviderConnectionRepository.ModelRow>> enabledModels(
+            List<ProviderConnectionRepository.ConnectionRow> connections) {
+        var ids = connections.stream().filter(ProviderConnectionRepository.ConnectionRow::enabled)
+                .map(ProviderConnectionRepository.ConnectionRow::id).toList();
+        if (ids.isEmpty()) return Map.of();
+        Map<String, List<ProviderConnectionRepository.ModelRow>> models = new LinkedHashMap<>();
+        for (var model : repository.modelsForConnections(ids)) {
+            models.computeIfAbsent(model.connectionId(), ignored -> new ArrayList<>()).add(model);
+        }
+        return models;
     }
 
     @Transactional
@@ -424,9 +457,9 @@ public class ProviderConnectionService {
     }
 
     private ModelRef firstUsableChatModel(List<ProviderConnectionRepository.ConnectionRow> connections) {
+        var models = enabledModels(connections);
         for (var connection : connections) {
-            if (!connection.enabled()) continue;
-            for (var model : repository.listModels(connection.id(), false)) {
+            for (var model : models.getOrDefault(connection.id(), List.of())) {
                 if (usableForChat(model)) {
                     return new ModelRef(connection.id(), model.modelId());
                 }
@@ -467,7 +500,7 @@ public class ProviderConnectionService {
             ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
             if (!usable(defaultRef)) {
                 var connections = repository.listConnections(false);
-                if (connections.isEmpty() && defaultRef == null && !migrated()) return null;
+                if (connections.isEmpty() && legacyDiscoveryAllowed(defaultRef)) return null;
                 defaultRef = firstUsableChatModel(connections);
                 if (defaultRef == null) throw BusinessException.coded(409, "CHAT_MODEL_UNAVAILABLE");
             }

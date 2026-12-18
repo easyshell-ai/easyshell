@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getAvailableProviders } from '../api/agent';
-import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels, type ModelCapabilities } from '../api/ai';
+import { copilotGetStatus, getAiConfig, getChatModelCatalog, getProviderModels, type ModelCapabilities } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
 
@@ -56,22 +56,17 @@ export function useWorkspaceModels(enabled = true) {
       }
     });
     async function load() {
-      const response = await getProviderCatalog().catch(() => null);
+      const response = await getChatModelCatalog().catch(() => null);
       if (!current()) return;
-      if (response?.code !== 200 || !Array.isArray(response.data)) {
+      if (response?.code !== 200 || !Array.isArray(response.data?.groups)
+          || typeof response.data.legacyDiscovery !== 'boolean') {
         setState({ ...initialState, status: 'error', configurationUnavailable: true });
         return;
       }
-      // Only an explicitly empty registry can use legacy provider discovery.
-      if (response.data.length) {
-        const groups = response.data.flatMap(({ connection, models }) => {
-          if (!connection?.enabled || connection.archived || !Array.isArray(models)) return [];
-          const provider = connection.id;
-          const options = models.filter(model => model.enabled && !model.missing && model.capabilities?.chat !== false)
-            .map(model => ({ provider, model: model.modelId, label: model.displayName || model.modelId,
-              capabilities: model.capabilities }));
-          return options.length ? [{ provider, label: connection.displayName, models: options }] : [];
-        });
+      if (!response.data.legacyDiscovery || response.data.groups.length) {
+        const groups = response.data.groups.map(({ provider, label, models }) => ({
+          provider, label, models: models.map(model => ({ ...model, provider })),
+        }));
         setState({ ...initialState, groups, status: groups.length ? 'ready' : 'empty' });
         return;
       }

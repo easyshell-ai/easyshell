@@ -39,6 +39,11 @@ public class AiProviderController {
         return R.ok(connections.catalog());
     }
 
+    @GetMapping("/chat-catalog")
+    public R<ProviderConnectionService.ChatCatalog> chatCatalog() {
+        return R.ok(connections.chatCatalog());
+    }
+
     @GetMapping("/{id}")
     public R<ProviderConnectionService.ConnectionCatalog> get(@PathVariable String id) {
         var view = connections.list(true).stream().filter(item -> item.id().equals(id)).findFirst()

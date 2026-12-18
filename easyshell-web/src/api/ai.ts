@@ -156,6 +156,19 @@ export function getProviderCatalog(): Promise<ApiResponse<AiProviderCatalog[]>> 
   return request.get('/v1/ai/providers/catalog');
 }
 
+export interface ChatModelCatalog {
+  legacyDiscovery: boolean;
+  groups: Array<{
+    provider: string;
+    label: string;
+    models: Array<{ model: string; label: string; capabilities?: ModelCapabilities }>;
+  }>;
+}
+
+export function getChatModelCatalog(): Promise<ApiResponse<ChatModelCatalog>> {
+  return request.get('/v1/ai/providers/chat-catalog');
+}
+
 export function getProviderConnection(id: string): Promise<ApiResponse<AiProviderCatalog>> {
   return request.get(`/v1/ai/providers/${encodeURIComponent(id)}`);
 }

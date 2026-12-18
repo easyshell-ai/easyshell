@@ -140,9 +140,8 @@ class ProviderConnectionServiceTest {
         when(repository.findModel("conn_a", "removed-model")).thenReturn(Optional.empty());
         when(repository.listConnections(false)).thenReturn(List.of(
                 connection("conn_a", "A", 1, true), connection("conn_b", "B", 1, true)));
-        when(repository.listModels("conn_a", false)).thenReturn(List.of(
-                model(1, "conn_a", "text-embedding-3-small", null, "{\"chat\":false}")));
-        when(repository.listModels("conn_b", false)).thenReturn(List.of(
+        when(repository.modelsForConnections(List.of("conn_a", "conn_b"))).thenReturn(List.of(
+                model(1, "conn_a", "text-embedding-3-small", null, "{\"chat\":false}"),
                 model(2, "conn_b", "chat-model-a", null, null)));
         when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
         when(repository.findModel("conn_b", "chat-model-a"))
@@ -163,7 +162,7 @@ class ProviderConnectionServiceTest {
         when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
         when(repository.findModel("conn_a", "removed-model")).thenReturn(Optional.empty());
         when(repository.listConnections(false)).thenReturn(List.of(connection("conn_b", "B", 1, true)));
-        when(repository.listModels("conn_b", false)).thenReturn(List.of(model(2, "conn_b", "chat-model-a", null, null)));
+        when(repository.modelsForConnections(List.of("conn_b"))).thenReturn(List.of(model(2, "conn_b", "chat-model-a", null, null)));
 
         var defaults = service.modelDefaults();
 
@@ -317,12 +316,36 @@ class ProviderConnectionServiceTest {
     @Test
     void onlyAnAbsentRegistryPermitsLegacyDefaultResolution() {
         when(systemConfigRepository.findByConfigKey(ProviderConnectionService.DEFAULT_CHAT_KEY)).thenReturn(Optional.empty());
+        assertThat(service.chatCatalog().legacyDiscovery()).isTrue();
         assertThat(service.resolveRuntime(null, null)).isNull();
         String marker = ProviderConnectionService.MIGRATION_MARKER;
         when(systemConfigRepository.findByConfigKey(marker)).thenReturn(Optional.of(config(marker, "1")));
+        assertThat(service.chatCatalog().legacyDiscovery()).isFalse();
         assertThatThrownBy(() -> service.resolveRuntime("default", null))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
         verifyNoInteractions(cryptoUtils);
+    }
+
+    @Test
+    void pickerOnlyReturnsChatOptionsAndNeverExposesConnectionSettings() throws Exception {
+        when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, true),
+                connection("conn_b", "B", 1, false), connection("conn_c", "C", 1, true)));
+        when(repository.modelsForConnections(List.of("conn_a", "conn_c"))).thenReturn(List.of(
+                model(1, "conn_a", "unsupported", null, "{\"chat\":false}"),
+                model(2, "conn_c", "embed-chat", 4096, "{\"maxTools\":0}")));
+        var catalog = service.chatCatalog();
+        assertThat(catalog.legacyDiscovery()).isFalse();
+        assertThat(catalog.groups()).containsExactly(new ProviderConnectionService.ChatGroup("conn_c", "C", List.of(
+                new ProviderConnectionService.ChatOption("embed-chat", "embed-chat", new ModelCapabilities(0, 4096, null, null, null, null)))));
+        assertThat(new ObjectMapper().writeValueAsString(catalog)).doesNotContain("cipher", "baseUrl", "paramsJson", "capabilitiesJson");
+        verifyNoInteractions(cryptoUtils, discovery);
+    }
+
+    @Test
+    void disabledRegistryIsAnAuthoritativeEmptyCatalog() {
+        when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, false)));
+        assertThat(service.chatCatalog()).isEqualTo(new ProviderConnectionService.ChatCatalog(false, List.of()));
+        verify(repository, org.mockito.Mockito.never()).modelsForConnections(any());
     }
 
     @Test
@@ -330,7 +353,7 @@ class ProviderConnectionServiceTest {
         var connection = connection("conn_a", "A", 1, true);
         var disabled = model(1, "conn_a", "model-a", null, "{\"chat\":false}");
         when(repository.listConnections(false)).thenReturn(List.of(connection));
-        when(repository.listModels("conn_a", false)).thenReturn(List.of(disabled));
+        when(repository.modelsForConnections(List.of("conn_a"))).thenReturn(List.of(disabled));
         assertThatThrownBy(() -> service.resolveRuntime(null, null))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
         String key = ProviderConnectionService.DEFAULT_CHAT_KEY;
@@ -346,7 +369,7 @@ class ProviderConnectionServiceTest {
     void runtimeFallsBackToTheFirstUsableModelWhenNoDefaultIsConfigured() {
         when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat")).thenReturn(Optional.empty());
         when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, true)));
-        when(repository.listModels("conn_a", false)).thenReturn(List.of(model(1, "conn_a", "model-a", null, null)));
+        when(repository.modelsForConnections(List.of("conn_a"))).thenReturn(List.of(model(1, "conn_a", "model-a", null, null)));
         when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
         when(repository.findModel("conn_a", "model-a"))
                 .thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
