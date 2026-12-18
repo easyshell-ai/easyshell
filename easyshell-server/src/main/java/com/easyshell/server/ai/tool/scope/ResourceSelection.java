@@ -20,9 +20,9 @@ public record ResourceSelection(ResourceScope parentProof, List<HostTarget> sele
         if (parentProof.resourceType() != ResourceType.CLUSTER) {
             throw new IllegalArgumentException("Cluster parent proof required");
         }
-        var ids = new HashSet<String>();
+        var available = new HashSet<>(parentProof.hosts());
         for (HostTarget host : selectedHosts) {
-            if (host == null || !ids.add(host.hostId()) || !parentProof.hosts().contains(host)) {
+            if (host == null || !available.remove(host)) {
                 throw new BusinessException(400, "Selected host is outside parent proof or duplicated");
             }
         }
@@ -49,7 +49,7 @@ public record ResourceSelection(ResourceScope parentProof, List<HostTarget> sele
     public ResourceSelection narrow(Collection<String> requestedIds) {
         if (requestedIds == null) return this;
         var child = select(parentProof, requestedIds);
-        if (!selectedHosts.containsAll(child.selectedHosts())) {
+        if (!new HashSet<>(selectedHosts).containsAll(child.selectedHosts())) {
             throw new BusinessException(403, "Delegated selection cannot expand parent selection");
         }
         return child;

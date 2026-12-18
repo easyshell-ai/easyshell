@@ -40,6 +40,8 @@ class ResourceSelectionTest {
         assertThatThrownBy(() -> selection.selectedHosts().clear()).isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> new ResourceSelection(proof, List.of(new ResourceScope.HostTarget("a", 99))))
                 .hasMessageContaining("outside parent proof");
+        assertThatThrownBy(() -> new ResourceSelection(proof, List.of(proof.hosts().get(0), proof.hosts().get(0))))
+                .hasMessageContaining("duplicated");
         assertThatThrownBy(() -> ResourceSelection.select(proof, List.of("a", "a"))).hasMessageContaining("duplicate");
         assertThatThrownBy(() -> ResourceSelection.select(proof, List.of("other"))).hasMessageContaining("outside workspace");
     }
