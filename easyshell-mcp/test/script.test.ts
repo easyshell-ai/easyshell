@@ -55,7 +55,7 @@ it("preserves unfiltered library lists, filters summaries, and reads content onl
   const content = ": {{ filesystem }}";
   backend.mockImplementation((url) => {
     switch (url.pathname) {
-      case "/api/v1/script/list": return ok(scripts);
+      case "/api/v1/script/user-scripts": return ok(scripts);
       case `/api/v1/script/${scriptId}`: return ok({ ...summary, content, createdBy: 3 });
       case `/api/v1/script/${scriptId}/parameters`: return ok(["filesystem"]);
       default: throw new Error(`Unexpected route: ${url.pathname}`);
@@ -68,8 +68,8 @@ it("preserves unfiltered library lists, filters summaries, and reads content onl
   expect(await call("get_script_detail", { scriptId, includeContent: true })).toEqual(textResult({ ...summary, content }));
   expect(await call("get_script_parameters", { scriptId })).toEqual(textResult(["filesystem"]));
   expect(backend.mock.calls.map(([url, init]) => [init.method, url.pathname + url.search])).toEqual([
-    ["GET", "/api/v1/script/list"],
-    ["GET", "/api/v1/script/list"],
+    ["GET", "/api/v1/script/user-scripts"],
+    ["GET", "/api/v1/script/user-scripts"],
     ["GET", `/api/v1/script/${scriptId}`],
     ["GET", `/api/v1/script/${scriptId}`],
     ["GET", `/api/v1/script/${scriptId}/parameters`],
