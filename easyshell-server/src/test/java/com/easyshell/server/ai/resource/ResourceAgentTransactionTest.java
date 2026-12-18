@@ -36,6 +36,8 @@ class ResourceAgentTransactionTest {
     @Test void currentScopeApisRequireExistingWritableReadCommittedTransaction() {
         try (var f = new Fixture()) {
             var frozen = f.service.resolveOrCreate(ResourceType.HOST, "h", f.auth, "test").scope().orElseThrow();
+            assertThat(f.service.resolveHosts(List.of("h"), f.auth, "test")).containsExactly(frozen);
+            assertThat(f.service.revalidateReadScopes(List.of(frozen))).containsExactly(frozen);
             assertThatThrownBy(() -> f.service.requireExactReadScopeInCurrentTransaction(frozen))
                     .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
             assertThatThrownBy(() -> f.service.resolveCurrentReadScopeInCurrentTransaction(frozen.resourceAgentId(), 1L, "test"))
@@ -51,6 +53,7 @@ class ResourceAgentTransactionTest {
             tx.executeWithoutResult(status -> {
                 assertThat(f.service.resolveCurrentReadScopeInCurrentTransaction(frozen.resourceAgentId(), 1L, "test")).isEqualTo(frozen);
                 assertThat(f.service.requireExactReadScopeInCurrentTransaction(frozen)).isEqualTo(frozen);
+                assertThat(f.service.requireExactReadScopesInCurrentTransaction(List.of(frozen))).containsExactly(frozen);
                 ResourceScope actual = f.service.withCurrentScopeInCurrentTransaction(frozen, scope -> scope);
                 assertThat(actual).isEqualTo(frozen);
             });

@@ -52,7 +52,7 @@ class BoundResourceChatRunnerTest {
     private final OrchestrationRun run = new OrchestrationRun();
 
     @BeforeEach void setup() throws Exception {
-        when(revalidator.revalidateReadScope(scope)).thenReturn(scope);
+        when(revalidator.revalidateReadScopes(List.of(scope))).thenReturn(List.of(scope));
         var access = new ScopedToolAccess(mock(LiteUserAccess.class), revalidator);
         var filter = new SensitiveDataFilter();
         var factory = new ScopedReadToolFactory(access, hosts, hostTags, tags, clusters,
@@ -183,13 +183,13 @@ class BoundResourceChatRunnerTest {
         });
         assertThat(collect(false)).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
                 .singleElement().satisfies(event -> assertThat(event.getToolResult()).contains("NOT_BOUND"));
-        verify(revalidator, atLeast(3)).revalidateReadScope(scope);
+        verify(revalidator, atLeast(3)).revalidateReadScopes(List.of(scope));
         verifyNoInteractions(hosts);
     }
 
     @Test void scopeChangeBeforeModelOutputReleasePreventsContent() {
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> Flux.just(text("must not escape"))
-                .doOnComplete(() -> when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("secret"))));
+                .doOnComplete(() -> when(revalidator.revalidateReadScopes(List.of(scope))).thenThrow(new IllegalStateException("secret"))));
         var events = collect(true);
         assertThat(run.isFailed()).isTrue();
         assertThat(run.response()).isEmpty();
@@ -249,7 +249,7 @@ class BoundResourceChatRunnerTest {
     }
 
     @Test void failedActorOrScopeRejectsEvenWithoutToolsBeforeModelAdmission() {
-        when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("revoked"));
+        when(revalidator.revalidateReadScopes(List.of(scope))).thenThrow(new IllegalStateException("revoked"));
         var events = collect(false);
         assertThat(events).extracting(AgentEvent::getType).containsExactly(AgentEvent.Type.SESSION, AgentEvent.Type.ERROR);
         verifyNoInteractions(models, model, hosts);
@@ -329,7 +329,7 @@ class BoundResourceChatRunnerTest {
 
     @Test void revocationDuringReadWithholdsDataAndPreventsNextModelRound() {
         when(hosts.findById("h1")).thenAnswer(invocation -> {
-            when(revalidator.revalidateReadScope(scope)).thenThrow(new IllegalStateException("revoked"));
+            when(revalidator.revalidateReadScopes(List.of(scope))).thenThrow(new IllegalStateException("revoked"));
             var stale = new Agent();
             stale.setId("h1");
             stale.setHostname("stale-host");

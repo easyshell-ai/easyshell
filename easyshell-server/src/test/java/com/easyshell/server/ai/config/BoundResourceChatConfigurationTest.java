@@ -71,13 +71,13 @@ class BoundResourceChatConfigurationTest {
         var scope = new ResourceScope("resource-host", ResourceType.HOST, "h1", 3L, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("h1", 3L)));
         var toolContext = new AiToolContext(7L, "ip", "session", new AiToolContext.Resource(scope));
-        when(resources.revalidateReadScope(scope)).thenReturn(scope);
+        when(resources.revalidateReadScopes(List.of(scope))).thenReturn(List.of(scope));
 
         context.run(application -> {
             assertThat(application).hasNotFailed();
             assertThat(application.getBean(ScopedToolAccess.class).requireReadable(toolContext)).isSameAs(scope);
             verify(users).requireActive(7L);
-            verify(resources).revalidateReadScope(scope);
+            verify(resources).revalidateReadScopes(List.of(scope));
             verifyNoInteractions(hosts, hostTags, tags, clusters, customFields);
         });
     }

@@ -33,7 +33,7 @@ class ScopedResourceReaderTest {
 
     @BeforeEach
     void setup() {
-        when(revalidator.revalidateReadScope(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(revalidator.revalidateReadScopes(any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     @Test
@@ -56,7 +56,7 @@ class ScopedResourceReaderTest {
         verify(hosts, times(3)).findById("h1");
         verify(hosts, times(3)).findById("h2");
         verifyNoMoreInteractions(hosts);
-        verify(revalidator, times(6)).revalidateReadScope(scope);
+        verify(revalidator, times(6)).revalidateReadScopes(List.of(scope));
     }
 
     @Test void selectionFiltersInventoryAggregatesTagsAndClusterMembersButRevalidatesFullProof() {
@@ -78,7 +78,7 @@ class ScopedResourceReaderTest {
         assertThrows(BusinessException.class, () -> reader.getHostTags(selected, "outside"));
         verify(hosts, never()).findById("outside");
         verifyNoInteractions(hostTags, tags);
-        verify(revalidator, atLeast(6)).revalidateReadScope(proof);
+        verify(revalidator, atLeast(6)).revalidateReadScopes(List.of(proof));
         var factory = new ScopedReadToolFactory(new ScopedToolAccess(users, revalidator), hosts, hostTags, tags,
                 clusters, new com.fasterxml.jackson.databind.ObjectMapper(),
                 new com.easyshell.server.ai.security.SensitiveDataFilter());
@@ -149,7 +149,7 @@ class ScopedResourceReaderTest {
     void directReaderRechecksAfterQueryAndAgainOnLaterReads() {
         var scope = scope(List.of(new ResourceScope.HostTarget("h1", 3)));
         when(hosts.findById("h1")).thenReturn(Optional.of(host("h1", 1, 20.0)));
-        when(revalidator.revalidateReadScope(scope)).thenReturn(scope).thenReturn(scope(List.of()));
+        when(revalidator.revalidateReadScopes(List.of(scope))).thenReturn(List.of(scope)).thenReturn(List.of(scope(List.of())));
         assertThrows(BusinessException.class, () -> reader.listHosts(context(scope)));
         verify(hosts).findById("h1");
         clearInvocations(hosts);
@@ -162,7 +162,7 @@ class ScopedResourceReaderTest {
         var expected = scope(List.of(new ResourceScope.HostTarget("h1", 3)));
         var changed = new ResourceScope("ra-cluster", ResourceType.CLUSTER, "12", 0, 7L, "test",
                 expected.hosts(), 2);
-        when(revalidator.revalidateReadScope(expected)).thenReturn(changed);
+        when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(changed));
 
         assertThrows(BusinessException.class, () -> reader.listHosts(context(expected)));
         verifyNoInteractions(hosts, hostTags, tags, clusters);

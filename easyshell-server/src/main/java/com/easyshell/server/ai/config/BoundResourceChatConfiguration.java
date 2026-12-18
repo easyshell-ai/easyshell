@@ -20,7 +20,7 @@ public class BoundResourceChatConfiguration {
 
     @Bean
     ScopedToolAccess scopedToolAccess(LiteUserAccess users, ResourceAgentService resources) {
-        return new ScopedToolAccess(users, resources::revalidateReadScope);
+        return new ScopedToolAccess(users, resources::revalidateReadScopes);
     }
 
     @Bean

@@ -41,15 +41,21 @@ class HostSelectionTest {
         var revalidator = mock(ScopeRevalidator.class);
         var access = new ScopedToolAccess(users, revalidator);
         var a = proof("a", 3); var b = proof("b", 4); var ctx = context(b, a);
-        when(revalidator.revalidateReadScope(a)).thenReturn(a);
-        when(revalidator.revalidateReadScope(b)).thenReturn(proof("b", 5));
+        var expected = List.of(a, b);
+        var changed = List.of(a, proof("b", 5));
+        when(revalidator.revalidateReadScopes(expected)).thenReturn(changed).thenReturn(expected).thenReturn(changed);
         var query = mock(java.util.function.Supplier.class);
         assertThatThrownBy(() -> access.readBound(ctx, query)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(query);
-        when(revalidator.revalidateReadScope(b)).thenReturn(b).thenReturn(proof("b", 5));
+        verify(revalidator).revalidateReadScopes(expected);
+        clearInvocations(revalidator);
         when(query.get()).thenReturn("must not escape");
         assertThatThrownBy(() -> access.readBound(ctx, query)).isInstanceOf(BusinessException.class);
-        verify(query).get();
+        var order = inOrder(revalidator, query);
+        order.verify(revalidator).revalidateReadScopes(expected);
+        order.verify(query).get();
+        order.verify(revalidator).revalidateReadScopes(expected);
+        verifyNoMoreInteractions(revalidator, query);
     }
 
     @Test void inventoryAggregatesOnlySelectedHostsAndClusterReadsFailBeforeRepository() {

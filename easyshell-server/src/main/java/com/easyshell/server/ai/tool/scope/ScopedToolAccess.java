@@ -32,16 +32,12 @@ public final class ScopedToolAccess {
         }
         try { users.requireActive(context.userId()); }
         catch (RuntimeException failure) { throw new BusinessException(403, "Resource read scope unavailable"); }
-        for (var proof : ResourceScopes.parentProofs(context.scope())) {
-            requireExact(context, proof);
-        }
-    }
-
-    private void requireExact(AiToolContext context, ResourceScope expected) {
-        validateResource(context, expected);
-        ResourceScope actual;
+        var expected = ResourceScopes.parentProofs(context.scope());
+        if (expected.isEmpty()) return;
+        expected.forEach(proof -> validateResource(context, proof));
+        List<ResourceScope> actual;
         try {
-            actual = revalidator.revalidateReadScope(expected);
+            actual = revalidator.revalidateReadScopes(expected);
         } catch (RuntimeException failure) {
             // This callback boundary must not expose database or provider diagnostics.
             throw new BusinessException(403, "Resource read scope unavailable");

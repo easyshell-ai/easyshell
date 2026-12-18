@@ -38,7 +38,7 @@ class ScopedOperationToolFactoryTest {
             new ObjectMapper(), new SensitiveDataFilter());
 
     @BeforeEach void setup() {
-        when(revalidator.revalidateReadScope(any())).thenAnswer(call -> call.getArgument(0));
+        when(revalidator.revalidateReadScopes(any())).thenAnswer(call -> call.getArgument(0));
         when(calls.execute(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             try { return call.<Supplier<String>>getArgument(2).get(); }
             catch (BusinessException denied) {
@@ -95,7 +95,7 @@ class ScopedOperationToolFactoryTest {
         assertTrue(invoke(callback, script()).contains("DISPATCHED"));
         verify(tasks).createAndDispatchSelected(any(), eq(7L), eq(selection));
         assertThrows(RuntimeException.class, () -> invoke(callback, script().replace("host", "outside")));
-        when(revalidator.revalidateReadScope(other)).thenReturn(null);
+        when(revalidator.revalidateReadScopes(proofs)).thenReturn(List.of(scope));
         assertThrows(RuntimeException.class, () -> invoke(callback, script()));
         verify(tasks, times(1)).createAndDispatchSelected(any(), anyLong(), any());
         verify(tasks, never()).createAndDispatch(any(), anyLong());
@@ -194,8 +194,8 @@ class ScopedOperationToolFactoryTest {
     @Test void outsideHostAndChangedScopeNeverDispatch() {
         var callback = tool("executeScript");
         assertThrows(RuntimeException.class, () -> invoke(callback, script().replace("host", "outside")));
-        when(revalidator.revalidateReadScope(scope)).thenReturn(new ResourceScope("resource", ResourceType.HOST,
-                "host", 6L, 7L, "ip", List.of(new ResourceScope.HostTarget("host", 6L))));
+        when(revalidator.revalidateReadScopes(List.of(scope))).thenReturn(List.of(new ResourceScope("resource", ResourceType.HOST,
+                "host", 6L, 7L, "ip", List.of(new ResourceScope.HostTarget("host", 6L)))));
         assertThrows(RuntimeException.class, () -> invoke(callback, script()));
         verifyNoInteractions(tasks, calls);
     }
@@ -205,8 +205,8 @@ class ScopedOperationToolFactoryTest {
                 7L, "ip", List.of(new ResourceScope.HostTarget("host", 5L)), 2L);
         var actor = new AiToolContext(7L, "ip", "session", new AiToolContext.Resource(cluster));
         var callback = Arrays.stream(factory.callbacks(actor)).filter(c -> c.getToolDefinition().name().equals("executeScript")).findFirst().orElseThrow();
-        when(revalidator.revalidateReadScope(cluster)).thenReturn(new ResourceScope("resource", ResourceType.CLUSTER,
-                "12", 0, 7L, "ip", cluster.hosts(), 3L));
+        when(revalidator.revalidateReadScopes(List.of(cluster))).thenReturn(List.of(new ResourceScope("resource", ResourceType.CLUSTER,
+                "12", 0, 7L, "ip", cluster.hosts(), 3L)));
         assertThrows(RuntimeException.class, () -> invoke(callback, script()));
         verifyNoInteractions(tasks, calls);
     }
@@ -276,7 +276,7 @@ class ScopedOperationToolFactoryTest {
         verify(tasks).createAndDispatch(request.capture(), eq(7L), any(DispatchSource.class), eq(parent));
         assertEquals(List.of("host"), request.getValue().getAgentIds());
         assertEquals(2, parent.hosts().size());
-        verify(revalidator, atLeastOnce()).revalidateReadScope(parent);
+        verify(revalidator, atLeastOnce()).revalidateReadScopes(List.of(parent));
     }
 
     @Test void modelCannotExpandSelectedTargetsToOtherParentMembers() {
@@ -300,9 +300,9 @@ class ScopedOperationToolFactoryTest {
         var parent = clusterProof();
         assertEquals(0, factory.callbacks(selected(parent, List.of())).length);
         var callback = tool(selected(parent, List.of("host")), "executeScript");
-        when(revalidator.revalidateReadScope(parent)).thenReturn(new ResourceScope("resource", ResourceType.CLUSTER,
+        when(revalidator.revalidateReadScopes(List.of(parent))).thenReturn(List.of(new ResourceScope("resource", ResourceType.CLUSTER,
                 "12", 0, 7L, "ip", List.of(new ResourceScope.HostTarget("host", 5L),
-                new ResourceScope.HostTarget("other", 9L)), 2L));
+                new ResourceScope.HostTarget("other", 9L)), 2L)));
         assertThrows(RuntimeException.class, () -> invoke(callback, script()));
         verifyNoInteractions(tasks, calls);
     }

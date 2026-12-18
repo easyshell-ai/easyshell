@@ -142,7 +142,7 @@ class ResourcePrimaryExecutionTest {
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Selected(selection));
         var users = mock(com.easyshell.server.security.LiteUserAccess.class);
         var revalidator = mock(ScopeRevalidator.class);
-        when(revalidator.revalidateReadScope(proof)).thenReturn(proof);
+        when(revalidator.revalidateReadScopes(List.of(proof))).thenReturn(List.of(proof));
         engine.setScopedToolAccess(new ScopedToolAccess(users, revalidator));
         var reads = mock(ScopedReadToolFactory.class);
         when(reads.createBound(context)).thenReturn(new ToolCallback[0]);
@@ -154,12 +154,12 @@ class ResourcePrimaryExecutionTest {
         assertThat(Arrays.stream(engine.executionCallbacks(context, true)).map(c -> c.getToolDefinition().name()))
                 .containsExactly("delegateTask");
         assertThat(engine.resourceContext(context.scope())).contains("selected-host").doesNotContain("unselected-host", "parentProof");
-        verify(revalidator).revalidateReadScope(same(proof));
+        verify(revalidator).revalidateReadScopes(argThat(scopes -> scopes.size() == 1 && scopes.get(0) == proof));
         verify(reads).createBound(same(context));
         verify(operations).callbacks(same(context));
 
         var changed = new ResourceScope("resource", ResourceType.CLUSTER, "42", 0, 7L, "ip", proof.hosts(), 4);
-        when(revalidator.revalidateReadScope(proof)).thenReturn(changed);
+        when(revalidator.revalidateReadScopes(List.of(proof))).thenReturn(List.of(changed));
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessageContaining("scope changed");
     }
 
@@ -170,14 +170,14 @@ class ResourcePrimaryExecutionTest {
                 new AiToolContext.Selected(ResourceSelection.select(proof, List.of())));
         var users = mock(com.easyshell.server.security.LiteUserAccess.class);
         var revalidator = mock(ScopeRevalidator.class);
-        when(revalidator.revalidateReadScope(proof)).thenReturn(proof);
+        when(revalidator.revalidateReadScopes(List.of(proof))).thenReturn(List.of(proof));
         engine.setScopedToolAccess(new ScopedToolAccess(users, revalidator));
         var reads = mock(ScopedReadToolFactory.class);
         var operations = mock(ScopedOperationCallbacks.class);
         engine.setScopedReadTools(reads);
         engine.setWorkspaceOperations(operations);
         assertNoHostAccess(engine, selected);
-        verify(revalidator).revalidateReadScope(same(proof));
+        verify(revalidator).revalidateReadScopes(argThat(scopes -> scopes.size() == 1 && scopes.get(0) == proof));
         verifyNoInteractions(reads, operations);
         assertThat(engine.resourceContext(selected.scope())).doesNotContain("\"host\"");
     }
@@ -196,7 +196,7 @@ class ResourcePrimaryExecutionTest {
         var context = new AiToolContext(7L, "ip", "parent", new AiToolContext.Hosts(
                 new com.easyshell.server.ai.tool.scope.HostSelection(List.of(proof))));
         var revalidator = mock(ScopeRevalidator.class);
-        when(revalidator.revalidateReadScope(proof)).thenReturn(proof);
+        when(revalidator.revalidateReadScopes(List.of(proof))).thenReturn(List.of(proof));
         engine.setScopedToolAccess(new ScopedToolAccess(mock(com.easyshell.server.security.LiteUserAccess.class), revalidator));
         var reads = mock(ScopedReadToolFactory.class);
         when(reads.createBound(context)).thenReturn(new ToolCallback[0]);
@@ -209,7 +209,7 @@ class ResourcePrimaryExecutionTest {
         var empty = new AiToolContext(7L, "ip", "parent", new AiToolContext.Hosts(
                 new com.easyshell.server.ai.tool.scope.HostSelection(List.of())));
         assertNoHostAccess(engine, empty);
-        when(revalidator.revalidateReadScope(proof)).thenReturn(null);
+        when(revalidator.revalidateReadScopes(List.of(proof))).thenReturn(null);
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessageContaining("scope changed");
     }
 }

@@ -24,7 +24,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,7 +43,7 @@ class ScopedReadToolFactoryTest {
 
     @BeforeEach
     void setup() {
-        when(revalidator.revalidateReadScope(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(revalidator.revalidateReadScopes(any())).thenAnswer(invocation -> invocation.getArgument(0));
         Agent host = new Agent();
         host.setId("h1");
         host.setHostname("password=synthetic-host-secret");
@@ -66,7 +65,7 @@ class ScopedReadToolFactoryTest {
         assertNull(json.get(0).get("registeredAt"));
         assertNull(json.get(0).get("connectionIp"));
         verify(hosts, never()).findAll();
-        verify(revalidator, times(3)).revalidateReadScope(any());
+        verify(revalidator, times(3)).revalidateReadScopes(List.of(hostScope(7L)));
     }
 
     @Test void globalHostSelectionRegistersOnlyHostReadsAndEmptyRegistersNothing() {
@@ -80,19 +79,19 @@ class ScopedReadToolFactoryTest {
     void transactionalReaderChecksOnlyCurrentTransactionRouteBeforeAndAfterQuery() {
         var resources = mock(ResourceAgentService.class);
         var scope = hostScope(7L);
-        when(resources.requireExactReadScopeInCurrentTransaction(scope)).thenReturn(scope);
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(scope))).thenReturn(List.of(scope));
 
         var reader = factory.transactionalReader(users, resources);
         assertEquals("h1", reader.listHosts(context(scope)).get(0).id());
 
         InOrder order = inOrder(users, resources, hosts);
         order.verify(users).requireActive(7L);
-        order.verify(resources).requireExactReadScopeInCurrentTransaction(scope);
+        order.verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
         order.verify(hosts).findById("h1");
         order.verify(users).requireActive(7L);
-        order.verify(resources).requireExactReadScopeInCurrentTransaction(scope);
+        order.verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
         verifyNoInteractions(revalidator);
-        verify(resources, never()).revalidateReadScope(any());
+        verify(resources, never()).revalidateReadScopes(any());
         verifyNoMoreInteractions(resources);
     }
 
@@ -100,30 +99,30 @@ class ScopedReadToolFactoryTest {
     void transactionalReaderHasNoFallbackWhenCurrentTransactionCheckFails() {
         var resources = mock(ResourceAgentService.class);
         var scope = hostScope(7L);
-        when(resources.requireExactReadScopeInCurrentTransaction(scope))
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(scope)))
                 .thenThrow(new IllegalStateException("Transaction required"));
 
         var reader = factory.transactionalReader(users, resources);
         assertThrows(BusinessException.class, () -> reader.listHosts(context(scope)));
 
         verifyNoInteractions(revalidator, hosts, hostTags, tags, clusters);
-        verify(resources, never()).revalidateReadScope(any());
+        verify(resources, never()).revalidateReadScopes(any());
     }
 
     @Test
     void transactionalReaderDiscardsResultWhenFinalTransactionCheckFails() {
         var resources = mock(ResourceAgentService.class);
         var scope = hostScope(7L);
-        when(resources.requireExactReadScopeInCurrentTransaction(scope)).thenReturn(scope)
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(scope))).thenReturn(List.of(scope))
                 .thenThrow(new BusinessException(409, "Scope changed"));
 
         var reader = factory.transactionalReader(users, resources);
         assertThrows(BusinessException.class, () -> reader.listHosts(context(scope)));
 
         verify(hosts).findById("h1");
-        verify(resources, times(2)).requireExactReadScopeInCurrentTransaction(scope);
+        verify(resources, times(2)).requireExactReadScopesInCurrentTransaction(List.of(scope));
         verifyNoInteractions(revalidator);
-        verify(resources, never()).revalidateReadScope(any());
+        verify(resources, never()).revalidateReadScopes(any());
     }
 
     @Test
@@ -191,7 +190,7 @@ class ScopedReadToolFactoryTest {
                 clusterScope(List.of()),
                 clusterScope(List.of(new ResourceScope.HostTarget("h1", 4))),
                 clusterScope(List.of(new ResourceScope.HostTarget("h1", 3), new ResourceScope.HostTarget("h2", 1))))) {
-            when(revalidator.revalidateReadScope(expected)).thenReturn(changed);
+            when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(changed));
             assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
         }
         verifyNoInteractions(hosts, hostTags, tags, clusters);
@@ -201,10 +200,9 @@ class ScopedReadToolFactoryTest {
     void scopeChangeDuringReadPreventsOutputRelease() {
         ResourceScope expected = hostScope(7L);
         ToolCallback[] callbacks = factory.createBound(context(expected));
-        AtomicInteger calls = new AtomicInteger();
-        when(revalidator.revalidateReadScope(expected)).thenAnswer(invocation -> calls.incrementAndGet() == 1
-                ? expected : new ResourceScope("ra-host", ResourceType.HOST, "h1", 4, 7L, "test",
-                List.of(new ResourceScope.HostTarget("h1", 4))));
+        var changed = new ResourceScope("ra-host", ResourceType.HOST, "h1", 4, 7L, "test",
+                List.of(new ResourceScope.HostTarget("h1", 4)));
+        when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(expected)).thenReturn(List.of(changed));
         assertThrows(RuntimeException.class, () -> tool(callbacks, "listHosts").call("{}"));
         verify(hosts).findById("h1");
     }
@@ -214,14 +212,14 @@ class ScopedReadToolFactoryTest {
         ResourceScope expected = hostScope(7L);
         ToolCallback[] callbacks = factory.createBound(context(expected));
         clearInvocations(revalidator);
-        when(revalidator.revalidateReadScope(expected)).thenReturn(expected)
+        when(revalidator.revalidateReadScopes(List.of(expected))).thenReturn(List.of(expected))
                 .thenThrow(new BusinessException(409, "Resource template unavailable"));
 
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> tool(callbacks, "listHosts").call("{}"));
 
         verify(hosts).findById("h1");
-        verify(revalidator, times(2)).revalidateReadScope(expected);
+        verify(revalidator, times(2)).revalidateReadScopes(List.of(expected));
         for (Throwable current = failure; current != null; current = current.getCause()) {
             assertFalse(String.valueOf(current.getMessage()).contains("synthetic-host-secret"));
             assertFalse(String.valueOf(current.getMessage()).contains("192.0.2.1"));

@@ -272,6 +272,7 @@ class AiDelegatedSessionWriterTest {
         var proof = new ResourceScope("host-resource", ResourceType.HOST, "host", 3, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("host", 3)));
         var scope = new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(List.of(proof)));
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(proof))).thenReturn(List.of(proof));
         var childContext = create(new AiToolContext(7L, "ip", "parent", scope), definition(), "task", "prompt");
         var saved = ArgumentCaptor.forClass(AiChatSession.class);
         verify(sessions).saveAndFlush(saved.capture());
@@ -286,9 +287,11 @@ class AiDelegatedSessionWriterTest {
         assertThat(transcript.getAllValues().get(0).getProcessData()).contains("HOST_SELECTION");
         when(messages.findBySessionIdOrderByCreatedAtAsc(child.getId())).thenReturn(transcript.getAllValues());
         writer.requireExecution(childContext);
-        verify(resources, times(2)).requireExactReadScopeInCurrentTransaction(proof);
+        verify(resources, times(2)).requireExactReadScopesInCurrentTransaction(List.of(proof));
         var changed = new ResourceScope("host-resource", ResourceType.HOST, "host", 4, 7L, "ip",
                 List.of(new ResourceScope.HostTarget("host", 4)));
+        // A newly valid host generation still cannot replace the child's frozen proof.
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(changed))).thenReturn(List.of(changed));
         for (var replacement : List.<AiToolContext.Scope>of(new AiToolContext.Global(),
                 new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(List.of(changed))))) {
             var context = new AiToolContext(7L, "ip", child.getId(), replacement);
@@ -297,7 +300,7 @@ class AiDelegatedSessionWriterTest {
                     .hasMessageContaining("frozen scope changed");
         }
         verify(sessions, times(1)).saveAndFlush(any());
-        when(resources.requireExactReadScopeInCurrentTransaction(proof)).thenReturn(changed);
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(proof))).thenReturn(List.of(changed));
         assertThatThrownBy(() -> writer.requireExecution(childContext)).hasMessageContaining("resource scope changed");
     }
 

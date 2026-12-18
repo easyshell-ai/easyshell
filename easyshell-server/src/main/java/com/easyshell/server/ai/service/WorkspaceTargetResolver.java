@@ -24,41 +24,6 @@ public class WorkspaceTargetResolver {
     private final LiteUserAccess users;
     private final AiSessionWorkspaceService workspaces;
 
-    /** Prepared selection-aware interface. Consumers MUST enforce selection on every tool,
-     * aggregate and delegate before switching from the legacy full-cluster capture method. */
-    public record SelectedCapture(Long workspaceClusterId, String sessionId,
-            com.easyshell.server.ai.tool.scope.ResourceSelection selection) {
-        public SelectedCapture {
-            Objects.requireNonNull(selection);
-            if (workspaceClusterId == null || workspaceClusterId <= 0 || sessionId == null || sessionId.isBlank()
-                    || !workspaceClusterId.toString().equals(selection.parentProof().resourceId())) {
-                throw new IllegalArgumentException("Workspace selection identity mismatch");
-            }
-        }
-
-        public boolean hasHosts() { return !selection.selectedHosts().isEmpty(); }
-    }
-
-    /** Strict subsets are accepted here without dropping the complete trusted parent proof. */
-    public SelectedCapture captureSelection(AiChatSession session, List<String> explicitTargets,
-                                             Long userId, String sourceIp) {
-        Capture full = capture(session, null, userId, sourceIp);
-        if (full == null) return null;
-        var proof = ((AiToolContext.Resource) full.context().scope()).value();
-        return new SelectedCapture(full.workspaceClusterId(), session.getId(),
-                com.easyshell.server.ai.tool.scope.ResourceSelection.select(proof, explicitTargets));
-    }
-
-    public void revalidateSelection(AiChatSession currentSession, SelectedCapture capture) {
-        var proof = capture.selection().parentProof();
-        users.requireActive(proof.userId());
-        workspaces.requireCompatible(currentSession, capture.workspaceClusterId(), proof.userId());
-        if (!capture.sessionId().equals(currentSession.getId())) {
-            throw new BusinessException(409, "Workspace selection session mismatch");
-        }
-        capture.selection().requireExactParent(resources.revalidateReadScope(proof));
-    }
-
     /** Captures a cluster workspace or an explicit global host selection. Empty means no host access.
      * Engine integration must consume context through ScopedReadToolFactory.createBound; it must
      * never register global callbacks. Planning and delegation must inherit this exact context. */
@@ -94,15 +59,10 @@ public class WorkspaceTargetResolver {
                     throw new BusinessException(400, "Invalid or duplicate selected host");
             }
             var authentication = new UsernamePasswordAuthenticationToken(userId, null, List.of());
-            var proofs = new java.util.ArrayList<ResourceScope>();
-            for (String id : ids) {
-                var identity = resources.resolveOrCreate(ResourceType.HOST, id, authentication, sourceIp);
-                if (identity.qualification().resourceState() != ResourceState.ACTIVE || identity.scope().isEmpty())
-                    throw new BusinessException(409, "Selected host scope unavailable");
-                var proof = identity.scope().orElseThrow();
-                if (!identity.id().equals(proof.resourceAgentId()) || !id.equals(proof.resourceId()))
-                    throw new BusinessException(409, "Selected host identity mismatch");
-                proofs.add(proof);
+            var requested = List.copyOf(ids);
+            List<ResourceScope> proofs = ids.isEmpty() ? List.of() : resources.resolveHosts(requested, authentication, sourceIp);
+            if (!requested.equals(proofs.stream().map(ResourceScope::resourceId).toList())) {
+                throw new BusinessException(409, "Selected host identity mismatch");
             }
             var capture = new Capture(null, new AiToolContext(userId, sourceIp, session.getId(),
                     new AiToolContext.Hosts(new com.easyshell.server.ai.tool.scope.HostSelection(proofs))));
@@ -130,15 +90,15 @@ public class WorkspaceTargetResolver {
 
     /** Reuse the captured scope for this run; membership/generation changes fail rather than expand. */
     public void revalidate(AiChatSession currentSession, Capture capture) {
-        revalidate(currentSession, capture, resources::revalidateReadScope);
+        revalidate(currentSession, capture, resources::revalidateReadScopes);
     }
 
     public void revalidateInCurrentTransaction(AiChatSession currentSession, Capture capture) {
-        revalidate(currentSession, capture, resources::requireExactReadScopeInCurrentTransaction);
+        revalidate(currentSession, capture, resources::requireExactReadScopesInCurrentTransaction);
     }
 
     private void revalidate(AiChatSession currentSession, Capture capture,
-                            java.util.function.UnaryOperator<ResourceScope> check) {
+                            java.util.function.UnaryOperator<List<ResourceScope>> check) {
         var context = capture.context();
         users.requireActive(context.userId());
         if (!Objects.equals(currentSession.getWorkspaceClusterId(), capture.workspaceClusterId())) {
@@ -148,10 +108,13 @@ public class WorkspaceTargetResolver {
         if (!context.sessionId().equals(currentSession.getId())) {
             throw new BusinessException(409, "Workspace target session mismatch");
         }
-        for (var frozen : com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope())) {
-            if (!frozen.equals(check.apply(frozen))) {
-                throw new BusinessException(409, "Workspace target scope changed");
-            }
+        var frozen = com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope());
+        if (frozen.isEmpty()) return;
+        var current = check.apply(frozen);
+        if (context.scope() instanceof AiToolContext.Selected selected && current != null && current.size() == 1) {
+            selected.value().requireExactParent(current.get(0));
+        } else if (!frozen.equals(current)) {
+            throw new BusinessException(409, "Workspace target scope changed");
         }
     }
 }

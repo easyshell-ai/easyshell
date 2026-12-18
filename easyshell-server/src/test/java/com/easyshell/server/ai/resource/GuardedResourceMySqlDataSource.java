@@ -95,7 +95,7 @@ final class GuardedResourceMySqlDataSource extends AbstractDataSource {
                     try {
                         Object result = method.invoke(connection, arguments);
                         if (method.getName().equals("prepareStatement") && arguments[0] instanceof String sql
-                                && sql.equals("SELECT generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE")) {
+                                && sql.equals("SELECT agent_id, generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE")) {
                             var statement = (PreparedStatement) result;
                             return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(), new Class<?>[]{PreparedStatement.class},
                                     (p, m, args) -> {

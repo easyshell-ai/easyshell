@@ -259,7 +259,7 @@ class BusinessDraftsTest {
         var scope = new ResourceScope("resource", ResourceType.HOST, "h2", 7, ACTOR, null,
                 List.of(new ResourceScope.HostTarget("h2", 7)));
         request.setToolContext(new AiToolContext(ACTOR, null, "chat", new AiToolContext.Resource(scope)));
-        when(resources.requireExactReadScopeInCurrentTransaction(scope)).thenReturn(scope);
+        when(resources.requireExactReadScopesInCurrentTransaction(List.of(scope))).thenReturn(List.of(scope));
         prepare(SCAN, Map.of("host", "web-1", "model", "atlas"));
         tx.executeWithoutResult(status -> commit());
         finish();
@@ -271,7 +271,7 @@ class BusinessDraftsTest {
         assertThat(scan.targetIds()).containsExactly("h2");
         assertThat(scan.model()).isEqualTo("atlas");
         assertThat(scan.provider()).isNull();
-        verify(resources).requireExactReadScopeInCurrentTransaction(scope);
+        verify(resources).requireExactReadScopesInCurrentTransaction(List.of(scope));
     }
 
     @Test

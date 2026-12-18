@@ -54,7 +54,7 @@ public final class ScopedReadToolFactory {
     /** Uses the caller's resource transaction; never falls back to the chat revalidator. */
     public ScopedResourceReader transactionalReader(LiteUserAccess users, ResourceAgentService resources) {
         Objects.requireNonNull(resources);
-        var transactionalAccess = new ScopedToolAccess(users, resources::requireExactReadScopeInCurrentTransaction);
+        var transactionalAccess = new ScopedToolAccess(users, resources::requireExactReadScopesInCurrentTransaction);
         return new ScopedResourceReader(transactionalAccess, hosts, hostTags, tags, clusters, customFields);
     }
 

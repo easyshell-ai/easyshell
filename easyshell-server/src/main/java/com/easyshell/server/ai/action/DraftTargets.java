@@ -34,9 +34,8 @@ class DraftTargets {
 
     Snapshot initial(AiToolContext context, String hint) {
         if (ResourceScopes.isBound(context.scope())) {
-            for (var parent : ResourceScopes.parentProofs(context.scope())) {
-                if (!parent.equals(resources.requireExactReadScopeInCurrentTransaction(parent))) throw conflict();
-            }
+            var proofs = ResourceScopes.parentProofs(context.scope());
+            if (!proofs.isEmpty() && !proofs.equals(resources.requireExactReadScopesInCurrentTransaction(proofs))) throw conflict();
             var captured = new TreeMap<String, Long>();
             for (var host : ResourceScopes.selectedHosts(context.scope())) {
                 if (captured.put(host.hostId(), host.generation()) != null) throw conflict();

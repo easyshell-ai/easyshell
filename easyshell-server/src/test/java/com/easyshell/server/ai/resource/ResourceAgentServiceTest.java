@@ -42,6 +42,14 @@ class ResourceAgentServiceTest {
         jdbc = new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:resource_unit_" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", ""));
         jdbc.execute("CREATE TABLE host_identity(agent_id varchar(64) PRIMARY KEY,generation bigint,active boolean)");
+        jdbc.execute("CREATE TABLE agent(id varchar(64) PRIMARY KEY)");
+        jdbc.execute("CREATE TABLE sys_user(id bigint PRIMARY KEY,status integer)");
+        jdbc.execute("CREATE TABLE agent_definitions(name varchar(50) PRIMARY KEY,enabled boolean)");
+        jdbc.execute("""
+                CREATE TABLE resource_ai_agent(id varchar(64) PRIMARY KEY,resource_type varchar(16),
+                    resource_id varchar(64),resource_generation bigint,display_name varchar(128),
+                    template_key varchar(50),archived boolean)
+                """);
         jdbc.execute("CREATE TABLE cluster(id bigint PRIMARY KEY, membership_revision bigint NOT NULL DEFAULT 1)");
         jdbc.execute("CREATE TABLE cluster_agent(cluster_id bigint, agent_id varchar(64), created_at timestamp)");
         jdbc.execute("CREATE TABLE cluster_rule_current(cluster_id bigint PRIMARY KEY)");
@@ -49,6 +57,7 @@ class ResourceAgentServiceTest {
         service = new ResourceAgentService(resources, new LiteUserAccess(accounts), hosts, clusters, templates, jdbc, transactions, false,
                 new com.easyshell.server.service.ClusterMembershipService(jdbc));
         for (long id : List.of(1L, 2L)) {
+            jdbc.update("INSERT INTO sys_user VALUES(?,1)", id);
             var user = new User(); user.setId(id); user.setStatus(1);
             when(accounts.findById(id)).thenReturn(Optional.of(user));
         }
@@ -61,6 +70,7 @@ class ResourceAgentServiceTest {
 
     private void host(String id, long generation) {
         jdbc.update("INSERT INTO host_identity VALUES(?,?,true)", id, generation);
+        jdbc.update("INSERT INTO agent VALUES(?)", id);
         var host = new Agent(); host.setId(id); host.setHostname(id);
         when(hosts.findById(id)).thenReturn(Optional.of(host));
         when(hosts.existsById(id)).thenReturn(true);
@@ -69,6 +79,8 @@ class ResourceAgentServiceTest {
     private ResourceAgent stored(ResourceType type, String id, long generation) {
         var agent = new ResourceAgent(type, id, generation, "name", type == ResourceType.HOST
                 ? ResourceAgentService.HOST_TEMPLATE_KEY : ResourceAgentService.CLUSTER_TEMPLATE_KEY);
+        jdbc.update("INSERT INTO resource_ai_agent VALUES(?,?,?,?,'name',?,false)",
+                agent.getId(), type.name(), id, generation, agent.getTemplateKey());
         when(resources.findById(agent.getId())).thenReturn(Optional.of(agent));
         return agent;
     }
@@ -255,14 +267,14 @@ class ResourceAgentServiceTest {
     }
 
     private void enableTemplates() {
+        jdbc.update("INSERT INTO agent_definitions VALUES(?,true),(?,true)",
+                ResourceAgentService.HOST_TEMPLATE_KEY, ResourceAgentService.CLUSTER_TEMPLATE_KEY);
         when(templates.findByNameAndEnabledTrue(anyString())).thenReturn(Optional.of(new AgentDefinition()));
     }
 
     @Test void sameMembersAfterRealRemoveAndReaddCannotReviveFrozenScope() {
         enableTemplates();
         var agent = cluster(); host("a", 1);
-        jdbc.execute("CREATE TABLE agent(id varchar(64) PRIMARY KEY)");
-        jdbc.update("INSERT INTO agent VALUES('a')");
         var central = new com.easyshell.server.service.ClusterMembershipService(jdbc);
         var writer = new TransactionTemplate(transactions);
         writer.executeWithoutResult(status -> central.addAgents(7L, List.of("a")));
@@ -329,6 +341,7 @@ class ResourceAgentServiceTest {
         assertThat(available.qualification().reason()).isEqualTo(ResourceQualification.Reason.READ_ONLY_AVAILABLE);
         // Internal read-tool validation is independent of chat admission's flag.
         assertThat(service.revalidateReadScope(available.scope().orElseThrow())).isEqualTo(available.scope().orElseThrow());
+        jdbc.update("UPDATE agent_definitions SET enabled=false");
         when(templates.findByNameAndEnabledTrue(anyString())).thenReturn(Optional.empty());
         var missing = enabled.readForUserId(agent.getId(), 1L, null);
         assertThat(missing.qualification().conversationAvailable()).isFalse();
@@ -424,6 +437,7 @@ class ResourceAgentServiceTest {
         enableTemplates();
         var scope = service.read(agent.getId(), user(1), null).scope().orElseThrow();
         assertThat(service.revalidateReadScope(scope)).isEqualTo(scope);
+        jdbc.update("DELETE FROM agent_definitions");
         when(templates.findByNameAndEnabledTrue(anyString())).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.revalidateReadScope(scope))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo(409));

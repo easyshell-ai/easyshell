@@ -1,9 +1,10 @@
 package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.ResourceScope;
+import java.util.List;
 
-/** Wire to ResourceAgentService::revalidateReadScope after domain review; no local identity SQL. */
+/** Each call verifies the complete frozen selection in a fresh transaction. */
 @FunctionalInterface
 public interface ScopeRevalidator {
-    ResourceScope revalidateReadScope(ResourceScope expected);
+    List<ResourceScope> revalidateReadScopes(List<ResourceScope> expected);
 }

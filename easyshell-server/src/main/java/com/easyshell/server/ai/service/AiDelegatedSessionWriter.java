@@ -213,9 +213,9 @@ public class AiDelegatedSessionWriter {
             if (session.getResourceAgentId() != null || session.getWorkspaceClusterId() != null) {
                 throw new BusinessException(409, "Delegation scope does not match parent session");
             }
-            for (var proof : com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope())) {
-                var current = resources.requireExactReadScopeInCurrentTransaction(proof);
-                if (!proof.equals(current)) throw new BusinessException(409, "Delegation resource scope changed");
+            var proofs = com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope());
+            if (!proofs.isEmpty() && !proofs.equals(resources.requireExactReadScopesInCurrentTransaction(proofs))) {
+                throw new BusinessException(409, "Delegation resource scope changed");
             }
             return null;
         }

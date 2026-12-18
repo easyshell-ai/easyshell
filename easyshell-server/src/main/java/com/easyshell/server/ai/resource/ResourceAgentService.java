@@ -21,7 +21,9 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,6 +42,7 @@ public class ResourceAgentService {
     private final ClusterMembershipService clusterMemberships;
     private final AgentDefinitionRepository templates;
     private final JdbcTemplate jdbc;
+    private final ResourceHostScopes hostScopes;
     private final TransactionTemplate fresh;
     private final TransactionTemplate freshRead;
     private final TransactionTemplate joining;
@@ -58,6 +61,7 @@ public class ResourceAgentService {
         this.clusterMemberships = clusterMemberships;
         this.templates = templates;
         this.jdbc = jdbc;
+        this.hostScopes = new ResourceHostScopes(jdbc);
         this.fresh = transaction(transactionManager, false);
         this.freshRead = transaction(transactionManager, true);
         this.joining = new TransactionTemplate(transactionManager);
@@ -79,6 +83,32 @@ public class ResourceAgentService {
         return fresh.execute(status -> create(type, resourceId, authentication, sourceIp));
     }
 
+    /** Capture one ordered selection under the same ledger locks used for creation. */
+    public List<ResourceScope> resolveHosts(List<String> ids, Authentication authentication, String sourceIp) {
+        if (ids == null) throw new BusinessException(400, "Selected hosts required");
+        if (ids.isEmpty()) return List.of();
+        var sorted = new TreeSet<String>();
+        for (String id : ids) {
+            if (id == null || id.isBlank() || id.length() > 64 || !sorted.add(id)) {
+                throw new BusinessException(400, "Invalid or duplicate selected host");
+            }
+        }
+        return fresh.execute(status -> {
+            if (sorted.size() == 1) {
+                var resolved = create(ResourceType.HOST, sorted.first(), authentication, sourceIp);
+                var scope = resolved.scope().orElseThrow(() -> new BusinessException(409, "Selected host scope unavailable"));
+                if (!sorted.first().equals(scope.resourceId()) || !resolved.id().equals(scope.resourceAgentId())) {
+                    throw new BusinessException(409, "Selected host identity mismatch");
+                }
+                return List.of(revalidate(scope));
+            }
+            Long actor = users.requireActive(authentication).getId();
+            var scopes = hostScopes.resolve(List.copyOf(sorted), actor, sourceIp, true);
+            requireCurrentUser(actor, 403);
+            return scopes;
+        });
+    }
+
     private ResourceAgentResolution create(ResourceType type, String resourceId,
                                            Authentication authentication, String sourceIp) {
         Long userId = users.requireActive(authentication).getId();
@@ -89,7 +119,7 @@ public class ResourceAgentService {
         String name;
         if (type == ResourceType.HOST) {
             // Same permanent ledger lock used by registration/retirement; do not invent ledger rows.
-            var identity = identity(resourceId, true);
+            var identity = hostScopes.lockIdentity(resourceId);
             if (identity.isEmpty() || !identity.get().active() || identity.get().generation() <= 0) {
                 throw new BusinessException(409, "Live host identity unavailable");
             }
@@ -125,7 +155,7 @@ public class ResourceAgentService {
             // Do not lock resource_ai_agent before its parent: registration/retirement serialize
             // on the ledger, and cluster operations serialize on the cluster parent.
             if (agent.getResourceType() == ResourceType.HOST) {
-                var live = identity(agent.getResourceId(), true);
+                var live = hostScopes.lockIdentity(agent.getResourceId());
                 if (live.isEmpty() || !live.get().active()
                         || live.get().generation() != agent.getResourceGeneration()) {
                     throw new BusinessException(409, "Current resource identity unavailable");
@@ -179,23 +209,69 @@ public class ResourceAgentService {
     /** Revalidate a server-frozen read scope without expanding it. This grants no execution authority. */
     public ResourceScope revalidateReadScope(ResourceScope frozen) {
         try {
-            return fresh.execute(status -> revalidate(frozen));
+            return fresh.execute(status -> {
+                if (frozen == null) throw new BusinessException(409, "Resource scope required");
+                users.requireActive(frozen.userId());
+                return revalidate(frozen);
+            });
         } catch (DataAccessException | TransactionException e) {
             throw new BusinessException(409, "Resource scope lookup unavailable");
         }
     }
 
-    private ResourceScope revalidate(ResourceScope frozen) {
-        return revalidate(frozen, false);
+    /** Independent tool checks must not inherit a caller's snapshot or managed entities. */
+    public List<ResourceScope> revalidateReadScopes(List<ResourceScope> proofs) {
+        var frozen = snapshot(proofs);
+        if (frozen.isEmpty()) return List.of();
+        if (frozen.size() == 1) return List.of(revalidateReadScope(frozen.get(0)));
+        try {
+            return fresh.execute(status -> revalidateHosts(frozen, false));
+        } catch (DataAccessException | TransactionException e) {
+            throw new BusinessException(409, "Resource scope lookup unavailable");
+        }
     }
 
-    private ResourceScope revalidate(ResourceScope frozen, boolean currentProjection) {
+    /** Reenter the caller's writable READ COMMITTED transaction, retaining locks through commit. */
+    public List<ResourceScope> requireExactReadScopesInCurrentTransaction(List<ResourceScope> proofs) {
+        var frozen = snapshot(proofs);
+        if (frozen.isEmpty()) return List.of();
+        if (frozen.size() == 1) return List.of(requireExactReadScopeInCurrentTransaction(frozen.get(0)));
+        return inCurrentTransaction(() -> revalidateHosts(frozen, true));
+    }
+
+    private static List<ResourceScope> snapshot(List<ResourceScope> proofs) {
+        if (proofs == null || proofs.stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(409, "Resource scope required");
+        }
+        return List.copyOf(proofs);
+    }
+
+    private List<ResourceScope> revalidateHosts(List<ResourceScope> frozen, boolean joiningCaller) {
+        var first = frozen.get(0);
+        var ids = new TreeSet<String>();
+        var bindings = new HashSet<String>();
+        for (var scope : frozen) {
+            if (scope.resourceType() != ResourceType.HOST || scope.resourceId().length() > 64
+                    || scope.resourceAgentId().length() > 64 || !first.userId().equals(scope.userId())
+                    || !Objects.equals(first.sourceIp(), scope.sourceIp()) || !ids.add(scope.resourceId())
+                    || !bindings.add(scope.resourceAgentId()) || scope.hosts().size() != 1
+                    || !scope.resourceId().equals(scope.hosts().get(0).hostId())
+                    || scope.resourceGeneration() != scope.hosts().get(0).generation()) {
+                throw new BusinessException(409, "Invalid host proofs");
+            }
+        }
+        requireCurrentUser(first.userId(), joiningCaller ? 401 : 403);
+        var current = hostScopes.resolve(List.copyOf(ids), first.userId(), first.sourceIp(), false);
+        requireCurrentUser(first.userId(), joiningCaller ? 401 : 403);
+        if (!new HashSet<>(current).equals(new HashSet<>(frozen))) {
+            throw new BusinessException(409, "Resource scope changed or unavailable");
+        }
+        return frozen;
+    }
+
+    private ResourceScope revalidate(ResourceScope frozen) {
         if (frozen == null) throw new BusinessException(409, "Resource scope required");
-        var qualified = currentProjection
-                ? currentQualification(frozen.resourceAgentId(), frozen.userId(), frozen.sourceIp())
-                : qualify(resources.findById(frozen.resourceAgentId())
-                    .orElseThrow(() -> new BusinessException(409, "Resource scope identity unavailable")),
-                    users.requireActive(frozen.userId()).getId(), frozen.sourceIp(), false);
+        var qualified = currentQualification(frozen.resourceAgentId(), frozen.userId(), frozen.sourceIp());
         return exactScope(frozen, qualified);
     }
 
@@ -213,7 +289,7 @@ public class ResourceAgentService {
     /** Caller owns existing session/topic locks. Joins the same writable RC transaction/connection.
      * Never call the independent revalidateReadScope from inside this boundary. */
     public ResourceScope requireExactReadScopeInCurrentTransaction(ResourceScope frozen) {
-        return inCurrentTransaction(() -> revalidate(frozen, true));
+        return inCurrentTransaction(() -> revalidate(frozen));
     }
 
     /** A direct resource conversation requires more than a readable selection. */
@@ -231,8 +307,8 @@ public class ResourceAgentService {
     public <T> T withCurrentScopeInCurrentTransaction(ResourceScope frozen, Function<ResourceScope, T> action) {
         if (action == null) throw new IllegalArgumentException("Resource action required");
         return inCurrentTransaction(() -> {
-            T result = action.apply(revalidate(frozen, true));
-            revalidate(frozen, true);
+            T result = action.apply(revalidate(frozen));
+            revalidate(frozen);
             return result;
         });
     }
@@ -267,22 +343,27 @@ public class ResourceAgentService {
         requireCurrentUser(userId);
         var initial = currentResource(binding);
         // Acquire parent/host locks first; a contender may have waited while qualifications changed.
-        qualify(initial, userId, sourceIp, false, true);
+        var qualified = qualify(initial, userId, sourceIp, false, true);
         requireCurrentUser(userId);
         var current = currentResource(binding);
         if (initial.getResourceType() != current.getResourceType()
                 || !initial.getResourceId().equals(current.getResourceId())
                 || initial.getResourceGeneration() != current.getResourceGeneration()
-                || !initial.getTemplateKey().equals(current.getTemplateKey())) {
+                || !initial.getTemplateKey().equals(current.getTemplateKey())
+                || initial.isArchived() != current.isArchived()) {
             throw new BusinessException(409, "Resource identity changed");
         }
-        return qualify(current, userId, sourceIp, false, true);
+        return qualified;
     }
 
     private void requireCurrentUser(Long userId) {
+        requireCurrentUser(userId, 401);
+    }
+
+    private void requireCurrentUser(Long userId, int inactiveCode) {
         if (userId == null || userId <= 0) throw new BusinessException(401, "Active user account required");
         var active = jdbc.query("SELECT status FROM sys_user WHERE id = ?", (rs, row) -> rs.getInt(1) == 1, userId);
-        if (active.size() != 1 || !active.get(0)) throw new BusinessException(401, "Active user account required");
+        if (active.size() != 1 || !active.get(0)) throw new BusinessException(inactiveCode, "Active user account required");
     }
 
     private ResourceAgent currentResource(String binding) {
@@ -292,9 +373,16 @@ public class ResourceAgentService {
         // Projections bypass first-level cache without refresh/clear/flush of caller-owned mutations.
         // Eligibility uses persisted values, including this connection's own prior SQL/flushes.
         var views = jdbc.query("SELECT id,resource_type,resource_id,resource_generation,display_name,template_key,archived "
-                        + "FROM resource_ai_agent WHERE id = ?",
-                (rs, row) -> ResourceAgent.currentView(rs.getString(1), ResourceType.valueOf(rs.getString(2)),
-                        rs.getString(3), rs.getLong(4), rs.getString(5), rs.getString(6), rs.getBoolean(7)), binding);
+                        + "FROM resource_ai_agent WHERE id = ?", (rs, row) -> {
+            String type = rs.getString(2);
+            String template = rs.getString(6);
+            if (!binding.equals(rs.getString(1)) || !(ResourceType.HOST.name().equals(type) && HOST_TEMPLATE_KEY.equals(template)
+                    || ResourceType.CLUSTER.name().equals(type) && CLUSTER_TEMPLATE_KEY.equals(template))) {
+                throw new BusinessException(409, "Resource scope identity unavailable");
+            }
+            return ResourceAgent.currentView(binding, ResourceType.valueOf(type), rs.getString(3), rs.getLong(4),
+                    rs.getString(5), template, rs.getBoolean(7));
+        }, binding);
         if (views.size() != 1) throw new BusinessException(409, "Resource scope identity unavailable");
         return views.get(0);
     }
@@ -309,7 +397,7 @@ public class ResourceAgentService {
 
     private boolean hostExists(String id, boolean currentProjection) {
         return currentProjection
-                ? !jdbc.query("SELECT id FROM agent WHERE id = ?", (rs, row) -> rs.getString(1), id).isEmpty()
+                ? hostScopes.allPresent(List.of(id))
                 : hosts.existsById(id);
     }
 
@@ -319,7 +407,7 @@ public class ResourceAgentService {
             long membershipRevision = 0;
             List<ResourceScope.HostTarget> targets;
             if (agent.getResourceType() == ResourceType.HOST) {
-                var identity = identity(agent.getResourceId(), true);
+                var identity = hostScopes.lockIdentity(agent.getResourceId());
                 if (identity.isEmpty() || !identity.get().active() || identity.get().generation() <= 0
                         || !hostExists(agent.getResourceId(), currentProjection)) {
                     if (archive) agent.archive();
@@ -349,18 +437,21 @@ public class ResourceAgentService {
                     }
                 }
                 // Match dispatch/identity lock ordering. Never lock in relation insertion order.
-                for (String hostId : seen.stream().sorted().toList()) {
-                    var identity = identity(hostId, true);
-                    if (identity.isEmpty() || !identity.get().active() || identity.get().generation() <= 0
-                            || !hostExists(hostId, currentProjection)) {
+                var ordered = seen.stream().sorted().toList();
+                for (String hostId : ordered) {
+                    var identity = hostScopes.lockIdentity(hostId);
+                    if (identity.isEmpty() || !identity.get().active() || identity.get().generation() <= 0) {
                         return unavailable(agent, UNAVAILABLE, CLUSTER_MEMBERSHIP_INVALID);
                     }
                     targets.add(new ResourceScope.HostTarget(hostId, identity.get().generation()));
                 }
+                if (!hostScopes.allPresent(ordered)) {
+                    return unavailable(agent, UNAVAILABLE, CLUSTER_MEMBERSHIP_INVALID);
+                }
             }
             boolean templateAvailable = currentProjection
-                    ? !jdbc.query("SELECT id FROM agent_definitions WHERE name = ? AND enabled = true",
-                        (rs, row) -> rs.getLong(1), agent.getTemplateKey()).isEmpty()
+                    ? jdbc.queryForList("SELECT name FROM agent_definitions WHERE name = ? AND enabled = true",
+                        String.class, agent.getTemplateKey()).equals(List.of(agent.getTemplateKey()))
                     : templates.findByNameAndEnabledTrue(agent.getTemplateKey()).isPresent();
             boolean conversationAvailable = templateAvailable && resourceChatEnabled;
             var reason = !templateAvailable ? TEMPLATE_UNAVAILABLE
@@ -368,13 +459,6 @@ public class ResourceAgentService {
             return view(agent, new ResourceQualification(true, ACTIVE, conversationAvailable, false, reason),
                     Optional.of(new ResourceScope(agent.getId(), agent.getResourceType(), agent.getResourceId(),
                             agent.getResourceGeneration(), userId, sourceIp, targets, membershipRevision)));
-    }
-
-    private Optional<Identity> identity(String id, boolean lock) {
-        var result = jdbc.query("SELECT generation, active FROM host_identity WHERE agent_id = ?"
-                        + (lock ? " FOR UPDATE" : ""),
-                (rs, row) -> new Identity(rs.getLong(1), rs.getBoolean(2)), id);
-        return result.size() == 1 ? Optional.of(result.get(0)) : Optional.empty();
     }
 
     private long clusterId(String id) {
@@ -395,6 +479,5 @@ public class ResourceAgentService {
                 agent.getResourceGeneration(), agent.getDisplayName(), agent.getTemplateKey(), qualification, scope);
     }
 
-    private record Identity(long generation, boolean active) { }
     private record Historical(ResourceAgentResolution view, Long userId) { }
 }
