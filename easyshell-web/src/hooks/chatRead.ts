@@ -61,14 +61,25 @@ export function useChatRead(scope: Scope) {
 
 /** Reconcile once on foregrounding, then restart the full polling interval. */
 export function useVisibleChatPoll(read: (reason: ChatReadReason) => void, interval: number | null) {
-  const previous = useRef<{ read: typeof read; interval: number } | null>(null);
+  const previous = useRef<{ read: typeof read; interval: number; resumedAt?: number } | null>(null);
   useEffect(() => {
-    if (!interval) return;
+    if (!interval) {
+      previous.current = null;
+      return;
+    }
+    const prior = previous.current?.read === read ? previous.current : null;
+    const schedule: NonNullable<typeof previous.current> = { read, interval };
+    previous.current = schedule;
     let timer: number | undefined;
     let disposed = false;
     const start = (reason: ChatReadReason) => {
       if (disposed || document.hidden || timer !== undefined) return;
       timer = window.setInterval(() => read('poll'), interval);
+      if (reason === 'invalidate') schedule.resumedAt = performance.now();
+      // Foreground reconciliation can itself discover an active run. Re-arm the
+      // faster timer without issuing a second initial read for the same view.
+      if (reason === 'poll' && prior?.resumedAt !== undefined && prior.interval > interval
+          && performance.now() - prior.resumedAt < interval) return;
       read(reason);
     };
     const onVisibilityChange = () => {
@@ -80,8 +91,7 @@ export function useVisibleChatPoll(read: (reason: ChatReadReason) => void, inter
       }
     };
     // Let a superseded mount or StrictMode replay clean up before issuing requests.
-    const ended = previous.current?.read === read && previous.current.interval < interval;
-    previous.current = { read, interval };
+    const ended = prior && prior.interval < interval;
     void Promise.resolve().then(() => start(ended ? 'hint' : 'poll'));
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {

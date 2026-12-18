@@ -247,6 +247,23 @@ describe('session reads and account work', () => {
     expect(mocks.work).toHaveBeenCalledTimes(2);
   });
 
+  it('reuses foreground reconciliation when the returning tab discovers a running session', async () => {
+    vi.useFakeTimers();
+    setHidden(true);
+    const hook = renderHook((running: boolean) => useChatSnapshot('chat', running), { initialProps: false });
+    await act(async () => { setHidden(false); });
+    const reads = [mocks.snapshot, mocks.approvalHistory, mocks.shellInvocations];
+    for (const read of reads) expect(read).toHaveBeenCalledOnce();
+    hook.rerender(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+    for (const read of reads) expect(read).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    for (const read of reads) expect(read).toHaveBeenCalledTimes(2);
+    hook.rerender(false);
+    await act(async () => {});
+    for (const read of reads) expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it('does no hidden reads, reconciles once on resume, and polls work independently of streaming', async () => {
     vi.useFakeTimers();
     setHidden(true);
