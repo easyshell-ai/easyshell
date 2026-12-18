@@ -247,6 +247,8 @@ def candidate(state, server_ref, sandbox_ref):
     config["services"]["easyshell-server"] = {
         "image": server_image, "pull_policy": "never", "labels": {LABEL: state.name},
         "environment": {"MYSQL_HOST": "easyshell-mysql", "MYSQL_PORT": "3306", "MYSQL_DATABASE": "easyshell", "MYSQL_USER": "root",
+                        # The released 1.1.2 image and JDBC both used Asia/Shanghai.
+                        "EASYSHELL_STORAGE_OFFSET": "+08:00",
                         "SPRING_PROFILES_ACTIVE": "workspace-final", "SPRING_FLYWAY_LOCATIONS": "classpath:db/finalmigration",
                         "SPRING_JPA_HIBERNATE_DDL_AUTO": "none", "SPRING_JPA_GENERATE_DDL": "false",
                         "REDIS_HOST": "easyshell-redis", "REDIS_PORT": "6379", "CODE_WORKER_ENABLED": "true", "CODE_WORKER_BACKEND": "lite",
@@ -323,6 +325,8 @@ def candidate(state, server_ref, sandbox_ref):
                 raise ValueError("nonempty agent_definitions needs explicit removed-budget-field comparison")
             if not set(hashes).issubset(after[table]):
                 raise ValueError("original field retention failure: " + table)
+        if sql(state, "easyshell-mysql", "SELECT storage_offset FROM storage_clock WHERE id=1;").strip() != b"+08:00":
+            raise ValueError("historical storage clock changed")
         history = sql(state, "easyshell-mysql", "SELECT version,type,success FROM flyway_schema_history ORDER BY installed_rank;")
         if not history.strip() or any(not line.endswith(b"\t1") for line in history.splitlines()):
             raise ValueError("missing or unsuccessful migration history")

@@ -8,7 +8,12 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 dc() {
   local args=() file
   for file in "${compose_files[@]}"; do args+=(-f "$file"); done
-  docker compose --project-name "$project" --project-directory "$compose_dir" "${args[@]}" "$@"
+  local cmd=(docker compose --project-name "$project" --project-directory "$compose_dir" "${args[@]}")
+  if [[ -n "$clock_override" ]]; then
+    "${cmd[@]}" -f - "$@" <<< "$clock_override"
+  else
+    "${cmd[@]}" "$@"
+  fi
 }
 quiet() { "$@" >/dev/null 2>&1; }
 usage() {
@@ -24,9 +29,9 @@ Image digests (REPO@sha256:...) are also accepted. No latest or implicit tags.
 EOF
 }
 parse_args() {
-  project= backup_dir= dry_run=0 maintenance=0 timeout=240 app_only=0
+  project='' backup_dir='' dry_run=0 maintenance=0 timeout=240 app_only=0 clock_override=''
   compose_files=()
-  server_image= web_image= sandbox_image=
+  server_image='' web_image='' sandbox_image=''
   while (($#)); do
     case "$1" in
       --dry-run) dry_run=1; shift ;;

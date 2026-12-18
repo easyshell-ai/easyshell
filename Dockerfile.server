@@ -1,11 +1,11 @@
-ARG VERSION=2.0.7
+ARG VERSION=2.0.8
 ARG GIT_COMMIT=unknown
 ARG BUILD_TIME=unknown
 ARG SOURCE_REVISION=0000000000000000000000000000000000000000
 ARG SOURCE_TREE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 
 # ---- Stage 1: Build Go Agent binaries (always cross-compile both) ----
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS agent-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS agent-builder
 
 ARG VERSION
 ARG GIT_COMMIT
@@ -54,8 +54,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         curl tzdata util-linux passwd iputils-ping libcap2-bin fonts-noto-cjk fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/* && \
-    ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
-    echo "Asia/Shanghai" > /etc/timezone && \
+    ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime && \
+    echo "Etc/UTC" > /etc/timezone && \
     groupadd --gid 10001 easyshell && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin easyshell
 
@@ -79,7 +79,7 @@ RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh && \
     chown -R 10001:10001 /opt/easyshell /var/lib/easyshell
 
 ARG VERSION
-ENV EASYSHELL_VERSION=${VERSION:-2.0.7} \
+ENV EASYSHELL_VERSION=${VERSION:-2.0.8} \
     MYSQL_HOST=easyshell-mysql \
     MYSQL_PORT=3306 \
     MYSQL_DATABASE=easyshell \

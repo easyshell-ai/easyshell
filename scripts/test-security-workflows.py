@@ -5,6 +5,7 @@ These checks intentionally do not run Docker, Trivy, skopeo or GitHub Actions.
 They lock the properties that make the release evidence trustworthy:
 
 * every remote action is pinned to a full commit SHA;
+* independent Server, Web and Agent checks must all pass before Compose;
 * images are built once to an OCI archive, scanned, given an SBOM, and then
   that exact archive is pushed;
 * the published registry digest is compared with the digest recorded in the
@@ -24,6 +25,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+COMPONENT_GATES = {"verify-server": "server", "verify": "web", "verify-agent": "agent"}
 
 
 class UniqueKeys(yaml.SafeLoader):
@@ -76,6 +78,11 @@ def step_index(steps: list[dict[str, Any]], name: str) -> int:
     raise AssertionError(f"step not found: {name}")
 
 
+def shell_lines(step: dict[str, Any]) -> list[str]:
+    """Join shell continuations so a commented-out or softened command cannot match a whole line."""
+    return [line.strip() for line in re.sub(r"\\\n[ \t]*", "", step["run"]).splitlines() if line.strip()]
+
+
 class SecurityWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.publish = load_workflow("docker-publish.yml")
@@ -96,20 +103,27 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertEqual(set(on), {"push", "workflow_dispatch"})
         jobs = self.publish["jobs"]
         self.assertEqual(self.publish["permissions"], {"contents": "read"})
-        for name in ("prepare", "build-images", "verify", "verify-code-worker", "verify-compose", "verify-release-set"):
+        verification = (*COMPONENT_GATES, "verify-code-worker")
+        for name in ("prepare", "build-images", *verification, "verify-compose", "verify-release-set"):
             self.assertEqual(jobs[name].get("permissions", self.publish["permissions"]), {"contents": "read"})
             self.assertNotIn("secrets.", str(jobs[name]))
             self.assertNotIn("docker/login-action", str(jobs[name]))
-        for name in ("verify", "verify-code-worker"):
+            self.assertNotIn("continue-on-error", jobs[name])
+        for name in verification:
+            self.assertEqual(jobs[name]["needs"], "prepare")
             self.assertEqual(jobs[name]["if"], "needs.prepare.outputs.mode != 'build-only'")
-        self.assertEqual(set(jobs["verify-compose"]["needs"]), {"prepare", "build-images", "verify", "verify-code-worker"})
+        self.assertEqual(set(jobs["verify-compose"]["needs"]), {"prepare", "build-images", *verification})
         self.assertEqual(set(jobs["verify-release-set"]["needs"]), {"prepare", "verify-compose"})
+        for name in ("verify-compose", "verify-release-set"):
+            self.assertNotIn("if", jobs[name], "require the default success() check on every dependency")
         self.assertEqual(set(jobs["publish"]["needs"]), {"prepare", "verify-release-set"})
-        self.assertIn("needs.prepare.outputs.mode == 'release'", jobs["publish"]["if"])
-        self.assertIn("needs.prepare.outputs.mode == 'repair'", jobs["publish"]["if"])
-        self.assertIn("github.event_name == 'workflow_dispatch'", jobs["publish"]["if"])
+        repair = "(github.event_name == 'workflow_dispatch' && needs.prepare.outputs.mode == 'repair')"
+        self.assertEqual(jobs["publish"]["if"],
+                         "(github.event_name == 'push' && github.ref_type == 'tag' && "
+                         "needs.prepare.outputs.mode == 'release') || " + repair)
         self.assertEqual(jobs["deploy-bundle"]["needs"], ["prepare", "publish"])
-        self.assertIn("needs.prepare.outputs.mode == 'repair'", jobs["deploy-bundle"]["if"])
+        self.assertEqual(jobs["deploy-bundle"]["if"],
+                         "(github.event_name == 'push' && github.ref_type == 'tag') || " + repair)
         self.assertIn("repair_confirmation", on["workflow_dispatch"]["inputs"])
         self.assertIn("repair_release", on["workflow_dispatch"]["inputs"])
         for name in ("promote-release-tags.yml", "refresh-app.yml", "refresh-sandbox.yml"):
@@ -117,13 +131,127 @@ class SecurityWorkflowTests(unittest.TestCase):
         for gate in ("verify-compose", "verify-release-set", "publish", "deploy-bundle"):
             self.assertNotIn("always()", jobs[gate].get("if", ""))
 
+    def test_component_gates_have_independent_runners_and_setup(self) -> None:
+        toolchains = {
+            "server": ("java", {"distribution": "temurin", "java-version": "17"}),
+            "web": ("node", {"node-version": 22, "cache": "npm",
+                             "cache-dependency-path": "easyshell-web/package-lock.json"}),
+            "agent": ("go", {"go-version-file": "easyshell-agent/go.mod",
+                             "cache-dependency-path": "easyshell-agent/go.sum"}),
+        }
+        for name, component in COMPONENT_GATES.items():
+            with self.subTest(job=name):
+                job = self.publish["jobs"][name]
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
+                steps = job["steps"]
+                # A retry must not rerun another component's suite in this job.
+                self.assertEqual({step["working-directory"] for step in steps if "working-directory" in step},
+                                 {f"easyshell-{component}"})
+                setup = steps[:step_index(steps, f"Verify {component}")]
+                tool, options = toolchains[component]
+                self.assertTrue(setup[0]["uses"].startswith("actions/checkout@"))
+                self.assertIs(setup[0]["with"]["persist-credentials"], False)
+                self.assertTrue(setup[1]["uses"].startswith(f"actions/setup-{tool}@"))
+                self.assertEqual(setup[1]["with"], options)
+                if component in ("server", "web"):
+                    fonts = named_step(setup, "Install CJK fonts")
+                    self.assertEqual(fonts["run"], "sudo apt-get update && sudo apt-get install -y "
+                                     "--no-install-recommends fonts-noto-cjk fonts-wqy-zenhei")
+                for step in setup:
+                    self.assertNotIn("if", step)
+                    self.assertNotIn("continue-on-error", step)
+
+    def test_component_gate_commands_are_mandatory(self) -> None:
+        jobs = self.publish["jobs"]
+        server = named_step(jobs["verify-server"]["steps"], "Verify server")
+        self.assertEqual(server["env"]["GRADLE_USER_HOME"], "${{ runner.temp }}/gradle-home")
+        commands = {
+            "server": ["./gradlew clean compileJava compileTestJava test --no-daemon --max-workers=1 --rerun-tasks"],
+            "web": ["{", "npm ci", "npm run lint", "npx tsc -b", "npm test", "npm run build", "}"],
+            "agent": ["{", "go build ./...", "go vet ./...", 'test -z "$(gofmt -l .)"', "go test ./...", "}"],
+        }
+        for name, component in COMPONENT_GATES.items():
+            with self.subTest(job=name):
+                steps = jobs[name]["steps"]
+                verify = named_step(steps, f"Verify {component}")
+                self.assertEqual(verify["id"], f"verify-{component}")
+                self.assertEqual(verify["working-directory"], f"easyshell-{component}")
+                self.assertNotIn("if", verify)
+                if component != "web":
+                    self.assertNotIn("continue-on-error", verify)
+                expected = ["set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/easyshell-ci-reports"', *commands[component]]
+                expected[-1] += f' 2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/{component}.log"'
+                self.assertEqual(shell_lines(verify)[:len(expected)], expected)
+
     def test_chat_correctness_is_explicit_and_required(self) -> None:
         steps = self.publish["jobs"]["verify"]["steps"]
+        web = named_step(steps, "Verify web")
+        browsers = named_step(steps, "Install Playwright browsers")
+        self.assertEqual(browsers["id"], "install-browsers")
+        self.assertEqual(browsers["if"], "steps.verify-web.outcome == 'success'")
+        self.assertEqual(browsers["run"], "npx --no-install playwright install --with-deps chromium firefox webkit")
+        visual = named_step(steps, "Verify web visual")
+        self.assertEqual(visual["id"], "verify-web-visual")
+        self.assertEqual(visual["run"], "npm run test:visual")
         correctness = named_step(steps, "Verify chat browser correctness")
-        self.assertIn("playwright test --config playwright.chat-correctness.config.ts", correctness["run"])
-        self.assertIn("set -euo pipefail", correctness["run"])
+        self.assertEqual(correctness["id"], "verify-chat-correctness")
+        self.assertEqual(shell_lines(correctness), [
+            "set -euo pipefail",
+            "npx --no-install playwright test --config playwright.chat-correctness.config.ts "
+            '2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/chat-correctness.log"',
+        ])
+        for step in (visual, correctness):
+            self.assertEqual(step["if"], "steps.install-browsers.outcome == 'success'")
+        checks = (web, browsers, visual, correctness)
+        for step in checks:
+            self.assertEqual(step["working-directory"], "easyshell-web")
+            self.assertIs(step["continue-on-error"], True)
         gate = named_step(steps, "Fail if any verification gate failed")
-        self.assertIn(f'steps.{correctness["id"]}.outcome }}' + '}" != "success"', gate["run"])
+        self.assertEqual(gate["if"], "always()")
+        self.assertNotIn("continue-on-error", gate)
+        failures = " || ".join('"${{ steps.' + step["id"] + '.outcome }}" != "success"' for step in checks)
+        lines = shell_lines(gate)
+        self.assertEqual(lines[:2], ["set -euo pipefail", f"if [[ {failures} ]]; then"])
+        self.assertIn("exit 1", lines[2:lines.index("fi")])
+        order = [steps.index(step) for step in (*checks, named_step(steps, "Archive verification reports"), gate)]
+        self.assertEqual(order, sorted(order))
+
+    def test_component_reports_are_required_and_preserved_across_attempts(self) -> None:
+        extra_paths = {
+            "server": ["easyshell-server/build/test-results/test/", "easyshell-server/build/reports/tests/test/"],
+            "web": ["easyshell-web/playwright-report/", "easyshell-web/test-results/"],
+            "agent": [],
+        }
+        for name, component in COMPONENT_GATES.items():
+            with self.subTest(job=name):
+                steps = self.publish["jobs"][name]["steps"]
+                verify = named_step(steps, f"Verify {component}")
+                upload = named_step(steps, "Archive verification reports")
+                self.assertLess(steps.index(verify), steps.index(upload))
+                self.assertEqual(upload["if"], "always()")
+                self.assertNotIn("continue-on-error", upload)
+                self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+                options = upload["with"]
+                self.assertEqual(options["name"],
+                                 f"release-verification-reports-{component}-" + "${{ github.run_attempt }}")
+                self.assertNotIn("overwrite", options)
+                self.assertEqual(options["if-no-files-found"], "error")
+                self.assertGreaterEqual(options["retention-days"], 14)
+                self.assertEqual(options["path"].splitlines(), [
+                    "${{ runner.temp }}/easyshell-ci-reports/", *extra_paths[component],
+                ])
+                gate = named_step(steps, "Fail if any verification gate failed") if component == "web" else verify
+                lines = shell_lines(gate)
+                self.assertIn(f'test -s "$RUNNER_TEMP/easyshell-ci-reports/{component}.log"', lines)
+                if component == "server":
+                    self.assertIn("compgen -G 'build/test-results/test/TEST-*.xml' > /dev/null", lines)
+                    self.assertIn("test -s build/reports/tests/test/index.html", lines)
+                if component == "web":
+                    self.assertIs(options["include-hidden-files"], True)
+                    self.assertIn('test -s "$RUNNER_TEMP/easyshell-ci-reports/chat-correctness.log"', lines)
+                    self.assertIn("test -s easyshell-web/playwright-report/index.html", lines)
+                    self.assertIn("test -s easyshell-web/test-results/.last-run.json", lines)
+                    self.assertIn("test -s easyshell-web/test-results/chat-correctness/.last-run.json", lines)
 
     def test_release_binds_scan_and_sbom_to_published_digest(self) -> None:
         job = self.publish["jobs"]["build-images"]
@@ -235,6 +363,11 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(upload["with"]["retention-days"], 30)
 
     def test_static_checks_are_wired_into_security_workflow(self) -> None:
+        delivery = named_step(self.publish["jobs"]["verify-code-worker"]["steps"],
+                              "Verify image delivery configuration and upgrade failure paths")
+        self.assertNotIn("if", delivery)
+        self.assertNotIn("continue-on-error", delivery)
+        self.assertIn("python3 -B scripts/test-security-workflows.py", shell_lines(delivery))
         static_job = self.security["jobs"]["workflow-static-checks"]
         run_text = "\n".join(step.get("run", "") for step in static_job["steps"])
         for script in (

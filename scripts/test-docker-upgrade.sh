@@ -13,7 +13,12 @@ if [[ $1 == info ]]; then exit 0; fi
 if [[ $1 == compose ]]; then
   shift
   if [[ ${1:-} == version ]]; then exit 0; fi
+  clock_overlay=0
   while (($#)); do
+    if [[ $1 == -f && $2 == - ]]; then
+      overlay=$(cat)
+      [[ "$overlay" == *EASYSHELL_STORAGE_OFFSET:* ]] && clock_overlay=1
+    fi
     case "$1" in
       --project-name|--project-directory|-f) shift 2 ;;
       -*) shift ;;
@@ -23,11 +28,18 @@ if [[ $1 == compose ]]; then
   case "$1" in
     config)
       [[ ${CASE:-} != config-fail ]] || exit 1
-      python3 - <<'PY'
+      CLOCK_OVERLAY=$clock_overlay python3 - <<'PY'
 import json,os
 keys=['mysql84_data','db_root_secret','easyshell_secrets','redis_data','sandbox_secrets','sandbox_state','chat_attachments']
 s={x:{'environment':{}} for x in ['easyshell-mysql','easyshell-redis','easyshell-server','easyshell-web','easyshell-secrets','easyshell-code-sandbox']}
 s['easyshell-server']['environment']={'MYSQL_HOST':'easyshell-mysql','EASYSHELL_AI_ATTACHMENTS_DIRECTORY':'/var/lib/easyshell/chat-attachments'}
+case=os.environ.get('CASE')
+if os.environ['CLOCK_OVERLAY']=='1' or case=='clock-bound':
+ s['easyshell-server']['environment'].update(EASYSHELL_MAINTENANCE_ZONE='UTC',EASYSHELL_STORAGE_OFFSET={
+  'clock-missing':None,'clock-invalid':'+14:03','clock-bound':'+00:00','clock-conflict':'+05:45',
+  'clock-runtime':os.environ.get('EASYSHELL_STORAGE_OFFSET'),'clock-default':None,
+  'clock-literal':'unset','clock-multiline':'+08:00\n-04:00'
+ }.get(case,'+08:00'))
 s['easyshell-server']['environment'].update(SPRING_FLYWAY_LOCATIONS='classpath:db/finalmigration',SPRING_JPA_HIBERNATE_DDL_AUTO='none')
 s['easyshell-server']['environment']['SPRING_PROFILES_ACTIVE']='legacy-team' if os.environ.get('CASE')=='profile-mismatch' else 'workspace-final'
 for svc,target,key in [('easyshell-mysql','/var/lib/mysql','mysql84_data'),('easyshell-mysql','/secrets','db_root_secret'),('easyshell-server','/secrets','easyshell_secrets'),('easyshell-redis','/data','redis_data')]:
@@ -41,7 +53,8 @@ PY
     ps) printf '%s\n' "${@: -1}" ;;
     pull) [[ ${CASE:-} != pull-fail ]] ;;
     stop) touch "$MOCK_STATE/stopped" ;;
-    up) touch "$MOCK_STATE/started"; [[ ${CASE:-} != up-fail ]] ;;
+    up) [[ ${CASE:-} == clock-bound || $clock_overlay == 1 ]] || exit 89
+        touch "$MOCK_STATE/started"; [[ ${CASE:-} != up-fail ]] ;;
     *) exit 88 ;;
   esac
   exit
@@ -93,6 +106,9 @@ if [[ $1 == exec ]]; then
     *'/opt/easyshell/data/chat-attachments'*) [[ ${CASE:-} != legacy-files ]] ;;
     *mysqldump*--single-transaction*) [[ ${CASE:-} != dump-fail ]] || exit 1; printf '%s\n' '-- synthetic SQL dump' ;;
     *'SELECT VERSION()'*) [[ ${CASE:-} != mysql-version ]] && printf '8.0.36\n' || printf '5.7.44\n' ;;
+    *"table_name='storage_clock'"*)
+      case ${CASE:-} in clock-bound|clock-default|clock-conflict) printf '1\n' ;; clock-query-failed) exit 1 ;; *) printf '0\n' ;; esac ;;
+    *'SELECT storage_offset FROM storage_clock'*) printf '+00:00\n' ;;
     *'table_name IN'*) [[ ${CASE:-} != intermediate-db ]] && printf '0\n' || printf '1\n' ;;
     *'SELECT COUNT(*)'*) [[ ${CASE:-} != empty-db ]] && printf '22\n' || printf '0\n' ;;
     *) [[ ${CASE:-} != tool-fail ]] ;;
@@ -121,6 +137,18 @@ run --dry-run
 assert_no_mutation
 [[ ! -e "$work/backup" ]]
 printf 'PASS dry-run has no Docker mutation or backup writes\n'
+for CASE in clock-missing clock-invalid clock-conflict clock-query-failed clock-runtime clock-literal clock-multiline; do
+  reset
+  if EASYSHELL_STORAGE_OFFSET=+08:00 run --app-only --maintenance-confirmed; then exit 1; fi
+  assert_no_mutation
+  grep -Eq 'storage clock|EASYSHELL_STORAGE_OFFSET' "$work/output"
+done
+for CASE in clock-bound clock-default; do
+  reset
+  run --dry-run
+  assert_no_mutation
+done
+printf 'PASS clock adoption, persistent settings, UTC recreation and pre-maintenance rejection\n'
 for CASE in config-fail profile-mismatch missing-volume wrong-project wrong-mount wrong-attachments lost-attachments legacy-files unhealthy mysql-version empty-db intermediate-db tool-fail pull-fail; do
   export CASE
   reset

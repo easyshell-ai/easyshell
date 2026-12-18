@@ -56,8 +56,9 @@ jobs:
           fi
           git merge-base --is-ancestor HEAD FETCH_HEAD
 
-  verify:
-    name: Verify server/web/agent
+  # Keep expensive test suites independent so failed-job retries reuse successful gates.
+  verify-server:
+    name: Verify server
     needs: prepare
     if: needs.prepare.outputs.mode != 'build-only'
     runs-on: ubuntu-24.04
@@ -75,26 +76,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            easyshell-web/package-lock.json
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: easyshell-agent/go.mod
-          cache-dependency-path: easyshell-agent/go.sum
-
       - name: Install CJK fonts
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
 
       - name: Verify server
         id: verify-server
-        continue-on-error: true
         working-directory: easyshell-server
         env:
           GRADLE_USER_HOME: ${{ runner.temp }}/gradle-home
@@ -104,6 +90,44 @@ jobs:
           ./gradlew clean compileJava compileTestJava test \
             --no-daemon --max-workers=1 --rerun-tasks \
             2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/server.log"
+          test -s "$RUNNER_TEMP/easyshell-ci-reports/server.log"
+          compgen -G 'build/test-results/test/TEST-*.xml' > /dev/null
+          test -s build/reports/tests/test/index.html
+
+      - name: Archive verification reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-verification-reports-server-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/easyshell-ci-reports/
+            easyshell-server/build/test-results/test/
+            easyshell-server/build/reports/tests/test/
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify web
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'build-only'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: easyshell-web/package-lock.json
+
+      - name: Install CJK fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
 
       - name: Verify web
         id: verify-web
@@ -144,9 +168,58 @@ jobs:
           npx --no-install playwright test --config playwright.chat-correctness.config.ts \
             2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/chat-correctness.log"
 
+      - name: Archive verification reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-verification-reports-web-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/easyshell-ci-reports/
+            easyshell-web/playwright-report/
+            easyshell-web/test-results/
+          # Both Playwright suites write .last-run.json even when there are no failure traces.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Fail if any verification gate failed
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.verify-web.outcome }}" != "success" || \
+                "${{ steps.install-browsers.outcome }}" != "success" || \
+                "${{ steps.verify-web-visual.outcome }}" != "success" || \
+                "${{ steps.verify-chat-correctness.outcome }}" != "success" ]]; then
+            echo "At least one web verification gate failed."
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/easyshell-ci-reports/web.log"
+          test -s "$RUNNER_TEMP/easyshell-ci-reports/chat-correctness.log"
+          test -s easyshell-web/playwright-report/index.html
+          test -s easyshell-web/test-results/.last-run.json
+          test -s easyshell-web/test-results/chat-correctness/.last-run.json
+
+  verify-agent:
+    name: Verify agent
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'build-only'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: easyshell-agent/go.mod
+          cache-dependency-path: easyshell-agent/go.sum
+
       - name: Verify agent
         id: verify-agent
-        continue-on-error: true
         working-directory: easyshell-agent
         run: |
           set -euo pipefail
@@ -157,32 +230,16 @@ jobs:
             test -z "$(gofmt -l .)"
             go test ./...
           } 2>&1 | tee "$RUNNER_TEMP/easyshell-ci-reports/agent.log"
+          test -s "$RUNNER_TEMP/easyshell-ci-reports/agent.log"
 
       - name: Archive verification reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-verification-reports
-          path: |
-            ${{ runner.temp }}/easyshell-ci-reports/
-            easyshell-server/build/test-results/test/
-            easyshell-server/build/reports/tests/test/
-            easyshell-web/playwright-report/
-            easyshell-web/test-results/
-          if-no-files-found: warn
+          name: release-verification-reports-agent-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/easyshell-ci-reports/
+          if-no-files-found: error
           retention-days: 14
-
-      - name: Fail if any verification gate failed
-        if: always()
-        run: |
-          if [[ "${{ steps.verify-server.outcome }}" != "success" || \
-                "${{ steps.verify-web.outcome }}" != "success" || \
-                "${{ steps.verify-web-visual.outcome }}" != "success" || \
-                "${{ steps.verify-chat-correctness.outcome }}" != "success" || \
-                "${{ steps.verify-agent.outcome }}" != "success" ]]; then
-            echo "At least one release verification gate failed."
-            exit 1
-          fi
 
   verify-code-worker:
     name: Verify Lite Sandbox and Docker delivery (no runtime provisioning)
@@ -321,7 +378,7 @@ jobs:
 
   verify-compose:
     name: Verify whole image set on official Compose (${{ matrix.arch }})
-    needs: [prepare, build-images, verify, verify-code-worker]
+    needs: [prepare, build-images, verify-server, verify, verify-agent, verify-code-worker]
     strategy:
       fail-fast: false
       matrix:

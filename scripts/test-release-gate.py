@@ -454,6 +454,17 @@ class ComposeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected Flyway fresh migrations"):
             compose.check_fresh_history([rows[0], rows[-1]], versions)
 
+    def test_fresh_and_upgraded_databases_must_bind_their_own_clocks(self):
+        self.assertEqual(set(compose.UPGRADE_STORAGE_OFFSETS), set(compose.UPGRADE_BASES))
+        with patch.object(compose, "sql") as query:
+            for version in (None, *compose.UPGRADE_BASES):
+                with self.subTest(version=version):
+                    query.return_value = "+00:00" if version is None else "+08:00"
+                    compose.check_storage_clock(None, version)
+                    query.return_value = "+08:00" if version is None else "+00:00"
+                    with self.assertRaisesRegex(ValueError, "unexpected storage clock"):
+                        compose.check_storage_clock(None, version)
+
     def test_205_upgrade_baseline_matches_verified_release_pins(self):
         schema, commit, pinned = compose.UPGRADE_BASES["2.0.5"]
         self.assertEqual(schema, "1.2.56")

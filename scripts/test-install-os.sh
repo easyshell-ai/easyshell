@@ -43,7 +43,7 @@ parse_args uninstall --keep-data --yes
 [[ "$ACTION" == uninstall && "$KEEP_DATA" == 1 && "$ASSUME_YES" == 1 ]] \
   || fail 'uninstall flags were not parsed'
 grep -q 'down --volumes --remove-orphans' "$root/install.sh" || fail 'full uninstall does not remove volumes'
-grep -Fq 'rm -rf -- "$ROOT"' "$root/install.sh" || fail 'full uninstall does not remove the install directory'
+grep -Fq "rm -rf -- \"\$ROOT\"" "$root/install.sh" || fail 'full uninstall does not remove the install directory'
 grep -q 'force-recreate easyshell-code-sandbox' "$root/install.sh" || fail 'start does not reset the sandbox container'
 printf 'PASS full uninstall contract\n'
 
@@ -98,6 +98,21 @@ grep -qx 'EASYSHELL_SERVER_HEALTH_START=600s' "$ROOT/.env" || fail 'low memory: 
 unset -f nproc awk
 ROOT=$saved_root
 printf 'PASS CPU and low-memory adaptation\n'
+
+(
+  compose() {
+    printf '{"services":{"easyshell-server":{"environment":{"EASYSHELL_STORAGE_OFFSET":"%s"}}}}\n' \
+      "${EASYSHELL_STORAGE_OFFSET-$saved_offset}"
+  }
+  unset EASYSHELL_STORAGE_OFFSET
+  for saved_offset in '' '-14:00' '+14:01' '-00:00' 'Asia/Shanghai' '+08:00\n'; do
+    if check_112_clock; then fail 'unsafe legacy storage clock accepted'; fi
+  done
+  saved_offset='+08:00'
+  check_112_clock || fail 'persistent legacy clock rejected'
+  if EASYSHELL_STORAGE_OFFSET=+00:00 check_112_clock; then fail 'temporary clock conflict accepted'; fi
+)
+printf 'PASS legacy database clock checked before maintenance\n'
 
 EASHELL_CLI_TARGET="$work/easyshell"
 install_cli
