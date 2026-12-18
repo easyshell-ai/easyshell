@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.agent;
 
 import com.easyshell.server.ai.chat.BuiltinPrompt;
+import com.easyshell.server.ai.service.ProviderConnectionService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
@@ -12,17 +13,69 @@ import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
+import static com.easyshell.server.ai.agent.AgentDefinitionSettingsService.DEFAULT_KEY;
+import static com.easyshell.server.ai.agent.AgentDefinitionSettingsService.SLOT_PREFIX;
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.*;
 
 class AgentDefinitionSettingsServiceTest {
+    @Test void settingsReadsOneFreshBatchAndChecksConfiguredProvider() {
+        var repository = mock(SystemConfigRepository.class);
+        var providers = mock(ProviderConnectionService.class);
+        var service = new AgentDefinitionSettingsService(repository, new ObjectMapper());
+        service.setProviderConnections(providers);
+        var keys = Set.of(DEFAULT_KEY, SLOT_PREFIX + "expert", SLOT_PREFIX + "operations", SLOT_PREFIX + "security");
+        when(repository.valuesFor(keys)).thenReturn(Map.of(DEFAULT_KEY, "security", SLOT_PREFIX + "operations", """
+                {"displayName":" Operator ","systemPrompt":" duties ","modelProvider":" conn_ops ","modelName":" v1 "}
+                """)).thenReturn(Map.of());
+
+        var configured = service.settings();
+        assertThat(configured.defaultAgentKey()).isEqualTo("security");
+        assertThat(configured.slots()).containsExactly(AgentDefinitionCatalog.defaults("expert"),
+                new AgentDefinitionCatalog.Slot("operations", "Operator", " duties ", "conn_ops", "v1", true, true),
+                AgentDefinitionCatalog.defaults("security"));
+        verify(providers).requireProviderReference("conn_ops", "v1");
+
+        var reset = service.settings();
+        assertThat(reset.defaultAgentKey()).isEqualTo("expert");
+        assertThat(reset.slots()).contains(AgentDefinitionCatalog.defaults("operations"));
+        verify(repository, times(2)).valuesFor(keys);
+        verifyNoMoreInteractions(repository);
+    }
+
+    @Test void invalidPersistedValuesFailEquallyForBatchAndScalarReads() {
+        var repository = mock(SystemConfigRepository.class);
+        var service = new AgentDefinitionSettingsService(repository, new ObjectMapper());
+        String key = SLOT_PREFIX + "expert";
+        var config = new SystemConfig();
+        when(repository.findByConfigKey(key)).thenReturn(Optional.of(config));
+        String partialModel = """
+                {"displayName":"A","systemPrompt":"B","modelProvider":"openai"}
+                """;
+        Map.of("{", 500, "null", 400, partialModel, 400).forEach((value, code) -> {
+            config.setConfigValue(value);
+            when(repository.valuesFor(anySet())).thenReturn(Map.of(key, value));
+            assertThat(assertThrows(BusinessException.class, service::settings).getCode()).isEqualTo(code);
+            assertThat(assertThrows(BusinessException.class, () -> service.resolve("expert")).getCode()).isEqualTo(code);
+        });
+        when(repository.valuesFor(anySet())).thenReturn(Map.of(DEFAULT_KEY, "unknown"));
+        assertThat(assertThrows(BusinessException.class, service::settings).getCode()).isEqualTo(404);
+    }
+
     @Test void editsSelectionAndResetSurviveNewServiceAndPersistenceContext() {
         var config = new Configuration().addAnnotatedClass(SystemConfig.class);
         config.setProperties(properties());
         try (var factory = config.buildSessionFactory()) {
             var em = SharedEntityManagerCreator.createSharedEntityManager(factory);
-            var repository = new JpaRepositoryFactory(em).getRepository(SystemConfigRepository.class);
+            var fragments = org.springframework.data.repository.core.support.RepositoryComposition.RepositoryFragments.just(
+                    new com.easyshell.server.repository.SettingValuesImpl(em));
+            var repository = new JpaRepositoryFactory(em).getRepository(SystemConfigRepository.class, fragments);
             var transactions = new TransactionTemplate(new JpaTransactionManager(factory));
             var service = new AgentDefinitionSettingsService(repository, new ObjectMapper());
             transactions.executeWithoutResult(status -> {
@@ -61,6 +114,9 @@ class AgentDefinitionSettingsServiceTest {
                 assertThat(saved.canBePrimary()).isTrue();
                 assertThat(saved.canBeSubagent()).isTrue();
                 assertThat(restarted.defaultAgentKey()).isEqualTo("security");
+                var settings = restarted.settings();
+                assertThat(settings.defaultAgentKey()).isEqualTo("security");
+                assertThat(settings.slots()).contains(saved);
                 restarted.reset("operations");
             });
             transactions.executeWithoutResult(status -> {
@@ -89,7 +145,7 @@ class AgentDefinitionSettingsServiceTest {
     }
 
     @Test void rejectsExtraSlotsAndPartialModelSelection() {
-        var service = new AgentDefinitionSettingsService(org.mockito.Mockito.mock(SystemConfigRepository.class), new ObjectMapper());
+        var service = new AgentDefinitionSettingsService(mock(SystemConfigRepository.class), new ObjectMapper());
         assertThatThrownBy(() -> service.selectDefault("orchestrator")).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> service.resolve("custom")).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> service.save("expert", new AgentDefinitionCatalog.Edit("name", "prompt", "openai", null)))

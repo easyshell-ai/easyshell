@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface SystemConfigRepository extends JpaRepository<SystemConfig, Long> {
+public interface SystemConfigRepository extends JpaRepository<SystemConfig, Long>, SettingValues {
 
     Optional<SystemConfig> findByConfigKey(String configKey);
 

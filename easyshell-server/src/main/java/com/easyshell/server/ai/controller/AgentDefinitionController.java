@@ -7,6 +7,7 @@ import com.easyshell.server.ai.tool.*;
 import com.easyshell.server.ai.agent.DelegateTaskTool;
 import com.easyshell.server.ai.agent.GetTaskResultTool;
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.repository.SystemConfigRepository;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.support.ToolCallbacks;
@@ -21,6 +22,7 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/agents")
 @RequiredArgsConstructor
 public class AgentDefinitionController {
+    private static final List<String> LEGACY_PROVIDERS = List.of("openai", "anthropic", "gemini", "ollama");
 
     private final HostListTool hostListTool;
     private final HostTagTool hostTagTool;
@@ -35,6 +37,7 @@ public class AgentDefinitionController {
     private final DelegateTaskTool delegateTaskTool;
     private final GetTaskResultTool getTaskResultTool;
     private final ChatModelFactory chatModelFactory;
+    private final SystemConfigRepository configs;
     private final com.easyshell.server.ai.agent.AgentDefinitionSettingsService agentSettings;
     private final com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
 
@@ -106,14 +109,22 @@ public class AgentDefinitionController {
 
     @GetMapping("/available-providers")
     public R<List<Map<String, Object>>> getAvailableProviders() {
-        String[] knownProviders = {"openai", "anthropic", "gemini", "ollama"};
+        var keys = new HashSet<String>();
+        for (String provider : LEGACY_PROVIDERS) {
+            keys.add("ai." + provider + ".api-key");
+            keys.add("ai." + provider + ".model");
+        }
+        keys.add("ai.ollama.base-url");
+        var settings = configs.valuesFor(keys);
         List<Map<String, Object>> result = new ArrayList<>();
-        for (String prov : knownProviders) {
-            boolean configured = isProviderConfigured(prov);
+        for (String prov : LEGACY_PROVIDERS) {
+            boolean configured = !settings.getOrDefault("ai." + prov + ".api-key", "").isBlank()
+                    || "ollama".equals(prov) && !settings.getOrDefault("ai.ollama.base-url", "").isBlank();
+            String model = settings.getOrDefault("ai." + prov + ".model", "");
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("key", prov);
             m.put("configured", configured);
-            m.put("model", chatModelFactory.getConfigValue("ai." + prov + ".model", ""));
+            m.put("model", model.isBlank() ? "" : model);
             result.add(m);
         }
         for (var catalog : providerConnections.catalog()) {
@@ -127,16 +138,6 @@ public class AgentDefinitionController {
             result.add(m);
         }
         return R.ok(result);
-    }
-
-    private boolean isProviderConfigured(String provider) {
-        String apiKey = chatModelFactory.getConfigValue("ai." + provider + ".api-key", "");
-        if (!apiKey.isBlank()) return true;
-        if ("ollama".equals(provider)) {
-            String baseUrl = chatModelFactory.getConfigValue("ai." + provider + ".base-url", "");
-            return !baseUrl.isBlank();
-        }
-        return false;
     }
 
     @GetMapping

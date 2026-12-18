@@ -8,13 +8,17 @@ import com.easyshell.server.ai.model.dto.AiTestRequest;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.SettingCatalog;
 import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.core.Authentication;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -56,12 +60,55 @@ class AiConfigWriteBoundaryTest {
         return row;
     }
 
-    @Test void configurationResponseOmitsRetiredLimitsDespiteHistoricalRows() throws Exception {
+    @Test void configurationReadsOneBatchWithoutRetiredSettingsOrPrompts() throws Exception {
         var repository = mock(SystemConfigRepository.class);
-        var legacy = new com.easyshell.server.model.entity.SystemConfig(); legacy.setConfigValue("17");
-        when(repository.findByConfigKey(anyString())).thenReturn(java.util.Optional.of(legacy));
-        String json = new ObjectMapper().writeValueAsString(controller(repository, mock(CryptoUtils.class),
-                mock(ChatModelFactory.class), mock(CopilotAuthService.class)).getConfig().getData());
+        when(repository.valuesFor(anySet())).thenAnswer(call -> {
+            Set<String> keys = call.getArgument(0);
+            assertEquals(61, keys.size(), "8 general, embedding and memory fields, 28 provider fields, 25 channel fields");
+            var rows = new HashMap<String, String>();
+            for (String key : keys) {
+                assertFalse(key.startsWith("ai.prompt.") || key.startsWith("ai.orchestrator.")
+                        || key.startsWith("ai.quota."), key);
+                assertFalse(Set.of("ai.channel.discord.guild-id", "ai.github-copilot.oauth-token",
+                        "ai.github-copilot.api-key", "ai.ollama.api-key").contains(key), key);
+                rows.put(key, SettingCatalog.secret(key) ? "synthetic-ciphertext" : "17");
+            }
+            rows.replace("ai.enabled", "false");
+            SettingCatalog.CHANNEL_KEYS.keySet().forEach(id -> rows.replace("ai.channel." + id + ".enabled", "true"));
+            return rows;
+        });
+        var crypto = mock(CryptoUtils.class);
+        var config = controller(repository, crypto, mock(ChatModelFactory.class), mock(CopilotAuthService.class))
+                .getConfig().getData();
+        verify(repository, only()).valuesFor(anySet());
+        verifyNoInteractions(crypto);
+        assertFalse(config.isEnabled());
+        assertEquals("17", config.getDefaultProvider());
+        assertEquals(List.of("openai", "anthropic", "gemini", "ollama", "github-copilot"),
+                List.copyOf(config.getProviders().keySet()));
+        config.getProviders().forEach((id, provider) -> {
+            assertEquals("17", provider.getBaseUrl(), id);
+            assertEquals("17", provider.getModel(), id);
+            assertEquals(17.0, provider.getTemperature(), id);
+            assertEquals(17.0, provider.getTopP(), id);
+            assertEquals(17, provider.getMaxTokens(), id);
+            assertEquals(Set.of("ollama", "github-copilot").contains(id) ? "" : "***", provider.getApiKey(), id);
+        });
+        assertEquals("17", config.getEmbedding().getProvider());
+        assertEquals("17", config.getEmbedding().getModel());
+        assertEquals("***", config.getEmbedding().getApiKey());
+        assertEquals("17", config.getEmbedding().getBaseUrl());
+        assertFalse(config.getOrchestrator().isSopEnabled());
+        assertFalse(config.getOrchestrator().isMemoryEnabled());
+        assertEquals(SettingCatalog.CHANNEL_KEYS.keySet(), config.getChannels().keySet());
+        SettingCatalog.CHANNEL_KEYS.forEach((channel, keys) -> {
+            var actual = config.getChannels().get(channel);
+            assertTrue(actual.isEnabled(), channel);
+            keys.forEach(key -> assertEquals(SettingCatalog.CHANNEL_SECRETS.contains(key) ? "***" : "17",
+                    actual.getSettings().get(key), channel + "." + key));
+        });
+        String json = new ObjectMapper().writeValueAsString(config);
+        assertFalse(json.contains("synthetic-ciphertext"));
         assertFalse(json.contains("\"quota\""));
         assertFalse(json.contains("\"maxIterations\""));
         assertFalse(json.contains("\"maxToolCalls\""));
@@ -69,12 +116,41 @@ class AiConfigWriteBoundaryTest {
         assertFalse(json.contains("\"channelContext\""));
         assertFalse(json.contains("\"guild-id\""));
         assertFalse(json.contains("systemPromptOverride"));
-        verify(repository, never()).findByConfigKey("ai.orchestrator.system-prompt-override");
         assertTrue(json.contains("\"maxTokens\":17"));
-        verify(repository, never()).findByConfigKey("ai.quota.daily-limit");
-        verify(repository, never()).findByConfigKey("ai.orchestrator.max-iterations");
-        verify(repository, never()).findByConfigKey("ai.orchestrator.max-tool-calls");
-        verify(repository, never()).findByConfigKey("ai.orchestrator.max-consecutive-errors");
+    }
+
+    @Test void configurationUsesFreshValuesAndPreservesFieldSpecificDefaults() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.valuesFor(anySet())).thenReturn(Map.of()).thenReturn(Map.of(
+                "ai.enabled", "FALSE", "ai.default.provider", "gemini",
+                "ai.gemini.api-key", " ", "ai.gemini.temperature", "0.25",
+                "ai.gemini.top-p", "invalid", "ai.gemini.max-tokens", "invalid",
+                "ai.memory.sop-enabled", "1", "ai.memory.enabled", "false",
+                "ai.channel.telegram.enabled", "true", "ai.channel.discord.enabled", "TRUE"));
+        var api = controller(repository, mock(CryptoUtils.class), mock(ChatModelFactory.class), mock(CopilotAuthService.class));
+        var defaults = api.getConfig().getData();
+        assertTrue(defaults.isEnabled());
+        assertNull(defaults.getDefaultProvider());
+        assertEquals("openai", defaults.getEmbedding().getProvider());
+        assertEquals("", defaults.getEmbedding().getApiKey());
+        assertTrue(defaults.getOrchestrator().isSopEnabled());
+        assertTrue(defaults.getOrchestrator().isMemoryEnabled());
+        assertEquals("", defaults.getChannels().get("telegram").getSettings().get("bot-token"));
+
+        var updated = api.getConfig().getData();
+        assertFalse(updated.isEnabled());
+        assertEquals("gemini", updated.getDefaultProvider());
+        var provider = updated.getProviders().get("gemini");
+        assertEquals("", provider.getApiKey());
+        assertEquals(0.25, provider.getTemperature());
+        assertNull(provider.getTopP());
+        assertNull(provider.getMaxTokens());
+        assertTrue(updated.getOrchestrator().isSopEnabled());
+        assertFalse(updated.getOrchestrator().isMemoryEnabled());
+        assertTrue(updated.getChannels().get("telegram").isEnabled());
+        assertFalse(updated.getChannels().get("discord").isEnabled());
+        verify(repository, times(2)).valuesFor(anySet());
+        verifyNoMoreInteractions(repository);
     }
 
     @Test void customAndGenericReadsWithholdHeadersAndEmbeddedCredentials() {

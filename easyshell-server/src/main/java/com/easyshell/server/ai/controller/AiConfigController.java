@@ -39,9 +39,12 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 @Slf4j
 @RestController
@@ -85,6 +88,18 @@ public class AiConfigController {
     }
 
     private static final String MASKED_KEY_PATTERN = "***";
+    private static final Set<String> CONFIG_KEYS = configKeys();
+
+    private static Set<String> configKeys() {
+        var keys = new HashSet<String>();
+        for (var setting : SettingCatalog.definitions()) {
+            if (setting.writeSurfaces().contains("AI_CONFIG")) keys.add(setting.key());
+        }
+        // The form also echoes these read-only fields for compatibility.
+        keys.addAll(List.of("ai.anthropic.base-url", "ai.github-copilot.base-url",
+                "ai.memory.embedding-api-key", "ai.memory.embedding-base-url", "ai.memory.sop-enabled"));
+        return Set.copyOf(keys);
+    }
 
     @GetMapping("/prompts")
     public R<List<BuiltinPrompt.Definition>> builtinPrompts() {
@@ -112,21 +127,22 @@ public class AiConfigController {
 
     @GetMapping
     public R<AiConfigVO> getConfig() {
+        var values = systemConfigRepository.valuesFor(CONFIG_KEYS);
         Map<String, AiConfigVO.ProviderConfigVO> providers = new LinkedHashMap<>();
-
-        providers.put("openai", buildProviderConfig("openai", true));
-        providers.put("anthropic", buildProviderConfig("anthropic", true));
-        providers.put("gemini", buildProviderConfig("gemini", true));
-        providers.put("ollama", buildProviderConfig("ollama", false));
-        providers.put("github-copilot", buildProviderConfig("github-copilot", false));
+        for (String provider : List.of("openai", "anthropic", "gemini", "ollama", "github-copilot")) {
+            providers.put(provider, buildProviderConfig(provider, values));
+        }
 
         AiConfigVO config = AiConfigVO.builder()
-                .enabled(!"false".equalsIgnoreCase(getConfigValue("ai.enabled")))
-                .defaultProvider(getConfigValue("ai.default.provider"))
+                .enabled(!"false".equalsIgnoreCase(values.get("ai.enabled")))
+                .defaultProvider(values.get("ai.default.provider"))
                 .providers(providers)
-                .embedding(buildEmbeddingConfig())
-                .orchestrator(buildOrchestratorConfig())
-                .channels(buildChannelConfigs())
+                .embedding(buildEmbeddingConfig(values))
+                .orchestrator(AiConfigVO.OrchestratorConfigVO.builder()
+                        .sopEnabled(enabledByDefault(values.get("ai.memory.sop-enabled")))
+                        .memoryEnabled(enabledByDefault(values.get("ai.memory.enabled")))
+                        .build())
+                .channels(buildChannelConfigs(values))
                 .build();
 
         return R.ok(config);
@@ -291,13 +307,19 @@ public class AiConfigController {
         }
     }
 
+    private static final Set<String> READINESS_KEYS = Set.of(
+            "ai.enabled", "ai.default.provider", "ai.memory.embedding-provider", "ai.memory.embedding-model",
+            "ai.openai.model", "ai.anthropic.model", "ai.gemini.model", "ai.ollama.model", "ai.github-copilot.model",
+            "ai.openai.api-key", "ai.anthropic.api-key", "ai.gemini.api-key", "ai.github-copilot.oauth-token");
+
     /** Value-free readiness facts for memory/SOP pages; never returns credentials. */
     @GetMapping("/readiness")
     public R<Map<String, Object>> readiness() {
-        boolean aiEnabled = !"false".equalsIgnoreCase(getConfigValue("ai.enabled"));
-        String chatProvider = getConfigValue("ai.default.provider");
+        var values = systemConfigRepository.valuesFor(READINESS_KEYS);
+        boolean aiEnabled = !"false".equalsIgnoreCase(values.get("ai.enabled"));
+        String chatProvider = values.get("ai.default.provider");
         if (chatProvider == null || chatProvider.isBlank()) chatProvider = "openai";
-        String chatModel = getConfigValue("ai." + chatProvider + ".model");
+        String chatModel = values.get("ai." + chatProvider + ".model");
         List<String> missing = new java.util.ArrayList<>();
         boolean chatReady;
         try {
@@ -307,7 +329,7 @@ public class AiConfigController {
                 chatModel = connection.modelId();
                 chatReady = true;
             } else {
-                chatReady = credentialPresent(chatProvider);
+                chatReady = credentialPresent(values, chatProvider);
             }
         } catch (BusinessException unavailable) {
             chatReady = false;
@@ -315,9 +337,9 @@ public class AiConfigController {
         }
         if (!chatReady && missing.isEmpty()) missing.add("ai." + chatProvider + ".api-key");
 
-        String embeddingProvider = getConfigValue("ai.memory.embedding-provider");
+        String embeddingProvider = values.get("ai.memory.embedding-provider");
         if (embeddingProvider == null || embeddingProvider.isBlank()) embeddingProvider = "openai";
-        String embeddingModel = getConfigValue("ai.memory.embedding-model");
+        String embeddingModel = values.get("ai.memory.embedding-model");
         if (embeddingModel == null || embeddingModel.isBlank()) embeddingModel = "text-embedding-3-small";
         boolean embeddingReady;
         try {
@@ -328,8 +350,8 @@ public class AiConfigController {
                 embeddingReady = true;
             } else {
                 embeddingReady = switch (embeddingProvider) {
-                    case "openai", "dashscope", "aliyun", "qwen" -> credentialPresent("openai");
-                    case "gemini" -> credentialPresent("gemini");
+                    case "openai", "dashscope", "aliyun", "qwen" -> credentialPresent(values, "openai");
+                    case "gemini" -> credentialPresent(values, "gemini");
                     case "ollama" -> true;
                     default -> false;
                 };
@@ -354,44 +376,31 @@ public class AiConfigController {
         return R.ok(facts);
     }
 
-    private boolean credentialPresent(String provider) {
+    private static boolean credentialPresent(Map<String, String> values, String provider) {
         if ("ollama".equals(provider)) return true;
-        if ("github-copilot".equals(provider)) {
-            String token = getConfigValue("ai.github-copilot.oauth-token");
-            return token != null && !token.isBlank();
-        }
-        String key = getConfigValue("ai." + provider + ".api-key");
-        return key != null && !key.isBlank();
+        String key = "github-copilot".equals(provider) ? "ai.github-copilot.oauth-token" : "ai." + provider + ".api-key";
+        return !values.getOrDefault(key, "").isBlank();
     }
 
-    private AiConfigVO.ProviderConfigVO buildProviderConfig(String provider, boolean hasApiKey) {
+    private static AiConfigVO.ProviderConfigVO buildProviderConfig(String provider, Map<String, String> values) {
         String prefix = "ai." + provider;
         return AiConfigVO.ProviderConfigVO.builder()
                 .provider(provider)
-                .apiKey(hasApiKey ? maskApiKey(getConfigValue(prefix + ".api-key")) : "")
-                .baseUrl(getConfigValue(prefix + ".base-url"))
-                .model(getConfigValue(prefix + ".model"))
-                .temperature(getDoubleConfigValue(prefix + ".temperature", null))
-                .topP(getDoubleConfigValue(prefix + ".top-p", null))
-                .maxTokens(getIntConfigValueOrNull(prefix + ".max-tokens"))
+                .apiKey(maskApiKey(values.get(prefix + ".api-key")))
+                .baseUrl(values.get(prefix + ".base-url"))
+                .model(values.get(prefix + ".model"))
+                .temperature(numberOrNull(values.get(prefix + ".temperature"), Double::valueOf))
+                .topP(numberOrNull(values.get(prefix + ".top-p"), Double::valueOf))
+                .maxTokens(numberOrNull(values.get(prefix + ".max-tokens"), Integer::valueOf))
                 .build();
     }
 
-    private AiConfigVO.EmbeddingConfigVO buildEmbeddingConfig() {
-        String provider = getConfigValue("ai.memory.embedding-provider");
+    private static AiConfigVO.EmbeddingConfigVO buildEmbeddingConfig(Map<String, String> values) {
         return AiConfigVO.EmbeddingConfigVO.builder()
-                .provider(provider != null ? provider : "openai")
-                .model(getConfigValue("ai.memory.embedding-model"))
-                .apiKey(getConfigValue("ai.memory.embedding-api-key") == null
-                        || getConfigValue("ai.memory.embedding-api-key").isBlank() ? "" : "***")
-                .baseUrl(getConfigValue("ai.memory.embedding-base-url"))
-                .build();
-    }
-
-    private AiConfigVO.OrchestratorConfigVO buildOrchestratorConfig() {
-        return AiConfigVO.OrchestratorConfigVO.builder()
-                .sopEnabled(getBooleanConfigValue("ai.memory.sop-enabled", true))
-                .memoryEnabled(getBooleanConfigValue("ai.memory.enabled", true))
+                .provider(values.getOrDefault("ai.memory.embedding-provider", "openai"))
+                .model(values.get("ai.memory.embedding-model"))
+                .apiKey(maskApiKey(values.get("ai.memory.embedding-api-key")))
+                .baseUrl(values.get("ai.memory.embedding-base-url"))
                 .build();
     }
 
@@ -507,19 +516,16 @@ public class AiConfigController {
         return override != null && !override.isBlank() ? override : chatModelFactory.getConfigValue(key, fallback);
     }
 
-    private Map<String, AiConfigVO.ChannelConfigVO> buildChannelConfigs() {
+    private static Map<String, AiConfigVO.ChannelConfigVO> buildChannelConfigs(Map<String, String> values) {
         Map<String, AiConfigVO.ChannelConfigVO> channels = new LinkedHashMap<>();
         SettingCatalog.CHANNEL_KEYS.forEach((channel, keys) -> {
             String prefix = "ai.channel." + channel;
-            boolean channelEnabled = "true".equals(getConfigValue(prefix + ".enabled"));
+            boolean channelEnabled = "true".equals(values.get(prefix + ".enabled"));
             Map<String, String> settings = new LinkedHashMap<>();
             for (String key : keys) {
-                String value = getConfigValue(prefix + "." + key);
-                if (SettingCatalog.CHANNEL_SECRETS.contains(key) && value != null && !value.isBlank()) {
-                    settings.put(key, maskApiKey(value));
-                } else {
-                    settings.put(key, value != null ? value : "");
-                }
+                String value = values.getOrDefault(prefix + "." + key, "");
+                settings.put(key, SettingCatalog.CHANNEL_SECRETS.contains(key) && !value.isBlank()
+                        ? MASKED_KEY_PATTERN : value);
             }
             channels.put(channel, AiConfigVO.ChannelConfigVO.builder()
                     .channel(channel)
@@ -530,11 +536,8 @@ public class AiConfigController {
         return channels;
     }
 
-    private String maskApiKey(String encryptedValue) {
-        if (encryptedValue == null || encryptedValue.isBlank()) {
-            return "";
-        }
-        return "***";
+    private static String maskApiKey(String encryptedValue) {
+        return encryptedValue == null || encryptedValue.isBlank() ? "" : MASKED_KEY_PATTERN;
     }
 
     private String getConfigValue(String key) {
@@ -543,30 +546,17 @@ public class AiConfigController {
                 .orElse(null);
     }
 
-    private Integer getIntConfigValueOrNull(String key) {
-        String value = getConfigValue(key);
+    private static <T extends Number> T numberOrNull(String value, Function<String, T> parse) {
         if (value == null || value.isBlank()) return null;
         try {
-            return Integer.parseInt(value);
+            return parse.apply(value);
         } catch (NumberFormatException e) {
             return null;
         }
     }
 
-    private Double getDoubleConfigValue(String key, Double defaultValue) {
-        String value = getConfigValue(key);
-        if (value == null || value.isBlank()) return defaultValue;
-        try {
-            return Double.parseDouble(value);
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
-    }
-
-    private boolean getBooleanConfigValue(String key, boolean defaultValue) {
-        String value = getConfigValue(key);
-        if (value == null || value.isBlank()) return defaultValue;
-        return "true".equalsIgnoreCase(value) || "1".equals(value);
+    private static boolean enabledByDefault(String value) {
+        return value == null || value.isBlank() || "true".equalsIgnoreCase(value) || "1".equals(value);
     }
 
     private void saveConfigValue(String key, String value) {

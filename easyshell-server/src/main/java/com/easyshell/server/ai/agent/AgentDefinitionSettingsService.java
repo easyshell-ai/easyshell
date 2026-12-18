@@ -9,6 +9,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
 import static com.easyshell.server.ai.agent.AgentDefinitionCatalog.*;
 
 /** Uses the existing settings table, without renaming or replacing legacy execution rows. */
@@ -17,6 +22,10 @@ import static com.easyshell.server.ai.agent.AgentDefinitionCatalog.*;
 public class AgentDefinitionSettingsService {
     public static final String DEFAULT_KEY = "ai.workspace.default-agent";
     public static final String SLOT_PREFIX = "ai.workspace.agent.";
+    private static final Set<String> SETTINGS_KEYS = Stream.concat(
+            Stream.of(DEFAULT_KEY), KEYS.stream().map(key -> SLOT_PREFIX + key))
+            .collect(Collectors.toUnmodifiableSet());
+
     private final SystemConfigRepository configs;
     private final ObjectMapper json;
     private com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
@@ -28,13 +37,18 @@ public class AgentDefinitionSettingsService {
 
     @Transactional(readOnly = true)
     public Settings settings() {
-        return new Settings(KEYS.stream().map(this::resolve).toList(), defaultAgentKey(),
-                java.util.Map.of(), true);
+        var values = configs.valuesFor(SETTINGS_KEYS);
+        var slots = KEYS.stream().map(key -> readSlot(key, values.get(SLOT_PREFIX + key))).toList();
+        return new Settings(slots, defaultAgentKey(values.get(DEFAULT_KEY)), Map.of(), true);
     }
 
     @Transactional(readOnly = true)
     public String defaultAgentKey() {
-        String key = configs.findByConfigKey(DEFAULT_KEY).map(SystemConfig::getConfigValue).orElse("expert");
+        return defaultAgentKey(configValue(DEFAULT_KEY));
+    }
+
+    private String defaultAgentKey(String value) {
+        String key = value == null ? "expert" : value;
         requireKey(key);
         return key;
     }
@@ -42,14 +56,20 @@ public class AgentDefinitionSettingsService {
     @Transactional(readOnly = true)
     public Slot resolve(String key) {
         requireKey(key);
-        return configs.findByConfigKey(SLOT_PREFIX + key).map(config -> {
-            try {
-                Edit edit = json.readValue(config.getConfigValue(), Edit.class);
-                return slot(key, edit);
-            } catch (JsonProcessingException e) {
-                throw new BusinessException(500, "Invalid persisted workspace agent configuration");
-            }
-        }).orElseGet(() -> defaults(key));
+        return readSlot(key, configValue(SLOT_PREFIX + key));
+    }
+
+    private String configValue(String key) {
+        return configs.findByConfigKey(key).map(SystemConfig::getConfigValue).orElse(null);
+    }
+
+    private Slot readSlot(String key, String value) {
+        if (value == null) return defaults(key);
+        try {
+            return slot(key, json.readValue(value, Edit.class));
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(500, "Invalid persisted workspace agent configuration");
+        }
     }
 
     @Transactional
