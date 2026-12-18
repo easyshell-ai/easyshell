@@ -227,6 +227,23 @@ class KnowledgeDocumentsTest {
     }
 
     @Test
+    void pendingIndexReadsAlwaysUseTheCurrentTextRulesAndVisibility() {
+        var doc = create("## ERR-70\nold text\n## ERR-71\nsecond", "MARKDOWN", null);
+        jdbc.update("UPDATE ai_knowledge_document SET parser_version=0 WHERE entry_id=?", doc.id());
+        assertThat(items("err-70")).hasSize(1);
+        jdbc.update("UPDATE ai_knowledge_entry SET content=?,when_to_use=? WHERE id=?",
+                "## ERR-72\nnew text\n## ERR-71\nsecond", "USE-42", doc.id());
+        assertThat(items("err-70")).isEmpty();
+        assertThat(items("use-42")).hasSize(2);
+        jdbc.update("UPDATE ai_knowledge_document SET split_mode='NONE' WHERE entry_id=?", doc.id());
+        assertThat(items("use-42")).hasSize(1);
+        jdbc.update("UPDATE ai_knowledge_entry SET when_to_use=NULL WHERE id=?", doc.id());
+        assertThat(items("use-42")).isEmpty();
+        jdbc.update("UPDATE ai_knowledge_entry SET enabled=0 WHERE id=?", doc.id());
+        assertThat(items("err-72")).isEmpty();
+    }
+
+    @Test
     void denseMetadataMatchesRequireAtMostTwoRankingQueriesAndKeepLateWinners() {
         var doc = create("## ERR-70\nplain\n".repeat(129) + "## ERR-70\ngateway", "MARKDOWN", null);
         jdbc.execute("SET QUERY_STATISTICS TRUE");

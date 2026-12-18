@@ -96,8 +96,8 @@ final class KnowledgeChunker {
         try {
             return split(title, text, rule);
         } catch (BusinessException failure) {
-            if (!"TOO_MANY_KNOWLEDGE_BLOCKS".equals(failure.getMessage())
-                    && !"NO_KNOWLEDGE_BLOCKS".equals(failure.getMessage())) throw failure;
+            if (!"TOO_MANY_KNOWLEDGE_BLOCKS".equals(failure.getErrorCode())
+                    && !"NO_KNOWLEDGE_BLOCKS".equals(failure.getErrorCode())) throw failure;
             return split(title, text, new Rule("NONE", 2, null));
         }
     }
@@ -234,6 +234,6 @@ final class KnowledgeChunker {
     }
 
     private static BusinessException invalid(String code) {
-        return new BusinessException(400, code);
+        return BusinessException.coded(400, code);
     }
 }

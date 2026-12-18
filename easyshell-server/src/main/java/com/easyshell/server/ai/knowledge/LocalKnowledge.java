@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.knowledge;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
@@ -47,6 +49,31 @@ final class LocalKnowledge {
 
     private final JdbcTemplate jdbc;
 
+    // Only the pure parser output is reusable. Every scan still reads the enabled, in-scope source
+    // and charges the full text and block count. Winners are verified against fresh originals.
+    private final Cache<ParseInput, List<SearchBlock>> pending = Caffeine.newBuilder()
+            .maximumWeight(24 * 1024 * 1024)
+            .weigher((ParseInput input, List<SearchBlock> blocks) -> input.weight(blocks))
+            .expireAfterWrite(java.time.Duration.ofSeconds(30)).build();
+
+    private record SearchBlock(int number, String heading, String context, String body, String hash) {}
+
+    private record ParseInput(String title, String text, KnowledgeChunker.Rule rule) {
+        List<SearchBlock> parse() {
+            return KnowledgeChunker.compatible(title, text, rule).stream()
+                    .map(block -> new SearchBlock(block.ordinal(), block.title(), title + "\n" + block.document(),
+                            KnowledgeTerms.normalize(block.content()), block.hash())).toList();
+        }
+
+        int weight(List<SearchBlock> blocks) {
+            int bytes = 512 + 2 * (text.length() + title.length());
+            for (var block : blocks) {
+                bytes += 384 + 2 * (block.heading().length() + block.context().length() + block.body().length());
+            }
+            return bytes;
+        }
+    }
+
     LocalKnowledge(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
@@ -75,7 +102,7 @@ final class LocalKnowledge {
     Results search(String query, String baseId, int limit) {
         if (baseId != null && jdbc.queryForList("SELECT id FROM ai_knowledge_base WHERE id=? AND enabled=1",
                 String.class, baseId).isEmpty()) {
-            throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+            throw BusinessException.coded(404, "KNOWLEDGE_BASE_NOT_FOUND");
         }
         var terms = new KnowledgeTerms(query);
         var ranked = new PriorityQueue<>(limit + 1, BEST_FIRST.reversed());
@@ -153,11 +180,13 @@ final class LocalKnowledge {
                     // During online backfill the only allowed fallback is the same visible revision.
                     try {
                         var rule = KnowledgeIndex.rule(rs);
-                        for (var block : KnowledgeChunker.compatible(title, body, rule)) {
+                        var parsed = pending.get(new ParseInput(title, body, rule), ParseInput::parse);
+                        for (var block : parsed) {
                             if (++blocks > MAX_BLOCKS || budget.expired()) return true;
-                            var match = terms.score(block.title(), title + "\n" + block.document(), when,
-                                    KnowledgeTerms.normalize(block.content()));
-                            if (match != null) offer(ranked, limit, rs, rule.hash(), block.ordinal(), block.hash(), match);
+                            if (identifier != null && !block.body().contains(identifier)
+                                    && !KnowledgeTerms.inMetadata(identifier, block.heading(), block.context(), when)) continue;
+                            var match = terms.score(block.heading(), block.context(), when, block.body());
+                            if (match != null) offer(ranked, limit, rs, rule.hash(), block.number(), block.hash(), match);
                         }
                     } catch (BusinessException invalid) {
                         incomplete = true;
@@ -243,11 +272,11 @@ final class LocalKnowledge {
 
     Map<String, Object> read(String ref, String baseId, String direction, String cursor) {
         var parsed = REFERENCE.matcher(ref);
-        if (!parsed.matches()) throw new BusinessException(400, "KNOWLEDGE_INVALID_BLOCK");
+        if (!parsed.matches()) throw BusinessException.coded(400, "KNOWLEDGE_INVALID_BLOCK");
         String id = parsed.group(1);
         int ordinal = Integer.parseInt(parsed.group(4));
         var doc = documents(List.of(id), baseId).get(id);
-        if (doc == null) throw new BusinessException(404, "KNOWLEDGE_BLOCK_NOT_FOUND");
+        if (doc == null) throw BusinessException.coded(404, "KNOWLEDGE_BLOCK_NOT_FOUND");
         if (!doc.ref(ordinal).equals(ref) || ordinal > doc.blocks().size()) {
             return Map.of("status", "UNAVAILABLE", "coverage", "UNAVAILABLE", "reason", "VERSION_UNAVAILABLE",
                     "baseId", doc.baseId(), "documentId", doc.id(), "latestRevision", Long.toString(doc.version()));
@@ -258,7 +287,7 @@ final class LocalKnowledge {
             default -> ordinal;
         };
         if (target < 1 || target > doc.blocks().size()) {
-            throw new BusinessException(404, "KNOWLEDGE_NO_NEIGHBOR");
+            throw BusinessException.coded(404, "KNOWLEDGE_NO_NEIGHBOR");
         }
         var block = doc.blocks().get(target - 1);
         int offset = 0;
@@ -272,7 +301,7 @@ final class LocalKnowledge {
     }
 
     private static BusinessException invalidCursor() {
-        return new BusinessException(400, "KNOWLEDGE_INVALID_CURSOR");
+        return BusinessException.coded(400, "KNOWLEDGE_INVALID_CURSOR");
     }
 
     private static String cursor(String ref, int offset) {

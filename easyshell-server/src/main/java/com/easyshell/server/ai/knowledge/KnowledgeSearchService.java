@@ -56,10 +56,10 @@ public class KnowledgeSearchService {
                                          boolean localOnly) {
         long start = System.nanoTime();
         checkScope(actor, baseId, connectorId);
-        if (query == null || query.isBlank()) throw new BusinessException(400, "KNOWLEDGE_QUERY_REQUIRED");
+        if (query == null || query.isBlank()) throw BusinessException.coded(400, "KNOWLEDGE_QUERY_REQUIRED");
         String text = query.strip();
         if (text.length() > KnowledgeBaseService.MAX_QUERY_LENGTH) {
-            throw new BusinessException(400, "KNOWLEDGE_QUERY_TOO_LONG");
+            throw BusinessException.coded(400, "KNOWLEDGE_QUERY_TOO_LONG");
         }
         int limit = Math.min(requested <= 0 ? 5 : requested, 10);
         var results = new ArrayList<SourceResult>();
@@ -135,7 +135,7 @@ public class KnowledgeSearchService {
     /** Delegation supplies no personal source or external connector selection. */
     public Map<String, Object> readLocal(Long actor, String blockRef, String direction, String cursor) {
         if (blockRef == null || !blockRef.startsWith(LocalKnowledge.KIND + ":")) {
-            throw new BusinessException(403, "KNOWLEDGE_SELECTION_MISMATCH");
+            throw BusinessException.coded(403, "KNOWLEDGE_SELECTION_MISMATCH");
         }
         return read(actor, blockRef, null, direction, cursor, null);
     }
@@ -145,16 +145,16 @@ public class KnowledgeSearchService {
         long start = System.nanoTime();
         checkScope(actor, baseId, connectorId);
         if (blockRef == null || blockRef.length() > 1024 || blockRef.indexOf(':') <= 0) {
-            throw new BusinessException(400, "KNOWLEDGE_INVALID_BLOCK");
+            throw BusinessException.coded(400, "KNOWLEDGE_INVALID_BLOCK");
         }
         String kind = blockRef.substring(0, blockRef.indexOf(':'));
         if (baseId != null && !LocalKnowledge.KIND.equals(kind) || EXTERNAL.equals(kind) != (connectorId != null)) {
-            throw new BusinessException(403, "KNOWLEDGE_SELECTION_MISMATCH");
+            throw BusinessException.coded(403, "KNOWLEDGE_SELECTION_MISMATCH");
         }
         String move = direction == null ? "CURRENT" : direction;
         if (!Set.of("CURRENT", "PREVIOUS", "NEXT").contains(move)
                 || cursor != null && (!move.equals("CURRENT") || cursor.length() > 1024)) {
-            throw new BusinessException(400, "KNOWLEDGE_INVALID_CURSOR");
+            throw BusinessException.coded(400, "KNOWLEDGE_INVALID_CURSOR");
         }
         try {
             Map<String, Object> data;
@@ -162,13 +162,13 @@ public class KnowledgeSearchService {
                 data = local.read(blockRef, baseId, move, cursor);
             } else {
                 var source = sources.get(kind);
-                if (source == null) throw new BusinessException(404, "KNOWLEDGE_SOURCE_NOT_FOUND");
+                if (source == null) throw BusinessException.coded(404, "KNOWLEDGE_SOURCE_NOT_FOUND");
                 data = source.read(actor, blockRef, move, cursor, connectorId);
             }
             if (!"UNAVAILABLE".equals(data.get("status"))) {
                 checkReference(kind, data);
                 if ("CURRENT".equals(move) && !blockRef.equals(data.get("blockRef"))) {
-                    throw new BusinessException(410, "KNOWLEDGE_VERSION_UNAVAILABLE");
+                    throw BusinessException.coded(410, "KNOWLEDGE_VERSION_UNAVAILABLE");
                 }
             }
             var result = new LinkedHashMap<>(data);
@@ -202,19 +202,19 @@ public class KnowledgeSearchService {
         if (users != null) users.requireActive(actor);
         if (baseId != null && (baseId.isBlank() || baseId.length() > 64 || connectorId != null)
                 || connectorId != null && (connectorId.isBlank() || connectorId.length() > 128)) {
-            throw new BusinessException(400, "INVALID_KNOWLEDGE_SOURCE");
+            throw BusinessException.coded(400, "INVALID_KNOWLEDGE_SOURCE");
         }
     }
 
     private static void checkReference(String kind, Map<String, Object> item) {
         if (!(item.get("blockRef") instanceof String ref) || !ref.startsWith(kind + ":") || ref.length() > 1024) {
-            throw new BusinessException(502, "INVALID_KNOWLEDGE_REFERENCE");
+            throw BusinessException.coded(502, "INVALID_KNOWLEDGE_REFERENCE");
         }
     }
 
     private static String reason(String kind, RuntimeException failure) {
         if (failure instanceof BusinessException ex) {
-            String code = ex.getErrorCode() == null ? ex.getMessage() : ex.getErrorCode();
+            String code = ex.getErrorCode();
             if (code != null && code.matches("[A-Z][A-Z_0-9]{1,63}")) return code;
             if (ex.getCode() == 404 || ex.getCode() == 410) return "REFERENCE_UNAVAILABLE";
         }

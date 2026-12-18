@@ -63,7 +63,7 @@ class KnowledgeIndexWorker {
         try {
             publish(entry, KnowledgeChunker.compatible(entry.title(), entry.content(), entry.rule()), null);
         } catch (BusinessException failure) {
-            publish(entry, List.of(), failure.getMessage());
+            publish(entry, List.of(), failure.getErrorCode() == null ? "KNOWLEDGE_INDEX_FAILED" : failure.getErrorCode());
         } catch (DataIntegrityViolationException failure) {
             publish(entry, List.of(), "KNOWLEDGE_INDEX_FAILED");
         }
