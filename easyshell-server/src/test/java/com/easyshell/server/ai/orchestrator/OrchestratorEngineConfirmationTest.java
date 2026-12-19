@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -179,7 +180,7 @@ class OrchestratorEngineConfirmationTest {
     }
 
     private static ChatResponse toolResponse() {
-        return response(AssistantMessage.builder().content("").toolCalls(List.of(
+        return ModelReply.completed(AssistantMessage.builder().content("").toolCalls(List.of(
                 new AssistantMessage.ToolCall("call", "function", "testTool", "{}"))).build());
     }
 

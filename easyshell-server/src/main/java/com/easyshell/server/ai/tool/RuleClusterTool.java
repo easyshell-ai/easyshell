@@ -4,8 +4,10 @@ import com.easyshell.server.common.time.ScheduleCalendar.Overlap;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.classification.RuleService;
@@ -18,6 +20,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -169,6 +172,18 @@ public class RuleClusterTool {
             return gate.requestUntil(run, context.userId(), intent,
                     target, Map.of(), deadline, () -> {
                         Published result = rules.publishForAi(clusterId, context.userId(), preview.previewId(), deadline);
+                        if (result == null || result.clusterId() <= 0 || result.batchId() <= 0
+                                || (!create && (result.clusterId() != clusterId || ruleVersion == null))
+                                || result.ruleVersion() != (create ? 1L : Math.addExact(ruleVersion, 1L))) {
+                            return "RULE_PUBLICATION_UNCERTAIN";
+                        }
+                        // The committed publication includes a batch ID, not an evaluation result.
+                        var invocation = ServerToolInvocation.current();
+                        String tool = create ? "requestCreateRuleCluster" : "requestUpdateRuleCluster";
+                        if (invocation != null && context.equals(invocation.context()) && tool.equals(invocation.toolName())
+                                && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                            ServerToolInvocation.report(ToolOutcome.Status.SUCCEEDED, "RULE_CLUSTER_PUBLISHED");
+                        }
                         recordSuccess(action, result.clusterId(), result.ruleVersion());
                         return "Published rule cluster " + result.clusterId() + " (version " + result.ruleVersion()
                                 + "). Its initial membership evaluation is queued.";

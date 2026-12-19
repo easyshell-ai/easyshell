@@ -6,7 +6,10 @@ import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.model.dto.HostProvisionRequest;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
@@ -16,6 +19,7 @@ import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostLifecycleService;
 import com.easyshell.server.service.HostProvisionService;
+import com.easyshell.server.service.HostUninstallService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -173,6 +177,34 @@ class HostManageToolConfirmationTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void onlyTheUninstallTicketProvesQueueAdmissionAndNeverCompletion() {
+        setUp();
+        var uninstall = mock(HostUninstallService.class);
+        ReflectionTestUtils.setField(tool, "hostUninstall", uninstall);
+        Agent agent = new Agent();
+        agent.setId("a");
+        agent.setHostname("demo");
+        agent.setIp("192.0.2.1");
+        when(agents.findById("a")).thenReturn(Optional.of(agent));
+        when(uninstall.info("a")).thenReturn(new HostUninstallService.Info(true, null));
+        when(uninstall.requestUninstall("a", 1L, "AI", false))
+                .thenReturn(new HostUninstallService.UninstallTicket("attempt-1", 4L))
+                .thenThrow(new IllegalStateException("SUCCEEDED"));
+        var context = new AiToolContext(1L, "ip", "session", new AiToolContext.Global());
+        for (var status : List.of(ToolOutcome.Status.ACCEPTED, ToolOutcome.Status.UNKNOWN)) {
+            var run = new OrchestrationRun();
+            run.bindExecutionMode(ChatExecutionMode.BUILD);
+            run.bindSession("session", event -> assertThat(confirmations.decide(
+                    operationId(event), "session", 1L, true, "ip")).isTrue());
+            var captured = run.call(() -> ServerToolInvocation.capture(run.newToolInvocationId(), context,
+                    "requestRemoveHost", () -> tool.requestRemoveHost("a", true)));
+            assertThat(captured.admitted()).isTrue();
+            assertThat(captured.outcome().status()).isEqualTo(status);
+        }
+        verify(uninstall, times(2)).requestUninstall("a", 1L, "AI", false);
     }
 
     @Test

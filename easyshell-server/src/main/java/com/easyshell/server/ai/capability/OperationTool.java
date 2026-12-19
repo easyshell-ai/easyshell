@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.capability;
 
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -144,6 +146,14 @@ public final class OperationTool implements ToolCallback {
 
     @Override public String call(String input) {
         var invocation = parse(input);
+        if ("notebook".equals(definition.name()) || "sessionTodos".equals(definition.name())) {
+            var current = ServerToolInvocation.current();
+            if (current != null && !definition.name().equals(current.toolName())) {
+                ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "NOTEBOOK_INVOCATION_INVALID");
+                return INVALID;
+            }
+            if (invocation == null) ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "INVALID_ARGUMENTS");
+        }
         return invocation == null ? INVALID : invocation.method().callback().call(invocation.arguments().toString());
     }
 

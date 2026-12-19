@@ -8,9 +8,12 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome.Status;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 
@@ -88,30 +91,44 @@ public class ScriptManageTool {
             @ToolParam(description = "脚本内容") String content,
             @ToolParam(description = "脚本描述") String description) {
         try {
-            if (currentUserId == null || currentUserId <= 0)
-                return "错误：无法确定当前用户身份，已拒绝创建脚本。";
-            String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
+            var invocation = ServerToolInvocation.current();
+            if (invocation != null && !"requestCreateScript".equals(invocation.toolName())) return reject();
+            if (currentUserId == null || currentUserId <= 0 || gate == null) return reject();
+            String blocked = gate.blockedReason(OrchestrationRun.current());
             if (blocked != null) return blocked;
-            if (name == null || name.isBlank()) return "错误：脚本名称不能为空。";
+            if (name == null || name.isBlank()) return reject();
             access.requireActiveUser(currentUserId);
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "CREATE_SCRIPT"); intent.put("name", name.trim());
-            if (description != null && !description.isBlank()) intent.put("description", description.trim());
-            return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                    name.trim(), null, () -> createScript(name, content, description));
-        } catch (Exception e) {
-            return "创建脚本失败: " + e.getMessage();
+        } catch (RuntimeException unavailable) {
+            return reject();
         }
+        var intent = new java.util.LinkedHashMap<String, Object>();
+        intent.put("action", "CREATE_SCRIPT"); intent.put("name", name.trim());
+        if (description != null && !description.isBlank()) intent.put("description", description.trim());
+        return gate.request(OrchestrationRun.current(), currentUserId, intent,
+                name.trim(), null, () -> save(name, content, description));
+    }
+
+    private static String reject() {
+        ServerToolInvocation.report(Status.REJECTED, "SCRIPT_CREATION_DENIED");
+        return "SCRIPT_CREATION_DENIED";
     }
 
     public String createScript(
             @ToolParam(description = "脚本名称") String name,
             @ToolParam(description = "脚本内容") String content,
             @ToolParam(description = "脚本描述") String description) {
+        if (ServerToolInvocation.current() != null) return reject();
+        return save(name, content, description);
+    }
+
+    private String save(String name, String content, String description) {
+        if (currentUserId == null || currentUserId <= 0) return "错误：无法确定当前用户身份，已拒绝创建脚本。";
         try {
-            if (currentUserId == null || currentUserId <= 0) {
-                return "错误：无法确定当前用户身份，已拒绝创建脚本。";
-            }
+            access.requireActiveUser(currentUserId);
+        } catch (RuntimeException denied) {
+            return reject();
+        }
+        try {
             ScriptRequest request = new ScriptRequest();
             request.setName(name);
             request.setContent(content);
@@ -119,11 +136,20 @@ public class ScriptManageTool {
             request.setScriptType("shell");
             request.setIsPublic(true);
 
-            access.requireActiveUser(currentUserId);
             Script script = scriptService.create(request, currentUserId);
+            var invocation = ServerToolInvocation.current();
+            if (invocation != null) {
+                if (script == null || script.getId() == null || script.getId() <= 0
+                        || !currentUserId.equals(script.getCreatedBy()) || !name.equals(script.getName())
+                        || content == null || !content.equals(script.getContent())
+                        || !java.util.Objects.equals(description, script.getDescription())
+                        || !"shell".equals(script.getScriptType()) || !Boolean.TRUE.equals(script.getIsPublic())
+                        || TransactionSynchronizationManager.isActualTransactionActive()) return "SCRIPT_CREATION_UNCERTAIN";
+                ServerToolInvocation.report(Status.SUCCEEDED, "SCRIPT_CREATED");
+            }
             return String.format("脚本创建成功！ID: %d, 名称: %s", script.getId(), script.getName());
-        } catch (Exception e) {
-            return "创建脚本失败: " + e.getMessage();
+        } catch (RuntimeException uncertain) {
+            return "SCRIPT_CREATION_UNCERTAIN";
         }
     }
 }

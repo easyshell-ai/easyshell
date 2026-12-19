@@ -10,6 +10,7 @@ import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ScopedToolOutput;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
@@ -339,6 +340,7 @@ public class HostSecurityFindingTool {
     }
 
     private static BusinessException generationDenied() {
+        ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "FINDING_GENERATION_SCOPE_UNAVAILABLE");
         return BusinessException.coded(403, "FINDING_GENERATION_SCOPE_UNAVAILABLE");
     }
 

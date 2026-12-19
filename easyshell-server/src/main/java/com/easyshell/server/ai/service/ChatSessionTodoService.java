@@ -14,7 +14,7 @@ import java.util.*;
 /** Session working checklist; only the agent writes it, the UI is read-only. */
 @Service
 public class ChatSessionTodoService {
-    private static final int MAX_TODOS = 50;
+    static final int MAX_TODOS = 50;
     private static final int MAX_TEXT = 1000;
 
     private final JdbcTemplate jdbc;
@@ -38,23 +38,31 @@ public class ChatSessionTodoService {
     }
 
     public List<TodoView> replace(String sessionId, Long userId, List<Item> items) {
-        sessions.requireReadable(sessionId, userId);
-        List<Item> checked = items == null ? List.of() : items.stream().limit(MAX_TODOS).toList();
+        return replace(sessionId, userId, items, null);
+    }
+
+    List<TodoView> replace(String sessionId, Long userId, List<Item> items, NotebookWrites.Claim claim) {
+        if (claim == null) sessions.requireReadable(sessionId, userId);
+        if (items == null || items.size() > MAX_TODOS) throw BusinessException.coded(400, "SESSION_TODO_LIST_INVALID");
+        for (var item : items) {
+            if (item.text() == null || item.text().isBlank()) throw BusinessException.coded(400, "SESSION_TODO_TEXT_REQUIRED");
+            if (item.text().trim().length() > MAX_TEXT) throw BusinessException.coded(400, "SESSION_TODO_TEXT_TOO_LARGE");
+        }
         LocalDateTime now = LocalDateTime.now();
-        transaction.executeWithoutResult(status -> {
+        return transaction.execute(status -> {
+            if (claim != null) claim.admit();
             jdbc.update("DELETE FROM ai_chat_session_todo WHERE session_id=?", sessionId);
             int position = 0;
-            for (Item item : checked) {
-                String text = item.text() == null ? "" : item.text().trim();
-                if (text.isEmpty()) continue;
-                if (text.length() > MAX_TEXT) throw new BusinessException(400, "SESSION_TODO_TEXT_TOO_LARGE");
+            for (Item item : items) {
                 jdbc.update("INSERT INTO ai_chat_session_todo(id,session_id,user_id,todo_text,state,position_index,"
                                 + "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                        UUID.randomUUID().toString(), sessionId, userId, text, normalizeState(item.state()),
+                        UUID.randomUUID().toString(), sessionId, userId, item.text().trim(), normalizeState(item.state()),
                         position++, now, now);
             }
+            var saved = rows(sessionId);
+            if (claim != null) claim.replaced(saved);
+            return saved;
         });
-        return rows(sessionId);
     }
 
     private List<TodoView> rows(String sessionId) {

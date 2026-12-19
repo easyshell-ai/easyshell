@@ -2,9 +2,11 @@ package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.channel.NotificationDeliveries;
+import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome.Status;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
@@ -17,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -67,38 +70,93 @@ public class NotificationTool {
                                    @ToolParam(description = "info, warning, error or success") String messageType) {
         var run = OrchestrationRun.current();
         var invocation = ServerToolInvocation.current();
-        if (!authorized(run, invocation)) return "NOTIFICATION_DENIED";
+        if (!authorized(run, invocation)) return denied(run);
         String channel = ChannelMessageRouter.normalizeChannelKey(channelName);
-        if (!NotificationDeliveries.CHANNELS.contains(channel)) return "NOTIFICATION_INVALID_CHANNEL";
-        if (message == null || message.isBlank() || message.length() > 4096) return "NOTIFICATION_INVALID_MESSAGE";
+        if (!NotificationDeliveries.CHANNELS.contains(channel)) return reject("NOTIFICATION_INVALID_CHANNEL");
+        if (message == null || message.isBlank() || message.length() > 4096) return reject("NOTIFICATION_INVALID_MESSAGE");
         String type = messageType == null ? "info" : messageType.strip().toLowerCase(Locale.ROOT);
-        if (!TYPES.contains(type)) return "NOTIFICATION_INVALID_TYPE";
+        if (!TYPES.contains(type)) return reject("NOTIFICATION_INVALID_TYPE");
+        String body;
+        String revision;
+        Instant deadline;
+        Map<String, Object> intent;
         try {
             users.requireActive(context.userId());
-            String body = type.toUpperCase(Locale.ROOT) + ": " + filter.filter(message);
+            body = type.toUpperCase(Locale.ROOT) + ": " + filter.filter(message);
             if (body.length() > 4096 || !body.equals(filter.filter(body)) || !router.canDeliverExactly(channel, body)) {
-                return "NOTIFICATION_INVALID_MESSAGE";
+                return reject("NOTIFICATION_INVALID_MESSAGE");
             }
-            String revision = router.destinationRevision(channel);
-            if (revision == null) return "NOTIFICATION_DESTINATION_UNAVAILABLE";
-            var deadline = gate.newConfirmationDeadline();
-            var intent = Map.<String, Object>of("action", "SEND_NOTIFICATION", "target", channel,
+            revision = router.destinationRevision(channel);
+            if (revision == null) return reject("NOTIFICATION_DESTINATION_UNAVAILABLE");
+            deadline = gate.newConfirmationDeadline();
+            intent = Map.of("action", "SEND_NOTIFICATION", "target", channel,
                     "notificationMessage", body, "risk", "EXTERNAL_DELIVERY", "expiresAt", deadline.toString());
-            if (!intent.equals(filter.filterJson(intent))) return "NOTIFICATION_INVALID_MESSAGE";
-            return gate.requestUntil(run, context.userId(), intent, channel, Map.of(), deadline, () -> {
-                if (!authorized(run, invocation)) return "NOTIFICATION_DENIED";
-                try {
-                    var receipt = deliveries.submitReviewed(context.userId(), invocation.id(), body, channel, revision);
-                    return json.writeValueAsString(receipt);
-                } catch (BusinessException failure) {
-                    return failure.getErrorCode() == null ? "NOTIFICATION_DELIVERY_UNCERTAIN" : failure.getErrorCode();
-                } catch (Exception uncertain) {
-                    return "NOTIFICATION_DELIVERY_UNCERTAIN";
-                }
-            });
+            if (!intent.equals(filter.filterJson(intent))) return reject("NOTIFICATION_INVALID_MESSAGE");
         } catch (RuntimeException unavailable) {
-            return "NOTIFICATION_DENIED";
+            return denied(run);
         }
+        return gate.requestUntil(run, context.userId(), intent, channel, Map.of(), deadline, () -> {
+            if (!authorized(run, invocation)) return denied(run);
+            return deliver(invocation.id(), body, channel, revision);
+        });
+    }
+
+    private String deliver(String id, String body, String channel, String revision) {
+        NotificationDeliveries.Receipt receipt;
+        try {
+            receipt = deliveries.submitReviewed(context.userId(), id, body, channel, revision);
+        } catch (BusinessException failure) {
+            String code = failure.getErrorCode();
+            if ("NOTIFICATION_DESTINATION_CHANGED".equals(code) || "NOTIFICATION_MESSAGE_CHANGED".equals(code)
+                    || "NOTIFICATION_INVALID_REQUEST".equals(code) || "NOTIFICATION_INVALID_CHANNEL".equals(code)
+                    || "NOTIFICATION_KEY_INVALID".equals(code)) return reject(code);
+            return uncertain();
+        } catch (RuntimeException lostAcknowledgement) {
+            return uncertain();
+        }
+        if (receipt == null || receipt.channels() == null || receipt.channels().size() != 1) return uncertain();
+        var result = receipt.channels().get(0);
+        if (result == null || !channel.equals(result.channel())) return uncertain();
+        var push = new ChannelMessageRouter.PushReceipt(result.outcome(), result.targets());
+        if (!push.consistent() || push.partial() != result.partial()) return uncertain();
+        for (int i = 1; i <= result.targets().size(); i++) {
+            if (!result.targets().containsKey("target-" + i)) return uncertain();
+        }
+
+        // A channel can aggregate to DELIVERED even when another target has an unknown outcome.
+        Status status = switch (result.outcome()) {
+            case DELIVERED -> result.partial() ? Status.UNKNOWN : Status.SUCCEEDED;
+            case UNKNOWN -> Status.UNKNOWN;
+            case PUSH_FAILED -> Status.FAILED;
+            case CHANNEL_UNKNOWN, CHANNEL_NOT_RUNNING, NO_TARGETS, INVALID_TARGET, NOT_CONFIGURED,
+                    INVALID_MESSAGE, AUTH_UNAVAILABLE -> Status.REJECTED;
+        };
+        String code = result.partial() ? "NOTIFICATION_PARTIAL" : result.outcome() == PushOutcome.UNKNOWN
+                ? "NOTIFICATION_DELIVERY_UNCERTAIN" : "NOTIFICATION_" + result.outcome().name();
+        ServerToolInvocation.report(status, code);
+        try {
+            return json.writeValueAsString(receipt);
+        } catch (Exception encodingFailure) {
+            return code;
+        }
+    }
+
+    private static String denied(OrchestrationRun run) {
+        if (run != null && run.isCancelled()) {
+            ServerToolInvocation.report(Status.CANCELLED, "NOTIFICATION_CANCELLED");
+            return "NOTIFICATION_CANCELLED";
+        }
+        return reject("NOTIFICATION_DENIED");
+    }
+
+    private static String reject(String code) {
+        ServerToolInvocation.report(Status.REJECTED, code);
+        return code;
+    }
+
+    private static String uncertain() {
+        ServerToolInvocation.report(Status.UNKNOWN, "NOTIFICATION_DELIVERY_UNCERTAIN");
+        return "NOTIFICATION_DELIVERY_UNCERTAIN";
     }
 
     @Tool(description = "List configured notification channels and their enabled state.")

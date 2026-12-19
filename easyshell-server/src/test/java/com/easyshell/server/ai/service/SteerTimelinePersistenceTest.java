@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -80,7 +81,7 @@ class SteerTimelinePersistenceTest extends MigratedH2TestSupport {
                 .content(text)
                 .toolCalls(List.of(new AssistantMessage.ToolCall(callId, "function", toolName, argsJson)))
                 .build();
-        return new ChatResponse(List.of(new Generation(message)));
+        return ModelReply.completed(message);
     }
 
     private AiChatRuns.Snapshot waitForFinalized(String runId) throws Exception {

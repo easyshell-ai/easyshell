@@ -217,7 +217,7 @@ public final class OrchestrationRun {
         }
     }
     public synchronized void recordToolCall(String callId, String toolName, String toolArgs) {
-        if (cancelled || toolName == null || toolName.isBlank()) return;
+        if (cancelled || quiescent || toolName == null || toolName.isBlank()) return;
         segmentEntries.add(com.easyshell.server.ai.model.vo.AiChatSegmentVO.builder()
                 .kind("tool")
                 .toolCallId(callId)
@@ -226,22 +226,39 @@ public final class OrchestrationRun {
                 .partStatus("RUNNING")
                 .build());
     }
-    public synchronized void recordToolResult(String callId, String toolName, String toolResult) {
-        if (cancelled) return;
-        com.easyshell.server.ai.model.vo.AiChatSegmentVO target = null;
-        if (callId != null && !callId.isBlank()) {
-            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
-                var candidate = segmentEntries.get(i);
-                if ("tool".equals(candidate.getKind()) && callId.equals(candidate.getToolCallId())) {
-                    target = candidate;
-                    break;
-                }
-            }
+    public void recordToolResult(String callId, String toolName, String toolResult) {
+        recordToolResult(callId, toolName, toolResult, null);
+    }
+
+    /** Preserve the receipt before callback delivery or a cancellation race can interrupt presentation. */
+    public synchronized void recordToolOutcome(ToolOutcome outcome) {
+        if (quiescent || outcome == null) return;
+        var target = pendingTool(outcome.invocationId(), outcome.toolName());
+        if (target == null || target.getToolOutcome() != null) return;
+        target.setToolOutcome(outcome);
+        if (cancelled) target.setPartStatus("CANCELLED");
+    }
+
+    private AiChatSegmentVO pendingTool(String callId, String toolName) {
+        for (int i = segmentEntries.size() - 1; i >= 0; i--) {
+            var segment = segmentEntries.get(i);
+            if (!"tool".equals(segment.getKind()) || !callId.equals(segment.getToolCallId())) continue;
+            return segment.getToolName().equals(toolName) && "RUNNING".equals(segment.getPartStatus()) ? segment : null;
         }
-        if (target == null && (callId == null || callId.isBlank())) {
+        return null;
+    }
+
+    /** An admitted producer can settle after cancellation. Never append late callback text. */
+    public synchronized void recordToolResult(String callId, String toolName, String toolResult, ToolOutcome outcome) {
+        if (quiescent || (cancelled && outcome == null) || (outcome != null && !outcome.matches(callId, toolName))) return;
+        AiChatSegmentVO target = null;
+        if (callId != null && !callId.isBlank()) {
+            target = pendingTool(callId, toolName);
+        } else {
             for (int i = segmentEntries.size() - 1; i >= 0; i--) {
                 var candidate = segmentEntries.get(i);
-                if ("tool".equals(candidate.getKind()) && candidate.getToolResult() == null
+                if ("tool".equals(candidate.getKind()) && "RUNNING".equals(candidate.getPartStatus())
+                        && (candidate.getToolCallId() == null || candidate.getToolCallId().isBlank())
                         && (toolName == null || toolName.isEmpty() || toolName.equals(candidate.getToolName()))) {
                     target = candidate;
                     break;
@@ -249,53 +266,43 @@ public final class OrchestrationRun {
             }
         }
         if (target != null) {
+            if (target.getToolOutcome() != null && !target.getToolOutcome().equals(outcome)) return;
+            if (outcome != null) target.setToolOutcome(outcome);
+            if (cancelled) {
+                target.setPartStatus("CANCELLED");
+                return;
+            }
             target.setToolResult(toolResult);
             target.setPartStatus("COMPLETED");
-            if (target.getApprovalTaskId() == null
+            if (outcome == null && target.getApprovalTaskId() == null
                     && com.easyshell.server.ai.service.ChatRunSegments.isRiskApprovalTool(target.getToolName())) {
                 String taskId = com.easyshell.server.ai.service.ChatRunSegments.extractApprovalTaskId(toolResult);
                 if (taskId != null) target.setApprovalTaskId(taskId);
             }
         }
     }
-    public synchronized void recordRiskApprovalWait(String callId, String waitRef) {
-        if (cancelled || waitRef == null || waitRef.isBlank()) return;
-        com.easyshell.server.ai.model.vo.AiChatSegmentVO target = null;
-        if (callId != null && !callId.isBlank()) {
-            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
-                var candidate = segmentEntries.get(i);
-                if ("tool".equals(candidate.getKind()) && callId.equals(candidate.getToolCallId())) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
-        if (target == null && (callId == null || callId.isBlank())) {
-            for (int i = segmentEntries.size() - 1; i >= 0; i--) {
-                var candidate = segmentEntries.get(i);
-                if ("tool".equals(candidate.getKind())
-                        && com.easyshell.server.ai.service.ChatRunSegments.isRiskApprovalTool(candidate.getToolName())
-                        && candidate.getApprovalTaskId() == null) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
-        if (target != null) {
-            target.setApprovalTaskId(waitRef);
-            if (target.getToolResult() == null) target.setPartStatus("WAITING_APPROVAL");
-        }
-    }
 
-    public synchronized void recordQuestionWait(String callId, String questionId) {
-        if (cancelled || callId == null || questionId == null) return;
-        for (int index = segmentEntries.size() - 1; index >= 0; index--) {
-            var segment = segmentEntries.get(index);
-            if ("tool".equals(segment.getKind()) && callId.equals(segment.getToolCallId())) {
-                segment.setQuestionId(questionId);
-                return;
-            }
+    /** Called only after the durable wait has been published. */
+    public synchronized AgentEvent recordToolWait(String callId, String toolName, String kind, String ref) {
+        if (quiescent || ref == null || ref.isBlank() || !("RISK_CONFIRMATION".equals(kind) || "QUESTION".equals(kind))) {
+            throw new IllegalArgumentException("Invalid tool wait");
         }
+        var outcome = new ToolOutcome(callId, toolName, ToolOutcome.Status.WAITING, kind);
+        var segment = pendingTool(callId, toolName);
+        if (segment != null && (segment.getToolOutcome() == null
+                || segment.getToolOutcome().status() == ToolOutcome.Status.UNKNOWN)) {
+            if ("RISK_CONFIRMATION".equals(kind)) {
+                segment.setApprovalTaskId(ref);
+                segment.setPartStatus("WAITING_APPROVAL");
+            } else segment.setQuestionId(ref);
+            segment.setToolOutcome(outcome);
+            var event = AgentEvent.awaitingInput(kind, ref, callId);
+            event.setToolName(toolName);
+            event.setToolOutcome(outcome);
+            return event;
+        }
+        // A committed wait still needs publication even without a matching local display segment.
+        return AgentEvent.awaitingInput(kind, ref, callId);
     }
 
     public synchronized SegmentSnapshot snapshotSegment() {
@@ -310,6 +317,7 @@ public final class OrchestrationRun {
                     .toolName(seg.getToolName())
                     .toolArgs(seg.getToolArgs())
                     .toolResult(seg.getToolResult())
+                    .toolOutcome(seg.getToolOutcome())
                     .approvalTaskId(seg.getApprovalTaskId())
                     .questionId(seg.getQuestionId())
                     .partStatus(partStatus(seg))
@@ -317,8 +325,9 @@ public final class OrchestrationRun {
         }
         return new SegmentSnapshot(response, java.util.List.copyOf(copy), java.util.List.copyOf(trustedToolResults.values()));
     }
-    private static String partStatus(com.easyshell.server.ai.model.vo.AiChatSegmentVO seg) {
+    private String partStatus(AiChatSegmentVO seg) {
         if (!"tool".equals(seg.getKind())) return null;
+        if (cancelled && "RUNNING".equals(seg.getPartStatus()) && seg.getQuestionId() == null) return "CANCELLED";
         if (seg.getPartStatus() != null) return seg.getPartStatus();
         if (seg.getToolResult() != null) return "COMPLETED";
         if (seg.getApprovalTaskId() != null) return "WAITING_APPROVAL";

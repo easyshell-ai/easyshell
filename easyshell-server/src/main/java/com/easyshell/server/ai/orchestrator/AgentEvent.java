@@ -133,6 +133,13 @@ public class AgentEvent {
     /** Exact invocation identity; absent for legacy text-only factories. */
     private String callId;
 
+    private ToolOutcome toolOutcome;
+
+    public ToolOutcome getToolOutcome() {
+        return (type == Type.TOOL_RESULT || type == Type.AWAITING_INPUT) && toolOutcome != null
+                && toolOutcome.matches(callId, toolName) ? toolOutcome : null;
+    }
+
     private TrustedWorkflowDraftResult workflowDraftResult;
 
     /** Execution plan (for PLAN event) */

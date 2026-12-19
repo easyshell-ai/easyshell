@@ -9,6 +9,7 @@ import com.easyshell.server.ai.model.vo.AiChatMessageVO;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,39 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class ChatMessageServerSegmentsTest {
     private final ObjectMapper json = new ObjectMapper();
+
+    @Test void callbackEndDoesNotOverrideARejectionInLiveSealedAndRestoredSegments() throws Exception {
+        var run = new OrchestrationRun();
+        var id = run.newToolInvocationId();
+        var denied = new ToolOutcome(id, "notebook", ToolOutcome.Status.REJECTED, "INVALID_PLAN");
+        var call = AgentEvent.toolCall("notebook", "PRIVATE", "assistant", id);
+        var result = AgentEvent.toolResult("notebook", "{\"status\":\"SUCCEEDED\"}", "assistant");
+        result.setToolOutcome(denied);
+        result.setCallId("wrong");
+        assertThat(json.valueToTree(result).has("toolOutcome")).isFalse();
+        result.setCallId(id);
+        run.recordToolCall(id, "notebook", call.getToolArgs());
+        run.recordToolResult(id, "notebook", result.getToolResult(), result.getToolOutcome());
+        var segments = run.snapshotSegment().segments();
+        assertThat(segments.get(0).getPartStatus()).isEqualTo("COMPLETED");
+        assertThat(segments.get(0).getToolOutcome()).isEqualTo(denied);
+        var snapshot = new AiChatRuns.Snapshot("r", "s", "COMPLETED", 1, 2, "", false, List.of(
+                new AiChatRuns.Event(1, json.valueToTree(call)), new AiChatRuns.Event(2, json.valueToTree(result))),
+                "PERSISTENT", 3L);
+        assertThat(ChatRunSegments.build(snapshot)).isEqualTo(segments);
+        String stored = ChatMessageServerSegments.encodeProcessData(segments);
+        assertThat(stored).contains("INVALID_PLAN").doesNotContain("PRIVATE", "SUCCEEDED");
+        run.resetSegmentAfterSeal(3L);
+        var client = json.createObjectNode();
+        client.set("serverSegments", json.readTree(stored.replace("REJECTED", "SUCCEEDED")).get("serverSegments"));
+        client.putArray("toolCalls").add(client.get("serverSegments").get(0));
+        var merged = ChatMessageServerSegments.mergeClientProcessData(stored, client.toString());
+        assertThat(merged).doesNotContain("SUCCEEDED");
+        assertThat(ChatMessageServerSegments.readServerSegments(merged)).isEqualTo(segments);
+        assertThat(ChatMessageServerSegments.mergeClientProcessData(null, client.toString())).doesNotContain("toolOutcome");
+        assertThat(ChatMessageServerSegments.readServerSegments(stored.replace("REJECTED", "UNRECOGNIZED")))
+                .singleElement().satisfies(entry -> assertThat(entry.getToolOutcome()).isNull());
+    }
 
     @Test
     void factsWithoutToolsSurviveReplayAndCannotBeReplacedByClientMetadata() {

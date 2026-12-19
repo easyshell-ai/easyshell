@@ -8,6 +8,8 @@ import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome.Status;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
@@ -88,45 +90,45 @@ public class HostTagTool {
 
     /** Scoped callers pass their frozen generation rather than adopting a newly resolved host. */
     public String requestAddHostTag(String agentId, String tagName, Long expectedGeneration) {
-        if (!canManage(agentId)) return "错误：无权管理该主机。";
-        if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
-        String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
-        if (blocked != null) return blocked;
-        var generation = memberships.currentGeneration(agentId);
-        if (generation.isEmpty()) return "主机不存在: " + agentId;
-        if (expectedGeneration != null && expectedGeneration != generation.getAsLong()) {
-            return "Host identity changed. Re-select the host before tagging it.";
-        }
-        Agent agent = agentRepository.findById(agentId).orElse(null);
-        if (agent == null) return "主机不存在: " + agentId;
-        var intent = new java.util.LinkedHashMap<String, Object>();
-        intent.put("action", "ADD_HOST_TAG"); intent.put("agentId", agentId);
-        intent.put("generation", generation.getAsLong());
-        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
-        return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                agent.getHostname(), null,
-                () -> writeTag(agentId, generation.getAsLong(), tagName, true));
+        return requestTag(agentId, tagName, expectedGeneration, true);
     }
 
     @Tool(description = "请求移除主机的指定标签。先生成平台操作确认卡，确认后才会执行。")
     public String requestRemoveHostTag(
             @ToolParam(description = "目标主机的 Agent ID。如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID") String agentId,
             @ToolParam(description = "标签名称") String tagName) {
-        if (!canManage(agentId)) return "错误：无权管理该主机。";
-        if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
-        String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
-        if (blocked != null) return blocked;
-        var generation = memberships.currentGeneration(agentId);
-        if (generation.isEmpty()) return "主机不存在: " + agentId;
-        Agent agent = agentRepository.findById(agentId).orElse(null);
-        if (agent == null) return "主机不存在: " + agentId;
-        var intent = new java.util.LinkedHashMap<String, Object>();
-        intent.put("action", "REMOVE_HOST_TAG"); intent.put("agentId", agentId);
-        intent.put("generation", generation.getAsLong());
-        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
-        return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                agent.getHostname(), null,
-                () -> writeTag(agentId, generation.getAsLong(), tagName, false));
+        return requestTag(agentId, tagName, null, false);
+    }
+
+    private String requestTag(String agentId, String tagName, Long expectedGeneration, boolean add) {
+        long generation;
+        String hostname;
+        try {
+            var invocation = ServerToolInvocation.current();
+            String tool = expectedGeneration != null ? "requestAddSelectedHostTag" : add ? "requestAddHostTag" : "requestRemoveHostTag";
+            if (invocation != null && !tool.equals(invocation.toolName())) return reject("HOST_TAG_DENIED");
+            if (!canManage(agentId)) return reject("HOST_TAG_DENIED");
+            if (tagName == null || tagName.isBlank()) return reject("HOST_TAG_INVALID");
+            if (gate == null || transactions == null) return reject("HOST_TAG_UNAVAILABLE");
+            String blocked = gate.blockedReason(OrchestrationRun.current());
+            if (blocked != null) return blocked;
+            generation = memberships.currentGeneration(agentId).orElseThrow();
+            if (expectedGeneration != null && expectedGeneration != generation) return reject("HOST_TAG_TARGET_CHANGED");
+            Agent agent = agentRepository.findById(agentId).orElseThrow();
+            if (!agentId.equals(agent.getId()) || agent.getHostname() == null) return reject("HOST_TAG_TARGET_CHANGED");
+            hostname = agent.getHostname();
+        } catch (RuntimeException unavailable) {
+            return reject("HOST_TAG_UNAVAILABLE");
+        }
+        var intent = java.util.Map.<String, Object>of("action", add ? "ADD_HOST_TAG" : "REMOVE_HOST_TAG",
+                "agentId", agentId, "generation", generation, "hostname", hostname, "tagName", tagName);
+        return gate.request(OrchestrationRun.current(), currentUserId, intent, hostname, null,
+                () -> writeTag(agentId, generation, tagName, add));
+    }
+
+    private static String reject(String code) {
+        ServerToolInvocation.report(Status.REJECTED, code);
+        return code;
     }
 
     public String addTagToHost(
@@ -144,6 +146,7 @@ public class HostTagTool {
     }
 
     private String writeCurrentTag(String agentId, String tagName, boolean add) {
+        if (ServerToolInvocation.current() != null) return reject("HOST_TAG_DENIED");
         if (!canManage(agentId)) return "错误：无权管理该主机。";
         if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
         var generation = memberships.currentGeneration(agentId);
@@ -151,24 +154,39 @@ public class HostTagTool {
                 : writeTag(agentId, generation.getAsLong(), tagName, add);
     }
 
+    private record TagChange(boolean changed, String response) {}
+
     private String writeTag(String agentId, long generation, String tagName, boolean add) {
         if (transactions == null) return "错误：标签管理事务不可用。";
-        return transactions.execute(status -> {
-            memberships.lockActiveHost(agentId, generation);
-            if (!canManage(agentId)) return "错误：无权管理该主机。";
-            Agent agent = agentRepository.findById(agentId).orElse(null);
-            if (agent == null) return "主机不存在: " + agentId;
-            String hostname = agent.getHostname();
-            if (add) {
-                return memberships.addByName(agentId, generation, tagName, "#1890ff")
-                        ? "已为 " + hostname + " 添加标签: " + tagName
-                        : hostname + " 已有标签: " + tagName;
+        try {
+            TagChange result = transactions.execute(status -> {
+                memberships.lockActiveHost(agentId, generation);
+                if (!canManage(agentId)) return new TagChange(false, reject("HOST_TAG_DENIED"));
+                Agent agent = agentRepository.findById(agentId).orElse(null);
+                if (agent == null || (ServerToolInvocation.current() != null && !agentId.equals(agent.getId())))
+                    return new TagChange(false, reject("HOST_TAG_TARGET_CHANGED"));
+                String hostname = agent.getHostname();
+                TagChange change;
+                if (add) {
+                    change = memberships.addByName(agentId, generation, tagName, "#1890ff")
+                            ? new TagChange(true, "已为 " + hostname + " 添加标签: " + tagName)
+                            : new TagChange(false, hostname + " 已有标签: " + tagName);
+                } else {
+                    change = switch (memberships.removeByName(agentId, generation, tagName)) {
+                        case TAG_MISSING -> new TagChange(false, "标签不存在: " + tagName);
+                        case NOT_ATTACHED -> new TagChange(false, hostname + " 没有标签: " + tagName);
+                        case REMOVED -> new TagChange(true, "已从 " + hostname + " 移除标签: " + tagName);
+                    };
+                }
+                if (status.isRollbackOnly() || !status.isNewTransaction()) return new TagChange(false, "HOST_TAG_UNCERTAIN");
+                return change;
+            });
+            if (result.changed()) {
+                ServerToolInvocation.report(Status.SUCCEEDED, add ? "HOST_TAG_ADDED" : "HOST_TAG_REMOVED");
             }
-            return switch (memberships.removeByName(agentId, generation, tagName)) {
-                case TAG_MISSING -> "标签不存在: " + tagName;
-                case NOT_ATTACHED -> hostname + " 没有标签: " + tagName;
-                case REMOVED -> "已从 " + hostname + " 移除标签: " + tagName;
-            };
-        });
+            return result.response();
+        } catch (RuntimeException failure) {
+            return "HOST_TAG_UNCERTAIN";
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.support.MigratedH2TestSupport;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.DelegateTaskTool;
@@ -167,7 +168,7 @@ class SubagentTerminalNotificationTest extends MigratedH2TestSupport {
                 .content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall(callId, "function", toolName, argsJson)))
                 .build();
-        return new ChatResponse(List.of(new Generation(message)));
+        return ModelReply.completed(message);
     }
 
     private SubagentTerminalNotificationService.Notification waitForDelivered(String childRunId) {

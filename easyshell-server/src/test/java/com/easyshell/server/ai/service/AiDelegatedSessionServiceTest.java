@@ -162,6 +162,22 @@ class AiDelegatedSessionServiceTest {
         verify(writer).complete(child, "answer", "success");
     }
 
+    @Test void stagesNonShellSegmentsEvenWhenThereIsNoAssistantText() throws Exception {
+        when(writer.complete(eq(child), eq(""), eq("success"), anyList())).thenAnswer(call -> db.append(""));
+        doAnswer(call -> {
+            var run = call.getArgument(2, OrchestrationRun.class);
+            run.recordToolCall("app", "notebook", "private");
+            run.recordToolResult("app", "notebook", "private");
+            call.<FluxSink<AgentEvent>>getArgument(4).next(AgentEvent.done(child.sessionId()));
+            return null;
+        }).when(engine).executeAsSubAgent(any(), eq("prompt"), any(), eq(child), any());
+        var receipt = delegate("prompt");
+        scheduled.remove().run();
+        assertThat(awaitTerminal(receipt.runId()).assistantMessageId()).isEqualTo(42L);
+        verify(writer).complete(eq(child), eq(""), eq("success"), argThat(parts -> parts.size() == 1
+                && "app".equals(parts.get(0).getToolCallId())));
+    }
+
     @Test void childKeepsFrozenDefinitionAndOwnLifetimeAfterParentFinishes() throws Exception {
         var owner = new OrchestrationRun();
         var worker = new AtomicReference<OrchestrationRun>();

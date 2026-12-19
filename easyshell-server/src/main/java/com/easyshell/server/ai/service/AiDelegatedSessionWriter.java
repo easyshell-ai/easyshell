@@ -262,7 +262,7 @@ public class AiDelegatedSessionWriter {
         message.setSessionId(context.sessionId());
         message.setRole("assistant");
         message.setContent(filter.filter(content == null ? "" : content));
-        message.setProcessData("{\"delegationStatus\":\"" + terminalStatus(status) + "\"}");
+        message.setProcessData(ChatMessageServerSegments.encodeDelegated(segments, terminalStatus(status), filter));
         messages.save(message);
         if (shellInvocations != null) {
             shellInvocations.bindAssistantMessage(context.sessionId(), message.getId(), segments);

@@ -22,8 +22,13 @@ public class PlatformOperationConfirmationManager {
     public void setAudit(com.easyshell.server.service.AuditLogService audit) { this.audit = audit; }
     @org.springframework.beans.factory.annotation.Autowired
     public void setUsers(com.easyshell.server.security.LiteUserAccess users) { this.users = users; }
+    public enum Decision { APPROVED, DECLINED, EXPIRED, CANCELLED }
+
     public record Pending(String id, String sessionId, Long actorId, Map<String, Object> intent, Instant expiresAt,
-                          CompletableFuture<Boolean> decision) {}
+                          CompletableFuture<Decision> decision) {
+        // Only the manager can resolve the live decision.
+        public CompletableFuture<Decision> decision() { return decision.copy(); }
+    }
 
     private final java.util.concurrent.ConcurrentHashMap<String, Pending> pending = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -42,13 +47,17 @@ public class PlatformOperationConfirmationManager {
         var result = new Pending(id, sessionId, actorId, Map.copyOf(intent), expiresAt, new CompletableFuture<>());
         pending.put(id, result);
         long delay = Math.max(0, Duration.between(Instant.now(), expiresAt).toNanos());
-        CompletableFuture.delayedExecutor(delay, TimeUnit.NANOSECONDS).execute(() -> cancel(id));
+        if (delay == 0) finish(result, Decision.EXPIRED);
+        else CompletableFuture.delayedExecutor(delay, TimeUnit.NANOSECONDS).execute(() -> {
+            Pending live = pending.get(id);
+            if (live != null) finish(live, Decision.EXPIRED);
+        });
         return result;
     }
 
     public Pending find(String id, String sessionId, Long actorId) {
         Pending value = pending.get(id);
-        return value != null && !value.decision().isDone() && Instant.now().isBefore(value.expiresAt())
+        return value != null && Instant.now().isBefore(value.expiresAt())
                 && value.sessionId().equals(sessionId) && value.actorId().equals(actorId) ? value : null;
     }
 
@@ -60,16 +69,20 @@ public class PlatformOperationConfirmationManager {
             if (users != null) users.requireActive(actorId);
             if (audit != null) audit.logSync(actorId, "USER", accepted ? "AI_PLATFORM_OPERATION_CONFIRM" : "AI_PLATFORM_OPERATION_REJECT",
                     "ai_platform_operation", id, String.valueOf(value.intent().get("action")), sourceIp, accepted ? "confirmed" : "rejected");
-            if (!Instant.now().isBefore(value.expiresAt()) || !value.decision().complete(accepted)) return false;
-            pending.remove(id, value);
+            return finish(value, accepted ? Decision.APPROVED : Decision.DECLINED);
         }
-        return true;
     }
 
     public void cancel(String id) {
-        Pending value = pending.remove(id);
-        if (value != null) {
-            synchronized (value) { value.decision().complete(false); }
-        }
+        Pending value = pending.get(id);
+        if (value != null) finish(value, Decision.CANCELLED);
+    }
+
+    private boolean finish(Pending value, Decision decision) {
+        // Cancellation or expiry during the synchronous audit must prevent a late approval.
+        if (!pending.remove(value.id(), value)) return false;
+        Decision actual = Instant.now().isBefore(value.expiresAt()) ? decision : Decision.EXPIRED;
+        value.decision.complete(actual);
+        return actual == decision;
     }
 }

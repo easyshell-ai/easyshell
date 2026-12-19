@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.service.AiAutoApproveService.PolicyRequest;
@@ -641,10 +642,10 @@ class ChatShellApprovalIntegrationTest {
             }
             var calls = List.of(new AssistantMessage.ToolCall("provider-paused", "function", "executeScript", pausedArgs),
                     new AssistantMessage.ToolCall("provider-later", "function", "executeScript", laterArgs));
-            return Flux.just(new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+            return Flux.just(ModelReply.completed(AssistantMessage.builder()
                     .content("REVOKED_SOURCE_IN_TEXT")
                     .reasoning(ReasoningPart.of("REVOKED_SOURCE_IN_REASONING"))
-                    .toolCalls(calls).build()))));
+                    .toolCalls(calls).build()));
         });
         resolveModel(model);
 
@@ -784,8 +785,8 @@ class ChatShellApprovalIntegrationTest {
     }
 
     private static ChatResponse response(String id, String name, String args) {
-        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
-                .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, args))).build())));
+        return ModelReply.completed(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, args))).build());
     }
 
     private User createActor(String suffix) {

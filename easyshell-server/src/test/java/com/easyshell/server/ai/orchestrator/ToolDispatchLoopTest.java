@@ -59,13 +59,14 @@ class ToolDispatchLoopTest {
             @Override public String runId() { return "run"; }
             @Override public boolean cancelled() { return cancelled[0]; }
             @Override public String newInvocationId() { return "inv"; }
+            @Override public boolean permits(AssistantMessage.ToolCall call, ToolCallback callback) { return true; }
             @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
                 events.add("call:" + call.name());
             }
-            @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
-                return callback.call(arguments);
+            @Override public String execute(ToolCallback callback, AssistantMessage.ToolCall call, String invocationId) {
+                return callback.call(call.arguments());
             }
-            @Override public void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback,
+            @Override public void afterReturn(AssistantMessage.ToolCall call, ToolCallback callback,
                                               String invocationId, String result, long elapsed) {
                 events.add("ok:" + call.name());
             }

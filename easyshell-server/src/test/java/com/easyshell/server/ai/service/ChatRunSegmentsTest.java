@@ -1,6 +1,9 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,40 @@ class ChatRunSegmentsTest {
     private AiChatRuns.Snapshot snapshot(long oldest, boolean truncated, List<AiChatRuns.Event> events) {
         return new AiChatRuns.Snapshot("run", "session", "COMPLETED", oldest, events.size(), "",
                 truncated, events, "PERSISTENT", 42L);
+    }
+
+    @Test
+    void onlyExactApplicationIdentityCanSettleThePendingCall() {
+        var call = AgentEvent.toolCall("notebook", "{}", "assistant", "app");
+        var mismatch = json.createObjectNode().put("type", "TOOL_RESULT").put("callId", "app")
+                .put("toolName", "delegateTask").put("toolResult", "wrong");
+        mismatch.set("toolOutcome", json.valueToTree(new ToolOutcome("app", "delegateTask", ToolOutcome.Status.ACCEPTED, "ADMITTED")));
+        var result = AgentEvent.toolResult("notebook", "result", "assistant");
+        result.setCallId("app");
+        var outcome = new ToolOutcome("app", "notebook", ToolOutcome.Status.UNKNOWN, "OUTCOME_UNKNOWN");
+        result.setToolOutcome(outcome);
+        var exact = new AiChatRuns.Event(3, json.valueToTree(result));
+        var events = List.of(new AiChatRuns.Event(1, json.valueToTree(call)), new AiChatRuns.Event(2, mismatch),
+                exact, new AiChatRuns.Event(4, mismatch));
+        assertThat(ChatRunSegments.build(snapshot(1, false, events))).singleElement()
+                .satisfies(segment -> assertThat(segment.getToolOutcome()).isEqualTo(outcome));
+        var forged = exact.event().deepCopy();
+        ((ObjectNode) forged.get("toolOutcome")).put("invocationId", "provider");
+        var damaged = List.of(events.get(0), new AiChatRuns.Event(2, forged));
+        assertThat(ChatRunSegments.build(snapshot(1, false, damaged))).singleElement()
+                .satisfies(segment -> assertThat(segment.getToolOutcome()).isNull());
+    }
+
+    @Test
+    void aPublishedWaitHasTheSameTypedIdentityLiveAndInReplay() {
+        var run = new OrchestrationRun();
+        var id = run.newToolInvocationId();
+        run.recordToolCall(id, "askUser", "{}");
+        var call = AgentEvent.toolCall("askUser", "{}", "assistant", id);
+        var wait = run.recordToolWait(id, "askUser", "QUESTION", "q");
+        var events = List.of(new AiChatRuns.Event(1, json.valueToTree(call)), new AiChatRuns.Event(2, json.valueToTree(wait)));
+        assertThat(wait.getToolOutcome().status()).isEqualTo(ToolOutcome.Status.WAITING);
+        assertThat(ChatRunSegments.build(snapshot(1, false, events))).isEqualTo(run.snapshotSegment().segments());
     }
 
     @Test

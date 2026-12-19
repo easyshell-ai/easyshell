@@ -82,7 +82,6 @@ public class CopilotResponsesChatModel implements ChatModel {
             if (output.getText() != null) fullText.append(output.getText());
             for (var call : output.getToolCalls()) {
                 ToolOutput tool = calls.computeIfAbsent(call.id(), id -> new ToolOutput(id, call.name()));
-                if (!call.name().isEmpty()) tool.name = call.name();
                 tool.arguments.append(call.arguments());
             }
         }).blockLast();
@@ -135,10 +134,14 @@ public class CopilotResponsesChatModel implements ChatModel {
                 case "response.output_text.delta" -> state.text(event, event.path("delta").asText(""), false, chunks);
                 case "response.output_text.done" -> state.text(event, event.path("text").asText(""), true, chunks);
                 case "response.output_item.added", "response.output_item.done" -> state.item(event.path("item"),
-                        event.path("output_index").asInt(0), chunks);
+                        event.path("output_index").asInt(0), eventType.endsWith(".done"), chunks);
                 case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
-                    ToolOutput tool = state.items.get(event.path("item_id").asText());
+                    ToolOutput tool = state.items.get(event.path("item_id").textValue());
                     if (tool == null) throw new ResponsesApiException("Copilot Responses API unknown tool item");
+                    if (event.has("name") && !tool.name.equals(event.path("name").textValue())
+                            || event.has("call_id") && !tool.id.equals(event.path("call_id").textValue())) {
+                        throw new ResponsesApiException("Copilot Responses API inconsistent argument identity");
+                    }
                     state.arguments(tool, event.path(eventType.endsWith(".done") ? "arguments" : "delta").asText(""),
                             eventType.endsWith(".done"), chunks);
                 }
@@ -146,12 +149,12 @@ public class CopilotResponsesChatModel implements ChatModel {
                         throw new ResponsesApiException("Copilot Responses API response failed");
                 case "response.completed" -> {
                     JsonNode response = event.path("response");
-                    if (response.hasNonNull("error") || (response.has("status")
-                            && !"completed".equals(response.path("status").asText()))) {
+                    int index = 0;
+                    for (JsonNode item : response.path("output")) state.item(item, index++, true, chunks);
+                    if (response.hasNonNull("error") || (response.has("status") || !state.calls.isEmpty())
+                            && !"completed".equals(response.path("status").textValue())) {
                         throw new ResponsesApiException("Copilot Responses API response failed");
                     }
-                    int index = 0;
-                    for (JsonNode item : response.path("output")) state.item(item, index++, chunks);
                     var metadata = ChatResponseMetadata.builder().id(response.path("id").asText(""))
                             .model(response.path("model").asText(model));
                     attachReportedUsage(metadata, response.path("usage"));
@@ -195,8 +198,9 @@ public class CopilotResponsesChatModel implements ChatModel {
 
     private static final class ToolOutput {
         final String id;
-        String name;
+        final String name;
         final StringBuilder arguments = new StringBuilder();
+        boolean argumentsDone;
 
         ToolOutput(String id, String name) { this.id = id; this.name = name; }
 
@@ -224,29 +228,42 @@ public class CopilotResponsesChatModel implements ChatModel {
         }
 
         void arguments(ToolOutput tool, String value, boolean full, List<ChatResponse> chunks) {
+            if (tool.argumentsDone && (!full || !value.contentEquals(tool.arguments))) {
+                throw new ResponsesApiException("Copilot Responses API arguments after completion");
+            }
             String delta = full ? remainder(tool.arguments, value) : value;
             tool.arguments.append(delta);
+            tool.argumentsDone = full;
             if (!delta.isEmpty()) chunks.add(chunk("", List.of(tool.chunk(delta))));
         }
 
-        void item(JsonNode item, int index, List<ChatResponse> chunks) {
+        void item(JsonNode item, int index, boolean full, List<ChatResponse> chunks) {
             String itemId = item.path("id").asText("");
-            outputIndexes.put(itemId, index);
-            if ("function_call".equals(item.path("type").asText())) {
-                String callId = item.path("call_id").asText("");
-                String name = item.path("name").asText("");
-                if (callId.isEmpty() || name.isEmpty()) {
+            boolean function = "function_call".equals(item.path("type").textValue());
+            Integer previous = outputIndexes.put(itemId, index);
+            if (previous != null && (function != items.containsKey(itemId) || function && previous != index)) {
+                throw new ResponsesApiException("Copilot Responses API inconsistent output item");
+            }
+            if (function) {
+                String callId = item.path("call_id").textValue();
+                String name = item.path("name").textValue();
+                if (!item.path("id").isTextual() || itemId.isBlank() || callId == null || callId.isBlank()
+                        || name == null || name.isBlank()) {
                     throw new ResponsesApiException("Copilot Responses API invalid tool item");
                 }
                 ToolOutput tool = calls.get(callId);
+                // Both keys must be new or resolve to the same immutable call identity.
+                if (items.get(itemId) != tool || tool != null && !tool.name.equals(name)) {
+                    throw new ResponsesApiException("Copilot Responses API inconsistent tool identity");
+                }
                 if (tool == null) {
                     tool = new ToolOutput(callId, name);
                     calls.put(callId, tool);
+                    items.put(itemId, tool);
                     chunks.add(chunk("", List.of(tool.chunk(""))));
                 }
-                items.put(itemId, tool);
                 if (!item.path("arguments").asText("").isEmpty()) {
-                    arguments(tool, item.path("arguments").asText(), true, chunks);
+                    arguments(tool, item.path("arguments").asText(), full, chunks);
                 }
             } else if ("message".equals(item.path("type").asText())) {
                 int contentIndex = 0;

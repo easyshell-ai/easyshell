@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.action.BusinessDrafts;
 import com.easyshell.server.ai.action.BusinessFormTools;
 import com.easyshell.server.ai.action.FormalInvestigation;
@@ -214,7 +215,11 @@ class ProgressivePrimaryLoopTest {
     private static ChatResponse output(String text, AssistantMessage.ToolCall... calls) {
         var output = AssistantMessage.builder().content(text).toolCalls(List.of(calls));
         if (calls.length > 0) output.reasoning(ReasoningPart.of("provider fragment " + calls[0].id()));
-        return new ChatResponse(List.of(new Generation(output.build())));
+        return calls.length == 0 ? new ChatResponse(List.of(new Generation(output.build()))) : ModelReply.completed(output.build());
+    }
+
+    private static ChatResponse fragment(AssistantMessage.ToolCall... calls) {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("").toolCalls(List.of(calls)).build())));
     }
 
     private static ChatResponse reasoning(String fragment) {
@@ -414,7 +419,7 @@ class ProgressivePrimaryLoopTest {
         var tail = new AssistantMessage.ToolCall("99", "function", SCAN, "\"check logins\"}");
         var invalid = new AssistantMessage.ToolCall("3", "function", SCAN, "{\"stepOrdinal\":\"1\"}");
         var events = run(request, binding(SCAN, MANUAL), Flux.just(
-                output("", first, call("2", PLAN), invalid), output("", tail, call("1", MANUAL), call("0", SCAN))));
+                fragment(first, call("2", PLAN), invalid), output("", tail, call("1", MANUAL), call("0", SCAN))));
         assertThat(provided(1)).contains(SCAN, MANUAL).doesNotContain(PLAN);
         var order = inOrder(drafts);
         order.verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of("objective", "check logins"));
@@ -503,7 +508,7 @@ class ProgressivePrimaryLoopTest {
         assertThat(request.getRun().isFailed()).isTrue();
         assertThat(events.toString()).doesNotContain("private diagnostic", "Started");
         verify(drafts).prepare(request, "SECURITY_SCAN", 1, Map.of());
-        verify(drafts).prepare(request, "SECURITY_SCAN", 2, Map.of());
+        verify(drafts, times(uncertainStep == 1 ? 0 : 1)).prepare(request, "SECURITY_SCAN", 2, Map.of());
         verifyNoMoreInteractions(drafts);
     }
 
@@ -1110,6 +1115,12 @@ class ProgressivePrimaryLoopTest {
     }
 
     @Test void cancelledChildTracesTheInterruptedOfferWithoutDispatchingItsPartialResponse() {
+        childTracesTheInterruptedOfferWithoutDispatchingItsPartialResponse("cancel");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"error", "timeout", "eof", "late"})
+    void childTracesTheInterruptedOfferWithoutDispatchingItsPartialResponse(String ending) {
         var child = new AgentDefinition();
         child.setName("expert");
         child.setSystemPrompt("Inspect the task");
@@ -1125,20 +1136,33 @@ class ProgressivePrimaryLoopTest {
         var run = new OrchestrationRun("child-run", true);
         doAnswer(invocation -> {
             prompts.add(invocation.getArgument(0));
-            return Flux.concat(Flux.just(output("", call("check", "getTaskStatus"))), Flux.defer(() -> {
-                run.cancel();
-                return Flux.never();
-            }));
+            if (prompts.size() > 1) return Flux.just(output("done"));
+            var check = call("check", "getTaskStatus");
+            return switch (ending) {
+                case "eof" -> Flux.just(fragment(check));
+                case "late" -> Flux.just(output("", check), fragment(call("late", "getTaskStatus")));
+                case "error" -> Flux.concat(Flux.just(output("", check)), Flux.error(new IllegalStateException()));
+                case "timeout" -> Flux.concat(Flux.just(fragment(check)), Flux.error(new java.util.concurrent.TimeoutException()));
+                default -> Flux.concat(Flux.just(fragment(check)), Flux.defer(() -> {
+                    run.cancel();
+                    return Flux.never();
+                }));
+            };
         }).when(model).stream(any(Prompt.class));
 
         var events = LoopFixture.child(engine, child, "inspect", context, run);
 
-        assertThat(prompts).hasSize(1);
+        boolean rejected = ending.equals("eof") || ending.equals("late");
+        assertThat(prompts).hasSize(rejected ? 2 : 1);
+        if (rejected) assertThat(results(1).get("check")).contains("INVALID_TOOL_BATCH");
         var offered = provided(0);
         assertThat(offered).contains("getTaskStatus");
         verify(assistant).trace(argThat(r -> r.getRun() == run && r.getToolContext().equals(context)), eq(1),
-                eq(offered), eq(List.of("getTaskStatus")), anyMap(), anyLong(), intThat(bytes -> bytes > 0));
-        assertThat(events).extracting(AgentEvent::getType).doesNotContain(AgentEvent.Type.TOOL_CALL, AgentEvent.Type.DONE);
+                eq(offered), eq(ending.equals("late") ? List.of("getTaskStatus", "getTaskStatus") : List.of("getTaskStatus")),
+                anyMap(), anyLong(), intThat(bytes -> bytes > 0));
+        assertThat(events).extracting(AgentEvent::getType).doesNotContain(AgentEvent.Type.TOOL_CALL);
+        if (ending.equals("cancel")) assertThat(events).extracting(AgentEvent::getType).doesNotContain(AgentEvent.Type.DONE);
+        if (!rejected && !ending.equals("cancel")) assertThat(run.isFailed()).isTrue();
         verify(callback, never()).call(anyString());
     }
 
@@ -1343,7 +1367,7 @@ class ProgressivePrimaryLoopTest {
         var call = new AssistantMessage.ToolCall("search", "function", "searchKnowledge", "{\"query\":\"old-query\"}");
         var first = AssistantMessage.builder().content("old-commentary").toolCalls(List.of(call))
                 .reasoning(ReasoningPart.of("old-protocol-fragment")).build();
-        var events = run(request, Flux.just(new ChatResponse(List.of(new Generation(first)))),
+        var events = run(request, Flux.just(ModelReply.completed(first)),
                 Flux.empty(), Flux.just(output("done")));
         verify(assistant, times(3)).revalidateReferences(same(request), anyList());
         assertThat(results(1).get("search")).isEqualTo("private body");
@@ -1920,6 +1944,41 @@ class ProgressivePrimaryLoopTest {
                 "{\"message\":\"fixture\",\"channelName\":\"slack\",\"messageType\":\"info\"}");
     }
 
+    @Test void providerFailureAfterTheTerminalToolChunkCannotExecuteTheBatch() {
+        var notifications = bindNotifications();
+        var events = stream(turn("fixture"), binding("sendNotification"),
+                Flux.concat(Flux.just(output("", notifyCall("send"))), Flux.error(new IllegalStateException())));
+        assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.ERROR);
+        verify(notifications, never()).sendNotification(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"eof", "late", "late-text", "unrelated"})
+    void missingOrMisplacedFinishCannotCallOrBindTools(String ending) {
+        var notifications = bindNotifications();
+        var send = notifyCall("send");
+        var more = bind("more", "readWorkflow");
+        var reply = switch (ending) {
+            case "late" -> Flux.just(output("", send), fragment(more));
+            case "late-text" -> Flux.just(output("", send, more), output("extra"));
+            case "unrelated" -> Flux.just(new ChatResponse(List.of(fragment(send, more).getResult(),
+                    ModelReply.completed(new AssistantMessage("other")).getResult())));
+            default -> Flux.just(fragment(send, more));
+        };
+        run(turn("fixture"), binding("sendNotification"), reply, Flux.just(output("done")));
+        verify(notifications, never()).sendNotification(any(), any(), any());
+        assertThat(results(2).get("send")).contains("INVALID_TOOL_BATCH", "\"executed\":false");
+        assertThat(provided(2)).isEqualTo(provided(1)).doesNotContain("readWorkflow");
+    }
+
+    @Test void missingFinishCannotPrepareAForm() {
+        var request = turn(INVESTIGATE);
+        bindForms(request);
+        var events = run(request, binding(SCAN), Flux.just(fragment(call("draft", SCAN))));
+        verifyNoInteractions(drafts);
+        assertNotice(request, events, "form_unavailable");
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(value = FinishReasonCategory.class,
             names = {"FILTERED", "TRUNCATED", "OTHER"})
@@ -1963,10 +2022,10 @@ class ProgressivePrimaryLoopTest {
         var first = new AssistantMessage.ToolCall("send", "function", "sendNotification", argument.substring(0, 8));
         var last = new AssistantMessage.ToolCall("send", "function", "", argument.substring(8));
         var metadata = ChatGenerationMetadata.builder().finishReason("tool_calls").build();
-        run(turn("fixture"), binding("sendNotification"), Flux.concat(Flux.just(output("", first), output("", last)),
+        run(turn("fixture"), binding("sendNotification"), Flux.concat(Flux.just(fragment(first), fragment(last)),
                 Flux.defer(() -> {
                     verify(notifications, never()).sendNotification(any(), any(), any());
-                    return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(""), metadata))));
+                    return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(""), metadata))), output(""));
                 })), Flux.just(output("Done.")));
         verify(notifications).sendNotification("fixture", "slack", "info");
         assertThat(results(2).get("send")).contains("fixture receipt");
@@ -2162,7 +2221,7 @@ class ProgressivePrimaryLoopTest {
                 .reasoning(ReasoningPart.of("reasoning " + marker)).build();
         var first = Flux.defer(() -> {
             if (!retry) current.set(false);
-            return Flux.just(new ChatResponse(List.of(new Generation(copied))));
+            return Flux.just(ModelReply.completed(copied));
         });
         var read = Flux.just(output("", call("next", "searchSiteRecords")));
         var request = turn("Summarize the deployment Skill");

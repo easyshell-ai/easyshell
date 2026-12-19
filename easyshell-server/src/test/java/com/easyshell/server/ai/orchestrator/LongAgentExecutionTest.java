@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -61,7 +62,7 @@ class LongAgentExecutionTest {
             var output = current <= tools ? AssistantMessage.builder().content("").toolCalls(List.of(
                     new AssistantMessage.ToolCall("call-" + current, "function", toolName, "{}"))).build()
                     : new AssistantMessage(result);
-            return Flux.just(new ChatResponse(List.of(new Generation(output))));
+            return Flux.just(ModelReply.completed(output));
         });
         return model;
     }
@@ -160,7 +161,7 @@ class LongAgentExecutionTest {
             var output = n > 7 ? new AssistantMessage("finished") : AssistantMessage.builder().content("")
                     .toolCalls(List.of(new AssistantMessage.ToolCall("read-" + n, "function",
                             n <= 6 ? "readWorkflow" : "validateWorkflowDefinition", "{}"))).build();
-            return Flux.just(new ChatResponse(List.of(new Generation(output))));
+            return Flux.just(ModelReply.completed(output));
         });
         var request = new OrchestratorRequest();
         request.setSessionId("recovery");
@@ -186,6 +187,40 @@ class LongAgentExecutionTest {
                         .doesNotContain("private-after-commit"));
         verify(mutation, times(1)).call("{}");
         verify(model, times(2)).stream(any(Prompt.class));
+    }
+
+    @Test void unknownWriteFencesSiblingsAndFreshCallsButStillPermitsVerification() throws Exception {
+        var mutation = callback("createWorkflowDraft");
+        var read = callback("readWorkflow");
+        when(mutation.call("{}")).thenThrow(new IllegalStateException("lost acknowledgement"));
+        var request = new OrchestratorRequest();
+        request.setSessionId("reconcile");
+        request.setRun(new OrchestrationRun());
+        var model = mock(ChatModel.class);
+        var rounds = new AtomicInteger();
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            int round = rounds.incrementAndGet();
+            var calls = switch (round) {
+                case 1 -> List.of(new AssistantMessage.ToolCall("write", "function", "createWorkflowDraft", "{}"),
+                        new AssistantMessage.ToolCall("sibling", "function", "createWorkflowDraft", "{}"));
+                case 2 -> List.of(new AssistantMessage.ToolCall("fresh", "function", "createWorkflowDraft", "{\"id\":1}"),
+                        new AssistantMessage.ToolCall("verify", "function", "readWorkflow", "{}"));
+                default -> List.<AssistantMessage.ToolCall>of();
+            };
+            var output = calls.isEmpty() ? new AssistantMessage("verified")
+                    : AssistantMessage.builder().content("").toolCalls(calls).build();
+            return Flux.just(ModelReply.completed(output));
+        });
+        var events = LoopFixture.run(engine(), request, model, "task", mutation, read);
+        verify(mutation, times(1)).call(anyString());
+        verify(read).call("{}");
+        assertThat(request.getRun().response()).isEqualTo("verified");
+        assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
+                .satisfiesExactly(first -> assertThat(first.getToolOutcome()).isEqualTo(new ToolOutcome(first.getCallId(),
+                                "createWorkflowDraft", ToolOutcome.Status.UNKNOWN, "OUTCOME_UNKNOWN")),
+                        sibling -> assertThat(sibling.getToolResult()).contains("NOT_EXECUTED", "RECONCILIATION_REQUIRED"),
+                        retry -> assertThat(retry.getToolResult()).contains("NOT_EXECUTED", "RECONCILIATION_REQUIRED"),
+                        verified -> assertThat(verified.getToolResult()).isEqualTo("unit completed"));
     }
 
     @Test void durableSteerReachesTheNextPromptAndPhaseBRuns() throws Exception {

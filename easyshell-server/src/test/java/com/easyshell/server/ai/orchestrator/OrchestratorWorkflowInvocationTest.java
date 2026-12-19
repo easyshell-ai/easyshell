@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.tool.WorkflowDraftTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.workflow.service.WorkflowDraftApplicationService;
@@ -8,8 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
 import reactor.core.publisher.Flux;
@@ -62,7 +61,7 @@ class OrchestratorWorkflowInvocationTest {
                             "provider-reused-id", "function", "createWorkflowDraft",
                             "{\"metadata\":{\"name\":\"draft\"},\"definition\":{},\"changelog\":null}"))).build()
                     : new AssistantMessage("done");
-            return Flux.just(new ChatResponse(List.of(new Generation(output))));
+            return Flux.just(ModelReply.completed(output));
         });
         OrchestratorRequest request = new OrchestratorRequest();
         request.setSessionId("session");

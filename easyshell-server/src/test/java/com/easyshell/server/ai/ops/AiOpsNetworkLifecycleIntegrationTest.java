@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.context.SessionMutationLease;
 import com.easyshell.server.ai.service.AiChatContinuationService;
@@ -1246,6 +1247,13 @@ class AiOpsNetworkLifecycleIntegrationTest {
             String base = "http://127.0.0.1:" + fixture.getAddress().getPort();
             long symptom = probe(token, base + "/symptom", 500);
             long cause = probe(token, base + "/cause", 600);
+            // Both probes are due immediately. Finish their healthy baseline before inducing the incident.
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(DISTINCT r.probe_id) FROM monitor_probe_run r
+                    JOIN monitor_metric_point m ON m.probe_id=r.probe_id AND m.run_id=r.id
+                    WHERE r.probe_id IN (?,?) AND r.status='HEALTHY' AND r.trusted=TRUE AND r.finished_at IS NOT NULL
+                      AND m.metric_key='status_code' AND m.value_double=200
+                    """, Integer.class, symptom, cause)).isEqualTo(2));
             var firstCause = new CompletableFuture<Void>();
             var resumed = new CompletableFuture<JsonNode>();
             var samplesReady = new LinkedBlockingQueue<Boolean>();
@@ -1317,7 +1325,16 @@ class AiOpsNetworkLifecycleIntegrationTest {
                     SELECT COUNT(*) FROM ai_ops_repair_attempt a
                     JOIN ai_chat_continuation c ON c.wait_ref=a.pending_task_id
                     WHERE a.plan_id=? AND a.state='PENDING' AND c.state='WAITING'
-                    """, Integer.class, planId)).isEqualTo(1));
+                    """, Integer.class, planId)).as(() -> "proposals=" + proposals.get() + ", returned=" + resumed.isDone()
+                    + ", starts=" + jdbc.queryForList("SELECT status,error FROM ai_ops_start WHERE plan_id=?", planId)
+                    + ", attempts=" + jdbc.queryForList("""
+                            SELECT a.state AS attempt,c.state AS continuation FROM ai_ops_repair_attempt a
+                            LEFT JOIN ai_chat_continuation c ON c.wait_ref=a.pending_task_id WHERE a.plan_id=?
+                            """, planId)
+                    + ", samples=" + jdbc.queryForList("""
+                            SELECT id,probe_id,status,trusted FROM monitor_probe_run
+                            WHERE probe_id IN (?,?) ORDER BY id DESC LIMIT 6
+                            """, symptom, cause)).isEqualTo(1));
             JsonNode first = incidents(token, planId).required(0);
             String session = first.required("sessionId").asText();
             String pending = jdbc.queryForObject(
@@ -1536,9 +1553,9 @@ class AiOpsNetworkLifecycleIntegrationTest {
     }
 
     private ChatResponse toolCall(String id, String name, Map<String, ?> arguments) throws Exception {
-        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
+        return ModelReply.completed(AssistantMessage.builder().content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, json.writeValueAsString(arguments))))
-                .build())));
+                .build());
     }
 
     private String grantState(long id) {

@@ -2,6 +2,7 @@ package com.easyshell.server.ai.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -14,6 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ChatApprovalOutcomeServiceTest {
     private JdbcTemplate jdbc;
     private ChatApprovalOutcomeService service;
+
+    @AfterEach void close() { jdbc.execute("SHUTDOWN"); }
 
     @BeforeEach
     void setup() {
@@ -42,6 +45,7 @@ class ChatApprovalOutcomeServiceTest {
                 """
                 {"serverSegments":[
                   {"kind":"tool","toolCallId":"stream-1","approvalTaskId":"task-high",
+                   "toolOutcome":{"invocationId":"stream-1","toolName":"executeScript","status":"WAITING","code":"RISK_CONFIRMATION"},
                    "toolName":"executeScript","partStatus":"WAITING_APPROVAL"},
                    {"kind":"tool","toolCallId":"call-1","approvalTaskId":"other-task",
                     "toolName":"executeScript","partStatus":"WAITING_APPROVAL"},
@@ -58,6 +62,7 @@ class ChatApprovalOutcomeServiceTest {
         JsonNode segment = segments.get(0);
         assertThat(segment.path("toolResult").asText()).contains("DISPATCHED").contains("task-exec");
         assertThat(segment.path("partStatus").asText()).isEqualTo("COMPLETED");
+        assertThat(segment.has("toolOutcome")).isFalse();
         assertThat(segments.get(1).has("toolResult")).isFalse();
         assertThat(segments.get(2).has("toolResult")).isFalse();
     }

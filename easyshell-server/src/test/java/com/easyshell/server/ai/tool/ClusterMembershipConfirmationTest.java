@@ -5,6 +5,9 @@ import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.model.entity.User;
@@ -102,6 +105,23 @@ class ClusterMembershipConfirmationTest {
     }
 
     @AfterEach void close() { context.close(); }
+
+    private ServerToolInvocation.Captured<String> add(String host) {
+        var actor = new AiToolContext(1L, "ip", "session-1", new AiToolContext.Global());
+        return run.call(() -> ServerToolInvocation.capture(run.newToolInvocationId(), actor, "requestAddClusterMembers",
+                () -> tool.requestAddClusterMembers(3L, List.of(host))));
+    }
+
+    @Test void onlyACommittedMembershipChangeIsReportedAsSuccess() {
+        var unchanged = add("a");
+        assertThat(unchanged.admitted()).isFalse();
+        assertThat(unchanged.outcome().status()).isEqualTo(ToolOutcome.Status.REJECTED);
+        var added = add("b");
+        assertThat(added.admitted()).isTrue();
+        assertThat(added.outcome().status()).isEqualTo(ToolOutcome.Status.SUCCEEDED);
+        assertThat(added.outcome().code()).isEqualTo("CLUSTER_MEMBERS_ADDED");
+        assertThat(members()).containsExactly("a", "b");
+    }
 
     private void decide(boolean accept, Consumer<AgentEvent> beforeDecision) {
         run.bindSession("session-1", event -> {
@@ -267,14 +287,17 @@ class ClusterMembershipConfirmationTest {
         assertThat(run.call(() -> tool.requestRemoveClusterMember(3L, "a"))).isEqualTo("CLUSTER_OPERATION_DENIED");
         when(users.findByIdForUpdate(1L)).thenReturn(Optional.of(new User()));
         decide(true, event -> run.bindExecutionMode(ChatExecutionMode.PLAN));
-        assertThat(run.call(() -> tool.requestAddClusterMembers(3L, List.of("b")))).isEqualTo("CLUSTER_OPERATION_DENIED");
+        assertThat(run.call(() -> tool.requestAddClusterMembers(3L, List.of("b")))).isEqualTo("PLATFORM_CONTEXT_CHANGED");
+        verify(users, times(1)).findByIdForUpdate(1L);
         assertThat(members()).containsExactly("a");
     }
 
     @Test void failedSuccessAuditRollsBackMembershipAndRevision() {
         doThrow(new IllegalStateException("private detail")).when(audit).logSync(1L, "AI",
                 "AI_PLATFORM_ADD_CLUSTER_MEMBERS", "cluster", "3", "b", null, "success");
-        assertThat(run.call(() -> tool.requestAddClusterMembers(3L, List.of("b")))).isEqualTo("CLUSTER_OPERATION_FAILED");
+        var result = add("b");
+        assertThat(result.value()).isEqualTo("CLUSTER_OPERATION_FAILED");
+        assertThat(result.outcome().status()).isEqualTo(ToolOutcome.Status.UNKNOWN);
         verify(audit).logSync(1L, "AI", "AI_PLATFORM_ADD_CLUSTER_MEMBERS", "cluster", "3", "b", null, "success");
         assertThat(members()).containsExactly("a");
         assertThat(jdbc.queryForObject("SELECT membership_revision FROM cluster WHERE id=3", Long.class)).isOne();

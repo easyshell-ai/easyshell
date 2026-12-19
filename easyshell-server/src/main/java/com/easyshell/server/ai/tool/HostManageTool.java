@@ -3,7 +3,9 @@ package com.easyshell.server.ai.tool;
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.model.dto.HostProvisionRequest;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.vo.HostCredentialVO;
@@ -18,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -241,12 +244,19 @@ public class HostManageTool {
             // HostUninstallService prepares the confirmation from the SecurityContext, so
             // the AI entry point must expose the same actor identity as add/takeover.
             var ticket = asActor(() -> hostUninstall.requestUninstall(agentId, currentUserId, "AI", false));
+            if (ticket == null || ticket.attemptId() == null || ticket.attemptId().isBlank()
+                    || ticket.credentialId() == null || ticket.credentialId() <= 0) return "HOST_UNINSTALL_UNCERTAIN";
+            var invocation = ServerToolInvocation.current();
+            if (invocation != null && "requestRemoveHost".equals(invocation.toolName())
+                    && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                ServerToolInvocation.report(ToolOutcome.Status.ACCEPTED, "HOST_UNINSTALL_QUEUED");
+            }
             return "已提交远端卸载任务。\n- 任务ID: " + ticket.attemptId()
                     + "\n- 部署记录ID: " + ticket.credentialId()
                     + "\n[查看卸载进度](/host?credentialId=" + ticket.credentialId() + "&attemptId=" + ticket.attemptId() + ")"
                     + "\n远端卸载和平台归档分别确认。";
         } catch (Exception failure) {
-            return "远端卸载失败，平台记录已保留: " + safeMessage(failure);
+            return "HOST_UNINSTALL_UNCERTAIN";
         }
     }
 

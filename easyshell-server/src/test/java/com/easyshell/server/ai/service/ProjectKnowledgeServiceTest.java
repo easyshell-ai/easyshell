@@ -6,6 +6,8 @@ import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.ProjectKnowledgeTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ScopedOperationCallStore;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
@@ -29,6 +31,7 @@ import static org.mockito.Mockito.when;
 class ProjectKnowledgeServiceTest {
     private JdbcTemplate jdbc;
     private ProjectKnowledgeService knowledge;
+    private AiSessionAccess access;
     private AiChatSessionRepository sessions;
 
     @BeforeEach void setup() {
@@ -38,8 +41,8 @@ class ProjectKnowledgeServiceTest {
         var users = mock(UserRepository.class);
         when(users.findById(1L)).thenReturn(Optional.of(activeUser(1L)));
         when(users.findById(2L)).thenReturn(Optional.of(activeUser(2L)));
-        knowledge = new ProjectKnowledgeService(jdbc, new ObjectMapper(),
-                new AiSessionAccess(sessions, new LiteUserAccess(users)), new DataSourceTransactionManager(source));
+        access = new AiSessionAccess(sessions, new LiteUserAccess(users));
+        knowledge = new ProjectKnowledgeService(jdbc, new ObjectMapper(), access, new DataSourceTransactionManager(source));
         session("s1", 7L, 1L);
         session("s2", null, 1L);
         session("s3", null, 2L);
@@ -121,20 +124,32 @@ class ProjectKnowledgeServiceTest {
 
     @Test void modelWritesUseTheToolSessionAndRejectForeignEntriesAndReferences() throws Exception {
         var json = new ObjectMapper();
-        var tool = new ProjectKnowledgeTool(knowledge, new SensitiveDataFilter(), json);
-        var bound = tool.forContext(new AiToolContext(1L, null, "s2", new AiToolContext.Global()));
-        var other = tool.forContext(new AiToolContext(2L, null, "s3", new AiToolContext.Global()));
-        var otherCluster = tool.forContext(new AiToolContext(1L, null, "s5", new AiToolContext.Global()));
+        var tx = new DataSourceTransactionManager(jdbc.getDataSource());
+        var writes = new NotebookWrites(new ScopedOperationCallStore(jdbc, tx), access, json,
+                knowledge, new ChatSessionTodoService(jdbc, access, tx), new SensitiveDataFilter());
+        var tool = new ProjectKnowledgeTool(knowledge, writes, json);
+        var local = new AiToolContext(1L, null, "s2", new AiToolContext.Global());
+        var foreign = new AiToolContext(2L, null, "s3", new AiToolContext.Global());
+        var cluster = new AiToolContext(1L, null, "s5", new AiToolContext.Global());
+        var bound = tool.forContext(local);
+        var other = tool.forContext(foreign);
+        var otherCluster = tool.forContext(cluster);
         var plan = create("s2", "PLAN", "Plan");
         var clusterTodo = create("s1", "TODO", "Cluster todo");
         assertThat(tool.saveProjectNote("Unbound", "")).contains("PROJECT_KNOWLEDGE_CONTEXT_UNAVAILABLE");
-        var result = json.readTree(bound.saveProjectTodo("Session todo", plan.id(), List.of()));
+        var created = ServerToolInvocation.call("create", local, "sessionTodos",
+                () -> bound.saveProjectTodo("Session todo", plan.id(), List.of()));
+        var result = json.readTree(created);
         assertThat(result.path("status").asText()).isEqualTo("SAVED");
         String id = result.path("id").asText();
-        assertThat(other.updateProjectTodo(id, "Foreign", true, null, null)).contains("KNOWLEDGE_NOT_FOUND");
-        assertThat(other.saveProjectTodo("Foreign plan", plan.id(), null)).contains("KNOWLEDGE_PLAN_INVALID");
-        assertThat(other.saveProjectTodo("Foreign dependency", null, List.of(id))).contains("KNOWLEDGE_DEPENDENCY_INVALID");
-        assertThat(otherCluster.updateProjectTodo(clusterTodo.id(), null, true, null, null)).contains("KNOWLEDGE_NOT_FOUND");
+        assertThat(ServerToolInvocation.<String>call("foreign", foreign, "sessionTodos",
+                () -> other.updateProjectTodo(id, "Foreign", true, null, null))).contains("KNOWLEDGE_NOT_FOUND");
+        assertThat(ServerToolInvocation.<String>call("plan", foreign, "sessionTodos",
+                () -> other.saveProjectTodo("Foreign plan", plan.id(), null))).contains("KNOWLEDGE_PLAN_INVALID");
+        assertThat(ServerToolInvocation.<String>call("dependency", foreign, "sessionTodos",
+                () -> other.saveProjectTodo("Foreign dependency", null, List.of(id)))).contains("KNOWLEDGE_DEPENDENCY_INVALID");
+        assertThat(ServerToolInvocation.<String>call("cluster", cluster, "sessionTodos",
+                () -> otherCluster.updateProjectTodo(clusterTodo.id(), null, true, null, null))).contains("KNOWLEDGE_NOT_FOUND");
         assertThat(other.listProjectKnowledge()).doesNotContain("Session todo");
         assertThat(bound.listProjectKnowledge()).contains("Session todo");
         assertThat(knowledge.listForSession("s2", 1L)).filteredOn(item -> item.id().equals(id)).singleElement()

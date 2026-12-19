@@ -9,6 +9,7 @@ import com.easyshell.server.ai.tool.RuleClusterTool;
 import com.easyshell.server.ai.tool.WorkflowDraftTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.HostSelection;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.classification.RuleService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -127,7 +128,8 @@ class RuleClusterToolTest {
                 "ruleJson", json.writeValueAsString(RULE), "frequency", "DAILY", "time", "09:00", "zone", "Asia/Shanghai"));
         var executor = Executors.newSingleThreadExecutor();
         try {
-            var result = executor.submit(() -> run.call(() -> callback.call(input)));
+            var result = executor.submit(() -> run.call(() -> ServerToolInvocation.capture(
+                    "publication", context, "requestCreateRuleCluster", () -> callback.call(input))));
             var data = event();
             assertThat(data).containsOnlyKeys("action", "operationId", "target", "description",
                     "ruleConditions", "schedule", "executorId", "expiresAt", "ruleCounts", "taskReferencesComplete")
@@ -144,7 +146,11 @@ class RuleClusterToolTest {
             assertThat(confirmations.decide(id, "wrong-session", 1L, true, "ip")).isFalse();
             assertThat(confirmations.decide(id, SESSION, 2L, true, "ip")).isFalse();
             assertThat(confirmations.decide(id, SESSION, 1L, true, "ip")).isTrue();
-            assertThat(result.get(5, TimeUnit.SECONDS)).contains("Published rule cluster 9", "queued");
+            var captured = result.get(5, TimeUnit.SECONDS);
+            assertThat(captured.admitted()).isTrue();
+            assertThat(captured.outcome()).isEqualTo(new ToolOutcome("publication", "requestCreateRuleCluster",
+                    ToolOutcome.Status.SUCCEEDED, "RULE_CLUSTER_PUBLISHED"));
+            assertThat(captured.value()).contains("Published rule cluster 9", "queued");
             assertThat(confirmations.decide(id, SESSION, 1L, true, "ip")).isFalse();
             verify(rules).publishForAi(null, 1, "private-preview", preview.expiresAt());
         } finally {
@@ -185,7 +191,8 @@ class RuleClusterToolTest {
                 Instant.now().minusSeconds(1));
         assertThat(confirmations.find(expired.id(), SESSION, 1L)).isNull();
         assertThat(confirmations.decide(expired.id(), SESSION, 1L, true, "ip")).isFalse();
-        assertThat(expired.decision().get(5, TimeUnit.SECONDS)).isFalse();
+        assertThat(expired.decision().get(5, TimeUnit.SECONDS))
+                .isEqualTo(PlatformOperationConfirmationManager.Decision.EXPIRED);
         verifyNoInteractions(audit);
     }
 

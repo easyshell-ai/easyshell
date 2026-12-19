@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.assistant;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.knowledge.KnowledgeBaseService;
 import com.easyshell.server.ai.ops.OpsApprovalWait;
@@ -116,7 +117,7 @@ class SiteReviewIntegrationTest {
                 }
                 default -> new AssistantMessage("The checklist is unavailable.");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(answer))));
+            return Flux.just(ModelReply.completed(answer));
         });
         var result = completed(token, call(token, "/runs", Map.of("message", "@skill:" + skill.id() + " Summarize this checklist",
                 "enableTools", true)));
@@ -160,7 +161,7 @@ class SiteReviewIntegrationTest {
                 case 2 -> toolCall("discover", "manageTools", Map.of("operation", "bind", "ids", List.of(marker)));
                 default -> new AssistantMessage("Source no longer available.");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(answer))));
+            return Flux.just(ModelReply.completed(answer));
         });
         var result = completed(token, call(token, "/runs", Map.of("message", "@knowledge:" + base + " Proxy",
                 "enableTools", true)));
@@ -285,7 +286,7 @@ class SiteReviewIntegrationTest {
                 case 3 -> toolCall("detail", "readSiteRecord", Map.of("ref", ref));
                 default -> new AssistantMessage("Service check");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(reply))));
+            return Flux.just(ModelReply.completed(reply));
         });
         var first = completed(token, call(token, "/runs", Map.of("message", "2026-09-09 的任务有多少？",
                 "viewerZone", "UTC", "enableTools", true)));
@@ -338,7 +339,7 @@ class SiteReviewIntegrationTest {
                 }
                 default -> new AssistantMessage("No verified record.");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(reply))));
+            return Flux.just(ModelReply.completed(reply));
         });
         var result = completed(token, call(token, "/runs", Map.of("message", "当前脚本库有哪些脚本？",
                 "viewerZone", "UTC", "enableTools", true)));
@@ -385,7 +386,7 @@ class SiteReviewIntegrationTest {
                 }
                 default -> new AssistantMessage("No verified reference.");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(answer))));
+            return Flux.just(ModelReply.completed(answer));
         });
         var result = completed(token, call(token, "/runs", Map.of("message", "List the script library",
                 "executionMode", "BUILD", "enableTools", true)));
@@ -429,7 +430,7 @@ class SiteReviewIntegrationTest {
             received.add(invocation.getArgument(0));
             if (received.size() == 4) {
                 jdbc.update("UPDATE ai_ops_start SET status='FAILED' WHERE incident_id=81");
-                return Flux.just(new ChatResponse(List.of(new Generation(toolCall("catalog", "toolCatalog", Map.of())))));
+                return Flux.just(ModelReply.completed(toolCall("catalog", "toolCatalog", Map.of())));
             }
             return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("private-model-marker")))));
         });
@@ -623,7 +624,7 @@ class SiteReviewIntegrationTest {
                 case 7 -> new AssistantMessage("No new incidents in that period.");
                 default -> new AssistantMessage("AI 已修复 77 起。");
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(answer))));
+            return Flux.just(ModelReply.completed(answer));
         });
         var admitted = call(token, "/runs", Map.of("message", "2026-12-14 新报的 AI 运维告警都修复了吗？",
                 "viewerZone", "Asia/Shanghai", "enableTools", true));
@@ -721,7 +722,7 @@ class SiteReviewIntegrationTest {
                         "basis", "STARTED_IN_PERIOD", "period", period));
                 default -> new AssistantMessage(invented);
             };
-            return Flux.just(new ChatResponse(List.of(new Generation(answer))));
+            return Flux.just(ModelReply.completed(answer));
         });
         var run = completed(token, call(token, "/runs", Map.of("message", "Review activity",
                 "viewerZone", zone, "enableTools", true)));

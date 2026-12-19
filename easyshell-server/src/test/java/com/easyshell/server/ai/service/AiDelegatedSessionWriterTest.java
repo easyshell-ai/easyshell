@@ -3,6 +3,8 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.resource.ResourceScope;
@@ -248,12 +250,22 @@ class AiDelegatedSessionWriterTest {
         snapshot.setProcessData("{\"agentDefinition\":{},\"scope\":{\"kind\":\"GLOBAL\"},\"executionMode\":\"BUILD\"}");
         when(messages.findBySessionIdOrderByCreatedAtAsc("child")).thenReturn(List.of(snapshot));
         var context = new AiToolContext(7L, "ip", "child", new AiToolContext.Global());
-        writer.complete(context, "private task answer", status);
+        var run = new OrchestrationRun();
+        var id = run.newToolInvocationId();
+        var receipt = new ToolOutcome(id, "notebook", ToolOutcome.Status.UNKNOWN, "OUTCOME_UNKNOWN");
+        run.recordToolCall(id, "notebook", "PRIVATE-args");
+        run.recordToolResult(id, "notebook", "PRIVATE-result", receipt);
+        writer.complete(context, "private task answer", status, run.snapshotSegment().segments());
         verify(audit).logSync(7L, null, "AI_DELEGATE_COMPLETE", "ai_chat_session", "child",
                 "parentSessionId=parent", "ip", status);
         var message = ArgumentCaptor.forClass(AiChatMessage.class);
         verify(messages).save(message.capture());
-        assertThat(message.getValue().getProcessData()).contains("\"delegationStatus\":\"" + status + "\"");
+        var data = message.getValue().getProcessData();
+        assertThat(data).contains("\"delegationStatus\":\"" + status + "\"").doesNotContain("PRIVATE-");
+        assertThat(ChatMessageServerSegments.mergeClientProcessData(data, "{\"delegationStatus\":\"forged\"}"))
+                .contains("\"delegationStatus\":\"" + status + "\"").doesNotContain("forged");
+        assertThat(ChatMessageServerSegments.readServerSegments(data)).singleElement()
+                .satisfies(segment -> assertThat(segment.getToolOutcome()).isEqualTo(receipt));
     }
 
     @Test void startAuditFailurePropagatesBeforeExecutionCanBeAdmitted() {

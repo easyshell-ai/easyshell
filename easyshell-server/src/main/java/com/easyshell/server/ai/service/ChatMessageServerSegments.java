@@ -6,6 +6,8 @@ import com.easyshell.server.ai.channel.NotificationDeliveries;
 import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -42,7 +44,7 @@ public final class ChatMessageServerSegments {
     private static final TypeReference<List<AiChatSegmentVO>> SEGMENT_LIST = new TypeReference<>() {};
     private static final List<String> TRACE_FIELDS = List.of("type", "kind", "agent", "toolName", "toolCallId",
             "callId", "toolArgs", "toolResult", "approvalTaskId", "questionId", "partStatus", "replyTextOffset",
-            FIELD, DISPLAY_ONLY);
+            FIELD, DISPLAY_ONLY, "delegationStatus", "toolOutcome", "waitKind", "waitRef");
 
     private ChatMessageServerSegments() {}
 
@@ -159,9 +161,17 @@ public final class ChatMessageServerSegments {
      * can each contain a complete, independent copy of a tool payload. */
     static void protectTrace(JsonNode node) {
         if (node == null || !node.isContainerNode()) return;
-        if (node instanceof ObjectNode object && object.hasNonNull("toolName")) {
+        if (node instanceof ObjectNode object) {
+            if (object.has("toolOutcome")) {
+                var type = object.path("type").textValue();
+                String id = "tool".equals(object.path("kind").textValue()) ? object.path("toolCallId").textValue()
+                        : "TOOL_RESULT".equals(type) || "AWAITING_INPUT".equals(type) ? object.path("callId").textValue() : null;
+                if (ToolOutcome.restore(object.get("toolOutcome"), id, object.path("toolName").textValue()) == null) {
+                    object.remove("toolOutcome");
+                }
+            }
             String name = object.path("toolName").asText();
-            if (privatePayload(name, "queryAuditLogs".equals(name) ? object.toString() : null)) {
+            if (object.hasNonNull("toolName") && privatePayload(name, "queryAuditLogs".equals(name) ? object.toString() : null)) {
                 object.retain(TRACE_FIELDS);
                 if (object.hasNonNull("toolArgs")) object.put("toolArgs", "{}");
                 if (object.hasNonNull("toolResult")) {
@@ -171,6 +181,11 @@ public final class ChatMessageServerSegments {
                             : placeholder(name));
                 }
             }
+            // The validated receipt contains the same tool name, but is not another display trace.
+            for (var field : object.properties()) {
+                if (!"toolOutcome".equals(field.getKey())) protectTrace(field.getValue());
+            }
+            return;
         }
         node.forEach(ChatMessageServerSegments::protectTrace);
     }
@@ -188,7 +203,7 @@ public final class ChatMessageServerSegments {
             return processData;
         }
         try {
-            JsonNode root = JSON.readTree(processData);
+            JsonNode root = RECEIPT.readTree(processData);
             if (root == null || !root.isContainerNode()) return null;
             protectTrace(root);
             return JSON.writeValueAsString(root);
@@ -200,6 +215,15 @@ public final class ChatMessageServerSegments {
     /** Plain text is already stored in the message body. */
     public static String encodeProcessData(List<AiChatSegmentVO> segments) {
         return encodeProcessData(segments, false);
+    }
+
+    static String encodeDelegated(List<AiChatSegmentVO> segments, String status, SensitiveDataFilter filter) {
+        ObjectNode root = JSON.createObjectNode().put("delegationStatus", status);
+        if (segments.stream().anyMatch(AiChatSegmentVO::requiresStorage)) {
+            if (segments.stream().anyMatch(segment -> segment.getFacts() != null)) root.put(DISPLAY_ONLY, true);
+            root.set(FIELD, JSON.valueToTree(filter.filterJson(JSON.convertValue(segments, Object.class))));
+        }
+        return root.toString();
     }
 
     /** Persist the model exclusion even on a text-only final segment after a steer. */
@@ -230,7 +254,7 @@ public final class ChatMessageServerSegments {
     public static List<AiChatSegmentVO> readServerSegments(String processData) {
         if (processData == null || processData.isBlank() || !processData.contains(FIELD)) return List.of();
         try {
-            JsonNode root = JSON.readTree(processData);
+            JsonNode root = RECEIPT.readTree(processData);
             JsonNode node = root == null ? null : root.get(FIELD);
             if (node == null || !node.isArray() || node.isEmpty()) return List.of();
             protectTrace(node);
@@ -254,36 +278,45 @@ public final class ChatMessageServerSegments {
      * Neither ordered segments nor the model exclusion can be replaced by a client trace update.
      */
     public static String mergeClientProcessData(String existingProcessData, String clientProcessData) {
-        JsonNode preserved = extractRawNode(existingProcessData);
+        JsonNode existing = serverMetadata(existingProcessData);
+        JsonNode preserved = existing == null ? null : existing.get(FIELD);
+        JsonNode delegation = existing == null ? null : existing.get("delegationStatus");
         boolean displayOnly = displayOnly(existingProcessData);
-        boolean protectedData = preserved != null || displayOnly;
+        boolean protectedData = preserved != null || displayOnly || delegation != null;
         if (clientProcessData == null || clientProcessData.isBlank()) {
             return protectedData ? displayProcessData(existingProcessData) : clientProcessData;
         }
         try {
-            JsonNode parsed = JSON.readTree(clientProcessData);
+            JsonNode parsed = RECEIPT.readTree(clientProcessData);
             if (!(parsed instanceof ObjectNode object)) {
-                return displayProcessData(protectedData ? existingProcessData : clientProcessData);
+                return displayProcessData(existingProcessData);
             }
-            object.remove(FIELD);
-            object.remove(DISPLAY_ONLY);
+            stripClientClaims(object);
             if (displayOnly) object.put(DISPLAY_ONLY, true);
-            if (preserved != null) {
-                object.set(FIELD, preserved);
-            }
+            if (delegation != null && delegation.isTextual()) object.set("delegationStatus", delegation);
+            if (preserved != null && preserved.isArray() && !preserved.isEmpty()) object.set(FIELD, preserved);
             protectTrace(object);
             return JSON.writeValueAsString(object);
         } catch (Exception ignored) {
-            return displayProcessData(protectedData ? existingProcessData : clientProcessData);
+            return displayProcessData(existingProcessData);
         }
     }
 
-    private static JsonNode extractRawNode(String processData) {
-        if (processData == null || processData.isBlank() || !processData.contains(FIELD)) return null;
+    private static void stripClientClaims(JsonNode node) {
+        if (!node.isContainerNode()) return;
+        if (node instanceof ObjectNode object) {
+            object.remove(FIELD);
+            object.remove(DISPLAY_ONLY);
+            object.remove("delegationStatus");
+            object.remove("toolOutcome");
+        }
+        node.forEach(ChatMessageServerSegments::stripClientClaims);
+    }
+
+    private static JsonNode serverMetadata(String processData) {
+        if (processData == null || processData.isBlank()) return null;
         try {
-            JsonNode root = JSON.readTree(processData);
-            JsonNode node = root == null ? null : root.get(FIELD);
-            return node != null && node.isArray() && !node.isEmpty() ? node : null;
+            return RECEIPT.readTree(processData);
         } catch (Exception ignored) {
             return null;
         }

@@ -5,7 +5,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.metadata.FinishReasonCategory;
+import org.springframework.ai.chat.messages.part.ToolCallPart;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,14 +21,39 @@ public class ToolCallAccumulator {
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Map<String, PartialToolCall> partials = new LinkedHashMap<>();
+    private String responseId;
     private boolean invalid;
+    private boolean finished;
 
-    /** A late finish or a metadata-only chunk can invalidate previously assembled calls. */
-    void observeFinish(FinishReasonCategory category) {
-        switch (category) {
-            case TRUNCATED, FILTERED, OTHER -> invalid = true;
-            case UNSPECIFIED, COMPLETED, TOOL_CALL -> { }
+    /** The finish can accompany the last calls or arrive separately. Empty usage trailers are harmless. */
+    void observe(ChatResponse chunk, ChatOptions options) {
+        // An unrelated response or candidate cannot certify the selected candidate's calls.
+        var metadata = chunk.getMetadata();
+        String id = metadata == null ? null : metadata.getId();
+        if (id != null && !id.isBlank()) {
+            if (responseId != null && !responseId.equals(id)) invalid = true;
+            responseId = id;
         }
+        if (chunk.getResults().size() > 1) invalid = true;
+        for (var generation : chunk.getResults()) {
+            var output = generation.getOutput();
+            if (finished && output != null && hasFragment(output)) invalid = true;
+            switch (generation.getMetadata().getFinishReasonCategory()) {
+                case TRUNCATED, FILTERED, OTHER -> invalid = true;
+                case UNSPECIFIED -> { }
+                case COMPLETED, TOOL_CALL -> {
+                    if (finished || options instanceof OllamaChatOptions
+                            && (metadata == null || !Boolean.TRUE.equals(metadata.get("done")))) invalid = true;
+                    finished = true;
+                }
+            }
+        }
+    }
+
+    private static boolean hasFragment(AssistantMessage output) {
+        // Spring excludes partial tool deltas from getToolCalls().
+        return output.getText() != null && !output.getText().isEmpty() || !output.getReasoning().isEmpty()
+                || output.getParts().stream().anyMatch(ToolCallPart.class::isInstance);
     }
 
     public void accumulate(List<AssistantMessage.ToolCall> toolCalls) {
@@ -71,7 +99,8 @@ public class ToolCallAccumulator {
 
     Batch finish() {
         var calls = getCompleted();
-        if (!invalid && calls.size() == partials.size() && calls.stream().allMatch(ToolCallAccumulator::validArguments)) {
+        if (!invalid && (partials.isEmpty() || finished) && calls.size() == partials.size()
+                && calls.stream().allMatch(ToolCallAccumulator::validArguments)) {
             return new Batch(List.copyOf(calls), false);
         }
         // Keep provider call/result pairs without replaying invalid arguments.
@@ -90,7 +119,9 @@ public class ToolCallAccumulator {
 
     public void reset() {
         partials.clear();
+        responseId = null;
         invalid = false;
+        finished = false;
     }
 
     private static class PartialToolCall {

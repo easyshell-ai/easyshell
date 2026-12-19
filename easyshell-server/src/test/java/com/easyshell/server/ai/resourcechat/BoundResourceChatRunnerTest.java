@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.resourcechat;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
@@ -427,7 +428,7 @@ class BoundResourceChatRunnerTest {
         return new AssistantMessage.ToolCall(id, "function", name, args);
     }
     private static ChatResponse calls(AssistantMessage.ToolCall... calls) {
-        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("").toolCalls(List.of(calls)).build())));
+        return ModelReply.completed(AssistantMessage.builder().content("").toolCalls(List.of(calls)).build());
     }
     private static ChatResponse text(String text) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));

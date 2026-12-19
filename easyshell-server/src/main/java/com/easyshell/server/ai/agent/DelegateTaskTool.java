@@ -1,7 +1,9 @@
 package com.easyshell.server.ai.agent;
 
+import com.easyshell.server.ai.orchestrator.ToolOutcome.Status;
 import com.easyshell.server.ai.service.AiDelegatedSessionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
@@ -52,40 +54,65 @@ public class DelegateTaskTool {
             @ToolParam(required = false, description = "Exact idle child session ID for a follow-up") String childSessionId,
             @ToolParam(required = false, description = "Additional tool IDs for a new child only") List<String> toolIds,
             @ToolParam(required = false, description = "Additional group IDs for a new child only") List<String> groupIds) {
-        if (context == null) return "{\"status\":\"PARENT_REQUIRED\",\"executed\":false}";
-        if (prompt == null || prompt.isBlank()) return "{\"status\":\"PROMPT_REQUIRED\",\"executed\":false}";
+        var invocation = ServerToolInvocation.current();
+        if (invocation != null && (!"delegateTask".equals(invocation.toolName())
+                || !Objects.equals(invocation.context(), context))) {
+            return "{\"status\":\"REJECTED\",\"executed\":false,\"reason\":\"INVOCATION_MISMATCH\"}";
+        }
+        if (context == null) {
+            ServerToolInvocation.report(Status.REJECTED, "PARENT_REQUIRED");
+            return "{\"status\":\"PARENT_REQUIRED\",\"executed\":false}";
+        }
+        if (prompt == null || prompt.isBlank()) {
+            ServerToolInvocation.report(Status.REJECTED, "PROMPT_REQUIRED");
+            return "{\"status\":\"PROMPT_REQUIRED\",\"executed\":false}";
+        }
         AgentDefinition agent;
         try {
             agent = resolver.delegation(agentType);
         } catch (RuntimeException failure) {
+            ServerToolInvocation.report(Status.FAILED, "AGENT_SLOT_UNAVAILABLE");
             log.warn("Failed to resolve delegation slot: sessionId={}, failureType={}",
                     context.sessionId(), failure.getClass().getSimpleName());
             return "{\"status\":\"UNAVAILABLE\",\"executed\":false,\"retryable\":true}";
         }
         if (agent == null) {
+            ServerToolInvocation.report(Status.REJECTED, "INVALID_AGENT_SLOT");
             return JSON.createObjectNode().put("status", "REJECTED").put("executed", false)
                     .put("reason", "INVALID_AGENT_SLOT").set("slots", JSON.valueToTree(AgentDefinitionCatalog.KEYS))
                     .toString();
         }
+        ServerToolInvocation.admitted();
+        AiDelegatedSessionService.Result delegated;
         try {
-            var delegated = childSessionId == null && toolIds == null && groupIds == null
+            delegated = childSessionId == null && toolIds == null && groupIds == null
                     ? delegatedSessions.delegate(context, agent, description, prompt)
                     : delegatedSessions.delegate(context, agent, description, prompt, childSessionId,
                             toolIds == null ? List.of() : toolIds, groupIds == null ? List.of() : groupIds);
-            return JSON.createObjectNode()
-                    .put("childSessionId", delegated.childSessionId())
-                    .put("runId", delegated.runId())
-                    .put("status", delegated.status())
-                    .put("message", "Terminal reports arrive as <background-result kind=\"subagent\">. "
-                            + "Do not poll. Continue independent work or end this turn.")
-                    .toString();
         } catch (AiDelegatedSessionService.Rejected rejected) {
+            ServerToolInvocation.report(Status.REJECTED, "CHILD_OR_SELECTION_UNAVAILABLE");
             return "{\"status\":\"REJECTED\",\"executed\":false,\"reason\":\"CHILD_OR_SELECTION_UNAVAILABLE\"}";
         } catch (RuntimeException e) {
-            log.error("DelegateTask failed: sessionId={}, type={}, failureType={}",
-                    context.sessionId(), agentType, e.getClass().getSimpleName());
-            return "{\"status\":\"OUTCOME_UNKNOWN\",\"retryable\":false,"
-                    + "\"message\":\"Verify the child session status. Do not repeat the submission.\"}";
+            log.error("DelegateTask failed: sessionId={}, failureType={}", context.sessionId(), e.getClass().getSimpleName());
+            return unknown();
         }
+        if (delegated == null || delegated.runId() == null || delegated.runId().isBlank()
+                || delegated.childSessionId() == null || delegated.childSessionId().isBlank()
+                || context.sessionId().equals(delegated.childSessionId())
+                || childSessionId != null && !childSessionId.equals(delegated.childSessionId())) return unknown();
+        ServerToolInvocation.report(Status.ACCEPTED, "DELEGATION_ADMITTED");
+        return JSON.createObjectNode()
+                .put("childSessionId", delegated.childSessionId())
+                .put("runId", delegated.runId())
+                .put("status", delegated.status())
+                .put("message", "Admission only. Terminal reports use <background-result kind=\"subagent\">. "
+                        + "Do not poll or repeat the submission. Continue independent work or end this turn.")
+                .toString();
+    }
+
+    private static String unknown() {
+        ServerToolInvocation.report(Status.UNKNOWN, "OUTCOME_UNKNOWN");
+        return "{\"status\":\"OUTCOME_UNKNOWN\",\"retryable\":false,"
+                + "\"message\":\"Verify the child session status. Do not repeat the submission.\"}";
     }
 }

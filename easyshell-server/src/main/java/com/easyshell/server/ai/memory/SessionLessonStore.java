@@ -206,8 +206,9 @@ class SessionLessonStore {
             for (var segment : ChatMessageServerSegments.readServerSegments(message.getProcessData())) {
                 if (!"tool".equals(segment.getKind())) continue;
                 if ("pinExperience".equals(segment.getToolName())) return null;
-                if (segment.getToolName() != null && segment.getToolName().matches("[a-zA-Z0-9_-]{1,64}")) {
-                    receipts.add(segment.getToolName() + ":" + segment.getPartStatus());
+                var outcome = segment.getToolOutcome();
+                if ("assistant".equals(role) && outcome != null) {
+                    receipts.add(outcome.toolName() + ":" + outcome.status());
                 }
             }
             // The omission participates in both claim and publish digests. An older embedding or

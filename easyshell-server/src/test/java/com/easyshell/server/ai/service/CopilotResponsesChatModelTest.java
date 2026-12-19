@@ -297,6 +297,41 @@ class CopilotResponsesChatModelTest {
         assertSafeLogs();
     }
 
+    @ParameterizedTest
+    @CsvSource({"fc_1,call_2,read_host", "fc_2,call_1,read_host", "fc_1,call_1,other_tool"})
+    void finalSnapshotCannotReassignEitherIdentityOrRenameACall(String item, String call, String name) {
+        respond(200, sse("response.output_item.added", """
+                {"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"read_host","arguments":"{}"}}""")
+                + sse("response.completed", """
+                {"response":{"status":"completed","output":[{"id":"%s","type":"function_call","call_id":"%s",\
+                "name":"%s","arguments":"{}"}]}}""".formatted(item, call, name)));
+        assertSafeFailure(() -> model.stream(new Prompt("hello")).blockLast());
+        assertSafeFailure(() -> model.call(new Prompt("hello")));
+        assertSafeLogs();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"eof", "incomplete", "missing-status", "late", "late-delta", "renamed"})
+    void completeToolArgumentsDoNotAuthorizeAnUnconfirmedOrContradictoryStream(String ending) {
+        String tool = sse("response.output_item.added", """
+                {"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"read_host","arguments":"{}"}}""");
+        String tail = switch (ending) {
+            case "incomplete" -> sse("response.incomplete", "{}");
+            case "missing-status" -> sse("response.completed", "{}");
+            case "late" -> sse("response.completed", "{\"response\":{\"status\":\"completed\"}}") + tool;
+            case "late-delta" -> sse("response.function_call_arguments.done", "{\"item_id\":\"fc_1\",\"arguments\":\"{}\"}")
+                    + sse("response.function_call_arguments.delta", "{\"item_id\":\"fc_1\",\"delta\":\" \"}")
+                    + sse("response.completed", "{\"response\":{\"status\":\"completed\"}}");
+            case "renamed" -> sse("response.function_call_arguments.done", """
+                    {"item_id":"fc_1","name":"other_tool","arguments":"{}"}""")
+                    + sse("response.completed", "{\"response\":{\"status\":\"completed\"}}");
+            default -> "data: [DONE]\n\n";
+        };
+        respond(200, tool + tail);
+        assertSafeFailure(() -> model.stream(new Prompt("hello")).blockLast());
+        assertSafeLogs();
+    }
+
     @Test
     void toolMappingsAreIndependentForConcurrentSubscriptionsToTheSameStream() {
         respond(200, sse("response.output_item.added", "{\"item\":{\"id\":\"fc_shared\",\"type\":\"function_call\",\"call_id\":\"call_shared\",\"name\":\"delegate_task\",\"arguments\":\"\"}}")

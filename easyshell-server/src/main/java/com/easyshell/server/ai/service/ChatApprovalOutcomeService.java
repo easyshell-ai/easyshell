@@ -42,7 +42,7 @@ public class ChatApprovalOutcomeService {
                     JOIN ai_chat_message m ON m.id=r.assistant_message_id AND m.session_id=c.session_id
                     WHERE c.wait_kind='RISK_CONFIRMATION' AND c.wait_ref=?
                     """, (rs, n) -> new Anchor(rs.getLong(1), rs.getString(2), rs.getString(3)), pendingTaskId);
-            if (rows.isEmpty()) return;
+            if (rows.size() != 1) return;
             Anchor anchor = rows.get(0);
             String processData = anchor.processData();
             if (processData == null || processData.isBlank()) return;
@@ -51,8 +51,12 @@ public class ChatApprovalOutcomeService {
             JsonNode segments = object.get("serverSegments");
             if (!(segments instanceof ArrayNode array)) return;
             var segment = findToolSegment(array, pendingTaskId, anchor.toolCallId());
-            if (segment == null || (answerJson.equals(segment.path("toolResult").asText())
-                    && "COMPLETED".equals(segment.path("partStatus").asText()))) return;
+            if (segment == null) return;
+            // The approval record supersedes the wait. Its decision does not prove execution success.
+            boolean waiting = "WAITING".equals(segment.at("/toolOutcome/status").textValue());
+            if (!waiting && answerJson.equals(segment.path("toolResult").asText())
+                    && "COMPLETED".equals(segment.path("partStatus").asText())) return;
+            if (waiting) segment.remove("toolOutcome");
             segment.put("toolResult", answerJson);
             segment.put("partStatus", "COMPLETED");
             ChatMessageServerSegments.protectTrace(object);

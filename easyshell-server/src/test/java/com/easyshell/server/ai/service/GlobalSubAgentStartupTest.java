@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.capability.SessionToolBindings;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
@@ -146,7 +147,7 @@ class GlobalSubAgentStartupTest {
                 .content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall(callId, "function", toolName, argsJson)))
                 .build();
-        return new ChatResponse(List.of(new Generation(message)));
+        return ModelReply.completed(message);
     }
 
     @Test

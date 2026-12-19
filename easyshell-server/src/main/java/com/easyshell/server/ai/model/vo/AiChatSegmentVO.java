@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.model.vo;
 
 import com.easyshell.server.ai.assistant.GuardedAnswer;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
@@ -32,8 +33,14 @@ public class AiChatSegmentVO {
     private String approvalTaskId;
     /** Durable question id for a tool call that waited for the user. */
     private String questionId;
-    /** RUNNING, WAITING_APPROVAL, COMPLETED, FAILED or CANCELLED; server-owned. */
+    /** Callback lifecycle only. COMPLETED makes no assertion about the business effect. */
     private String partStatus;
+    private ToolOutcome toolOutcome;
+
+    public ToolOutcome getToolOutcome() {
+        return "tool".equals(kind) && toolOutcome != null && toolOutcome.matches(toolCallId, toolName)
+                ? toolOutcome : null;
+    }
 
     public String getToolArgs() {
         return ChatMessageServerSegments.displayArgs(toolName, toolArgs);

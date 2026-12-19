@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.ai.agent.AgentDefinitionSettingsService;
 import com.easyshell.server.ai.agent.AgentExecutionResolver;
@@ -9,8 +10,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
@@ -56,7 +55,7 @@ class WorkspaceAgentExecutionTest {
                     ? AssistantMessage.builder().content("").toolCalls(List.of(new AssistantMessage.ToolCall(
                             "unknown-call", "function", "unknown-tool", "{}"))).build()
                     : new AssistantMessage("done");
-            return Flux.just(new ChatResponse(List.of(new Generation(output))));
+            return Flux.just(ModelReply.completed(output));
         });
 
         OrchestratorRequest request = new OrchestratorRequest();

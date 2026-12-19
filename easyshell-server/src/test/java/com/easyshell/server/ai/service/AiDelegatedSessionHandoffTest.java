@@ -1,13 +1,18 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.agent.AgentExecutionResolver;
+import com.easyshell.server.ai.agent.DelegateTaskTool;
 import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +21,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 
@@ -275,11 +284,12 @@ class AiDelegatedSessionHandoffTest {
             doThrow(new RejectedExecutionException()).when(turns).publish(any());
             service.setExecutionServices(turns, notices, leases, db.jdbc);
         }
-        assertThatThrownBy(this::delegate).isInstanceOf(RejectedExecutionException.class);
+        var admission = delegate();
         if (scheduling) scheduled.remove().run();
         assertThat(scheduled).isEmpty();
         assertThat(ended).isCompleted();
         var snapshot = runs.snapshot(ended.getNow(null).runId());
+        assertThat(admission).isEqualTo(new AiDelegatedSessionService.Result("child", snapshot.runId(), "ACCEPTED", ""));
         assertThat(snapshot.status()).isEqualTo("FAILED");
         assertThat(snapshot.assistantMessageId()).isEqualTo(42L);
         assertThat(leases.isHeld("child")).isFalse();
@@ -288,20 +298,50 @@ class AiDelegatedSessionHandoffTest {
         verifyNoMoreInteractions(engine);
     }
 
+    private ServerToolInvocation.Captured<String> invokeTool() {
+        var resolver = mock(AgentExecutionResolver.class);
+        when(resolver.delegation("expert")).thenReturn(AiDelegatedSessionWriterTest.definition());
+        var tool = new DelegateTaskTool(resolver, service).forContext(parent);
+        return ServerToolInvocation.capture("call-1", parent, "delegateTask", () ->
+                tool.delegateTask("expert", "task", "prompt"));
+    }
+
     @Test void admissionRejectionBeforeRegistrationReleasesTheUnclaimedLease() {
-        var failure = new IllegalStateException();
+        doThrow(new BusinessException(409, "unavailable")).when(engine)
+                .initializeChildTools(eq(child), any(), anyList(), anyList());
+        var call = invokeTool();
+        assertThat(call.outcome()).isEqualTo(new ToolOutcome("call-1", "delegateTask",
+                ToolOutcome.Status.REJECTED, "CHILD_OR_SELECTION_UNAVAILABLE"));
+        assertThat(call.value()).contains("\"executed\":false").doesNotContain("childSessionId", "runId");
+        assertThat(leases.isHeld("child")).isFalse();
+        assertThat(store.latest("child")).isEmpty();
+        assertThat(scheduled).isEmpty();
+        verify(store).admit(any(), any());
+        verifyNoInteractions(notices);
+    }
+
+    @Test void lostCommitReplyBeforeRegistrationRecoversOnlyTheAdmittedChildAndReleasesTheLease() {
         doAnswer(call -> {
             call.callRealMethod();
-            throw failure;
+            throw new IllegalStateException("private diagnostic");
         }).when(store).admit(any(), any());
-        assertThatThrownBy(this::delegate).isSameAs(failure);
+        var call = invokeTool();
+        assertThat(call.failure()).isNull();
+        assertThat(call.admitted()).isTrue();
+        assertThat(call.outcome()).isEqualTo(new ToolOutcome("call-1", "delegateTask",
+                ToolOutcome.Status.ACCEPTED, "DELEGATION_ADMITTED"));
         assertThat(leases.isHeld("child")).isFalse();
         assertThat(runs.activeRunId("child")).isNull();
         assertThat(scheduled).isEmpty();
         verify(writer, never()).complete(any(), anyString(), anyString());
         verify(store).interruptAdmission(isNull(), anyString());
         var snapshot = store.latest("child").orElseThrow().snapshot();
+        assertThat(call.value()).contains("\"childSessionId\":\"child\"", "\"runId\":\"" + snapshot.runId() + "\"",
+                        "\"status\":\"ACCEPTED\"")
+                .doesNotContain("private diagnostic", "prompt", "RUNNING", "COMPLETED");
         assertThat(snapshot.status()).isEqualTo("INTERRUPTED");
+        verify(store).admit(any(), any());
+        verify(writer).create(eq(parent), eq("child"), any(), eq("task"), eq("prompt"));
         db.assertDelegation(snapshot.runId());
         assertThat(db.jdbc.queryForList("SELECT role FROM ai_chat_message", String.class)).containsExactly("user");
         db.turns.reconcile();
@@ -309,6 +349,88 @@ class AiDelegatedSessionHandoffTest {
         verifyNoInteractions(notices);
         verify(engine).initializeChildTools(eq(child), any(), eq(java.util.List.of()), eq(java.util.List.of()));
         verifyNoMoreInteractions(engine);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "UPDATE ai_chat_session SET user_id=8 WHERE id='child'",
+            "UPDATE ai_chat_session SET parent_session_id='PARENT' WHERE id='child'",
+            "UPDATE ai_chat_run_snapshot SET session_id='parent'",
+            "UPDATE ai_chat_run_snapshot SET run_id='different'",
+            "UPDATE ai_chat_run_attempt SET session_id='parent'",
+            "UPDATE ai_chat_run_attempt SET attempt_no=2",
+            "UPDATE ai_chat_turn SET user_id=8",
+            "UPDATE ai_chat_input SET execution_user_id=8",
+            "UPDATE ai_chat_input SET source_ref='PARENT'",
+            "UPDATE ai_chat_input SET input_kind='CHAT'",
+            "UPDATE ai_chat_message SET content='PROMPT' WHERE id=41",
+            "DELETE FROM ai_chat_input"
+    })
+    void lostCommitReplyCannotCertifyDifferentOrIncompleteAdmission(String mutation) {
+        doAnswer(call -> {
+            call.callRealMethod();
+            assertThat(db.jdbc.update(mutation)).isOne();
+            throw new IllegalStateException("private diagnostic");
+        }).when(store).admit(any(), any());
+        var call = invokeTool();
+        assertThat(call.failure()).isNull();
+        assertThat(call.admitted()).isTrue();
+        assertThat(call.outcome()).isEqualTo(new ToolOutcome("call-1", "delegateTask",
+                ToolOutcome.Status.UNKNOWN, "OUTCOME_UNKNOWN"));
+        assertThat(call.value()).contains("\"retryable\":false").doesNotContain("childSessionId", "runId", "private diagnostic");
+        assertThat(scheduled).isEmpty();
+        assertThat(leases.isHeld("child")).isFalse();
+        verify(store).admit(any(), any());
+        verify(writer).create(eq(parent), eq("child"), any(), eq("task"), eq("prompt"));
+        verify(engine).initializeChildTools(eq(child), any(), anyList(), anyList());
+        verifyNoMoreInteractions(engine, notices);
+    }
+
+    @Test void rolledBackFollowUpCannotBorrowAnEarlierReceiptForTheSameChildAndPrompt() throws Exception {
+        var first = delegate();
+        runs.stop(first.runId());
+        scheduled.remove().run();
+        db.turns.onRunEnded(ended.get(5, TimeUnit.SECONDS));
+        var lost = new IllegalStateException("lost admission");
+        when(writer.followUp(eq(parent), eq(child), any(), eq("prompt"))).thenAnswer(call -> {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void beforeCommit(boolean readOnly) { throw lost; }
+            });
+            db.jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(43,'child','user','prompt')");
+            var task = new AiChatMessage();
+            task.setId(43L);
+            task.setSessionId("child");
+            task.setRole("user");
+            task.setContent("prompt");
+            return task;
+        });
+        assertThatThrownBy(() -> service.delegate(parent, AiDelegatedSessionWriterTest.definition(),
+                "task", "prompt", "child", java.util.List.of(), java.util.List.of())).isSameAs(lost);
+        db.assertDelegation(first.runId());
+        verify(writer).followUp(eq(parent), eq(child), any(), eq("prompt"));
+        verify(store, times(2)).admit(any(), any());
+        assertThat(leases.isHeld("child")).isFalse();
+        assertThat(scheduled).isEmpty();
+    }
+
+    @Test void missingCommitReplyAndUnavailableEvidenceLeaveOneUnconfirmedSubmission() {
+        var unavailable = mock(JdbcTemplate.class);
+        service.setExecutionServices(db.turns, notices, leases, unavailable);
+        doThrow(new IllegalStateException("private lookup detail")).when(unavailable)
+                .query(anyString(), org.mockito.ArgumentMatchers.<ResultSetExtractor<Boolean>>any(), any(Object[].class));
+        doAnswer(call -> {
+            call.callRealMethod();
+            throw new IllegalStateException("private commit detail");
+        }).when(store).admit(any(), any());
+        var call = invokeTool();
+        assertThat(call.outcome().status()).isEqualTo(ToolOutcome.Status.UNKNOWN);
+        assertThat(call.value()).contains("\"retryable\":false").doesNotContain("private", "runId", "childSessionId");
+        verify(unavailable).query(anyString(), org.mockito.ArgumentMatchers.<ResultSetExtractor<Boolean>>any(), any(Object[].class));
+        verifyNoMoreInteractions(unavailable);
+        verify(store).admit(any(), any());
+        assertThat(scheduled).isEmpty();
+        assertThat(leases.isHeld("child")).isFalse();
+        db.assertDelegation(store.latest("child").orElseThrow().snapshot().runId());
     }
 
     @Test void waitingChildRetainsItsLeaseThroughRetryWithoutNotifyingTheParent() throws Exception {

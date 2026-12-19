@@ -312,6 +312,24 @@ class SessionSummarizerTest {
     }
 
     @Test
+    void lessonsUseOnlyExplicitAssistantOutcomesNotCallbackCompletionOrResultText() {
+        message("user", "initial");
+        var id = message("assistant", "observations");
+        jdbc.update("UPDATE ai_chat_message SET process_data=? WHERE id=?", """
+                {"serverSegments":[
+                    {"kind":"tool","toolName":"listHosts","toolCallId":"a","partStatus":"COMPLETED","toolResult":"SUCCEEDED"},
+                    {"kind":"tool","toolName":"notebook","toolCallId":"b","partStatus":"COMPLETED",
+                     "toolOutcome":{"invocationId":"b","toolName":"notebook","status":"REJECTED","code":"INVALID_PLAN"}}]}
+                """, id);
+        when(model.call(any(Prompt.class))).thenAnswer(call -> {
+            assertThat(call.getArgument(0, Prompt.class).getUserMessage().getText())
+                    .contains("notebook:REJECTED").doesNotContain("listHosts", "COMPLETED", "SUCCEEDED");
+            return response(GOOD);
+        });
+        assertThat(summarizer.summarizeInBackground(ID, OWNER)).isEqualTo(SAVED);
+    }
+
+    @Test
     void changedSourceDuringInferenceStillGetsOneCatchUp() {
         message("user", "initial");
         when(model.call(any(Prompt.class))).thenAnswer(call -> {

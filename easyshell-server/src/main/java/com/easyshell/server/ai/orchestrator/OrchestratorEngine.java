@@ -940,6 +940,7 @@ public class OrchestratorEngine {
         }
 
         List<ChatSteerService.SteerItem> pendingSteers = new ArrayList<>();
+        var mutations = new TurnMutations();
         while (!request.getRun().isCancelled()) {
             requireResourceScope(request.getToolContext());
             iteration++;
@@ -1013,9 +1014,7 @@ public class OrchestratorEngine {
                         // checks below must never be mistaken for a failed provider.
                         streamFlux.doOnError(error -> providerFailed.set(!(error instanceof RecordingFailure))).doOnNext(chunk -> {
                             if (request.getRun().isCancelled()) return;
-                            for (var generation : chunk.getResults()) {
-                                accumulator.observeFinish(generation.getMetadata().getFinishReasonCategory());
-                            }
+                            accumulator.observe(chunk, chatOptions);
                             AssistantMessage output = actionableOutput(chunk);
                             if (output == null) return;
                             inference.accept(output);
@@ -1142,10 +1141,16 @@ public class OrchestratorEngine {
             var offered = snapshot;
             int[] totalCalls = {totalToolCalls};
             ToolDispatchLoop.Host host = new ToolDispatchLoop.Host() {
+                private ToolOutcome outcome;
+
+                @Override public boolean permits(AssistantMessage.ToolCall call, ToolCallback callback) {
+                    return mutations.permits(offered, call, callback);
+                }
                 @Override public String runId() { return request.getRun().runId(); }
                 @Override public boolean cancelled() { return request.getRun().isCancelled(); }
                 @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
                 @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
+                    outcome = null;
                     totalCalls[0]++;
                     recordShellCall(request.getToolContext(), request.getRun(), invocationId, call.name(), call.arguments());
                     String visible = visibleArguments(scoped == null ? call : scoped.project(call));
@@ -1154,19 +1159,26 @@ public class OrchestratorEngine {
                             null, call.name(), visible, null, "assistant", null, invocationId);
                     sink.next(AgentEvent.toolCall(call.name(), visible, "assistant", invocationId));
                 }
-                @Override public String execute(ToolCallback callback, String arguments, String invocationId) throws Exception {
+                @Override public String execute(ToolCallback callback, AssistantMessage.ToolCall call, String invocationId) {
                     requireResourceScope(request.getToolContext());
-                    return request.getRun().call(() -> invokeTool(request.getToolContext(), request.getRun(),
-                            callback, arguments, invocationId));
+                    var run = request.getRun();
+                    return run.call(() -> {
+                        var captured = invokeTool(request.getToolContext(), run, callback, call.arguments(), invocationId);
+                        outcome = mutations.observe(offered, call, invocationId, captured);
+                        run.recordToolOutcome(outcome);
+                        if (captured.failure() != null) throw captured.failure();
+                        return captured.value();
+                    });
                 }
-                @Override public void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback,
+                @Override public void afterReturn(AssistantMessage.ToolCall call, ToolCallback callback,
                                                   String invocationId, String result, long elapsed) {
                     requireResourceScope(request.getToolContext());
                     result = visibleResult(call.name(), result);
                     if (scoped != null) result = sensitiveDataFilter.filter(result);
                     AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
+                    resultEvent.setToolOutcome(outcome);
                     request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
-                    request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult());
+                    request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult(), outcome);
                     sink.next(resultEvent);
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
                             null, call.name(), null, result, "assistant", elapsed, invocationId);
@@ -1176,7 +1188,8 @@ public class OrchestratorEngine {
                     error = visibleResult(call.name(), error);
                     AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "assistant");
                     failedResult.setCallId(invocationId);
-                    request.getRun().recordToolResult(invocationId, call.name(), error);
+                    failedResult.setToolOutcome(outcome);
+                    request.getRun().recordToolResult(invocationId, call.name(), error, outcome);
                     sink.next(failedResult);
                     persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
                             error, call.name(), null, error, "assistant", elapsed, invocationId);
@@ -1196,9 +1209,14 @@ public class OrchestratorEngine {
                             + "\"message\":\"Use only tools offered on the next request.\"}";
                 }
                 @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) {
-                    if (generation(request.getToolContext()) && failure instanceof BusinessException denial
-                            && "FINDING_GENERATION_SCOPE_UNAVAILABLE".equals(denial.getErrorCode())) {
+                    if (generation(request.getToolContext()) && outcome != null && outcome.status() == ToolOutcome.Status.REJECTED
+                            && "FINDING_GENERATION_SCOPE_UNAVAILABLE".equals(outcome.code())) {
                         return "{\"status\":\"REJECTED\",\"executed\":false,\"retryable\":false}";
+                    }
+                    if (outcome != null && outcome.status() != ToolOutcome.Status.UNKNOWN
+                            && !offered.isRead(call.name(), call.arguments())) {
+                        return "{\"status\":\"" + outcome.status() + "\",\"code\":\"" + outcome.code()
+                                + "\",\"retryable\":false}";
                     }
                     if (!offered.isRead(call.name(), call.arguments())) {
                         return "{\"status\":\"OUTCOME_UNKNOWN\",\"retryable\":false,"
@@ -1475,14 +1493,10 @@ public class OrchestratorEngine {
                     log.warn("MCP approval notification unavailable for session {}", request.getSessionId());
                 }
             }
-            String eventCallId = suspension.invocationId();
-            if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
-                request.getRun().recordRiskApprovalWait(eventCallId, suspension.waitRef());
-            } else if ("QUESTION".equals(suspension.waitKind())) {
-                request.getRun().recordQuestionWait(eventCallId, suspension.waitRef());
-            }
+            var event = request.getRun().recordToolWait(suspension.invocationId(), suspension.pendingCall().name(),
+                    suspension.waitKind(), suspension.waitRef());
             request.getRun().markWaitingInput();
-            sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));
+            sink.next(event);
             sink.next(AgentEvent.done(request.getSessionId()));
         } catch (RuntimeException failure) {
             log.error("Continuation persistence failed for session {}", request.getSessionId(), failure);
@@ -2336,9 +2350,9 @@ public class OrchestratorEngine {
         }
     }
 
-    private String invokeTool(AiToolContext context, OrchestrationRun run, ToolCallback callback,
-                              String arguments, String invocationId) {
-        return ServerToolInvocation.call(invocationId, generation(context) || tracksInvocation(context, run)
+    private ServerToolInvocation.Captured<String> invokeTool(AiToolContext context, OrchestrationRun run,
+                                                             ToolCallback callback, String arguments, String invocationId) {
+        return ServerToolInvocation.capture(invocationId, generation(context) || tracksInvocation(context, run)
                         || context != null && run.matchesInteractiveToolContext(context) ? context : null,
                 callback.getToolDefinition().name(), () -> callback.call(arguments));
     }

@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -73,7 +74,10 @@ public final class ChatRunSegments {
                 }
                 case "TOOL_RESULT" -> {
                     String callId = textOrNull(event, "callId");
-                    AiChatSegmentVO segment = callId == null ? null : pendingByCallId.remove(callId);
+                    AiChatSegmentVO segment = callId == null ? null : pendingByCallId.get(callId);
+                    String name = textOrNull(event, "toolName");
+                    if (segment != null && name != null && !name.equals(segment.getToolName())) continue;
+                    if (segment != null) pendingByCallId.remove(callId);
                     if (segment == null && callId == null) {
                         String toolName = event.path("toolName").asText("");
                         for (int index = pendingWithoutId.size() - 1; index >= 0; index--) {
@@ -87,15 +91,22 @@ public final class ChatRunSegments {
                     }
                     if (segment != null) {
                         String toolResult = textOrNull(event, "toolResult");
+                        segment.setToolOutcome(ToolOutcome.restore(event.get("toolOutcome"), callId, name));
                         segment.setToolResult(toolResult);
                         segment.setPartStatus("COMPLETED");
-                        if (segment.getApprovalTaskId() == null && isRiskApprovalTool(segment.getToolName())) {
+                        if (segment.getToolOutcome() == null && segment.getApprovalTaskId() == null && isRiskApprovalTool(segment.getToolName())) {
                             String confirmationTaskId = extractApprovalTaskId(toolResult);
                             if (confirmationTaskId != null) segment.setApprovalTaskId(confirmationTaskId);
                         }
                     }
                 }
                 case "AWAITING_INPUT" -> {
+                    String id = textOrNull(event, "callId");
+                    var pending = pendingByCallId.get(id);
+                    var outcome = ToolOutcome.restore(event.get("toolOutcome"), id, textOrNull(event, "toolName"));
+                    if (pending != null && outcome != null && outcome.status() == ToolOutcome.Status.WAITING
+                            && outcome.matches(id, pending.getToolName()) && textOrNull(event, "waitRef") != null
+                            && outcome.code().equals(textOrNull(event, "waitKind"))) pending.setToolOutcome(outcome);
                     if ("RISK_CONFIRMATION".equals(event.path("waitKind").asText())) {
                         String waitRef = textOrNull(event, "waitRef");
                         String callId = textOrNull(event, "callId");
@@ -131,10 +142,8 @@ public final class ChatRunSegments {
         flushText(segments, text);
         attachQuestionLinks(run, segments);
         for (AiChatSegmentVO segment : segments) {
-            if (!"tool".equals(segment.getKind()) || segment.getPartStatus() != null) continue;
-            if (segment.getToolResult() != null) segment.setPartStatus("COMPLETED");
-            else if (segment.getApprovalTaskId() != null) segment.setPartStatus("WAITING_APPROVAL");
-            else segment.setPartStatus("FAILED");
+            if ("CANCELLED".equals(run.status()) && "RUNNING".equals(segment.getPartStatus())
+                    && segment.getQuestionId() == null) segment.setPartStatus("CANCELLED");
         }
         return segments.stream().anyMatch(AiChatSegmentVO::requiresStorage) ? List.copyOf(segments) : List.of();
     }

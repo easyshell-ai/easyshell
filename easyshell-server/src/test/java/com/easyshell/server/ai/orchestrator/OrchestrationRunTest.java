@@ -11,6 +11,40 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
 
 class OrchestrationRunTest {
+    @Test void cancellationBetweenTheReceiptAndResultDeliveryDoesNotLoseTheReceipt() {
+        var run = new OrchestrationRun();
+        var outcome = new ToolOutcome("app", "notebook", ToolOutcome.Status.SUCCEEDED, "SAVED");
+        run.recordToolCall("app", "notebook", "{}");
+        run.recordToolOutcome(outcome);
+        run.cancel();
+        assertThat(run.snapshotSegment().segments()).singleElement().satisfies(segment -> {
+            assertThat(segment.getPartStatus()).isEqualTo("CANCELLED");
+            assertThat(segment.getToolOutcome()).isEqualTo(outcome);
+        });
+    }
+
+    @Test void onlyMatchingAdmittedReceiptsCanSettleAfterCancellationAndBeforeQuiescence() {
+        var run = new OrchestrationRun("run");
+        String id = run.newToolInvocationId();
+        var receipt = new ToolOutcome(id, "delegateTask", ToolOutcome.Status.ACCEPTED, "CHILD_ADMITTED");
+        run.recordToolCall(id, "delegateTask", "private");
+        run.recordToolCall("later", "notebook", "private");
+        run.recordToolResult(id, "notebook", "wrong", receipt);
+        run.recordToolResult("later", "notebook", "wrong", receipt);
+        run.cancel();
+        run.recordToolResult(id, "delegateTask", "late text", receipt);
+        run.recordToolResult(id, "delegateTask", "duplicate",
+                new ToolOutcome(id, "delegateTask", ToolOutcome.Status.FAILED, "FAILED"));
+        run.finishScheduling();
+        run.recordToolResult("later", "notebook", "late", new ToolOutcome("later", "notebook", ToolOutcome.Status.SUCCEEDED, "SAVED"));
+        var segments = run.snapshotSegment().segments();
+        assertThat(segments).hasSize(2);
+        assertThat(segments.get(0).getToolOutcome()).isEqualTo(receipt);
+        assertThat(segments.get(0).getToolResult()).isNull();
+        assertThat(segments.get(0).getPartStatus()).isEqualTo("CANCELLED");
+        assertThat(segments.get(1).getToolOutcome()).isNull();
+    }
+
     @Test void aSecondSubscriptionCannotScheduleAnotherExecutionOrCancelTheFirst() {
         var run = new OrchestrationRun("admitted");
         var queued = new LinkedBlockingQueue<Runnable>();

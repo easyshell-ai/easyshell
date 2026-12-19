@@ -36,9 +36,10 @@ final class ToolDispatchLoop {
         boolean cancelled();
         String runId();
         String newInvocationId();
+        boolean permits(AssistantMessage.ToolCall call, ToolCallback callback);
         void beforeCall(AssistantMessage.ToolCall call, String invocationId);
-        String execute(ToolCallback callback, String arguments, String invocationId) throws Exception;
-        void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback, String invocationId,
+        String execute(ToolCallback callback, AssistantMessage.ToolCall call, String invocationId) throws Exception;
+        void afterReturn(AssistantMessage.ToolCall call, ToolCallback callback, String invocationId,
                           String result, long elapsed);
         void afterFailure(AssistantMessage.ToolCall call, String invocationId, String error, long elapsed);
         void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error);
@@ -82,6 +83,13 @@ final class ToolDispatchLoop {
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
                 continue;
             }
+            if (!host.permits(call, callback)) {
+                String blocked = "{\"status\":\"NOT_EXECUTED\",\"code\":\"RECONCILIATION_REQUIRED\","
+                        + "\"executed\":false,\"retryable\":false}";
+                host.onUnknown(call, invocationId, blocked);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), blocked));
+                continue;
+            }
             host.beforeCall(call, invocationId);
             if (callback instanceof Preparation offer) {
                 // Count assembled positions, including any unbound or rejected siblings.
@@ -113,7 +121,7 @@ final class ToolDispatchLoop {
             String result = null;
             Exception failure = null;
             try {
-                result = host.execute(callback, call.arguments(), invocationId);
+                result = host.execute(callback, call, invocationId);
             } catch (Exception error) {
                 failure = error;
             }
@@ -141,7 +149,7 @@ final class ToolDispatchLoop {
                 responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
                 continue;
             }
-            host.afterSuccess(call, callback, invocationId, result,
+            host.afterReturn(call, callback, invocationId, result,
                     System.currentTimeMillis() - started);
             responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
                     result == null ? "" : result));

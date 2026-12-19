@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.capability.TurnToolContext;
 import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
@@ -71,28 +72,39 @@ public class AiDelegatedSessionService {
 
     public record Result(String childSessionId, String runId, String status, String content) { }
 
-    private record Task(long messageId, String text) { }
+    private record Task(String runId, ChatTurnService.Turn turn, long messageId, String text) { }
 
-    /** Verify the admission after commit, before exposing a message identity to the model loop. */
-    private void bindInput(OrchestrationRun run, AiToolContext child, String parentId, Task task) {
-        boolean matches = jdbc.query("""
+    /** Verify the original attempt even after finalization clears the turn's active run. */
+    private boolean matchesAdmission(AiToolContext child, String parentId, Task task) {
+        return jdbc.query("""
                 SELECT i.run_id,i.session_id,i.input_kind,i.delivery,i.source_ref,
-                       m.session_id AS message_session,m.role,m.content,s.parent_session_id
+                       m.session_id AS message_session,m.role,m.content,s.id AS child_id,s.parent_session_id,
+                       r.run_id AS snapshot_run,r.session_id AS snapshot_session,
+                       a.run_id AS attempt_run,a.session_id AS attempt_session,a.turn_id,
+                       t.id AS turn_id_check,t.session_id AS turn_session
                 FROM ai_chat_input i
                 JOIN ai_chat_message m ON m.id=i.message_id AND m.session_id=i.session_id
-                JOIN ai_chat_session s ON s.id=i.session_id
+                JOIN ai_chat_session s ON s.id=i.session_id AND s.user_id=i.execution_user_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=i.run_id AND r.session_id=i.session_id
+                JOIN ai_chat_run_attempt a ON a.run_id=i.run_id AND a.session_id=i.session_id AND a.attempt_no=1
+                JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=i.session_id AND t.user_id=i.execution_user_id
                 WHERE i.message_id=? AND i.run_id=? AND i.session_id=? AND i.execution_user_id=? AND i.requested_by IS NULL
-                  AND m.tool_call_id IS NULL
+                  AND m.tool_call_id IS NULL AND i.offered_as IS NULL AND i.send_now IS NULL AND i.delivered_digest IS NULL
                   AND NOT EXISTS (SELECT 1 FROM ai_chat_input x WHERE x.run_id=i.run_id AND x.id<>i.id)
-                """, rs -> rs.next() && run.runId().equals(rs.getString("run_id"))
+                """, rs -> rs.next() && task.runId().equals(rs.getString("run_id"))
+                && task.runId().equals(rs.getString("snapshot_run")) && task.runId().equals(rs.getString("attempt_run"))
+                && task.turn().id().equals(rs.getString("turn_id")) && task.turn().id().equals(rs.getString("turn_id_check"))
+                && child.sessionId().equals(rs.getString("child_id"))
+                && child.sessionId().equals(rs.getString("snapshot_session"))
+                && child.sessionId().equals(rs.getString("attempt_session"))
+                && child.sessionId().equals(rs.getString("turn_session"))
                 && child.sessionId().equals(rs.getString("session_id"))
                 && ChatInputs.Kind.DELEGATION.name().equals(rs.getString("input_kind"))
                 && "DIRECT".equals(rs.getString("delivery"))
                 && parentId.equals(rs.getString("source_ref")) && parentId.equals(rs.getString("parent_session_id"))
                 && child.sessionId().equals(rs.getString("message_session")) && "user".equals(rs.getString("role"))
-                && task.text().equals(rs.getString("content")), task.messageId(), run.runId(), child.sessionId(), child.userId());
-        if (!matches) throw new IllegalStateException("Delegated input unavailable");
-        run.bindDelegatedInput(task.messageId());
+                && task.text().equals(rs.getString("content")) && !rs.next(),
+                task.messageId(), task.runId(), child.sessionId(), child.userId());
     }
 
     /** Historical read only: never revalidate current host generations or admit execution. */
@@ -149,7 +161,8 @@ public class AiDelegatedSessionService {
         BeanUtils.copyProperties(definition, frozen);
         var child = followUp ? new AiToolContext(parent.userId(), parent.sourceIp(), childSessionId,
                 parent.scope(), parent.executionMode()) : writer.newChild(parent);
-        var admitted = new AtomicReference<Task>();
+        if (!parent.userId().equals(child.userId()) || parent.sessionId().equals(child.sessionId())) throw new Rejected();
+        var candidate = new AtomicReference<Task>();
         var lifetime = new OrchestrationRun(null, true);
         var finalized = new CompletableFuture<Void>();
         var released = new CompletableFuture<Void>();
@@ -159,8 +172,11 @@ public class AiDelegatedSessionService {
             try {
                 writer.requireExecution(child);
                 if (lifetime.isCancelled()) return;
-                var task = admitted.get();
-                bindInput(lifetime, child, parent.sessionId(), task);
+                var task = candidate.get();
+                if (!matchesAdmission(child, parent.sessionId(), task)) {
+                    throw new IllegalStateException("Delegated input unavailable");
+                }
+                lifetime.bindDelegatedInput(task.messageId());
                 if (lifetime.isCancelled()) return;
                 lifetime.stage("execute_subagent");
                 if (followUp) engine.executeAsSubAgent(frozen, task.text(), lifetime, child, sink,
@@ -180,8 +196,9 @@ public class AiDelegatedSessionService {
             } catch (BusinessException busy) {
                 throw new Rejected();
             }
-            var turn = new AtomicReference<ChatTurnService.Turn>();
             Consumer<String> registered = runId -> {
+                var task = candidate.get();
+                if (!task.runId().equals(runId)) throw new IllegalStateException("Delegation run changed");
                 // Keep the lease through retries until the message, snapshot and outbox commit together.
                 runs.ownFinalization(runId, (snapshot, response) ->
                         recordOutcome(parent, frozen, description, snapshot, response))
@@ -203,7 +220,7 @@ public class AiDelegatedSessionService {
                 });
                 lifetime.bindRunId(runId);
                 lifetime.bindSession(child.sessionId(), null);
-                chatTurns.publish(turn.get());
+                chatTurns.publish(task.turn());
                 lifetime.onCancel(lifetime::finishScheduling);
                 if (parentRun != null) {
                     var cancellation = parentRun.onCancel(() -> runs.stopInternally(runId));
@@ -214,14 +231,20 @@ public class AiDelegatedSessionService {
                 try {
                     var task = followUp ? writer.followUp(parent, child, frozen, prompt)
                             : writer.create(parent, child.sessionId(), frozen, description, prompt);
-                    turn.set(chatTurns.startDelegation(child, parent.sessionId(), id, task));
-                    admitted.set(new Task(task.getId(), task.getContent()));
+                    var turn = chatTurns.startDelegation(child, parent.sessionId(), id, task);
+                    if (!id.equals(turn.activeRunId()) || !child.sessionId().equals(turn.sessionId())
+                            || !child.userId().equals(turn.userId())) throw new IllegalStateException("Delegation turn changed");
+                    candidate.set(new Task(id, turn, task.getId(), task.getContent()));
                     if (!followUp) engine.initializeChildTools(child, frozen, toolIds, groupIds);
                 } catch (BusinessException | TurnToolContext.OfferTooLarge unavailable) {
                     throw new Rejected(unavailable);
                 }
             }, null, registered);
-            return result(started);
+            if (!child.sessionId().equals(started.sessionId()) || !candidate.get().runId().equals(started.runId())) {
+                throw new IllegalStateException("Delegation receipt changed");
+            }
+            // A fast child may already be terminal. Only the result reader exposes its answer.
+            return started.finalized() ? new Result(child.sessionId(), started.runId(), "ACCEPTED", "") : result(started);
         } catch (RuntimeException | Error error) {
             lifetime.fail();
             lifetime.cancel();
@@ -231,6 +254,18 @@ public class AiDelegatedSessionService {
                 finalized.completeExceptionally(error);
                 released.complete(null);
             }
+            if (error instanceof AiChatRuns.ReservationUnavailable busy) throw new Rejected(busy);
+            var task = candidate.get();
+            if (task != null && error instanceof RuntimeException && !(error instanceof Rejected)) {
+                // The snapshot transaction may have committed before the reply was lost. Never resubmit it.
+                try {
+                    if (matchesAdmission(child, parent.sessionId(), task)) {
+                        return new Result(child.sessionId(), task.runId(), "ACCEPTED", "");
+                    }
+                } catch (RuntimeException unavailable) {
+                    if (error != unavailable) error.addSuppressed(unavailable);
+                }
+            }
             throw error;
         }
     }
@@ -238,8 +273,8 @@ public class AiDelegatedSessionService {
     private void stageMessage(AiToolContext child, String runId, OrchestrationRun lifetime) {
         String status = runs.sealOutcome(runId).auditStatus;
         var segment = lifetime.snapshotSegment();
-        boolean shell = segment.segments().stream().anyMatch(entry -> ShellInvocationService.isShellTool(entry.getToolName()));
-        runs.stageDelegatedMessage(runId, () -> Objects.requireNonNull(shell
+        boolean structured = segment.segments().stream().anyMatch(AiChatSegmentVO::requiresStorage);
+        runs.stageDelegatedMessage(runId, () -> Objects.requireNonNull(structured
                 ? writer.complete(child, segment.content(), status, segment.segments())
                 : writer.complete(child, segment.content(), status), "Missing delegated message"));
     }
