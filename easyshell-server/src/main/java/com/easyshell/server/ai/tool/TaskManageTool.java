@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.orchestrator.TaskObservations;
 import com.easyshell.server.ai.service.ChatApprovalReceipt;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
@@ -108,37 +109,42 @@ public class TaskManageTool {
             }
             TaskDetailVO detail = TaskDetailWait.read(() -> taskReads.detail(currentUserId, taskId).orElseThrow(),
                     () -> taskReads.running(currentUserId, taskId));
-            Task task = detail.getTask();
-
-            StringBuilder sb = new StringBuilder();
-            sb.append(String.format("任务: %s\nID: %s\n状态: %s\n创建时间: %s\n\n",
-                    task.getName(), task.getId(),
-                    formatTaskStatus(task.getStatus()),
-                    StorageTime.iso(task.getCreatedAt())));
-
-            List<Job> jobs = detail.getJobs();
-            if (jobs != null && !jobs.isEmpty()) {
-                sb.append("执行结果:\n");
-                int maxLines = getConfigMaxOutputLines();
-                for (Job job : jobs) {
-                    sb.append(String.format("  Agent %s: 状态=%s, 退出码=%s\n",
-                            job.getAgentId(),
-                            formatJobStatus(job.getStatus()),
-                            job.getExitCode()));
-                    if (job.getOutput() != null && !job.getOutput().isBlank()) {
-                        String output = tailOutput(job.getOutput(), maxLines, MAX_OUTPUT_CHARS_PER_JOB);
-                        sb.append("    输出:\n").append(output).append("\n");
-                    }
-                }
-            } else {
-                sb.append("暂无执行结果\n");
-            }
-            return sb.toString();
+            return TaskObservations.observed(detail.getTask(), render(detail));
         } catch (java.util.concurrent.CancellationException cancelled) {
             throw cancelled;
         } catch (Exception e) {
             return "查询任务详情失败";
         }
+    }
+
+    /** Reconstruct only a completed result from this chat, without starting another wait. */
+    public String completedResult(String taskId) {
+        var detail = taskReads.detail(currentUserId, taskId).orElseThrow();
+        var task = detail.getTask();
+        if (!taskId.equals(task.getId()) || !currentUserId.equals(task.getCreatedBy()) || !TaskObservations.completed(task)) return null;
+        var source = new com.easyshell.server.service.DispatchProvenanceCodec().decode(task.getProvenanceJson());
+        if (source.resourceBound() || currentSessionId == null || !currentSessionId.equals(source.sessionId())
+                || !currentUserId.equals(source.actorUserId()) || source.source().type() != DispatchSource.Type.CHAT_SESSION) return null;
+        return render(detail);
+    }
+
+    private String render(TaskDetailVO detail) {
+        Task task = detail.getTask();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("任务: %s\nID: %s\n状态: %s\n创建时间: %s\n\n",
+                task.getName(), task.getId(), formatTaskStatus(task.getStatus()), StorageTime.iso(task.getCreatedAt())));
+        List<Job> jobs = detail.getJobs();
+        if (jobs == null || jobs.isEmpty()) return sb.append("暂无执行结果\n").toString();
+        sb.append("执行结果:\n");
+        int maxLines = getConfigMaxOutputLines();
+        for (Job job : jobs) {
+            sb.append(String.format("  Agent %s: 状态=%s, 退出码=%s\n",
+                    job.getAgentId(), formatJobStatus(job.getStatus()), job.getExitCode()));
+            if (job.getOutput() != null && !job.getOutput().isBlank()) {
+                sb.append("    输出:\n").append(tailOutput(job.getOutput(), maxLines, MAX_OUTPUT_CHARS_PER_JOB)).append("\n");
+            }
+        }
+        return sb.toString();
     }
 
     @Tool(description = "创建并下发一个新的脚本执行任务到指定主机。脚本命中中/高风险时会创建待本人确认记录而不是立即执行；封禁命令直接拒绝。")

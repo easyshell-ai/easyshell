@@ -7,4 +7,6 @@ public interface ScopedOperationCallbacks {
     ToolCallback[] callbacks(AiToolContext context);
 
     default ToolCallback[] catalog(AiToolContext context) { return callbacks(context); }
+
+    default String completedResult(AiToolContext context, String taskId) { return null; }
 }

@@ -132,6 +132,8 @@ public class OrchestratorRequest {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private ContinuationResume resume;
     @com.fasterxml.jackson.annotation.JsonIgnore
+    private List<ContinuationPayload.TaskObservation> resumedTasks = List.of();
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private String continuationFingerprint;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String continuationAuthorizationDigest;

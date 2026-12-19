@@ -297,6 +297,17 @@ class ScopedOperationToolFactoryTest {
         verify(reads).detail(7L, "task");
     }
 
+    @Test void resumedReadRequiresCurrentAccessAndNeverFallsBackToSavedOutput() {
+        var detail = readableTask("session");
+        detail.getTask().setCreatedBy(7L);
+        assertNull(factory.completedResult(context, "task"));
+        detail.getTask().setFinishedAt(java.time.LocalDateTime.now());
+        assertFalse(factory.completedResult(context, "task").contains("synthetic-password"));
+        when(revalidator.revalidateReadScopes(any())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> factory.completedResult(context, "task"));
+        verify(reads, times(2)).detail(7L, "task");
+    }
+
     @Test void otherSessionTaskOnSameHostIsRejected() {
         readableTask("other-session");
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskStatus"), "{\"taskId\":\"task\"}"));

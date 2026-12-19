@@ -1279,6 +1279,9 @@ public class AiChatService {
             request.setContinuationAuthorizationDigest(fingerprint.authorizationDigest());
             request.setContinuationRuntimeDigest(fingerprint.runtimeDigest());
             request.setResume(resume);
+            if (saved != null && payload.loop().taskObservations() != null) {
+                request.setResumedTasks(List.copyOf(payload.loop().taskObservations()));
+            }
             settings = deliverySettings(request, deliveryTargets(session, context));
         } catch (InvestigationHandoff.Conflict changed) {
             throw changed;

@@ -45,6 +45,9 @@ public final class OrchestrationRun {
     private final Set<Runnable> cancellationHooks = new HashSet<>();
     private final ReviewFacts reviewFacts = new ReviewFacts();
     private final MaterialAnswer materialAnswer = new MaterialAnswer();
+    private final TaskObservations taskObservations = new TaskObservations();
+
+    TaskObservations taskObservations() { return taskObservations; }
     private boolean cancelled;
     private boolean sealed;
     private boolean failed;

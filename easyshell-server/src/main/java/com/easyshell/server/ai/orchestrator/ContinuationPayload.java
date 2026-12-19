@@ -120,7 +120,12 @@ public record ContinuationPayload(
 
     public record LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
                               @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort,
-                              @JsonInclude(JsonInclude.Include.NON_NULL) AiModelSelection planModelOverride) {
+                              @JsonInclude(JsonInclude.Include.NON_NULL) AiModelSelection planModelOverride,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskObservation> taskObservations) {
+        public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
+                           String reasoningEffort, AiModelSelection planModelOverride) {
+            this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, reasoningEffort, planModelOverride, List.of());
+        }
         public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
                            String reasoningEffort) {
             this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, reasoningEffort, null);
@@ -130,6 +135,9 @@ public record ContinuationPayload(
             this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, null);
         }
     }
+
+    /** References only. The first read grants no access to the result on a later request. */
+    public record TaskObservation(String taskId, String tool, String digest) {}
 
     /** Historical wire envelope. Only a version-checked turn state enters the execution loop. */
     public record GuardPayload(Map<String, Integer> counts, List<String> prompted,

@@ -940,6 +940,7 @@ public class OrchestratorEngine {
         boolean backgroundOperations = request.isOperationsStartup() && isOperationsSession(request.getToolContext());
         var inference = new InferenceHistory(messages, resumedLookup);
         if (request.getResume() != null || resume != null) {
+            request.getRun().taskObservations().restore(request.getResumedTasks());
             inference.onResume(() -> tools.metricOnly() ? null : pendingHumanAnswer(request, resume));
         }
 
@@ -992,7 +993,9 @@ public class OrchestratorEngine {
                         ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, snapshot.callbacks(),
                                 request.getReasoningEffort(), backgroundOperations);
                         preparingOptions = false;
-                        Prompt prompt = inference.prompt(chatOptions, emptyAttempt > 0, checked.catalogWithdrawn());
+                        Prompt base = inference.prompt(chatOptions, emptyAttempt > 0, checked.catalogWithdrawn());
+                        Prompt prompt = request.getRun().taskObservations().include(base, request, snapshot,
+                                taskManageTool, workspaceOperations, agenticConfigService);
                         var budget = RequestWindow.measure(prompt, snapshot.schemaBytes(), snapshot.dispatch().size(),
                                 request.getCapabilities(), agenticConfigService);
                         if (budget != null && request.getCompaction() != null) {
@@ -1434,7 +1437,8 @@ public class OrchestratorEngine {
                 throw new IllegalStateException("Missing admitted continuation context");
             }
             var loop = new ContinuationPayload.LoopPayload(iteration, 0, totalToolCalls,
-                    request.getRun().response(), request.getReasoningEffort());
+                    request.getRun().response(), request.getReasoningEffort(), null,
+                    request.getRun().taskObservations().references());
             var guardState = new ContinuationPayload.GuardPayload(Map.of(), List.of(), request.getTurnState());
             var subAgent = request.getSubAgent();
             String loopKind = subAgent == null ? "MAIN" : "SUBAGENT";

@@ -616,6 +616,73 @@ class ChatShellApprovalIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void approvalKeepsAnEarlierCompletedReadInTheVeryNextRequest(boolean scoped) throws Exception {
+        setTracePersistence(false);
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String host = "ag-continuity-" + suffix;
+        String marker = "observed-" + suffix;
+        var owner = createActor(suffix);
+        createAgent(host);
+        String bearer = jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
+        var prompts = new LinkedBlockingQueue<Prompt>();
+        var replies = new LinkedBlockingQueue<ChatResponse>();
+        var model = mock(ChatModel.class);
+        when(model.getDefaultOptions()).thenReturn(scoped
+                ? OpenAiChatOptions.builder().model("gpt-4o").replayReasoningContent(false).build()
+                : OpenAiChatOptions.builder().baseUrl("https://api.deepseek.com/v1").model("deepseek-v4-pro").build());
+        when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+            prompts.add(call.getArgument(0));
+            return Flux.just(replies.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS));
+        });
+        resolveModel(model);
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        WebSocket socket = connectAgent(host, frames);
+        try {
+            await().atMost(TIMEOUT).until(() -> agentHandler.isAgentConnected(host));
+            var input = new java.util.HashMap<String, Object>(Map.of("message", "Compare disk observations.",
+                    "enableTools", true, "skipPlanning", true));
+            if (scoped) input.put("targetAgentIds", List.of(host));
+            var first = request(bearer, CHAT + "/runs", input);
+            String session = first.required("sessionId").asText();
+            assertThat(prompts.poll(15, TimeUnit.SECONDS)).isNotNull();
+            replies.add(response("first", "executeScript", json.writeValueAsString(Map.of(
+                    "scriptContent", "df -h /", "description", "Disk usage", "agentIds", List.of(host)))));
+            var read = frames.poll(15, TimeUnit.SECONDS);
+            assertThat(read).isNotNull();
+            String task = read.required("taskId").asText();
+            assertThat(prompts.poll(15, TimeUnit.SECONDS).getInstructions().toString()).contains(task);
+            replies.add(response("read", "getTaskDetail", json.writeValueAsString(Map.of("taskId", task))));
+            socket.sendText(json.writeValueAsString(Map.of("type", "result", "jobId", read.required("jobId").asText(),
+                    "status", 2, "exitCode", 0, "output", marker + " password=fixture-private")), true).join();
+            assertThat(prompts.poll(15, TimeUnit.SECONDS).getInstructions().toString()).contains(marker);
+            replies.add(response("pending", "executeScript", json.writeValueAsString(Map.of(
+                    "scriptContent", "printf '%s' next-" + suffix, "description", "Second check", "agentIds", List.of(host)))));
+            String approval = await().atMost(TIMEOUT).until(() -> jdbc.queryForList(
+                    "SELECT wait_ref FROM ai_chat_continuation WHERE session_id=? AND state='WAITING'", String.class, session),
+                    ids -> ids.size() == 1).get(0);
+            assertThat(continuations.findByWaitRef(approval).payloadJson()).contains(task).doesNotContain(marker, "fixture-private");
+            request(bearer, CHAT + "/approve/" + approval, Map.of("decision", "ONCE"));
+            var second = frames.poll(15, TimeUnit.SECONDS);
+            assertThat(second).isNotNull();
+            socket.sendText(json.writeValueAsString(Map.of("type", "result", "jobId", second.required("jobId").asText(),
+                    "status", 2, "exitCode", 0, "output", "ok")), true).join();
+            var resumed = prompts.poll(15, TimeUnit.SECONDS);
+            replies.add(new ChatResponse(List.of(new Generation(new AssistantMessage("Checked")))));
+            assertThat(ChatModelFactory.replaysOpenAiToolReasoning(resumed.getOptions())).isEqualTo(!scoped);
+            var body = captureChatCompletion(resumed).required("messages").toString();
+            assertThat(body).contains(marker, task, "pending", "DISPATCHED", second.required("taskId").asText())
+                    .doesNotContain("fixture-private");
+            assertThat(countJobs(host)).isEqualTo(2);
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    "SELECT status FROM ai_chat_turn WHERE session_id=?", String.class, session)).isEqualTo("COMPLETED"));
+        } finally {
+            replies.offer(new ChatResponse(List.of(new Generation(new AssistantMessage("Done")))));
+            socket.abort();
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"REJECTED", "EXPIRED"})
     void aNegativeDecisionDoesNotDispatchThePausedCallOrItsSibling(String outcome) throws Exception {
         setTracePersistence(false);

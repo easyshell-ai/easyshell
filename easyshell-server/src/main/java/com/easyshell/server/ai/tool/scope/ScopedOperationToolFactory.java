@@ -2,6 +2,7 @@ package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.orchestrator.TaskObservations;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.TaskDetailWait;
 import com.easyshell.server.common.exception.BusinessException;
@@ -91,6 +92,13 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 .filter(definition -> definition.name().equals("executeScript"))
                 .map(com.easyshell.server.ai.capability.CapabilityRegistry.RequiresBuild::new);
         return java.util.stream.Stream.concat(Arrays.stream(allowed), definitions).toArray(ToolCallback[]::new);
+    }
+
+    @Override public String completedResult(AiToolContext context, String taskId) {
+        var bound = new Bound(context);
+        var detail = bound.authorizedDetail(taskId);
+        if (!context.userId().equals(detail.getTask().getCreatedBy()) || !TaskObservations.completed(detail.getTask())) return null;
+        return bound.render(detail, true);
     }
 
     private void validateArguments(String name, String input) {
@@ -187,18 +195,23 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
 
         @Tool(description = "Read masked job output for a task from this resource session and fixed host generations.")
         public String getTaskOutput(String taskId) {
-            return render(detail(taskId), true);
+            var detail = detail(taskId);
+            return TaskObservations.observed(detail.getTask(), render(detail, true));
         }
 
-        @Tool(description = "Read task status and masked job output only for this resource session and fixed host generations. Waits for completion up to 15 minutes. No repeated polling needed.")
+        @Tool(description = "Read task status and masked job output only for this resource session and fixed host generations.")
         public String getTaskDetail(String taskId) {
             var detail = TaskDetailWait.read(() -> detail(taskId), () -> access.readBound(context,
                     () -> taskReads.running(context.userId(), taskId)));
-            return render(detail, true);
+            return TaskObservations.observed(detail.getTask(), render(detail, true));
         }
 
         private TaskDetailVO detail(String taskId) {
             ServerToolInvocation.currentId();
+            return authorizedDetail(taskId);
+        }
+
+        private TaskDetailVO authorizedDetail(String taskId) {
             return access.readBound(context, () -> {
                 var snapshot = snapshots.findComplete(taskId).orElseThrow(ScopedOperationToolFactory::outsideTask);
                 var selected = new HashSet<>(ResourceScopes.selectedHosts(context.scope()));
