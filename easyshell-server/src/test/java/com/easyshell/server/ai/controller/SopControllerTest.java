@@ -18,7 +18,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 import java.util.Optional;
-import java.time.LocalDateTime;
+import java.util.Map;
+import com.easyshell.server.ai.repository.KnowledgePages;
+import org.springframework.data.domain.PageRequest;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -30,13 +32,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SopControllerTest {
     @Mock AiSopTemplateRepository repository;
     @Mock UserRepository users;
+    @Mock KnowledgePages pages;
     SopController controller;
     Authentication auth;
     User user;
 
     @BeforeEach
     void setUp() {
-        controller = new SopController(repository, users);
+        controller = new SopController(repository, users, pages);
         auth = new UsernamePasswordAuthenticationToken(1L, "", List.of(new SimpleGrantedAuthority("ROLE_super_admin")));
         user = new User();
         user.setId(1L);
@@ -49,28 +52,11 @@ class SopControllerTest {
     @Test
     void listFiltersBeforePaginationAndCategory() {
         validUser();
-        AiSopTemplate own = sop(1L); own.setCategory("ops"); own.setConfidence(0.8);
-        AiSopTemplate global = sop(null); global.setCategory("ops");
-        AiSopTemplate other = sop(2L); other.setCategory("ops"); other.setConfidence(1.0);
-        when(repository.findByUserIdIsNullOrUserId(1L)).thenReturn(List.of(global, own));
-        var page = controller.list("ops", 0, 1, "confidence", auth).getData();
-        assertThat(page.getTotalElements()).isEqualTo(2);
-        assertThat(page.getContent()).containsExactly(own);
-        assertThat(controller.list("ops", 1, 1, "confidence", auth).getData().getContent()).containsExactly(global);
-    }
-
-    @Test
-    void recentSortUsesTimeBeforeSlicingThePage() {
-        validUser();
-        AiSopTemplate highConfidence = sop(1L);
-        highConfidence.setConfidence(0.99);
-        highConfidence.setCreatedAt(LocalDateTime.of(2025, 1, 1, 0, 0));
-        AiSopTemplate newest = sop(null);
-        newest.setCreatedAt(LocalDateTime.of(2026, 1, 1, 0, 0));
-        when(repository.findByUserIdIsNullOrUserId(1L)).thenReturn(List.of(highConfidence, newest));
-
-        assertThat(controller.list(null, 0, 1, "recent", auth).getData().getContent()).containsExactly(newest);
-        assertThat(controller.list(null, 1, 1, "recent", auth).getData().getContent()).containsExactly(highConfidence);
+        controller.list("ops", 1, 500, "confidence", auth, Map.of());
+        verify(pages).procedures(1L, "ops", false, PageRequest.of(1, 100), Map.of());
+        controller.list(null, 0, 30, "recent", auth, Map.of());
+        verify(pages).procedures(1L, null, true, PageRequest.of(0, 30), Map.of());
+        verifyNoInteractions(repository);
     }
 
     @Test
@@ -129,11 +115,11 @@ class SopControllerTest {
 
     @Test
     void disabledMissingAndUntrustedPrincipalsFailClosed() {
-        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", null)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", null, Map.of())).isInstanceOf(BusinessException.class);
         Authentication unauthenticated = new UsernamePasswordAuthenticationToken(1L, "");
-        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", unauthenticated)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", unauthenticated, Map.of())).isInstanceOf(BusinessException.class);
         Authentication stringPrincipal = new UsernamePasswordAuthenticationToken("1", "", List.of());
-        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", stringPrincipal)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.list(null, 0, 20, "confidence", stringPrincipal, Map.of())).isInstanceOf(BusinessException.class);
         when(users.findById(1L)).thenReturn(Optional.empty(), Optional.of(user));
         assertThatThrownBy(() -> controller.getById(7L, auth)).isInstanceOf(BusinessException.class);
         user.setStatus(0);

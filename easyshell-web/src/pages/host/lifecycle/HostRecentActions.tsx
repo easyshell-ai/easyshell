@@ -9,6 +9,7 @@ import type { HostAction } from '../../../types';
 import { listHostActions } from '../../../api/agentLifecycle';
 import LifecycleStatusTag from './LifecycleStatusTag';
 import { visibleError } from '../../../i18n/visibleError';
+import { useListTools } from '../../../components/common/useListTools';
 
 interface Props {
   agentId: string;
@@ -19,6 +20,13 @@ export default function HostRecentActions({ agentId }: Props) {
   const read = useCallback(() => listHostActions(agentId, 20), [agentId]);
   const { data, loading, error, reload: load } = useOpsResource(read, 10000);
   const actions = (data ?? []).filter(action => action.agentId === agentId);
+  const tools = useListTools(actions, [
+    { key: 'action', label: t('hostLifecycle.hostAction.action'), value: row => t(`hostLifecycle.actionNames.${row.action}`) },
+    { key: 'status', label: t('hostLifecycle.common.status'), value: row => t(`hostLifecycle.status.${row.status}`) },
+    { key: 'createdAt', label: t('hostLifecycle.hostAction.createdAt'), value: row => row.createdAt, date: true },
+    { key: 'completedAt', label: t('hostLifecycle.hostAction.completedAt'), value: row => row.completedAt, date: true },
+    { key: 'error', label: t('hostLifecycle.hostAction.error'), value: row => row.error ? visibleError(t, row.error, t('common.operationFailed')) : '' },
+  ]);
 
   const columns: ColumnsType<HostAction> = [
     {
@@ -68,14 +76,15 @@ export default function HostRecentActions({ agentId }: Props) {
   >
     {error && <Alert type="warning" showIcon title={t('hostLifecycle.hostAction.recentFailed')} action={<Button size="small" onClick={() => void load()}>{t('hostLifecycle.common.retry')}</Button>} style={{ marginBottom: 12 }} />}
     {hasUnknown && <Alert type="warning" showIcon title={t('hostLifecycle.hostAction.neverRetry')} description={t('hostLifecycle.hostAction.unknownHint')} style={{ marginBottom: 12 }} />}
+    {actions.length > 0 && tools.toolbar}
     {actions.length === 0 && !error && !loading
       ? <Empty description={t('hostLifecycle.hostAction.recentEmpty')} style={{ padding: '12px 0' }} />
       : <Table<HostAction>
         rowKey="id"
         size="small"
         loading={loading}
-        dataSource={actions}
-        columns={columns}
+        dataSource={tools.rows}
+        columns={columns.map(item => ({ ...item, ...tools.column(String(item.key)) }))}
         pagination={false}
         scroll={{ x: 720 }}
         locale={{ emptyText: <Typography.Text type="secondary">{t('hostLifecycle.hostAction.recentEmpty')}</Typography.Text> }}

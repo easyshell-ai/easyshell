@@ -37,14 +37,22 @@ import { requestSettings } from '../../utils/settingsNavigation';
 const { Title } = Typography;
 const { TextArea } = Input;
 
+const readProcedures = (page: number, size: number, grid?: Record<string, string>) =>
+  grid ? getSopList(page, size, undefined, undefined, grid) : getSopList(page, size);
+
 const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
   const [sopReady, setSopReady] = useState(true);
   const [readinessMissing, setReadinessMissing] = useState<string[]>([]);
-  const { data, total, page, pageSize, loading, changePage, refresh, current } =
-    useSettingsPage(getSopList, 20, 'sop.fetchError');
+  const { data, total, page, pageSize, loading, changePage, refresh, current, column, toolbar } =
+    useSettingsPage(readProcedures, 20, 'sop.fetchError', [
+      { key: 'id', label: t('sop.col.id') }, { key: 'title', label: t('sop.col.title') },
+      { key: 'category', label: t('sop.col.category') }, { key: 'confidence', label: t('sop.col.confidence') },
+      { key: 'enabled', label: t('sop.col.enabled'), options: [{ value: '1', label: t('common.enabled') }, { value: '0', label: t('common.disabled') }] },
+      { key: 'totalCount', label: t('sop.col.usageCount') }, { key: 'createdAt', label: t('sop.col.createdAt'), date: true },
+    ]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSop, setEditingSop] = useState<AiSopTemplate | null>(null);
   const [form] = Form.useForm();
@@ -199,8 +207,8 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
     },
     {
       title: t('sop.col.usageCount'),
-      dataIndex: 'usageCount',
-      key: 'usageCount',
+      dataIndex: 'totalCount',
+      key: 'totalCount',
       width: 80,
       align: 'center',
     },
@@ -282,10 +290,11 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
         />
       )}
 
+      {toolbar}
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiSopTemplate>
           className="ops-table"
-          columns={columns}
+          columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))}
           dataSource={data}
           rowKey="id"
           loading={loading}

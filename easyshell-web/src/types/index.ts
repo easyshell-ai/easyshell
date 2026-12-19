@@ -958,7 +958,7 @@ export interface AiSopTemplate {
   category: string;
   confidence: number;
   enabled: boolean;
-  usageCount: number;
+  totalCount: number;
   createdAt: string;
   updatedAt: string;
 }

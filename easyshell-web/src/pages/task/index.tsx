@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState, useMemo, useRef } from 'react';
 import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
-import { usePagedList } from '../../components/common/useListTools';
+import { useListTools, usePagedList } from '../../components/common/useListTools';
 import { useTranslation } from 'react-i18next';
 import {
   Table, Button, Tag, Space, Card, Tabs, Input, Select, DatePicker,
@@ -131,19 +131,19 @@ const TaskPage: React.FC = () => {
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState<number | undefined>();
   const [sourceFilter, setSourceFilter] = useState<string | undefined>();
   const [riskFilter, setRiskFilter] = useState<string | undefined>();
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
   const [runPageIndex, setRunPageIndex] = useState(0);
   const [runRefresh, setRunRefresh] = useState(0);
-  const { grid, column, button, reset } = usePagedList<Task>([
+  const { grid, column, button, reset, setFilter } = usePagedList<Task>([
     { key: 'name', label: t('task.col.name') },
     { key: 'status', label: t('task.col.status'), options: Object.entries(taskStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
     { key: 'progress', label: t('task.col.progress') }, { key: 'createdBy', label: t('task.col.createdBy') },
     { key: 'createdAt', label: t('task.col.createdAt'), date: true },
   ], () => setTaskPageIndex(0));
+  const statusFilter = grid['grid.status'] ? Number(grid['grid.status']) : undefined;
   const taskQuery = useMemo(() => ({
       ...grid,
       page: taskPageIndex, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
@@ -151,7 +151,12 @@ const TaskPage: React.FC = () => {
       from: dateRange?.[0]?.startOf('second').toISOString(),
       to: dateRange?.[1]?.startOf('second').add(1, 'second').toISOString(),
   }), [taskPageIndex, dateRange, keyword, riskFilter, sourceFilter, statusFilter, grid]);
-  const runQuery = useMemo(() => ({ page: runPageIndex, size: RUN_PAGE_SIZE }), [runPageIndex]);
+  const runs = usePagedList<WorkflowRunControlSummary>([
+    { key: 'id', label: t('taskCenter.runId') }, { key: 'versionNo', label: t('workflow.list.col.version') },
+    { key: 'status', label: t('task.col.status'), options: Object.entries(runStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
+    { key: 'createdAt', label: t('task.col.createdAt'), date: true },
+  ], () => setRunPageIndex(0));
+  const runQuery = useMemo(() => ({ ...runs.grid, page: runPageIndex, size: RUN_PAGE_SIZE }), [runPageIndex, runs.grid]);
   const { page: taskPage, loading: taskLoading, error: taskListError } = useHistoryPage<Task, typeof taskQuery>(
     taskQuery, taskRefresh, getTaskPage);
   const { page: runPage, loading: runLoading, error: runError } = useHistoryPage<WorkflowRunControlSummary, typeof runQuery>(
@@ -323,7 +328,6 @@ const TaskPage: React.FC = () => {
     reset();
     setKeywordInput('');
     setKeyword('');
-    setStatusFilter(undefined);
     setSourceFilter(undefined);
     setRiskFilter(undefined);
     setDateRange(null);
@@ -392,7 +396,7 @@ const TaskPage: React.FC = () => {
                     <Select allowClear value={statusFilter} placeholder={t('task.col.status')} style={{ width: 132 }}
                       aria-label={t('task.col.status')}
                       options={Object.keys(taskStatusMap).map(Number).map(status => ({ value: status, label: t(taskStatusMap[status].text) }))}
-                      onChange={value => { setStatusFilter(value); setTaskPageIndex(0); }} />
+                      onChange={value => setFilter('status', value == null ? undefined : String(value))} />
                     <Select allowClear value={sourceFilter} placeholder={t('taskCenter.filters.source')} style={{ width: 132 }}
                       aria-label={t('taskCenter.filters.source')}
                       options={['ai', 'monitor', 'workflow', 'user'].map(value => ({ value, label: t(`taskCenter.source.${value}`) }))}
@@ -452,9 +456,9 @@ const TaskPage: React.FC = () => {
                   />
                 </div>
               ) : (
-                <Table<WorkflowRunControlSummary>
+                <>{runs.toolbar}<Table<WorkflowRunControlSummary>
                   className="ops-table"
-                  columns={runColumns}
+                  columns={runColumns.map(item => ({ ...item, ...runs.column(String(item.key)) }))}
                   dataSource={runPage?.content ?? []}
                   rowKey="id"
                   size="small"
@@ -470,7 +474,7 @@ const TaskPage: React.FC = () => {
                     showTotal: total => t('common.totalItems', { count: total }),
                     onChange: page => setRunPageIndex(page - 1),
                   }}
-                />
+                /></>
               ),
             },
           ]}
@@ -571,6 +575,12 @@ function TaskDrawer({ taskId, onClose, onSelect }: { taskId: string; onClose: ()
     const entry = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
     return <Tag className="ops-chip" color={entry.color}>{t(entry.text)}</Tag>;
   };
+  const jobs = useListTools<Job>(taskDetail?.jobs ?? [], [
+    { key: 'agentId', label: t('task.job.agentId'), value: job => job.agentId },
+    { key: 'status', label: t('task.col.status'), value: job => job.status,
+      options: Object.entries(jobStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
+    { key: 'exitCode', label: t('task.job.exitCode'), value: job => job.exitCode },
+  ]);
   const jobColumns: ColumnsType<Job> = [
     { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', render: value => value || '—' },
     { title: t('task.col.status'), dataIndex: 'status', key: 'status', width: '24%', render: jobStatus },
@@ -619,9 +629,10 @@ function TaskDrawer({ taskId, onClose, onSelect }: { taskId: string; onClose: ()
 
             <section className="es-detail-section task-execution-nodes">
               <h4 className="es-detail-section-title">{t('task.executionNodes')}</h4>
+              {jobs.toolbar}
               {compactDetail ? <Spin spinning={detailLoading}>
-                {taskDetail.jobs?.length ? <div className="es-detail-entries">
-                  {taskDetail.jobs.map(job => <details className="es-detail-entry" key={job.id}>
+                {jobs.rows.length ? <div className="es-detail-entries">
+                  {jobs.rows.map(job => <details className="es-detail-entry" key={job.id}>
                     <summary>
                       <span className="es-detail-entry-label">
                         <span className="es-detail-meta">{jobStatus(job.status)}</span>
@@ -637,8 +648,8 @@ function TaskDrawer({ taskId, onClose, onSelect }: { taskId: string; onClose: ()
                 </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
               </Spin> : <Table<Job>
                 className="ops-table"
-                columns={jobColumns}
-                dataSource={taskDetail.jobs || []}
+                columns={jobColumns.map(item => ({ ...item, ...jobs.column(String(item.key)) }))}
+                dataSource={jobs.rows}
                 rowKey="id"
                 size="small"
                 tableLayout="fixed"

@@ -16,7 +16,8 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
+import com.easyshell.server.ai.repository.KnowledgePages;
+import java.util.Map;
 
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class MemoryControllerTest {
     @Mock private AiSessionSummaryRepository summaries;
+    @Mock private KnowledgePages pages;
     @Mock private AiChatService chatService;
     @Mock private SessionSummarizer summarizer;
     @Mock private com.easyshell.server.security.LiteUserAccess users;
@@ -57,7 +59,7 @@ class MemoryControllerTest {
     }
 
     @BeforeEach void setUp() {
-        controller = new MemoryController(summaries, chatService);
+        controller = new MemoryController(summaries, chatService, pages);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"summarizer",summarizer);
     }
@@ -65,12 +67,12 @@ class MemoryControllerTest {
     @Test void listUsesDatabasePagingForCurrentUser() {
         AiSessionSummary first = summary(1L, 1L, "a");
         AiSessionSummary second = summary(2L, 1L, "b");
-        when(summaries.findByUserId(eq(1L), any(Pageable.class))).thenAnswer(invocation -> {
+        when(pages.memories(eq(1L), any(Pageable.class), eq(Map.of()))).thenAnswer(invocation -> {
             Pageable pageable = invocation.getArgument(1);
             return new PageImpl<>(List.of(first, second), pageable, 2);
         });
-        assertThat(controller.list(1, 10, owner).getData().getContent()).containsExactly(first, second);
-        verify(summaries).findByUserId(eq(1L), argThat((Pageable p) -> p.getSort().getOrderFor("createdAt").getDirection() == Sort.Direction.DESC));
+        assertThat(controller.list(1, 10, owner, Map.of()).getData().getContent()).containsExactly(first, second);
+        verify(pages).memories(1L, org.springframework.data.domain.PageRequest.of(1, 10), Map.of());
         verify(summaries, never()).findAll(any(Pageable.class));
     }
 
@@ -101,7 +103,7 @@ class MemoryControllerTest {
 
     @Test void missingOrUnauthenticatedIdentityIsRejectedBeforeAccess() {
         Authentication unauthenticated = new UsernamePasswordAuthenticationToken(1L, null);
-        unauthorized(() -> controller.list(0, 20, null));
+        unauthorized(() -> controller.list(0, 20, null, Map.of()));
         unauthorized(() -> controller.getById(1L, unauthenticated));
         unauthorized(() -> controller.delete(1L, null));
         unauthorized(() -> controller.clearAll(null));
@@ -111,7 +113,7 @@ class MemoryControllerTest {
     @Test void disabledOrMissingAccountIsForbidden() {
         doThrow(new BusinessException(403, "Active user account required"))
                 .when(users).requireActive(1L);
-        forbidden(() -> controller.list(0, 20, owner));
+        forbidden(() -> controller.list(0, 20, owner, Map.of()));
         verifyNoInteractions(summaries);
     }
 

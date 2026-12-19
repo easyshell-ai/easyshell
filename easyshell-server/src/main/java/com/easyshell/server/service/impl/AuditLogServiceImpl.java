@@ -82,14 +82,6 @@ public class AuditLogServiceImpl implements AuditLogService {
     }
 
     @Override
-    public Page<AuditLog> searchAdvanced(Long userId, String resourceType, String action, String result,
-                                         String keyword, java.time.LocalDateTime from, java.time.LocalDateTime to,
-                                         Pageable pageable) {
-        return auditLogRepository.searchAdvanced(userId, blankToNull(resourceType), blankToNull(action),
-                blankToNull(result), blankToNull(keyword), from, to, pageable);
-    }
-
-    @Override
     public AuditLogStatsVO stats() {
         var today = com.easyshell.server.common.time.ViewerTime.today();
         var top = org.springframework.data.domain.PageRequest.of(0, 8);

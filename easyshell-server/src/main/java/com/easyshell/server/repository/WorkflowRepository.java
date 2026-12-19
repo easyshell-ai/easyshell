@@ -29,23 +29,6 @@ public interface WorkflowRepository extends JpaRepository<Workflow, Long> {
     Page<Workflow> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
 
     /**
-     * Page through workflows (§6.1 GET /page). Admin is a historical name, not an authorization check.
-     * Leave {@code status} unset to disable status filtering.
-     *
-     * <p>{@code keyword} matches names case-insensitively and {@code category} is an exact
-     * match on the {@code idx_wf_category} column. Unset values disable their filters.
-     * These are the only filters the controller accepts.</p>
-     */
-    @Query("select w from Workflow w where (:status is null " +
-            "or (:status = 'active' and w.status <> 'archived') " +
-            "or w.status = :status) " +
-            "and (:keyword is null or lower(w.name) like lower(concat('%', :keyword, '%'))) " +
-            "and (:category is null or w.category = :category) " +
-            "order by w.createdAt desc")
-    Page<Workflow> pageForAdmin(@Param("status") String status, @Param("keyword") String keyword,
-                                @Param("category") String category, Pageable pageable);
-
-    /**
      * Legacy paginated ownership filter: workflows created by the user or marked public.
      * The controller no longer calls it; read access requires only an active account and an existing resource.
      */

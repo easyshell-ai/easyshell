@@ -51,6 +51,7 @@ import { createStartAndEndNodes } from './graph';
 import { templateById, WORKFLOW_TEMPLATES } from './editor/templates';
 import { formatDateTime } from '../../utils/format';
 import PageShell from '../../layouts/PageShell';
+import { usePagedList } from '../../components/common/useListTools';
 import './workflow.css';
 
 const { Text } = Typography;
@@ -72,8 +73,14 @@ const WorkflowList: React.FC = () => {
   const navigate = useNavigate();
 
   const ownsAccount = useWorkflowOwner();
-  const [query, setQuery] = useState<{ number: number; keyword: string; statusFilter: 'active' | 'draft' | 'published' | 'archived' }>({ number: 0, keyword: '', statusFilter: 'active' });
-  const { statusFilter } = query;
+  const [query, setQuery] = useState({ number: 0, keyword: '' });
+  const { grid, column, button, setFilter } = usePagedList<WorkflowSummary>([
+    { key: 'name', label: t('workflow.list.col.name') },
+    { key: 'category', label: t('workflow.list.col.category') },
+    { key: 'status', label: t('common.status'), options: ['draft', 'published', 'archived'].map(value => ({ value, label: t(`workflow.status.${value}`) })) },
+    { key: 'currentVersion', label: t('workflow.list.col.version') }, { key: 'runs', label: t('workflow.list.col.runs') },
+    { key: 'lastRunAt', label: t('workflow.list.col.lastRunAt'), date: true }, { key: 'createdAt', label: t('common.createdAt'), date: true },
+  ], () => setQuery(previous => ({ ...previous, number: 0 })));
   const [result, setResult] = useState<{ query: typeof query; page?: WorkflowPageResult }>();
   const loading = result?.query !== query;
   const page = result?.page ?? {
@@ -113,7 +120,8 @@ const WorkflowList: React.FC = () => {
   useEffect(() => {
     const request = new AbortController();
     const current = () => ownsAccount() && !request.signal.aborted;
-    getWorkflowPage({ page: query.number, size: 20, keyword: query.keyword || undefined, status: query.statusFilter }, request.signal)
+    getWorkflowPage({ ...grid, page: query.number, size: 20, keyword: query.keyword || undefined,
+      status: grid['grid.status'] || 'active' }, request.signal)
       .then(res => {
         if (!current()) return;
         if (res.code === 200 && res.data) setResult({ query, page: res.data });
@@ -122,7 +130,7 @@ const WorkflowList: React.FC = () => {
         if (current()) { setResult({ query }); reportFailure(); }
       });
     return () => request.abort();
-  }, [ownsAccount, query]);
+  }, [ownsAccount, query, grid]);
 
   const handleCreate = useCallback(async () => {
     if (createRequest.current || !ownsAccount()) return;
@@ -382,11 +390,10 @@ const WorkflowList: React.FC = () => {
       icon={<PartitionOutlined />}
       extra={
         <Space wrap>
+          {button}
           <Select
-            value={statusFilter}
-            onChange={(value) => {
-              setQuery({ ...query, number: 0, statusFilter: value });
-            }}
+            value={grid['grid.status'] ?? 'active'}
+            onChange={value => setFilter('status', value === 'active' ? undefined : value)}
             options={[
               { value: 'active', label: t('workflow.list.statusFilter.active') },
               { value: 'draft', label: t('workflow.status.draft') },
@@ -417,7 +424,7 @@ const WorkflowList: React.FC = () => {
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<WorkflowSummary>
           className="ops-table"
-          columns={columns}
+          columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))}
           dataSource={page.content}
           rowKey="id"
           loading={loading}

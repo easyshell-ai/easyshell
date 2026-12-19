@@ -109,20 +109,6 @@ public class WorkflowDefinitionService {
     // Workflow metadata (§6.1: POST / and PUT or DELETE /{id})
     // ------------------------------------------------------------------
 
-    /**
-     * Page through all workflows (§6.1 GET /page). Admin in the method name is historical and does not indicate an authorization check.
-     *
-     * @param status optional status filter
-     * @param keyword optional partial name match from the list search field
-     * @param category optional exact category match
-     */
-    public Page<Workflow> pageForAdmin(String status, String keyword, String category, Pageable pageable) {
-        Page<Workflow> page = workflowRepository.pageForAdmin(blankToNull(status), blankToNull(keyword),
-                blankToNull(category), pageable);
-        fillCurrentVersions(page.getContent());
-        return page;
-    }
-
     /** Legacy owner-filtered listing, retained for compatibility. The controller does not use it to authorize endpoints. */
     public Page<Workflow> pageForUser(String status, String keyword, String category, Long userId,
                                       Pageable pageable) {
@@ -139,7 +125,7 @@ public class WorkflowDefinitionService {
      * <p>The field is {@code @Transient}. Fetch ID/version projections in one IN
      * query without loading the MEDIUMTEXT definitions or issuing per-row queries.</p>
      */
-    private void fillCurrentVersions(List<Workflow> workflows) {
+    public void fillCurrentVersions(List<Workflow> workflows) {
         List<Long> versionIds = workflows.stream()
                 .map(Workflow::getCurrentVersionId)
                 .filter(java.util.Objects::nonNull)

@@ -5,6 +5,7 @@ import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.model.vo.AuditLogStatsVO;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.repository.AuditPages;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -19,6 +20,7 @@ public class AuditLogController {
     private static final int MAX_PAGE_SIZE = 200;
 
     private final AuditLogService auditLogService;
+    private final AuditPages pages;
 
     @GetMapping("/stats")
     @PreAuthorize("hasRole('USER')")
@@ -37,7 +39,7 @@ public class AuditLogController {
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size, @RequestParam java.util.Map<String, String> params) {
 
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
@@ -45,7 +47,6 @@ public class AuditLogController {
 
         var fromTime = StorageTime.parse(from);
         var toTime = StorageTime.parse(to);
-        return R.ok(auditLogService.searchAdvanced(userId, resourceType, action, result, keyword,
-                fromTime, toTime, pageRequest));
+        return R.ok(pages.search(userId, resourceType, action, result, keyword, fromTime, toTime, pageRequest, params));
     }
 }

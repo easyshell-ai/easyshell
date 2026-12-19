@@ -17,15 +17,15 @@ export default function AiReports({ embedded = false }: { embedded?: boolean }) 
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
   const [detailId, setDetailId] = useState<number>();
+  const [loading, setLoading] = useState(true);
   const { grid, column, toolbar, filtered, reset } = usePagedList<AiInspectReport>([
     { key: 'taskName', label: t('reports.col.taskName') }, { key: 'targetSummary', label: t('reports.col.targetSummary') },
     { key: 'status', label: t('reports.col.status'), options: Object.entries(reportStatusMap).map(([value, info]) => ({ value, label: t(info.label) })) },
     { key: 'createdAt', label: t('reports.col.createdAt'), date: true },
-  ], () => setPage(0));
+  ], () => { setPage(0); setLoading(true); });
   const [revision, setRevision] = useState(0);
   const [data, setData] = useState<PageResponse<AiInspectReport>>();
   const [listError, setListError] = useState('');
-  const [loading, setLoading] = useState(true);
   const reload = () => {
     setLoading(true);
     setRevision(value => value + 1);

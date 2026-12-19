@@ -1,8 +1,8 @@
 import request from './request';
 import type { ApiResponse, PageResponse, AiSessionSummary } from '../types';
 
-export function getMemoryList(page = 0, size = 10): Promise<ApiResponse<PageResponse<AiSessionSummary>>> {
-  return request.get(`/memory?page=${page}&size=${size}`);
+export function getMemoryList(page = 0, size = 10, grid?: Record<string, string>): Promise<ApiResponse<PageResponse<AiSessionSummary>>> {
+  return request.get('/memory', { params: { page, size, ...grid } });
 }
 
 export function getMemory(id: number): Promise<ApiResponse<AiSessionSummary>> {

@@ -34,7 +34,7 @@ class WorkflowApprovalListsTest {
     private final SensitiveDataFilter filter = spy(new SensitiveDataFilter());
     private final WorkflowController controller = new WorkflowController(null, null, null, null, access,
             new WorkflowApiPresenter(new ObjectMapper(), filter, workflows, runs),
-            runs, workflows, null, approvals, null, null);
+            runs, workflows, null, approvals, null, null, null);
 
     @Test
     void largePendingListBoundsBothLookupsAndReusesIdsAcrossPartitions() {

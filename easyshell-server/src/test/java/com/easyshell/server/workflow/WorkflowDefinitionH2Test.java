@@ -880,7 +880,7 @@ class WorkflowDefinitionH2Test extends MigratedH2TestSupport {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("历史 repository：pageForUser 保留归属/公开过滤；pageForAdmin 返回全部；status 可过滤")
+    @DisplayName("Legacy visibility remains scoped while the active-account list supports status filters")
     void legacyPageQueriesKeepVisibilityScopes() {
         newWorkflow(OWNER, "private");
         newWorkflow(OTHER, "public");
@@ -892,17 +892,18 @@ class WorkflowDefinitionH2Test extends MigratedH2TestSupport {
         Page<Workflow> asOther = service.pageForUser(null, null, null, OTHER, PageRequest.of(0, 20));
         assertThat(asOther.getContent()).hasSize(2);   // Only the caller's two workflows.
 
-        Page<Workflow> all = service.pageForAdmin(null, null, null, PageRequest.of(0, 20));
+        var pages = new com.easyshell.server.repository.WorkflowPages(entityManager);
+        Page<Workflow> all = pages.definitions(null, null, null, PageRequest.of(0, 20), java.util.Map.of("grid.sort", "currentVersion"));
         assertThat(all.getContent()).hasSize(3);
 
-        Page<Workflow> published = service.pageForAdmin("draft", null, null, PageRequest.of(0, 20));
+        Page<Workflow> published = pages.definitions("active", null, null, PageRequest.of(0, 20), java.util.Map.of("grid.status", "draft"));
         assertThat(published.getContent()).hasSize(3);
-        Page<Workflow> archived = service.pageForAdmin("archived", null, null, PageRequest.of(0, 20));
+        Page<Workflow> archived = pages.definitions("archived", null, null, PageRequest.of(0, 20), java.util.Map.of());
         assertThat(archived.getContent()).isEmpty();
     }
 
     @Test
-    @DisplayName("历史 repository：findVisibleToUser 保留归属过滤；findAllFiltered 返回全部")
+    @DisplayName("Legacy run visibility and global active-account paging")
     void legacyRunQueriesKeepVisibilityScopes() {
         Workflow mine = newWorkflow(OWNER, "private");
         Workflow theirs = newWorkflow(OTHER, "public");
@@ -920,8 +921,12 @@ class WorkflowDefinitionH2Test extends MigratedH2TestSupport {
         assertThat(asOther.getContent()).extracting(WorkflowRun::getId)
                 .containsExactlyInAnyOrder("wfr_b", "wfr_c");
 
-        Page<WorkflowRun> allRuns = runRepository.findAllFiltered(null, null, PageRequest.of(0, 20));
+        var pages = new com.easyshell.server.repository.WorkflowPages(entityManager);
+        Page<WorkflowRun> allRuns = pages.runs(null, null, PageRequest.of(0, 20), java.util.Map.of());
         assertThat(allRuns.getContent()).hasSize(3);
+        var next = pages.runs(null, theirs.getId(), PageRequest.of(1, 1), java.util.Map.of("grid.sort", "id", "grid.search", "wfr_"));
+        assertThat(next.getTotalElements()).isEqualTo(2);
+        assertThat(next.getContent()).extracting(WorkflowRun::getId).containsExactly("wfr_c");
 
         // Filter by status or workflowId using parameterized IS NULL checks in HQL.
         assertThat(runRepository.findVisibleToUser(OWNER, "running", null, PageRequest.of(0, 20))

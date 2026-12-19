@@ -30,6 +30,7 @@ import { useWorkflowOwner } from '../useWorkflowOwner';
 import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunDetail, WorkflowTestRun } from '../types';
 import { definitionToFlow } from '../graph';
 import { nodeRunStatusMap } from '../status';
+import { useListTools } from '../../../components/common/useListTools';
 import { formatDateTime } from '../../../utils/format';
 import WorkflowCanvas, { type WorkflowCanvasNodeClick } from '../editor/canvas/WorkflowCanvas';
 import RunLogPanel from './RunLogPanel';
@@ -158,6 +159,16 @@ function RunMonitor({ runId, epoch }: { runId: string; epoch: number }) {
     [detail?.nodeRuns, onlyFailed]
   );
 
+  const nodeTools = useListTools(visibleNodeRuns, [
+    { key: 'nodeKey', label: t('workflow.run.col.nodeKey'), value: node => node.nodeKey },
+    { key: 'nodeType', label: t('workflow.run.col.nodeType'), value: node => t(`workflow.node.type.${node.nodeType}`) },
+    { key: 'status', label: t('common.status'), value: node => node.status,
+      options: Object.entries(nodeRunStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
+    { key: 'attempt', label: t('workflow.run.col.attempt'), value: node => node.attempt },
+    { key: 'taskId', label: t('workflow.run.col.task'), value: node => node.taskId },
+    { key: 'errorMessage', label: t('workflow.run.col.error'), value: node => node.errorMessage },
+    { key: 'createdAt', label: t('common.createdAt'), value: node => node.createdAt, date: true },
+  ]);
   const nodeColumns: ColumnsType<WorkflowNodeRun> = useMemo(
     () => [
       {
@@ -370,9 +381,10 @@ function RunMonitor({ runId, epoch }: { runId: string; epoch: number }) {
               />
             }
           >
+            {nodeTools.toolbar}
             <Table<WorkflowNodeRun>
-              columns={nodeColumns}
-              dataSource={visibleNodeRuns}
+              columns={nodeColumns.map(item => ({ ...item, ...nodeTools.column(String(item.key)) }))}
+              dataSource={nodeTools.rows}
               rowKey="id"
               size="small"
               pagination={false}

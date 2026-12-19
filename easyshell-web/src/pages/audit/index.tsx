@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs, { type Dayjs } from 'dayjs';
 import { getAuditLogList, getAuditStats } from '../../api/audit';
+import { usePagedList } from '../../components/common/useListTools';
 import type { AuditLog, AuditLogStats } from '../../types';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
@@ -125,19 +126,26 @@ const AuditPage: React.FC = () => {
   const [pageSize, setPageSize] = useState(20);
   const [filterAction, setFilterAction] = useState<string | undefined>(undefined);
   const [filterResourceType, setFilterResourceType] = useState<string | undefined>(undefined);
-  const [filterResult, setFilterResult] = useState<string | undefined>(undefined);
   const [keyword, setKeyword] = useState('');
+  const [draft, setDraft] = useState('');
+  const { grid, button, column, reset, setFilter } = usePagedList<AuditLog>([
+    { key: 'username', label: t('audit.col.user') }, { key: 'action', label: t('audit.col.action') },
+    { key: 'resource', label: t('audit.col.resource') }, { key: 'detail', label: t('audit.col.detail') },
+    { key: 'ip', label: t('audit.col.ip') }, { key: 'createdAt', label: t('audit.col.time'), date: true },
+    { key: 'result', label: t('audit.col.result'), options: ['success', 'failed'].map(value => ({ value, label: t(`audit.result.${value}`) })) },
+  ], () => setPage(0));
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
   const params = useMemo(() => ({
+      ...grid,
       action: filterAction,
       resourceType: filterResourceType,
-      result: filterResult,
+      result: grid['grid.result'],
       keyword: keyword.trim() || undefined,
       from: range?.[0]?.startOf('day').toISOString(),
       to: range?.[1]?.add(1, 'day').startOf('day').toISOString(),
       page,
       size: pageSize,
-  }), [page, pageSize, filterAction, filterResourceType, filterResult, keyword, range]);
+  }), [page, pageSize, filterAction, filterResourceType, keyword, range, grid]);
   const [result, setResult] = useState<{
     params: typeof params; refresh: number; data: AuditLog[]; total: number; error: boolean;
   }>();
@@ -313,7 +321,8 @@ const AuditPage: React.FC = () => {
 
       <Card size="small" className="es-page-filter" styles={{ body: { padding: 12 } }}>
         <Space wrap size={[8, 8]} className="ops-toolbar-filters">
-          <Input.Search allowClear style={{ width: 250 }} placeholder={t('audit.searchPlaceholder')}
+          {button}
+          <Input.Search allowClear style={{ width: 250 }} placeholder={t('audit.searchPlaceholder')} value={draft} onChange={event => setDraft(event.target.value)}
             onSearch={value => { setKeyword(value); setPage(0); }} />
           <RangePicker
             value={range as never}
@@ -342,16 +351,16 @@ const AuditPage: React.FC = () => {
           />
           <Select
             placeholder={t('audit.filterResult')}
-            allowClear style={{ width: 120 }} value={filterResult}
-            onChange={(val) => { setFilterResult(val); setPage(0); }}
+            allowClear style={{ width: 120 }} value={grid['grid.result']}
+            onChange={val => setFilter('result', val)}
             options={[
               { value: 'success', label: t('audit.result.success') },
               { value: 'failed', label: t('audit.result.failed') },
             ]}
           />
           <Button onClick={() => {
-            setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined);
-            setFilterResult(undefined); setRange(null); setPage(0);
+            reset(); setDraft(''); setKeyword(''); setFilterAction(undefined); setFilterResourceType(undefined);
+            setRange(null); setPage(0);
           }}>
             {t('common.reset')}
           </Button>
@@ -396,7 +405,7 @@ const AuditPage: React.FC = () => {
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AuditLog>
           className="ops-table"
-          columns={columns}
+          columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))}
           dataSource={data}
           rowKey="id"
           size="middle"

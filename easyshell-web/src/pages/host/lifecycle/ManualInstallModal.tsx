@@ -16,6 +16,7 @@ import { useHostKey, useHostOwner } from '../useHostOwner';
 import CommandResult from './CommandResult';
 import { copyText } from './clipboard';
 import LifecycleStatusTag from './LifecycleStatusTag';
+import { useListTools } from '../../../components/common/useListTools';
 
 interface Props {
   open: boolean;
@@ -194,6 +195,13 @@ function ManualInstall({ open, onClose, onRefreshHosts }: Props) {
     }
   };
 
+  const tools = useListTools(sessions, [
+    { key: 'status', label: t('hostLifecycle.common.status'), value: row => t(`hostLifecycle.status.${row.status}`) },
+    { key: 'mode', label: t('hostLifecycle.common.mode'), value: row => t(`hostLifecycle.modes.${row.mode}`) },
+    { key: 'operation', label: t('hostLifecycle.common.operation'), value: row => t(`hostLifecycle.operations.${row.operation}`) },
+    { key: 'hostname', label: t('hostLifecycle.common.hostname'), value: row => `${row.hostname ?? ''} ${row.agentId}` },
+    { key: 'expiresAt', label: t('hostLifecycle.common.expiresAt'), value: row => row.expiresAt, date: true },
+  ]);
   const columns: ColumnsType<HostBootstrapSession> = [
     { title: t('hostLifecycle.common.status'), dataIndex: 'status', key: 'status', render: (value: string) => <LifecycleStatusTag status={value} /> },
     { title: t('hostLifecycle.common.mode'), dataIndex: 'mode', key: 'mode', render: (value: AgentAuthMode) => <Tag color={value === 'bound' ? 'green' : 'default'}>{t(`hostLifecycle.modes.${value}`)}</Tag> },
@@ -308,12 +316,13 @@ function ManualInstall({ open, onClose, onRefreshHosts }: Props) {
           <Button size="small" icon={<ReloadOutlined />} loading={sessionsLoading} onClick={refresh}>{t('hostLifecycle.manualInstall.refresh')}</Button>
         </Space>
         {sessionsError && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.loadSessionsFailed')} action={<Button size="small" onClick={refresh}>{t('hostLifecycle.common.retry')}</Button>} style={{ marginBottom: 8 }} />}
+        {sessions.length > 0 && tools.toolbar}
         <Table<HostBootstrapSession>
           rowKey="id"
           size="small"
           loading={sessionsLoading}
-          dataSource={sessions}
-          columns={columns}
+          dataSource={tools.rows}
+          columns={columns.map(item => ({ ...item, ...tools.column(String(item.key)) }))}
           pagination={false}
           scroll={{ x: 680 }}
           locale={{ emptyText: t('hostLifecycle.manualInstall.pendingEmpty') }}

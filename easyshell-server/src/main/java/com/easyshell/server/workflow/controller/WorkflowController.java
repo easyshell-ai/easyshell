@@ -1,5 +1,7 @@
 package com.easyshell.server.workflow.controller;
 
+import com.easyshell.server.repository.WorkflowPages;
+
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.WorkflowApprovalDecisionRequest;
@@ -79,6 +81,7 @@ public class WorkflowController {
     private static final int APPROVAL_LOOKUP_BATCH = 500;
 
     private final WorkflowDefinitionService definitionService;
+    private final WorkflowPages pages;
     private final WorkflowRunService runService;
     private final WorkflowTestRunService testRunService;
     private final WorkflowResumeService resumeService;
@@ -102,7 +105,8 @@ public class WorkflowController {
                               WorkflowNodeRunRepository nodeRunRepository,
                               WorkflowApprovalRepository approvalRepository,
                               WorkflowCodeSampleService codeSampleService,
-                              AuditLogService auditLogService) {
+                              AuditLogService auditLogService, WorkflowPages pages) {
+        this.pages = pages;
         this.definitionService = definitionService;
         this.runService = runService;
         this.testRunService = testRunService;
@@ -126,12 +130,15 @@ public class WorkflowController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String category,
+            @RequestParam Map<String, String> params,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @CurrentUser ActiveUser user) {
         PageRequest pageable = PageRequest.of(Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
-        return R.ok(presenter.workflowPage(definitionService.pageForAdmin(status, keyword, category, pageable)));
+        var results = pages.definitions(status, keyword, category, pageable, params);
+        definitionService.fillCurrentVersions(results.getContent());
+        return R.ok(presenter.workflowPage(results));
     }
 
     // ==================================================================
@@ -274,6 +281,7 @@ public class WorkflowController {
 
     @GetMapping("/runs")
     public R<Page<WorkflowApiPresenter.RunControlSummary>> runs(
+            @RequestParam Map<String, String> params,
             @RequestParam(required = false) Long workflowId,
             @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "0") int page,
@@ -282,7 +290,7 @@ public class WorkflowController {
         PageRequest pageable = PageRequest.of(Math.max(page, 0),
                 Math.min(Math.max(size, 1), MAX_PAGE_SIZE));
         String statusFilter = blankToNull(status);
-        Page<WorkflowRun> runs = runRepository.findAllFiltered(statusFilter, workflowId, pageable);
+        Page<WorkflowRun> runs = pages.runs(statusFilter, workflowId, pageable, params);
         return R.ok(runs.map(presenter::runControlSummary));
     }
 

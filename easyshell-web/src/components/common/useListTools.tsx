@@ -5,13 +5,13 @@ import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import './listTools.css';
 
-type Field = {
+export type ListField = {
   key: string;
   label: string;
   date?: boolean;
   options?: { label: string; value: string }[];
 };
-type LocalField<T> = Field & { value: (row: T) => string | number | null | undefined };
+type LocalField<T> = ListField & { value: (row: T) => string | number | null | undefined };
 type Filter = string | [string, string];
 type Sort = { key: string; descending: boolean };
 
@@ -52,7 +52,7 @@ export function useListTools<T extends object>(items: readonly T[], fields: Loca
 }
 
 /** Range endpoints are viewer-local calendar days. The upper bound is exclusive. */
-export function usePagedList<T extends object>(fields: Field[], onChange?: () => void) {
+export function usePagedList<T extends object>(fields: ListField[], onChange?: () => void) {
   const controls = useListControls<T>(fields, onChange);
   const { query, filters, order } = controls;
   const grid = useMemo(() => {
@@ -70,7 +70,7 @@ export function usePagedList<T extends object>(fields: Field[], onChange?: () =>
   return { ...controls, grid };
 }
 
-function useListControls<T extends object>(fields: Field[], onChange?: () => void) {
+function useListControls<T extends object>(fields: ListField[], onChange?: () => void) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<Record<string, Filter>>({});
@@ -85,7 +85,7 @@ function useListControls<T extends object>(fields: Field[], onChange?: () => voi
     setOrder(order?.key !== key ? { key, descending: false } : order.descending ? undefined : { key, descending: true });
     onChange?.();
   };
-  const input = (field: Field) => {
+  const input = (field: ListField) => {
     const value = filters[field.key];
     if (field.date) {
       const range = Array.isArray(value) ? value : ['', ''];
@@ -97,7 +97,7 @@ function useListControls<T extends object>(fields: Field[], onChange?: () => voi
       onChange={next => setFilter(field.key, next)} /> : <Input allowClear maxLength={256} aria-label={field.label} value={String(value || '')}
         onChange={e => setFilter(field.key, e.target.value)} />;
   };
-  const panel = (columns: Field[]) => <div className="es-list-filters" onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation(); }}>
+  const panel = (columns: ListField[]) => <div className="es-list-filters" onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation(); }}>
     {columns.map(field => <div className="es-list-field" key={field.key}>
       <Button size="small" type="text" onClick={() => toggle(field.key)} aria-pressed={order?.key === field.key}
         icon={order?.key === field.key && order.descending ? <ArrowDownOutlined /> : <ArrowUpOutlined />}>{field.label}</Button>
@@ -129,5 +129,5 @@ function useListControls<T extends object>(fields: Field[], onChange?: () => voi
     <Input allowClear maxLength={256} prefix={<SearchOutlined />} value={query} onChange={event => search(event.target.value)}
       aria-label={t('listTools.search')} placeholder={t('listTools.search')} />{button}
   </Space>;
-  return { query, search, button, toolbar, column, filters, order, reset, filtered: !!query.trim() || !!active.length };
+  return { query, search, button, toolbar, column, filters, setFilter, order, reset, filtered: !!query.trim() || !!active.length };
 }

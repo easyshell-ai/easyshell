@@ -34,8 +34,12 @@ const outcomeColorMap: Record<string, string> = {
 const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { data, total, page, pageSize, loading, changePage, refresh, current } =
-    useSettingsPage(getMemoryList, 10, 'memory.fetchError');
+  const { data, total, page, pageSize, loading, changePage, refresh, current, column, toolbar } =
+    useSettingsPage(getMemoryList, 10, 'memory.fetchError', [
+      { key: 'summary', label: t('memory.col.summary') }, { key: 'hostsInvolved', label: t('memory.col.hosts') },
+      { key: 'outcome', label: t('memory.col.outcome'), options: Object.keys(outcomeColorMap).map(value => ({ value, label: t(`memory.outcome.${value}`) })) },
+      { key: 'createdAt', label: t('memory.col.createdAt'), date: true },
+    ]);
   const [paramsOpen, setParamsOpen] = useHighlightedSetting(
     highlightKey?.startsWith('ai.memory.') ? highlightKey : undefined, true, false);
   const summaryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -178,12 +182,13 @@ const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey })
         }]}
       />
 
+      {toolbar}
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiSessionSummary>
           className="ops-table"
           size="small"
           tableLayout="fixed"
-          columns={columns}
+          columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))}
           dataSource={data}
           rowKey="id"
           loading={loading}

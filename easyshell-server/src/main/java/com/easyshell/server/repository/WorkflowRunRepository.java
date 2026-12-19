@@ -75,13 +75,6 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
                                         @Param("workflowId") Long workflowId,
                                         Pageable pageable);
 
-    /** Page through all runs for active accounts (GET /runs, §6.1), with the same optional filters. */
-    @Query("select r from WorkflowRun r where (:status is null or r.status = :status) " +
-            "and (:workflowId is null or r.workflowId = :workflowId) order by r.createdAt desc")
-    Page<WorkflowRun> findAllFiltered(@Param("status") String status,
-                                      @Param("workflowId") Long workflowId,
-                                      Pageable pageable);
-
     /**
      * Find the first trigger for this user and idempotency key. Repeated triggers
      * return HTTP 200 and the original run ID (§3.5).

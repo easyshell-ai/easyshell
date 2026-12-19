@@ -2,6 +2,7 @@ package com.easyshell.server.ai.controller;
 
 import com.easyshell.server.ai.model.entity.AiSopTemplate;
 import com.easyshell.server.ai.repository.AiSopTemplateRepository;
+import com.easyshell.server.ai.repository.KnowledgePages;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
@@ -9,15 +10,11 @@ import com.easyshell.server.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Comparator;
-import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/sop")
@@ -26,26 +23,17 @@ public class SopController {
 
     private final AiSopTemplateRepository sopTemplateRepository;
     private final UserRepository userRepository;
+    private final KnowledgePages pages;
 
     @GetMapping
     public R<Page<AiSopTemplate>> list(
             @RequestParam(required = false) String category,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
-            @RequestParam(defaultValue = "confidence") String sort, Authentication auth) {
+            @RequestParam(defaultValue = "confidence") String sort, Authentication auth, @RequestParam Map<String, String> params) {
         User user = currentUser(auth);
-        boolean recent = "recent".equals(sort);
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, recent ? "createdAt" : "confidence", "id"));
-        Comparator<AiSopTemplate> order = recent
-                ? Comparator.comparing(AiSopTemplate::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()))
-                : Comparator.comparing(AiSopTemplate::getConfidence, Comparator.nullsLast(Comparator.reverseOrder()));
-        List<AiSopTemplate> visible = sopTemplateRepository.findByUserIdIsNullOrUserId(user.getId()).stream()
-                .filter(sop -> category == null || category.isBlank() || category.equals(sop.getCategory()))
-                .sorted(order.thenComparing(AiSopTemplate::getId, Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
-        int start = (int) Math.min(pageable.getOffset(), visible.size());
-        int end = (int) Math.min((long) start + size, visible.size());
-        return R.ok(new PageImpl<>(visible.subList(start, end), pageable, visible.size()));
+        return R.ok(pages.procedures(user.getId(), category, "recent".equals(sort),
+                PageRequest.of(Math.max(0, page), Math.max(1, Math.min(100, size))), params));
     }
 
     @GetMapping("/{id}")

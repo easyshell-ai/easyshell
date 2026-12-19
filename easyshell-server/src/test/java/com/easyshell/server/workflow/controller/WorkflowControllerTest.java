@@ -71,6 +71,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("WorkflowController — 19 个端点")
 class WorkflowControllerTest {
+    @Mock private com.easyshell.server.repository.WorkflowPages pages;
 
     /** Resource creator. This field is metadata and does not grant access. */
     private static final Long OWNER = 42L;
@@ -176,7 +177,7 @@ class WorkflowControllerTest {
                 access,
                 new WorkflowApiPresenter(objectMapper, new SensitiveDataFilter(), workflowRepository,
                         runRepository),
-                runRepository, workflowRepository, nodeRunRepository, approvalRepository, codeSampleService, auditLogService);
+                runRepository, workflowRepository, nodeRunRepository, approvalRepository, codeSampleService, auditLogService, pages);
 
         Workflow workflow = workflowOwnedBy(OWNER);
         WorkflowRun run = runStartedBy(OWNER);
@@ -248,27 +249,27 @@ class WorkflowControllerTest {
     @Test
     @DisplayName("GET /page：任意有效账号都查询全部，不再按角色收敛")
     void page_returnsAllForEveryActiveAccount() {
-        when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(pages.definitions(eq(null), eq(null), eq(null), any(Pageable.class), eq(Map.of())))
                 .thenReturn(new PageImpl<>(List.of(workflowOwnedBy(OWNER), workflowOwnedBy(OTHER_ACCOUNT))));
 
-        var mine = controller.page(null, null, null, 0, 20, user(OWNER)).getData();
+        var mine = controller.page(null, null, null, Map.of(), 0, 20, user(OWNER)).getData();
         assertThat(mine.getContent()).hasSize(2);
 
-        var all = controller.page(null, null, null, 0, 20, user(APPROVER)).getData();
+        var all = controller.page(null, null, null, Map.of(), 0, 20, user(APPROVER)).getData();
         assertThat(all.getContent()).hasSize(2);
-        verify(definitionService, org.mockito.Mockito.times(2)).pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class));
+        verify(pages, org.mockito.Mockito.times(2)).definitions(eq(null), eq(null), eq(null), any(Pageable.class), eq(Map.of()));
     }
 
     @Test
     @DisplayName("GET /page：size 超上限被夹紧（既有防护不回退）")
     void page_clampsPageAndSize() {
-        when(definitionService.pageForAdmin(eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(pages.definitions(eq(null), eq(null), eq(null), any(Pageable.class), eq(Map.of())))
                 .thenReturn(new PageImpl<>(List.of()));
 
-        controller.page(null, null, null, -5, 10_000, user(OWNER));
+        controller.page(null, null, null, Map.of(), -5, 10_000, user(OWNER));
 
-        verify(definitionService).pageForAdmin(eq(null), eq(null), eq(null),
-                org.mockito.ArgumentMatchers.argThat((Pageable p) -> p.getPageSize() == 200));
+        verify(pages).definitions(eq(null), eq(null), eq(null),
+                org.mockito.ArgumentMatchers.argThat((Pageable p) -> p.getPageSize() == 200), eq(Map.of()));
     }
 
     @Test
@@ -348,14 +349,14 @@ class WorkflowControllerTest {
     @Test
     @DisplayName("GET /runs：任意有效账号都看得到全部运行，不再按角色收敛")
     void runs_returnsAllForEveryActiveAccount() {
-        when(runRepository.findAllFiltered(eq(null), eq(null), any(Pageable.class)))
+        when(pages.runs(eq(null), eq(null), any(Pageable.class), eq(Map.of())))
                 .thenReturn(new PageImpl<>(List.of(runStartedBy(OWNER), runStartedBy(OTHER_ACCOUNT))));
 
-        assertThat(controller.runs(null, null, 0, 20, user(OWNER)).getData().getContent())
+        assertThat(controller.runs(Map.of(), null, null, 0, 20, user(OWNER)).getData().getContent())
                 .hasSize(2);
-        assertThat(controller.runs(null, null, 0, 20, user(APPROVER)).getData().getContent())
+        assertThat(controller.runs(Map.of(), null, null, 0, 20, user(APPROVER)).getData().getContent())
                 .hasSize(2);
-        verify(runRepository, org.mockito.Mockito.times(2)).findAllFiltered(eq(null), eq(null), any(Pageable.class));
+        verify(pages, org.mockito.Mockito.times(2)).runs(eq(null), eq(null), any(Pageable.class), eq(Map.of()));
     }
 
     @Test
@@ -483,7 +484,7 @@ class WorkflowControllerTest {
         run.setErrorMessage("error-secret");
         run.setCurrentNodes("[\"node-secret\"]");
         when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
-        when(runRepository.findAllFiltered(eq(null), eq(null), any(Pageable.class)))
+        when(pages.runs(eq(null), eq(null), any(Pageable.class), eq(Map.of())))
                 .thenReturn(new PageImpl<>(List.of(run)));
         when(runService.startRun(eq(WORKFLOW_ID), eq(VERSION_ID), any(), eq(OWNER), eq("replay"), eq("manual")))
                 .thenReturn(run);
@@ -492,7 +493,7 @@ class WorkflowControllerTest {
         ActiveUser actor = user(OWNER);
         for (Object response : List.of(controller.triggerRun(WORKFLOW_ID, request, actor).getData(),
                 controller.triggerRun(WORKFLOW_ID, request, actor).getData(),
-                controller.runs(null, null, 0, 20, actor).getData().getContent().get(0),
+                controller.runs(Map.of(), null, null, 0, 20, actor).getData().getContent().get(0),
                 controller.cancelRun(RUN_ID, actor).getData())) {
             assertThat(json(response)).doesNotContain("secret", "input", "output", "variables", "error", "currentNodes");
         }

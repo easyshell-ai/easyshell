@@ -11,6 +11,7 @@ import type { PageResponse, RunStatus, WorkflowRunControlSummary } from '../type
 import { formatDateTime } from '../../../utils/format';
 import { runStatusMap } from '../status';
 import PageShell from '../../../layouts/PageShell';
+import { usePagedList } from '../../../components/common/useListTools';
 import '../workflow.css';
 
 /** Run list from GET /v1/workflow/runs (§6.1). The original design scoped non-admin users to their own runs; current visibility follows the server's Lite access contract. */
@@ -24,9 +25,13 @@ const RunList: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const workflowId = searchParams.get('workflowId');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-
-  const scope = useMemo(() => ({ workflowId, statusFilter }), [workflowId, statusFilter]);
+  const { grid, column, toolbar, setFilter } = usePagedList<WorkflowRunControlSummary>([
+    { key: 'id', label: t('workflow.run.col.id') }, { key: 'workflowId', label: t('workflow.run.col.workflow') },
+    { key: 'versionNo', label: t('workflow.run.col.version') }, { key: 'createdAt', label: t('common.createdAt'), date: true },
+    { key: 'status', label: t('common.status'), options: Object.entries(runStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
+    { key: 'triggerType', label: t('workflow.run.col.trigger'), options: ['manual', 'scheduled', 'replay'].map(value => ({ value, label: t(`workflow.run.trigger.${value}`) })) },
+  ]);
+  const scope = useMemo(() => ({ workflowId, grid }), [workflowId, grid]);
   const [requested, setRequested] = useState({ scope, number: 0 });
   const query = useMemo(() => requested.scope === scope ? requested : { scope, number: 0 }, [requested, scope]);
   const [result, setResult] = useState<{ query: typeof query; page?: PageResponse<WorkflowRunControlSummary> }>();
@@ -45,7 +50,8 @@ const RunList: React.FC = () => {
     const current = () => !request.signal.aborted && ownsPage();
     const fetchRuns = async () => {
       try {
-        const res = await getWorkflowRuns({ page: query.number, size: 20, workflowId: workflowId ? Number(workflowId) : undefined, status: statusFilter === 'all' ? undefined : statusFilter }, request.signal);
+        const res = await getWorkflowRuns({ ...query.scope.grid, page: query.number, size: 20, workflowId: workflowId ? Number(workflowId) : undefined,
+          status: query.scope.grid['grid.status'] }, request.signal);
         if (!current()) return;
         if (res.code === 200 && res.data) setResult({ query, page: res.data });
         else { setResult({ query }); failed(res.message); }
@@ -55,7 +61,7 @@ const RunList: React.FC = () => {
     };
     void fetchRuns();
     return () => request.abort();
-  }, [query, workflowId, statusFilter, ownsPage]);
+  }, [query, workflowId, ownsPage]);
 
   const columns: ColumnsType<WorkflowRunControlSummary> = useMemo(
     () => [
@@ -70,7 +76,7 @@ const RunList: React.FC = () => {
       { title: t('workflow.run.col.workflow'), dataIndex: 'workflowId', key: 'workflowId', width: 110 },
       {
         title: t('workflow.run.col.version'),
-        key: 'version',
+        key: 'versionNo',
         width: 90,
         render: (_, record) => `v${record.versionNo}`,
       },
@@ -155,7 +161,7 @@ const RunList: React.FC = () => {
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/workflow')} aria-label={t('common.back')}>
             {t('common.back')}
           </Button>
-          <Select value={statusFilter} onChange={setStatusFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
+          <Select value={grid['grid.status'] ?? 'all'} onChange={value => setFilter('status', value === 'all' ? undefined : value)} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
             aria-label={t('common.status')}
             options={[
               { value: 'all', label: t('host.filterAll') },
@@ -168,10 +174,11 @@ const RunList: React.FC = () => {
         </Space>
       }
     >
+      {toolbar}
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<WorkflowRunControlSummary>
           className="ops-table"
-          columns={columns}
+          columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))}
           dataSource={page.content}
           rowKey="id"
           loading={loading}
