@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "Collecte périodique approuvée. En attente du résultat de l’essai.",
     "collectorReviewHint": "Vérifiez le script, les hôtes et l’intervalle. Une mesure d’essai valide est nécessaire pour activer la collecte.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "Essai non démarré",
       "PENDING": "Essai en attente",
       "RUNNING": "Essai en cours",
       "PASSED": "Essai réussi ; activation en attente",

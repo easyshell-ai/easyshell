@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "Coleta periódica aprovada. Aguardando o resultado do teste.",
     "collectorReviewHint": "Revise o script, os hosts e o intervalo. A coleta só é ativada após uma leitura de teste válida.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "Teste não iniciado",
       "PENDING": "Teste pendente",
       "RUNNING": "Teste em execução",
       "PASSED": "Teste aprovado; ativação pendente",

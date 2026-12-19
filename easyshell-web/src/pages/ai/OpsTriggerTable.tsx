@@ -350,7 +350,7 @@ function SwitchHostRule({ planId, rule, disabled, reload }: {
   planId: number; rule: HostTemplate['definition']; disabled: boolean; reload: () => void;
 }) {
   const trial = rule.collectorTrial?.status;
-  const blocked = !rule.enabled && (rule.approvalStatus === 'pending' || trial === 'PENDING' || trial === 'RUNNING'
+  const blocked = !rule.enabled && (rule.approvalStatus === 'pending' || trial === 'TRIAL_REQUIRED' || trial === 'PENDING' || trial === 'RUNNING'
     || rule.collector === 'CUSTOM_SHELL' && trial !== 'PASSED');
   return <MonitorSwitch label={maskChatSecrets(rule.name)} enabled={rule.enabled} disabled={disabled || blocked}
     change={async next => {

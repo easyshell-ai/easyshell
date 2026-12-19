@@ -465,7 +465,7 @@ class AiOpsRules {
             return new CollectorTrial(PASSED, null);
         }
         // Keep an unknown receipt visible even when a different host has a definite failure.
-        for (var status : List.of(SCOPE_CHANGED, UNKNOWN, FAILED, RUNNING, PENDING)) {
+        for (var status : List.of(SCOPE_CHANGED, UNKNOWN, FAILED, RUNNING, PENDING, TRIAL_REQUIRED)) {
             var result = results.stream().filter(item -> item.status() == status).findFirst();
             if (result.isPresent()) return result.get();
         }
@@ -475,7 +475,11 @@ class AiOpsRules {
     private CollectorTrial sampleResult(TrialSample sample, RuleInput definition,
                                         CollectorAuthorization authorization,
                                         LocalDateTime now) {
-        if (sample == null) return new CollectorTrial(authorization.completed() ? UNKNOWN : PENDING, null);
+        if (sample == null) {
+            // Only a verified, outstanding approval has a worker responsible for starting a trial.
+            if (authorization.completed()) return new CollectorTrial(UNKNOWN, null);
+            return new CollectorTrial(authorization.approvedAt() == null ? TRIAL_REQUIRED : PENDING, null);
+        }
         if (authorization.approvedAt() != null
                 && (sample.startedAt() == null || sample.startedAt().isBefore(authorization.approvedAt()))) {
             return new CollectorTrial(UNKNOWN, null);

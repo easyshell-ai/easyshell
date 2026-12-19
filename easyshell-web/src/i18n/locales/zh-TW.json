@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "已批准定期採集，等待試採結果。",
     "collectorReviewHint": "請核對腳本、採集主機和週期。試採讀數有效才會啟用。",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "尚未啟動試採",
       "PENDING": "等待試採",
       "RUNNING": "正在試採",
       "PASSED": "試採通過，等待啟用",

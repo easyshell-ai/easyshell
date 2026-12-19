@@ -36,7 +36,7 @@ export default function OpsCollectorProgress({ planId, rulesPath, sessionId, epo
         const trial = rule.collectorTrial;
         const status = trial?.status ?? 'UNKNOWN';
         const pendingApproval = !trial && rule.approvalStatus === 'pending';
-        const needsReview = status === 'FAILED' || status === 'UNKNOWN' || status === 'SCOPE_CHANGED';
+        const needsReview = status === 'TRIAL_REQUIRED' || status === 'FAILED' || status === 'UNKNOWN' || status === 'SCOPE_CHANGED';
         const error = trial?.errorCode && operationError(t, trial, 'aiOps.feedback.trialDetail');
         return <li key={rule.id}>
           <strong>{maskChatSecrets(rule.name)}</strong>

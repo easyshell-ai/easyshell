@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "Periodic collection approved. Waiting for trial results.",
     "collectorReviewHint": "Review the script, hosts, and interval. Collection is enabled only after a valid trial reading.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "Trial not started",
       "PENDING": "Trial pending",
       "RUNNING": "Trial running",
       "PASSED": "Trial passed; activation pending",

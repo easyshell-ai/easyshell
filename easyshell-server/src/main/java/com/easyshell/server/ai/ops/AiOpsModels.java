@@ -130,7 +130,7 @@ public final class AiOpsModels {
                        String scriptContent, String approvalStatus, CollectorTrial collectorTrial,
                        long activeInstanceCount) {}
 
-    public enum CollectorTrialStatus { PENDING, RUNNING, PASSED, FAILED, UNKNOWN, SCOPE_CHANGED }
+    public enum CollectorTrialStatus { TRIAL_REQUIRED, PENDING, RUNNING, PASSED, FAILED, UNKNOWN, SCOPE_CHANGED }
 
     public record CollectorTrial(CollectorTrialStatus status, String errorCode) {}
 

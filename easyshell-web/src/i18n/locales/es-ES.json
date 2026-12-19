@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "Recogida periódica aprobada. A la espera del resultado de la prueba.",
     "collectorReviewHint": "Revisa el script, los hosts y el intervalo. La recogida solo se habilita si la prueba obtiene una lectura válida.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "Prueba sin iniciar",
       "PENDING": "Prueba pendiente",
       "RUNNING": "Prueba en curso",
       "PASSED": "Prueba superada; activación pendiente",

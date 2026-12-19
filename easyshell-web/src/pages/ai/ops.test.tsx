@@ -1019,6 +1019,17 @@ it('uses current plan trigger eligibility instead of the configured network prob
   expect(screen.queryByText('aiOps.status.ACTIVE')).toBeNull();
 });
 
+it.each(['TRIAL_REQUIRED', 'PENDING', 'RUNNING'] as const)('only offers a first trial when nothing is queued: %s', async status => {
+  vi.mocked(listOpsRules).mockResolvedValue(ok([{
+    ...rule, enabled: false, activeInstanceCount: 0, collectorTrial: { status },
+    instances: [{ agentId: 'host-a', probeId: 17, status: 'PAUSED' }],
+  }]));
+  render(<MemoryRouter><OpsRules planId={initialPlan.id} planEnabled /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /Disk usage/ }));
+  const trial = await screen.findByRole('button', { name: 'aiOps.trialRun' });
+  expect((trial as HTMLButtonElement).disabled).toBe(status !== 'TRIAL_REQUIRED');
+});
+
 it('replaces stale rule activity with an unknown status until the next successful read', async () => {
   let finishRetry!: (response: ReturnType<typeof ok<OpsRule[]>>) => void;
   const retry = new Promise<ReturnType<typeof ok<OpsRule[]>>>(resolve => { finishRetry = resolve; });

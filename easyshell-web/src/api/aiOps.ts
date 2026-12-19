@@ -260,7 +260,7 @@ export interface OpsRule extends OpsRuleInput {
   unit?: string;
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'expired' | null;
   collectorTrial?: {
-    status: 'PENDING' | 'RUNNING' | 'PASSED' | 'FAILED' | 'UNKNOWN' | 'SCOPE_CHANGED';
+    status: 'TRIAL_REQUIRED' | 'PENDING' | 'RUNNING' | 'PASSED' | 'FAILED' | 'UNKNOWN' | 'SCOPE_CHANGED';
     errorCode?: string | null;
   } | null;
   activeInstanceCount?: number;

@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "已批准周期采集，等试采结果。",
     "collectorReviewHint": "核对脚本、采集主机和周期。只有试采读数有效才会启用。",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "尚未发起试采",
       "PENDING": "等待试采",
       "RUNNING": "正在试采",
       "PASSED": "试采通过，等候启用",

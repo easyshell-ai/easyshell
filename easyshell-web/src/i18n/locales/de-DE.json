@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "Regelmäßige Erfassung genehmigt. Das Testergebnis steht aus.",
     "collectorReviewHint": "Prüfen Sie Skript, Hosts und Intervall. Die Erfassung wird erst nach einem gültigen Testmesswert aktiviert.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "Testlauf noch nicht gestartet",
       "PENDING": "Test ausstehend",
       "RUNNING": "Test läuft",
       "PASSED": "Test bestanden; Aktivierung steht aus",

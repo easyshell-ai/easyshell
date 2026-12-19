@@ -581,7 +581,10 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         yield Flux.just(toolCall("create-collector", "createOpsRule", Map.of("rule", definition)));
                     }
                     case "createOpsRule" -> {
-                        long id = json.readTree(tool.responseData()).required("id").asLong();
+                        var created = json.readTree(tool.responseData());
+                        assertThat(created.at("/collectorTrial/status").asText()).isEqualTo("TRIAL_REQUIRED");
+                        assertThat(frames).isEmpty();
+                        long id = created.required("id").asLong();
                         ruleId.complete(id);
                         yield Flux.just(toolCall("trial-collector", "tryOpsRule", Map.of("ruleId", id, "agentId", host)));
                     }

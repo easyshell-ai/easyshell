@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "주기적 수집을 승인했습니다. 시험 결과를 기다리는 중입니다.",
     "collectorReviewHint": "스크립트, 호스트, 수집 간격을 확인하세요. 유효한 시험값이 있어야 수집이 활성화됩니다.",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "시험 수집 시작 전",
       "PENDING": "시험 대기 중",
       "RUNNING": "시험 중",
       "PASSED": "시험 통과, 활성화 대기 중",

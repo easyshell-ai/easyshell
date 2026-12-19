@@ -208,6 +208,7 @@
     "collectorApprovedNotice": "定期収集を承認しました。試行の結果を待っています。",
     "collectorReviewHint": "スクリプト、ホスト、間隔を確認してください。有効な試行値を取得できた場合のみ収集を有効にします。",
     "collectorTrial": {
+      "TRIAL_REQUIRED": "試行は未開始です",
       "PENDING": "試行待ち",
       "RUNNING": "試行中",
       "PASSED": "試行成功・有効化待ち",
