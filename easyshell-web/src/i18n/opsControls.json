@@ -1,0 +1,12 @@
+{
+  "zh-CN": {"console":"控制台","plan":"计划","wake":"AI 唤醒","remove":"批量删除","impact":"将解除 {{subscriptions}} 项订阅，保留 {{shared}} 个共享监控。"},
+  "zh-TW": {"console":"控制台","plan":"計畫","wake":"AI 喚醒","remove":"批次刪除","impact":"將解除 {{subscriptions}} 項訂閱，保留 {{shared}} 個共用監控。"},
+  "en-US": {"console":"Console","plan":"Plan","wake":"AI wake","remove":"Delete selected","impact":"Subscriptions to detach: {{subscriptions}}. Shared monitors retained: {{shared}}."},
+  "de-DE": {"console":"Konsole","plan":"Plan","wake":"KI-Weckruf","remove":"Auswahl löschen","impact":"Zu lösende Abos: {{subscriptions}}. Gemeinsame Monitore bleiben erhalten: {{shared}}."},
+  "es-ES": {"console":"Consola","plan":"Plan","wake":"Activar IA","remove":"Eliminar selección","impact":"Suscripciones a desvincular: {{subscriptions}}. Monitores compartidos que se conservan: {{shared}}."},
+  "fr-FR": {"console":"Console","plan":"Plan","wake":"Réveil IA","remove":"Supprimer la sélection","impact":"Abonnements à détacher : {{subscriptions}}. Moniteurs partagés conservés : {{shared}}."},
+  "ja-JP": {"console":"コンソール","plan":"プラン","wake":"AI 起動","remove":"一括削除","impact":"{{subscriptions}} 件の購読を解除し、共有監視 {{shared}} 件は維持します。"},
+  "ko-KR": {"console":"콘솔","plan":"계획","wake":"AI 호출","remove":"선택 삭제","impact":"구독 {{subscriptions}}건을 해제하고 공유 모니터 {{shared}}개는 유지합니다."},
+  "pt-BR": {"console":"Console","plan":"Plano","wake":"Ativar IA","remove":"Excluir seleção","impact":"Assinaturas a desvincular: {{subscriptions}}. Monitores compartilhados mantidos: {{shared}}."},
+  "ru-RU": {"console":"Консоль","plan":"План","wake":"Вызов ИИ","remove":"Удалить выбранные","impact":"Будет отвязано подписок: {{subscriptions}}. Сохранено общих мониторов: {{shared}}."}
+}

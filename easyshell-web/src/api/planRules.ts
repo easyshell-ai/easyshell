@@ -1,6 +1,7 @@
 import type { ApiResponse } from '../types';
 import type { MonitorKind, PassiveInput, TriggerInput } from './monitor';
 import request from './request';
+import { planRevisions, type OpsPlan } from './aiOps';
 
 const planPath = (id: number) => `/v1/monitor/plans/${id}`;
 
@@ -14,6 +15,14 @@ export interface PlanImpact {
 
 export function getPlanImpact(id: number): Promise<ApiResponse<PlanImpact>> {
   return request.get(`${planPath(id)}/impact`);
+}
+
+export function previewPlanRemoval(plans: OpsPlan[]): Promise<ApiResponse<Pick<PlanImpact, 'token' | 'subscriptions' | 'sharedProbes'>>> {
+  return request.post('/v1/monitor/plans/impact', planRevisions(plans));
+}
+
+export function retirePlans(plans: OpsPlan[], token: string): Promise<ApiResponse<void>> {
+  return request.post('/v1/monitor/plans/retire', { plans: planRevisions(plans), token });
 }
 
 export function retirePlan(id: number, token: string, retireRules: boolean, retireProbes: boolean): Promise<ApiResponse<void>> {

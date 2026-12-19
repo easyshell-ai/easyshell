@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { switchOpsPlans, type OpsPlan } from '../../api/aiOps';
 import { getSessionEpoch } from '../../api/request';
 import { setPlanWake } from '../../api/monitor';
-import { getPlanImpact, retirePlan } from '../../api/planRules';
+import { getPlanImpact, previewPlanRemoval, retirePlan, retirePlans } from '../../api/planRules';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { monitorError } from '../monitor/monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
@@ -22,6 +22,49 @@ export function PlanWake({ plan, disabled, saved }: { plan: OpsPlan; disabled: b
     </span>
     {snapshot && <PlanLifecycleDialog plan={snapshot} close={() => setSnapshot(undefined)} saved={saved} />}
   </>;
+}
+
+function PlanNames({ plans }: { plans: OpsPlan[] }) {
+  return <ul style={{ maxHeight: '35dvh', overflow: 'auto', overflowWrap: 'anywhere' }}>
+    {plans.map(plan => <li key={plan.id}>{maskChatSecrets(plan.name)} · #{plan.id}</li>)}
+  </ul>;
+}
+
+export function PlanRemovalDialog({ plans, close, saved }: {
+  plans: OpsPlan[]; close: () => void; saved: () => void;
+}) {
+  const { t } = useTranslation();
+  const [epoch] = useState(getSessionEpoch);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  const load = useCallback(() => previewPlanRemoval(plans), [plans]);
+  const impact = useOpsResource(load);
+  const preview = impact.data;
+  const submit = async () => {
+    if (pending.current || !preview?.token || impact.stale || epoch !== getSessionEpoch()) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      const result = await retirePlans(plans, preview.token);
+      if (epoch !== getSessionEpoch()) return;
+      if (result.code === 200) message.success(t('common.deleteSuccess'));
+      else message.error(monitorError(t, result, 'planRules.changed'));
+    } catch {
+      if (epoch === getSessionEpoch()) message.warning(t('listTools.verify'));
+    } finally {
+      if (epoch === getSessionEpoch()) { close(); saved(); }
+    }
+  };
+  return <Modal open title={`${t('opsControls.remove')} (${plans.length})`} onOk={submit}
+    okText={t('common.delete')} okButtonProps={{ danger: true, disabled: !preview?.token || impact.stale }}
+    cancelText={t('common.cancel')} cancelButtonProps={{ autoFocus: true, disabled: saving }}
+    confirmLoading={saving} onCancel={() => { if (!pending.current) close(); }}>
+    <PlanNames plans={plans} />
+    {impact.error ? <Alert type="warning" showIcon title={t('planRules.changed')} /> : preview ? <>
+      <p>{t('opsControls.impact', { subscriptions: preview.subscriptions, shared: preview.sharedProbes })}</p>
+      <p>{t('planRules.history')}</p>
+    </> : <Skeleton active paragraph={{ rows: 2 }} />}
+  </Modal>;
 }
 
 export function PlanSwitchDialog({ plans, enabled, close, saved }: {
@@ -52,9 +95,7 @@ export function PlanSwitchDialog({ plans, enabled, close, saved }: {
   return <Modal open title={`${label} (${plans.length})`} onCancel={() => { if (!pending.current) close(); }}
     okText={label} cancelText={t('common.cancel')} confirmLoading={saving} cancelButtonProps={{ disabled: saving }} onOk={submit}>
     <p>{t(enabled ? 'listTools.enableNote' : 'listTools.pauseNote')}</p>
-    <ul style={{ maxHeight: '35dvh', overflow: 'auto', overflowWrap: 'anywhere' }}>
-      {plans.map(plan => <li key={plan.id}>{maskChatSecrets(plan.name)} · #{plan.id}</li>)}
-    </ul>
+    <PlanNames plans={plans} />
   </Modal>;
 }
 

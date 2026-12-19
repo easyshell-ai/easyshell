@@ -40,6 +40,7 @@ export function useOpsResource<T>(load: () => Promise<ApiResponse<T>>, interval?
   return {
     data: current?.data,
     loading: !settled && current?.data === undefined,
+    refreshing: !settled,
     error: settled && current.error,
     stale: current?.error === true,
     reload,

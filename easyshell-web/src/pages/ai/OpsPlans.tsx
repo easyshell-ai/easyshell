@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Dropdown, Modal, Space, Table, Tooltip } from 'antd';
+import { Alert, Button, Card, Checkbox, Dropdown, Modal, Space, Switch, Table, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import { useListTools } from '../../components/common/useListTools';
 import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
@@ -11,9 +11,9 @@ import OpsStats from './OpsStats';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
-import PlanLifecycleDialog, { PlanSwitchDialog } from './OpsPlanLifecycle';
+import PlanLifecycleDialog, { PlanRemovalDialog, PlanSwitchDialog } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
-import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions } from './opsPlanActions';
+import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions, usePlanSwitches } from './opsPlanActions';
 import './ops-plan-detail.css';
 
 const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
@@ -23,6 +23,8 @@ export default function OpsPlans() {
   const navigate = useNavigate();
   const mobile = useMediaQuery('(max-width: 991px)');
   const plans = useOpsResource(listOpsPlans, 5000);
+  const { saving, toggle } = usePlanSwitches(plans.reload);
+  const [removal, setRemoval] = useState<OpsPlan[]>();
   const [retiring, setRetiring] = useState<OpsPlan>();
   const [pageEditor, setEditor] = useState<{ plan: OpsPlan | null }>();
   const [params, setParams] = useSearchParams();
@@ -70,7 +72,8 @@ export default function OpsPlans() {
     if (!plans.error && page !== requestedPage) setPage(page, true);
   }, [page, plans.error, requestedPage, setPage]);
 
-  const locked = (plan: OpsPlan) => plans.stale || !!permissionIssue(plan) || plan.version == null || runningId != null;
+  const busy = plans.stale || plans.refreshing || !!saving || runningId != null;
+  const locked = (plan: OpsPlan) => busy || !!permissionIssue(plan) || plan.version == null;
   const selected = visiblePlans.filter(plan => selection.includes(plan.id) && !locked(plan));
   const batch = (enabled: boolean) => {
     const targets = selected.filter(plan => plan.enabled !== enabled);
@@ -101,31 +104,30 @@ export default function OpsPlans() {
     const { label, blocked } = setupAction(plan);
     const issue = plans.stale ? 'aiOps.plansUnavailable' : blocked;
     const editIssue = plan.autoApproveLevels?.length ? permissionIssue(plan) : undefined;
-    const status = configurationStatus(plan);
-    const showSetup = status === 'UNKNOWN' || activePlanStates.has(status ?? '')
-      || (plan.enabled && plan.autoConfigure !== false && (!status || status === 'FAILED'));
-    return <div className="ops-row-actions">
-      <Button type="text" size="small" disabled={locked(plan)} onClick={() => setChange({ plans: [plan], enabled: !plan.enabled })}>
-        {t(plan.enabled ? 'listTools.pause' : 'listTools.enable')}
-      </Button>
-      {showSetup ? <Tooltip title={issue ? t(issue) : undefined}>
-        <Button type="text" className="ops-row-action" size="small" loading={runningId === plan.id} disabled={!!issue || runningId != null}
-          onClick={() => void run(plan)}>{t(label)}</Button>
-      </Tooltip> : <Link className="ops-row-action" to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link>}
-      <Tooltip title={editIssue && t(editIssue)}>
-        <Button type="text" size="small" disabled={!!editIssue} onClick={() => setEditor({ plan })}>{t('common.edit')}</Button>
+    const pending = saving?.id === plan.id ? saving.field : undefined;
+    return <div className="ops-plan-controls">
+      <Tooltip title={t(plan.enabled ? 'listTools.pauseNote' : 'listTools.enableNote')}>
+        <label><span>{t('opsControls.plan')}</span>
+          <Switch size="small" checked={plan.enabled} disabled={locked(plan)} loading={pending === 'plan'}
+            aria-label={`${t('opsControls.plan')} · ${plan.name}`} onChange={() => void toggle(plan, 'plan')} />
+        </label>
+      </Tooltip>
+      <Tooltip title={t(!plan.enabled ? 'aiOps.planView.pausedTriggers' : plan.wakeEnabled ? 'planRules.pauseHint' : 'planRules.resumeHint')}>
+        <label><span>{t('opsControls.wake')}</span>
+          <Switch size="small" checked={plan.enabled && plan.wakeEnabled} disabled={locked(plan) || !plan.enabled} loading={pending === 'wake'}
+            aria-label={`${t('monitorRules.allowWake')} · ${plan.name}`} onChange={() => void toggle(plan, 'wake')} />
+        </label>
       </Tooltip>
       <Dropdown trigger={['click']} menu={{ items: [
-        showSetup ? { key: 'rules', label: <Link to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link> }
-          : { key: 'setup', label: t(label), title: issue ? t(issue) : undefined, disabled: !!issue || runningId != null, onClick: () => void run(plan) },
+        { key: 'rules', label: <Link to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link> },
+        { key: 'setup', label: t(label), title: issue ? t(issue) : undefined, disabled: !!issue || busy, onClick: () => void run(plan) },
+        { key: 'edit', label: t('common.edit'), title: editIssue && t(editIssue), disabled: !!editIssue || busy, onClick: () => setEditor({ plan }) },
         { type: 'divider' },
         { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'),
-          disabled: plans.stale || !!permissionIssue(plan), onClick: () => setRetiring(plan) },
+          disabled: locked(plan), onClick: () => setRetiring(plan) },
       ] }}>
-        <Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={`${t('common.actions')} · ${plan.name}`} />
+        <Button type="text" loading={runningId === plan.id} icon={<EllipsisOutlined />} aria-label={`${t('workspace.moreActions')} · ${plan.name}`} />
       </Dropdown>
-      {showSetup && blocked && blocked !== 'common.loading' && !plans.stale &&
-        <small className="ops-action-note">{t(blocked)}</small>}
     </div>;
   };
   const scope = (plan: OpsPlan) => [
@@ -136,7 +138,8 @@ export default function OpsPlans() {
 
   return <div className="ops-stack">
     {change && <PlanSwitchDialog {...change} close={() => setChange(undefined)} saved={() => { select([]); plans.reload(); }} />}
-    {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={plans.reload} />}
+    {removal && <PlanRemovalDialog plans={removal} close={() => setRemoval(undefined)} saved={() => { select([]); plans.reload(); }} />}
+    {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={() => { select([]); plans.reload(); }} />}
     <OpsStats items={[
       { label: t('aiOps.allPlans') },
       { label: t('security.schedules.enabled'), tone: 'active' as const },
@@ -149,7 +152,10 @@ export default function OpsPlans() {
       refresh={plans.reload} create={() => setEditor({ plan: null })} label={t('aiOps.newPlan')} />
     {selection.length > 0 && <Space wrap>
       <strong>{t('listTools.selected', { count: selected.length })}</strong>
-      {batch(false)}{batch(true)}<Button type="text" onClick={() => select([])}>{t('common.cancel')}</Button>
+      {batch(false)}{batch(true)}
+      <Button danger icon={<DeleteOutlined />} disabled={!selected.length || selected.length > 50 || selected.length !== selection.length}
+        onClick={() => setRemoval(selected)}>{t('opsControls.remove')} ({selected.length})</Button>
+      <Button type="text" onClick={() => select([])}>{t('common.cancel')}</Button>
       {selected.length > 50 && <span>{t('listTools.limit')}</span>}
     </Space>}
     {plans.error && <Alert showIcon type="error" title={t('aiOps.plansUnavailable')}
@@ -171,7 +177,7 @@ export default function OpsPlans() {
         <div className="ops-record-actions">{actions(plan)}</div>
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<OpsPlan> rowKey="id" loading={plans.loading} dataSource={visiblePlans} tableLayout="fixed"
-        scroll={{ x: 1080 }} rowSelection={{ selectedRowKeys: selection, onChange: select,
+        scroll={{ x: 920 }} rowSelection={{ selectedRowKeys: selection, onChange: select,
           getCheckboxProps: plan => ({ disabled: locked(plan), 'aria-label': plan.name }) }}
         locale={{ emptyText: empty }}
         pagination={{ current: page, pageSize: opsListPageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: nextPage => setPage(nextPage) }} columns={[
@@ -186,7 +192,7 @@ export default function OpsPlans() {
             {plan.enabled && <small>{configuration(plan)}</small>}
           </div> },
           { ...tools.column('updatedAt'), width: 168, render: (_, plan) => plan.updatedAt ? dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
-          { title: t('common.actions'), align: 'right', width: 292, render: (_, plan) => actions(plan) },
+          { title: t('common.actions'), align: 'right', width: 226, fixed: 'right', render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
     {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={closeEditor} />}>

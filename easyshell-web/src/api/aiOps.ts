@@ -126,10 +126,12 @@ export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
   return request.get(`${root}/plans`);
 }
 
+export function planRevisions(plans: OpsPlan[]) {
+  return plans.map(({ id, version, approvalRevision, wakeVersion }) => ({ id, version, approvalRevision, wakeVersion }));
+}
+
 export function switchOpsPlans(plans: OpsPlan[], enabled: boolean): Promise<ApiResponse<OpsPlan[]>> {
-  return request.put(`${root}/plans/enabled`, {
-    enabled, plans: plans.map(({ id, version, approvalRevision, wakeVersion }) => ({ id, version, approvalRevision, wakeVersion })),
-  });
+  return request.put(`${root}/plans/enabled`, { enabled, plans: planRevisions(plans) });
 }
 
 export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {

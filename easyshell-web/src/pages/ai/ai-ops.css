@@ -352,14 +352,29 @@ a.ops-setup-failed:hover { text-decoration: underline; }
   }
 }
 
-.ops-record-actions .ops-row-actions,
-.ops-row-actions .ops-action-note {
+.ops-record-actions .ops-row-actions {
   inline-size: 100%;
 }
-.ops-action-note {
+.ops-plan-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  inline-size: 100%;
+}
+.ops-plan-controls label {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 5px;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  white-space: nowrap;
   color: var(--es-color-text-secondary);
   font-size: var(--es-font-size-sm);
 }
+.ops-plan-controls label:has(.ant-switch:enabled) { cursor: pointer; }
+.ops-record .ops-plan-controls { justify-content: space-between; }
 
 .ops-toolbar-actions {
   display: flex;
@@ -467,10 +482,30 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 
 .ops-filter-bar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: minmax(340px, 2fr) repeat(3, minmax(0, 1fr));
   align-items: end;
   justify-content: start;
   gap: 8px 12px;
+}
+
+.ops-incident-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.ops-incident-search .es-list-tools {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  flex-wrap: nowrap !important;
+}
+.ops-incident-search .ant-space-item:first-child { flex: 1; min-inline-size: 0; }
+.ops-incident-search > .ant-btn { flex: none; }
+.ops-filter-bar .ops-filter-field { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 1250px) {
+  .ops-filter-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ops-incident-search { grid-column: 1 / -1; }
 }
 
 .ops-filter-bar > a {
@@ -969,9 +1004,9 @@ a.ops-setup-failed:hover { text-decoration: underline; }
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .ops-filter-bar > .ant-btn {
-    justify-self: end;
-  }
+  .ops-filter-field:last-of-type { grid-column: 1 / -1; }
+  .ops-incident-search > .ant-btn { min-inline-size: 44px; }
+  .ops-incident-search .ant-input-affix-wrapper { min-block-size: 44px; }
 
   .ops-work-toolbar .ant-btn,
   .ops-compact-row .ant-btn,

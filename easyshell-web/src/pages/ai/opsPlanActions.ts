@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { getOpsConfigurationSession, runOpsPlan, type OpsPlan } from '../../api/aiOps';
+import { getOpsConfigurationSession, runOpsPlan, switchOpsPlans, type OpsPlan } from '../../api/aiOps';
+import { message } from 'antd';
+import { setPlanWake } from '../../api/monitor';
+import { monitorError } from '../monitor/monitorError';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -11,6 +14,33 @@ import { useOpsResource } from '../../hooks/useOpsResource';
 import { operationError } from '../../i18n/visibleError';
 
 export const activePlanStates = new Set(['PENDING', 'QUEUED', 'INITIALIZING', 'STARTING', 'RUNNING', 'WAITING']);
+
+export function usePlanSwitches(reload: () => void) {
+  const { t } = useTranslation();
+  const pending = useRef(false);
+  const [saving, setSaving] = useState<{ id: number; field: 'plan' | 'wake' }>();
+  const toggle = async (plan: OpsPlan, field: 'plan' | 'wake') => {
+    if (pending.current || (field === 'wake' && !plan.enabled)) return;
+    const epoch = getSessionEpoch();
+    pending.current = true;
+    setSaving({ id: plan.id, field });
+    try {
+      const result = field === 'plan' ? await switchOpsPlans([plan], !plan.enabled)
+        : await setPlanWake(plan.id, plan.wakeVersion, !plan.wakeEnabled, false);
+      if (epoch !== getSessionEpoch()) return;
+      if (result.code !== 200) message.error(monitorError(t, result, 'aiOps.saveFailed'));
+      else if (field === 'plan' && !result.data?.some(item => item.id === plan.id && item.enabled === !plan.enabled)) {
+        message.warning(t('listTools.verify'));
+      }
+    } catch {
+      if (epoch === getSessionEpoch()) message.warning(t('listTools.verify'));
+    } finally {
+      pending.current = false;
+      if (epoch === getSessionEpoch()) { setSaving(undefined); reload(); }
+    }
+  };
+  return { saving, toggle };
+}
 
 function configurationSessionId(plan: OpsPlan): string | undefined {
   return plan.configuration?.sessionId || plan.initializationSessionId || undefined;

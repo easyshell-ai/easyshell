@@ -423,7 +423,11 @@ export default function OpsIncidents() {
     ].map((metric, index) => ({ ...metric, value: items.stale ? undefined : count(eventFilters[index]) }))}
       selected={eventFilters.indexOf(eventStatus)} onSelect={index => setFilter('eventStatus', eventFilters[index])} />
     <div className="ops-filter-bar">
-      {toolbar}
+      <div className="ops-incident-search">
+        {toolbar}
+        <Button type="text" icon={<ReloadOutlined aria-hidden />} aria-label={t('common.refresh')}
+          title={t('common.refresh')} onClick={items.reload} />
+      </div>
       <div className="ops-filter-field">
         <span>{t('aiOps.plan')}</span>
         <Select allowClear showSearch={{ optionFilterProp: 'label' }} aria-label={t('aiOps.filterPlan')} placeholder={t('aiOps.allPlans')}
@@ -442,7 +446,6 @@ export default function OpsIncidents() {
           value={repairStatus} onChange={value => setFilter('repairStatus', value)}
           options={repairFilters.map(value => ({ value, label: t(`aiOps.status.${value}`) }))} />
       </div>
-      <Button type="text" icon={<ReloadOutlined aria-hidden />} onClick={items.reload}>{t('common.refresh')}</Button>
       {filteredPlanPath && <Link to={filteredPlanPath}>{t('aiOps.openPlan')}</Link>}
     </div>
     {items.error && <Alert showIcon type="error" title={t('aiOps.incidentsUnavailable')}

@@ -26,8 +26,8 @@ test('workspace: jump across sessions, tools and hosts with a persistent pane wi
   await input.press('Enter');
   await expect(page.locator('.workspace-conversation-title')).toHaveText(session.title);
   await expect(page).toHaveURL(/workspace=71/);
-  await page.locator('.es-quick-tools').getByRole('button', { name: '监控' }).click();
-  await expect(page).toHaveURL(/\/monitor$/);
+  await page.locator('.es-quick-tools').getByRole('button', { name: '文件' }).click();
+  await expect(page).toHaveURL(/\/files$/);
   await page.locator('.es-resume button').click();
   await expect(page).toHaveURL(/session=s-1&workspace=71/);
   await expect(page.locator('.workspace-session-select[aria-current="page"]')).toContainText(session.title);

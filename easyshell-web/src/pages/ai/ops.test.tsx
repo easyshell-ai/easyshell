@@ -23,7 +23,7 @@ import {
   createMonitorProbe, getMonitorCleanupSettings, getMonitorPage, getMonitorProbe, getMonitorProbes, getMonitorRuns, getMonitorSeries,
   getPlanTriggers, saveMonitorCleanupSettings, saveMonitorProbeRetention, setPlanWake, setSubscriptionEnabled, type MonitorRow, type RuleView,
 } from '../../api/monitor';
-import { changePlanCondition, detachSubscription, getPlanImpact, resolvePlanSource, retirePlan } from '../../api/planRules';
+import { changePlanCondition, detachSubscription, getPlanImpact, resolvePlanSource, retirePlan, previewPlanRemoval, retirePlans } from '../../api/planRules';
 import { planRulePath } from '../monitor/monitorLocation';
 import { matchesPlanSave } from './opsPlanSave';
 import { opsProbeWakeup } from './opsProbeWakeup';
@@ -51,7 +51,7 @@ vi.mock('../../api/monitor', async importOriginal => ({
 }));
 vi.mock('../../api/planRules', () => ({
   changePlanCondition: vi.fn(), detachSubscription: vi.fn(), getPlanImpact: vi.fn(),
-  resolvePlanSource: vi.fn(), retirePlan: vi.fn(),
+  resolvePlanSource: vi.fn(), retirePlan: vi.fn(), previewPlanRemoval: vi.fn(), retirePlans: vi.fn(),
 }));
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
@@ -391,13 +391,58 @@ it('detaches only the selected subscription and never treats a sibling as a repl
   expect(screen.getByRole('button', { name: 'HTTP 500' }).getAttribute('aria-expanded')).toBe('false');
 });
 
+async function planMenu(label: string) {
+  fireEvent.click(await screen.findByRole('button', { name: /workspace.moreActions · Web availability/ }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+}
+
+it('toggles wake independently and locks both controls until the plan refreshes', async () => {
+  const muted = { ...initialPlan, wakeEnabled: false, wakeVersion: 8 };
+  vi.mocked(listOpsPlans).mockResolvedValueOnce(ok([initialPlan])).mockResolvedValueOnce(ok([muted]))
+    .mockResolvedValue(ok([{ ...muted, enabled: false }]));
+  vi.mocked(setPlanWake).mockResolvedValue(ok(undefined));
+  vi.mocked(switchOpsPlans).mockResolvedValue(ok([{ ...muted, enabled: false }]));
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  const wake = await screen.findByRole<HTMLButtonElement>('switch', { name: /monitorRules.allowWake/ });
+  fireEvent.click(wake);
+  fireEvent.click(wake);
+  await screen.findByText('listTools.muted');
+  expect(setPlanWake).toHaveBeenCalledExactlyOnceWith(4, 7, false, false);
+  fireEvent.click(screen.getByRole('switch', { name: /opsControls.plan/ }));
+  await screen.findByText('aiOps.paused');
+  expect(switchOpsPlans).toHaveBeenCalledExactlyOnceWith([muted], false);
+  expect(wake.disabled).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('requires a matching batch preview and sends one retirement for the entire selection', async () => {
+  const plans = [initialPlan, { ...initialPlan, id: 5, name: 'Second plan', enabled: false }];
+  vi.mocked(listOpsPlans).mockResolvedValue(ok(plans));
+  vi.mocked(previewPlanRemoval).mockResolvedValue(ok({ token: 'both', subscriptions: 2, sharedProbes: 1 }));
+  vi.mocked(retirePlans).mockResolvedValue(ok(undefined));
+  render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  for (const plan of plans) fireEvent.click(await screen.findByRole('checkbox', { name: plan.name }));
+  fireEvent.click(screen.getByRole('button', { name: /opsControls.remove/ }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await dialog.findByText('opsControls.impact');
+  expect(dialog.getAllByRole('listitem')).toHaveLength(2);
+  expect(retirePlans).not.toHaveBeenCalled();
+  const submit = dialog.getByRole('button', { name: 'common.delete' });
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  await waitFor(() => expect(retirePlans).toHaveBeenCalledExactlyOnceWith(plans, 'both'));
+  expect(retirePlan).not.toHaveBeenCalled();
+});
+
 it.each([true, false])('switches only eligible selected plans, enabled=%s', async enabled => {
   const plans = [initialPlan, { ...initialPlan, id: 5, name: 'Other plan', enabled: false }];
   vi.mocked(listOpsPlans).mockResolvedValue(ok(plans));
   vi.mocked(switchOpsPlans).mockResolvedValue(ok(plans.map(plan => ({ ...plan, enabled }))));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   for (const plan of plans) fireEvent.click(await screen.findByRole('checkbox', { name: plan.name }));
-  expect(screen.queryByRole('switch', { name: /monitorRules.allowWake/ })).toBeNull();
+  const pausedWake = screen.getByRole<HTMLButtonElement>('switch', { name: /monitorRules.allowWake · Other plan/ });
+  expect(pausedWake.disabled).toBe(true);
+  expect(pausedWake.getAttribute('aria-checked')).toBe('false');
   fireEvent.click(screen.getByRole('button', { name: enabled ? /listTools.enableBatch/ : /listTools.pauseBatch/ }));
   const dialog = within(await screen.findByRole('dialog'));
   fireEvent.click(dialog.getByRole('button', { name: enabled ? 'listTools.enable' : 'listTools.pause' }));
@@ -723,7 +768,7 @@ it('keeps a lost pause editable until a retry is confirmed by reading the update
   vi.mocked(saveOpsPlan).mockRejectedValue(new Error('Response lost'));
   vi.mocked(getOpsPlan).mockResolvedValueOnce(ok(original)).mockResolvedValueOnce(ok({ ...original, enabled: false }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
+  await planMenu('common.edit');
   const dialog = within(await screen.findByRole('dialog'));
   fireEvent.click(dialog.getByRole('switch', { name: 'monitor.enabled' }));
   const submit = await dialog.findByRole<HTMLButtonElement>('button', { name: 'aiOps.savePaused' });
@@ -807,7 +852,7 @@ it('preserves a legacy cluster plan’s explicit probe binding and notification 
   vi.mocked(saveOpsPlan).mockResolvedValue(ok(savedPlan));
   vi.mocked(getOpsPlan).mockResolvedValue(ok(savedPlan));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
+  await planMenu('common.edit');
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'API availability' } });
   fireEvent.change(screen.getByRole('textbox', { name: 'aiOps.objective' }), { target: { value: 'Keep the API available' } });
@@ -937,7 +982,7 @@ it('restores the original scope and binding without reverting the edited name', 
   vi.mocked(saveOpsPlan).mockResolvedValue(ok(mapped));
   vi.mocked(getOpsPlan).mockResolvedValue(ok(mapped));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
+  await planMenu('common.edit');
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   const name = screen.getByLabelText('aiOps.name') as HTMLInputElement;
   fireEvent.change(name, { target: { value: 'New name for the same plan' } });
@@ -961,7 +1006,7 @@ it('only reads the original session for an uncertain start even when a later rea
     planId: plan.id, planName: plan.name, planDeleted: false, configuration: { ...configuration, status: 'CANCELLED' },
   }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.initializationSession' }));
+  await planMenu('aiOps.initializationSession');
   expect(await screen.findByRole('heading', { name: configuration.sessionId })).toBeTruthy();
   expect(getOpsConfigurationSession).toHaveBeenCalledExactlyOnceWith(configuration.sessionId);
   expect(runOpsPlan).not.toHaveBeenCalled();
@@ -977,7 +1022,7 @@ it('opens the existing configuration but never claims a different tab’s start 
     approvals: { version: 3, approvalRevision: 5, levels: [] },
   }));
   const first = render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByText('aiOps.continueSetup'));
+  await planMenu('aiOps.continueSetup');
   expect(await screen.findByRole('heading', { name: 'ops_config_original' })).toBeTruthy();
   expect(getOpsConfigurationSession).toHaveBeenCalledExactlyOnceWith('ops_config_original');
   expect(runOpsPlan).not.toHaveBeenCalled();
@@ -988,7 +1033,7 @@ it('opens the existing configuration but never claims a different tab’s start 
   vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan,
     configuration: { sessionId: 'ops_config_accepted', status: 'RUNNING' } }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: /aiOps\.aiSetup/ }));
+  await planMenu('aiOps.aiSetup');
   expect(await screen.findByText('aiOps.setupRequestUnknown')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'ops_config_accepted' })).toBeNull();
   expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(4, 3);
@@ -1092,7 +1137,7 @@ it('removes an existing explicit mapping when a plan is switched to network-only
   vi.mocked(listOpsPlans).mockResolvedValue(ok([mapped]));
   vi.mocked(saveOpsPlan).mockResolvedValue(ok({ ...mapped, targetType: null, targetIds: [], networkProbes: [] }));
   render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
+  await planMenu('common.edit');
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'Network-only watch' } });
   fireEvent.click(screen.getByText('aiOps.linkNetworkMonitors'));

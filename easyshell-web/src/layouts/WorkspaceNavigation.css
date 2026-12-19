@@ -131,19 +131,28 @@
   padding: 6px 10px max(8px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--es-color-border-secondary);
 }
-.es-quick-tools { display: flex; gap: 4px; }
+.es-quick-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; container-type: inline-size; }
 .es-quick-tools button {
-  flex: 1;
+  min-inline-size: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--es-color-text-secondary);
   padding: 6px 10px;
   min-height: 36px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   font-size: 13px;
 }
-.es-quick-tools .anticon { font-size: 16px; }
+.es-quick-tools button > span:last-child, .es-open-switcher > span:not(.anticon) {
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.es-quick-tools .anticon { font-size: 16px; flex: none; }
+@container (max-width: 228px) {
+  .es-quick-tools button { gap: 4px; padding-inline: 4px; justify-content: center; }
+}
 .es-open-switcher kbd {
   margin-inline-start: auto;
   white-space: nowrap;

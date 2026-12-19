@@ -122,15 +122,15 @@ export default function WorkspaceNavigation({
       </div>}
       <div className="workspace-sidebar-footer">
         {mode.key === 'chat' && <div className="es-quick-tools" role="group" aria-label={t('nav.group.common_tools')}>
-          <button type="button" aria-label={t('nav.terminal')} onClick={() => onNavigate('/terminal')}>
-            <CodeOutlined />{t('nav.terminal')}
-          </button>
-          <button type="button" aria-label={t('nav.monitor')} onClick={() => onNavigate('/monitor')}>
-            <LineChartOutlined />{t('nav.monitor')}
-          </button>
+          {(['/terminal', '/files'] as const).map(path => {
+            const label = t(path === '/terminal' ? 'opsControls.console' : 'nav.files');
+            return <button type="button" key={path} title={label} aria-label={label} onClick={() => onNavigate(path)}>
+              {icons[path]}<span>{label}</span>
+            </button>;
+          })}
         </div>}
         <button type="button" className="es-open-switcher" onClick={onSearch}>
-          <AppstoreOutlined />{t('nav.rail.all')}
+          <AppstoreOutlined /><span title={t('nav.rail.all')}>{t('nav.rail.all')}</span>
           {!mobile && <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>}
         </button>
         <div className="workspace-version">

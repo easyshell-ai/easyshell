@@ -12,6 +12,7 @@ import opsPlanForm from './opsPlanForm.json';
 import { scheduledRuns } from './scheduledRuns';
 import { calendarLabels } from './scheduleCalendar';
 import listTools from './listTools.json';
+import opsControls from './opsControls.json';
 
 export type SupportedLanguage =
   | 'zh-CN' | 'zh-TW' | 'en-US'
@@ -67,6 +68,7 @@ export async function loadLocale(language: SupportedLanguage): Promise<Record<st
   return {
     ...(await localeLoaders[language]()).default,
     listTools: listTools[language],
+    opsControls: opsControls[language],
     aiInventoryCapabilities: aiInventoryCapabilitiesFor(language),
     classificationGuide: classificationGuideFor(language),
     inventoryAudit: inventoryAuditFor(language),
