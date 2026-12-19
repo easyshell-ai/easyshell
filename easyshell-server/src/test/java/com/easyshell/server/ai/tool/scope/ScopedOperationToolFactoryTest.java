@@ -248,7 +248,10 @@ class ScopedOperationToolFactoryTest {
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",
                 List.of(new TaskTargetSnapshot.Target("host", 6L)))));
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskOutput"), "{\"taskId\":\"task\"}"));
-        assertThrows(RuntimeException.class, () -> invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}"));
+        var denied = ServerToolInvocation.capture("read", context, "getTaskDetail",
+                () -> tool("getTaskDetail").call("{\"taskId\":\"task\"}"));
+        assertNotNull(denied.failure());
+        assertEquals("TASK_READ_FORBIDDEN", denied.outcome().code());
         verifyNoInteractions(reads);
     }
 

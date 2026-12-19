@@ -593,7 +593,11 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         yield Flux.just(toolCall("read-trial", "readOpsRuleSample", Map.of("ruleId", ruleId.join(), "agentId", host)));
                     }
                     case "readOpsRuleSample" -> {
-                        assertThat(json.readTree(tool.responseData()).required("status").asText()).isEqualTo("HEALTHY");
+                        var reading = json.readTree(tool.responseData());
+                        assertThat(reading.required("status").asText()).isEqualTo("HEALTHY");
+                        assertThat(reading.required("observedAt").isTextual()).isTrue();
+                        assertThat(reading.at("/metrics/value/value").asDouble()).isEqualTo(42);
+                        assertThat(reading.at("/metrics/value/unit").asText()).isEqualTo(custom ? "h" : "%");
                         yield Flux.just(toolCall("enable-collector", "setOpsRuleEnabled",
                                 Map.of("ruleId", ruleId.join(), "enabled", true, "reason", "Trial produced a valid value")));
                     }
@@ -1033,6 +1037,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 case "inspectOpsNetworkMonitor" -> {
                     var result = json.readTree(tool.responseData());
                     assertThat(result.path("trialPassed").asBoolean()).isTrue();
+                    assertThat(result.at("/sample/metrics/status_code/value").isNumber()).isTrue();
                     yield Flux.just(toolCall("enable-native", "setOpsNetworkMonitorEnabled", Map.of(
                             "probeId", created.join(), "enabled", true, "reason", "Current revision measured status")));
                 }
@@ -1307,8 +1312,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
                     assertThat(result.responseData()).doesNotContain("authorization", "releaseBasis");
                     var local = json.readTree(result.responseData()).required("experiences").required(0);
                     assertThat(local.required("hostId").asText()).isEqualTo(host);
-                    // Keep testing the original approval after a successful reuse publishes another experience.
                     originalExperience.compareAndSet(0, local.required("id").asLong());
+                    assertThat(local.required("id").asLong()).isEqualTo(originalExperience.get());
                     return Flux.just(toolCall("reuse-test", "reuseOpsRepair", Map.of("experienceId", originalExperience.get())));
                 }
                 if (!(prompt.getOptions() instanceof ToolCallingChatOptions options)

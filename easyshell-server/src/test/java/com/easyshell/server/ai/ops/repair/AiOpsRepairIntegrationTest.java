@@ -5,6 +5,7 @@ import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.ops.AiOpsAutoApproval;
 import com.easyshell.server.ai.ops.OpsApprovalWait;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
@@ -649,10 +650,16 @@ class AiOpsRepairIntegrationTest {
         var listed = readTool(noGrant, "listOpsRepairExperience").required("experiences");
         assertThat(listed.required(0).required("scope").asText()).isEqualTo("HOST");
         for (var item : listed) {
-            assertThatThrownBy(() -> reuseTool(noGrant, "experienceId", item.required("id").asLong()))
-                    .hasStackTraceContaining("not eligible for reuse");
+            var result = captureReuse(noGrant, "experienceId", item.required("id").asLong());
+            assertThat(result.failure()).hasStackTraceContaining("not eligible for reuse");
+            assertThat(result.outcome().status()).isEqualTo(ToolOutcome.Status.REJECTED);
+            assertThat(result.outcome().code()).isEqualTo("REPAIR_REUSE_NOT_GRANTED");
         }
         assertThat(library.details(peer, noGrant.binding().incidentId()).verification()).isNull();
+        var fresh = propose(noGrant).admission();
+        assertThat(fresh.status()).isEqualTo("WAITING_CONFIRMATION");
+        assertThat(fresh.confirmationTaskId()).isNotBlank().isNotEqualTo(copy.confirmationTaskId());
+        assertThat(fresh.taskId()).isNull();
         assertThat(sent).isEmpty();
     }
 
@@ -937,6 +944,13 @@ class AiOpsRepairIntegrationTest {
     }
 
     private AiOpsRepairService.Admission reuseTool(Incident incident, String key, long id) throws Exception {
+        var captured = captureReuse(incident, key, id);
+        if (captured.failure() != null) throw captured.failure();
+        assertThat(captured.value()).doesNotContain("authorization", "releaseBasis");
+        return json.readValue(captured.value(), AiOpsRepairService.Admission.class);
+    }
+
+    private ServerToolInvocation.Captured<String> captureReuse(Incident incident, String key, long id) throws Exception {
         var binding = incident.binding();
         var callback = Arrays.stream(tools.callbacks(incident.context(), binding.planId(), binding.incidentId(),
                         binding.agentId(), binding.generation()))
@@ -945,9 +959,7 @@ class AiOpsRepairIntegrationTest {
         String invocation = UUID.randomUUID().toString();
         String input = json.writeValueAsString(Map.of(key, id));
         invocations.recordCall(incident.context(), UUID.randomUUID().toString(), invocation, "reuseOpsRepair", input);
-        String result = ServerToolInvocation.call(invocation, incident.context(), "reuseOpsRepair", () -> callback.call(input));
-        assertThat(result).doesNotContain("authorization", "releaseBasis");
-        return json.readValue(result, AiOpsRepairService.Admission.class);
+        return ServerToolInvocation.capture(invocation, incident.context(), "reuseOpsRepair", () -> callback.call(input));
     }
 
     private AiOpsRepairService.Admission reuse(Incident incident, long id) {

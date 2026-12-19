@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.ops.repair;
 
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Condition;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Scope;
@@ -9,6 +10,7 @@ import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.DispatchSource;
@@ -102,9 +104,15 @@ public class AiOpsRepairService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Admission reuseExperience(AiToolContext context, Binding binding, String invocation, long experienceId) {
         var scope = requireToolScope(context, binding, true);
-        long grant = store.grantForExperience(binding, experienceId)
-                .orElseThrow(() -> unavailable("Host experience is not eligible for reuse"));
-        return reuse(context, binding, invocation, grant, scope);
+        var grant = store.grantForExperience(binding, experienceId);
+        if (grant.isEmpty()) {
+            // Only a fresh, unadmitted call can prove that no dispatch occurred.
+            if (store.byInvocation(invocation).isEmpty()) {
+                ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "REPAIR_REUSE_NOT_GRANTED");
+            }
+            throw unavailable("Host experience is not eligible for reuse");
+        }
+        return reuse(context, binding, invocation, grant.get(), scope);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

@@ -5,6 +5,7 @@ import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -187,6 +188,43 @@ class LongAgentExecutionTest {
                         .doesNotContain("private-after-commit"));
         verify(mutation, times(1)).call("{}");
         verify(model, times(2)).stream(any(Prompt.class));
+    }
+
+    @Test void explicitReuseRefusalAllowsANewProposalInTheSameTurn() throws Exception {
+        var reuse = callback("reuseOpsRepair");
+        var proposal = callback("proposeOpsRepair");
+        when(reuse.call("{}")).thenAnswer(call -> {
+            ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "REPAIR_REUSE_NOT_GRANTED");
+            throw new IllegalStateException("private grant details");
+        });
+        var request = new OrchestratorRequest();
+        var context = new AiToolContext(7L, "ip", "repair", new AiToolContext.Global());
+        request.setSessionId(context.sessionId());
+        request.setToolContext(context);
+        var run = new OrchestrationRun();
+        run.bindSession(context.sessionId(), null);
+        run.bindExecutionMode(context.executionMode());
+        run.bindInteractiveToolContext(context);
+        request.setRun(run);
+        var model = mock(ChatModel.class);
+        var rounds = new AtomicInteger();
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            int n = rounds.incrementAndGet();
+            if (n == 2) {
+                Prompt prompt = invocation.getArgument(0);
+                assertThat(prompt.getInstructions()).last()
+                        .isInstanceOfSatisfying(org.springframework.ai.chat.messages.ToolResponseMessage.class,
+                                response -> assertThat(response.getResponses()).singleElement().satisfies(result ->
+                                        assertThat(result.responseData()).contains("REPAIR_REUSE_NOT_GRANTED", "REJECTED")
+                                                .doesNotContain("private grant details")));
+            }
+            return Flux.just(ModelReply.completed(n > 2 ? new AssistantMessage("done") : AssistantMessage.builder()
+                    .content("").toolCalls(List.of(new AssistantMessage.ToolCall("call-" + n, "function",
+                            n == 1 ? "reuseOpsRepair" : "proposeOpsRepair", "{}"))).build()));
+        });
+        LoopFixture.run(engine(), request, model, "task", reuse, proposal);
+        verify(reuse).call("{}");
+        verify(proposal).call("{}");
     }
 
     @Test void unknownWriteFencesSiblingsAndFreshCallsButStillPermitsVerification() throws Exception {

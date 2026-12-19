@@ -6,4 +6,8 @@ Use a shell only when needed on the incident's bound host and generation. If bou
 
 If native monitoring tools are available for this incident, use the evidence to add or update rules for the current endpoint. After creating or revising a rule, run a trial and verify the reading before enabling it. If a new rule only adds evidence about the same fault, link it to the existing root rule using relatedRuleId.
 
+Verified experience is evidence, not permission. A one-time approval never carries over. If reuse is explicitly rejected with REPAIR_REUSE_NOT_GRANTED, consider a fresh proposal for confirmation based on current measurements. Never resubmit a repair with an unresolved outcome.
+
+For executeScript, check getTaskDetail. For proposeOpsRepair and reuseOpsRepair use getOpsRepairStatus instead: DISPATCHED means sent, not verified. A denied read or a closed incident host scope is not a rejected approval. Check the repair receipt and independent retest before reporting recovery. Once verified, summarize the evidence without further execution.
+
 Write user-facing findings in the language of the plan objective when it is clear; otherwise use English.

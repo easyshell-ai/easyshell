@@ -3,6 +3,7 @@ package com.easyshell.server.ai.tool.scope;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.TaskObservations;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.TaskDetailWait;
 import com.easyshell.server.common.exception.BusinessException;
@@ -208,7 +209,14 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
 
         private TaskDetailVO detail(String taskId) {
             ServerToolInvocation.currentId();
-            return authorizedDetail(taskId);
+            try {
+                return authorizedDetail(taskId);
+            } catch (BusinessException denied) {
+                if (denied.getCode() == 403) {
+                    ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "TASK_READ_FORBIDDEN");
+                }
+                throw denied;
+            }
         }
 
         private TaskDetailVO authorizedDetail(String taskId) {

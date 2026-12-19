@@ -105,6 +105,7 @@ public class AiOpsRepairTools {
                 trusted plan monitor data. Additional cause predicates narrow reuse. Every metric is
                 measured by the platform; do not supply observations. Use scriptContent, an existing scriptId,
                 or scriptVersionId from an experience to copy the exact version without inheriting approval.
+                After dispatch check getOpsRepairStatus, not getTaskDetail, for the receipt and retest.
                 """)
         public String proposeOpsRepair(String title, String cause,
                 @ToolParam(required = false) String scriptContent, @ToolParam(required = false) Long scriptId,
@@ -120,7 +121,10 @@ public class AiOpsRepairTools {
         @Tool(description = """
                 Reuse an original verified HOST experience from listOpsRepairExperience by its id.
                 The server checks the current user's permission and exact monitor predicates.
+                Verified experience alone is not permission. REPAIR_REUSE_NOT_GRANTED means this call
+                did not dispatch. If repair is warranted, proposeOpsRepair can request confirmation.
                 Cluster and general references are proposal-only. Never retry an unknown result.
+                After dispatch use getOpsRepairStatus for the receipt and independent retest.
                 """)
         public String reuseOpsRepair(long experienceId) {
             return toolJson(repairs.reuseExperience(context, binding, invocation("reuseOpsRepair"), experienceId));
@@ -133,7 +137,7 @@ public class AiOpsRepairTools {
         }
 
         @Tool(description = """
-                List verified local experience, then relevant cluster and general references.
+                List local verified proposals before derived runs, then cluster and general references.
                 References may be used to propose another repair; they do not transfer any authorization.
                 """)
         public String listOpsRepairExperience() {

@@ -89,9 +89,10 @@ public class AiOpsRepairLibrary {
     public References references(AiToolContext context, Binding binding) {
         var scope = repairs.requireToolScope(context, binding, false);
         var mapper = experience(binding.actorId());
+        // A successful reuse is also published. Keep original proposals ahead of derived runs.
         var matches = new ArrayList<>(store.jdbc.query(EXPERIENCES + """
                 WHERE e.scope_kind='HOST' AND a.agent_id=? AND a.generation=?
-                ORDER BY e.id DESC LIMIT 20
+                ORDER BY CASE WHEN a.pending_task_id IS NULL THEN 1 ELSE 0 END, e.id DESC LIMIT 20
                 """, mapper, binding.agentId(), binding.generation()));
         if (!scope.clusterIds().isEmpty()) {
             var ids = scope.clusterIds().stream().sorted().toList();

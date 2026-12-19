@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import org.springframework.ai.tool.execution.ToolCallResultConverter;
 
 import java.lang.reflect.Type;
@@ -12,7 +13,8 @@ import java.lang.reflect.Type;
  */
 public final class Jackson2ToolResultConverter implements ToolCallResultConverter {
 
-    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules()
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     @Override
     public String convert(Object result, Type returnType) {

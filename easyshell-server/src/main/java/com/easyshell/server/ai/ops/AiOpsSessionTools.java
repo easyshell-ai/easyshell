@@ -2,6 +2,7 @@ package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.orchestrator.ToolOutcome;
+import com.easyshell.server.ai.tool.Jackson2ToolResultConverter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
@@ -191,7 +192,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
                             ? scope.plan().definition().targetIds() : List.of());
         }
 
-        @Tool(description = "Read the latest trigger metric of a network probe explicitly linked to this plan. This does not send traffic.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Read the latest trigger metric of a network probe explicitly linked to this plan. This does not send traffic.")
         public AiOpsRules.Sample readOpsNetworkProbe(@ToolParam(description = "Existing linked probe ID") long probeId) {
             return networkSample(context, probeId);
         }
@@ -306,7 +308,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
             return new IncidentReadout(incidents.detail(incident.id()), latest, visibleNetworkProbes(scope));
         }
 
-        @Tool(description = "Read the latest recorded result of a network probe explicitly mapped to this incident's current host. If the incident has no execution host, only its triggering probe can be read. This does not send traffic.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Read only network probes from readOpsIncident.linkedProbeIds. Use readOpsRuleSample for host rules. This does not send traffic.")
         public AiOpsRules.Sample readOpsNetworkProbe(@ToolParam(description = "Existing linked probe ID") long probeId) {
             return networkSample(context, probeId);
         }
@@ -326,7 +329,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
             return rules.detail(0, ruleId, context);
         }
 
-        @Tool(description = "Read the latest sample or trial failure for the current version of an in-scope rule and host. Does not run a command.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Read the latest sample or trial failure for the current version of an in-scope rule and host. Does not run a command.")
         public AiOpsRules.Sample readOpsRuleSample(long ruleId, @ToolParam(required = false) String agentId) {
             return rules.sample(0, ruleId, agentId, context);
         }
@@ -375,7 +379,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
             return nativeMonitors.list(0, context);
         }
 
-        @Tool(description = "Inspect an owned monitor's condition, declared metric, current-revision sample or trial failure, lock state and recent changes. A queued trial is not a result; check trialPassed before enabling.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Inspect an owned monitor's condition, declared metric, current-revision sample or trial failure, lock state and recent changes. A queued trial is not a result; check trialPassed before enabling.")
         public NativeMonitor inspectOpsNetworkMonitor(long probeId) {
             return nativeMonitors.detail(0, probeId, context);
         }
@@ -405,7 +410,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     public class NativeWrite {
         private final AiToolContext context;
 
-        @Tool(description = "Replace an owned and unlocked monitor's full definition. This pauses it and requires a new trial, read and enable. The existing and proposed endpoints must both be in scope.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Replace an owned and unlocked monitor's full definition. This pauses it and requires a new trial, read and enable. The existing and proposed endpoints must both be in scope.")
         public NativeMonitor updateOpsNetworkMonitor(long probeId, NativeMonitorInput monitor) {
             return nativeMonitors.update(0, probeId, context.userId(), monitor, context);
         }
@@ -415,7 +421,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
             return nativeMonitors.run(0, probeId, context);
         }
 
-        @Tool(description = "Enable an owned monitor only after its current disabled revision has a finite trial value for the declared metric, or pause it.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Enable an owned monitor only after its current disabled revision has a finite trial value for the declared metric, or pause it.")
         public NativeMonitor setOpsNetworkMonitorEnabled(long probeId, boolean enabled, String reason) {
             return nativeMonitors.enabled(0, probeId, context.userId(), new EnableRule(enabled, reason), context);
         }
@@ -425,7 +432,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     public class NativeManage {
         private final AiToolContext context;
 
-        @Tool(description = "Create a disabled native monitor. Copy target exactly from the plan's authorized networkTargets or the current network incident. HTTP and BANDWIDTH use a URL; TCP uses host:port; PING uses a host. Set one numeric condition and a reason. No raw config, script, or separate port.")
+        @Tool(resultConverter = Jackson2ToolResultConverter.class,
+                description = "Create a disabled native monitor. Copy target exactly from the plan's authorized networkTargets or the current network incident. HTTP and BANDWIDTH use a URL; TCP uses host:port; PING uses a host. Set one numeric condition and a reason. No raw config, script, or separate port.")
         public NativeMonitor createOpsNetworkMonitor(@ToolParam(description = "name, kind, exact target, metric, comparator (GT/GTE/LT/LTE/EQ), threshold, intervalSeconds (5–86400), timeoutSeconds (1–120), reason") NativeMonitorInput monitor) {
             return nativeMonitors.create(0, context.userId(), monitor, context);
         }

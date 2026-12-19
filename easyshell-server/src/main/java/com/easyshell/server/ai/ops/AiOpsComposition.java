@@ -2,6 +2,7 @@ package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairTools;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.service.WorkspaceTargetResolver;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -9,6 +10,7 @@ import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks;
 import com.easyshell.server.ai.tool.scope.ScopedReadToolFactory;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
@@ -108,7 +110,13 @@ class AiOpsComposition {
         @Override public String call(String input, ToolContext context) { return invoke(() -> delegate.call(input, context)); }
 
         private String invoke(Supplier<String> callback) {
-            check.run();
+            try {
+                check.run();
+            } catch (BusinessException closed) {
+                ServerToolInvocation.report(ToolOutcome.Status.REJECTED, "INCIDENT_HOST_SCOPE_UNAVAILABLE");
+                throw closed;
+            }
+            // A later loss of scope cannot prove that the delegate did not dispatch.
             String result = callback.get();
             check.run();
             return result;
