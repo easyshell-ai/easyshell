@@ -41,6 +41,17 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ToolDispatchLoopTest {
+    @Test
+    void readFailureDistinguishesRejectedInputFromTransientFailureWithoutCopyingDetails() {
+        var failure = new IllegalArgumentException("private arguments");
+        var rejection = new ToolOutcome("preview", "findOpsMonitorSources", ToolOutcome.Status.REJECTED,
+                "MONITOR_COLLECTOR_INVALID");
+        assertThat(ToolDispatchLoop.failureResponse(rejection, failure, true, false))
+                .isEqualTo("{\"status\":\"REJECTED\",\"code\":\"MONITOR_COLLECTOR_INVALID\",\"retryable\":false}");
+        assertThat(ToolDispatchLoop.failureResponse(null, failure, true, false))
+                .isEqualTo("{\"status\":\"FAILED\",\"retryable\":true}");
+    }
+
     private final AiChatQuestionService questions = mock(AiChatQuestionService.class);
     private final AiToolContext context = new AiToolContext(1L, "ip", "session", new AiToolContext.Global());
 

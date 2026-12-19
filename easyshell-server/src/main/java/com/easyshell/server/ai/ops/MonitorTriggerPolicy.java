@@ -212,6 +212,6 @@ record MonitorTriggerPolicy(AiOpsStore store, AiOpsTargets targets) {
     }
 
     static BusinessException invalid(String field) {
-        return new BusinessException(400, "MONITOR_" + field + "_INVALID");
+        return BusinessException.coded(400, "MONITOR_" + field + "_INVALID");
     }
 }

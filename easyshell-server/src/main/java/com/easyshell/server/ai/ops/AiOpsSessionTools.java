@@ -1,8 +1,10 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.chat.BuiltinPrompt;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
 import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
@@ -177,9 +179,11 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         public PlanScope describeOpsPlan() {
             var scope = sessions.require(context, false);
             if (!scope.configuration()) throw outside();
-            var collectors = AiOpsCollectors.available();
+            List<MonitorReadOnlyProbeScripts.Definition> collectors = scope.hosts().isEmpty() ? List.of() : AiOpsCollectors.available();
+            var networkMetrics = scope.networkTargets().isEmpty() && scope.plan().definition().probeIds().isEmpty()
+                    ? Map.<String, Map<String, String>>of() : AiOpsNativeMonitors.METRICS;
             return new PlanScope(scope.plan().id(), scope.plan().definition().objective(), scope.hosts(),
-                    visibleNetworkProbes(scope), scope.networkTargets(), AiOpsNativeMonitors.METRICS,
+                    visibleNetworkProbes(scope), scope.networkTargets(), networkMetrics,
                     collectors.stream().map(MonitorReadOnlyProbeScripts.Definition::id).toList(),
                     collectors.stream().collect(Collectors.toUnmodifiableMap(
                             MonitorReadOnlyProbeScripts.Definition::id, MonitorReadOnlyProbeScripts.Definition::unit)),
@@ -198,9 +202,10 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
             '*' for all plan hosts with targetType agent, or exact networkTargets entry), kind (HEARTBEAT, CLUSTER,
             SHELL, HTTP, TCP, PING or BANDWIDTH), intervalSeconds (exact, 10–86400 for passive, otherwise 5–86400),
             name, metric, comparator (GT/GTE/LT/LTE/EQ/NE), threshold, consecutive, recoveryConsecutive, enabled.
-            Passive: cpu_percent or memory_percent, unit %, aggregation HOST for HEARTBEAT or ANY/AVERAGE for CLUSTER.
-            Optional unit, timeoutSeconds, recoveryThreshold. SHELL: supply collector for a known single value
-            ('value'), or a declared field. Only send scriptContent to match a specific requested script.
+            Passive: only cpu_percent or memory_percent, unit %, aggregation HOST for HEARTBEAT or ANY/AVERAGE for CLUSTER.
+            Optional unit, timeoutSeconds, recoveryThreshold. Built-in collectors always use kind SHELL, metric value,
+            exact collector ID and collectorUnits from describeOpsPlan, no scriptContent. For network use networkMetrics.
+            For other SHELL sources use a declared field. Only send scriptContent to match a specific requested script.
             To select one existing source supply both probeId and probeVersion. No plan, consent or execution fields.
             """;
 
@@ -211,7 +216,14 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         @Tool(description = "Preview compatible metric sources for this configuration session, per target, with expected additional tasks/day. Does not create, execute or reveal script or sample contents.")
         public MonitorSourceDecisions.Result findOpsMonitorSources(
                 @ToolParam(description = SOURCE_FIELDS) MonitorSourceDecisions.Input source) {
-            return sources.search(context, source);
+            try {
+                return sources.search(context, source);
+            } catch (BusinessException invalid) {
+                if (invalid.getCode() == 400 && invalid.getErrorCode() != null) {
+                    ServerToolInvocation.report(ToolOutcome.Status.REJECTED, invalid.getErrorCode());
+                }
+                throw invalid;
+            }
         }
     }
 

@@ -1213,25 +1213,8 @@ public class OrchestratorEngine {
                             + "\"message\":\"Use only tools offered on the next request.\"}";
                 }
                 @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) {
-                    if (generation(request.getToolContext()) && outcome != null && outcome.status() == ToolOutcome.Status.REJECTED
-                            && "FINDING_GENERATION_SCOPE_UNAVAILABLE".equals(outcome.code())) {
-                        return "{\"status\":\"REJECTED\",\"executed\":false,\"retryable\":false}";
-                    }
-                    if (outcome != null && outcome.status() != ToolOutcome.Status.UNKNOWN
-                            && !offered.isRead(call.name(), call.arguments())) {
-                        return "{\"status\":\"" + outcome.status() + "\",\"code\":\"" + outcome.code()
-                                + "\",\"retryable\":false}";
-                    }
-                    if (!offered.isRead(call.name(), call.arguments())) {
-                        return "{\"status\":\"OUTCOME_UNKNOWN\",\"retryable\":false,"
-                                + "\"message\":\"Verify the outcome. Do not repeat this action.\"}";
-                    }
-                    Throwable cause = failure instanceof org.springframework.ai.tool.execution.ToolExecutionException
-                            ? failure.getCause() : failure;
-                    if (cause instanceof BusinessException denied && (denied.getCode() == 401 || denied.getCode() == 403)) {
-                        return "{\"status\":\"REJECTED\",\"retryable\":false}";
-                    }
-                    return "{\"status\":\"FAILED\",\"retryable\":true}";
+                    return ToolDispatchLoop.failureResponse(outcome, failure, offered.isRead(call.name(), call.arguments()),
+                            generation(request.getToolContext()));
                 }
             };
             var toolDispatch = new ToolDispatchLoop(allowInteraction ? questionService : null,

@@ -32,6 +32,28 @@ final class ToolDispatchLoop {
         Batch { preparations = List.copyOf(preparations); }
     }
 
+    /** Return only trusted outcome codes. Exception messages may contain private callback data. */
+    static String failureResponse(ToolOutcome outcome, Exception failure, boolean read, boolean generation) {
+        if (generation && outcome != null && outcome.status() == ToolOutcome.Status.REJECTED
+                && "FINDING_GENERATION_SCOPE_UNAVAILABLE".equals(outcome.code())) {
+            return "{\"status\":\"REJECTED\",\"executed\":false,\"retryable\":false}";
+        }
+        if (outcome != null && outcome.status() != ToolOutcome.Status.UNKNOWN
+                && (!read || outcome.status() == ToolOutcome.Status.REJECTED)) {
+            return "{\"status\":\"" + outcome.status() + "\",\"code\":\"" + outcome.code() + "\",\"retryable\":false}";
+        }
+        if (!read) {
+            return "{\"status\":\"OUTCOME_UNKNOWN\",\"retryable\":false,"
+                    + "\"message\":\"Verify the outcome. Do not repeat this action.\"}";
+        }
+        Throwable cause = failure instanceof org.springframework.ai.tool.execution.ToolExecutionException
+                ? failure.getCause() : failure;
+        if (cause instanceof BusinessException denied && (denied.getCode() == 401 || denied.getCode() == 403)) {
+            return "{\"status\":\"REJECTED\",\"retryable\":false}";
+        }
+        return "{\"status\":\"FAILED\",\"retryable\":true}";
+    }
+
     interface Host {
         boolean cancelled();
         String runId();

@@ -1,10 +1,12 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.orchestrator.ToolOutcome;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -353,6 +355,22 @@ class MonitorSourceDecisionsTest {
         assertThat(number("SELECT COUNT(*) FROM monitor_probe_run")).isOne();
         assertThat(number("SELECT COUNT(*) FROM ai_ops_collector_consent")).isZero();
         assertThatThrownBy(() -> api.preview(1, exact, new ActiveUser(72L, "other"))).hasMessage("AI_OPS_PLAN_NOT_FOUND");
+    }
+
+    @Test
+    void diskPreviewRejectsHeartbeatAndAcceptsTheBuiltinWithoutExecutingIt() {
+        var search = tool("findOpsMonitorSources");
+        var disk = new Input("disk", null, null, "agent", "a", "HEARTBEAT", null, 300, "%", null, null,
+                "DISK_ROOT_PERCENT", "Root usage", "value", "GTE", 85d, 1, null, 1, true);
+        var args = mapper.valueToTree(Map.of("source", disk));
+        var failed = ServerToolInvocation.capture("preview", context, "findOpsMonitorSources",
+                () -> tx.execute(s -> search.call(args.toString())));
+        assertThat(failed.outcome()).isEqualTo(new ToolOutcome("preview", "findOpsMonitorSources",
+                ToolOutcome.Status.REJECTED, "MONITOR_COLLECTOR_INVALID"));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) args.required("source")).put("kind", "SHELL");
+        String preview = tx.execute(s -> search.call(args.toString()));
+        assertThat(preview).contains("TRIAL_REQUIRED");
+        assertThat(number("SELECT COUNT(*) FROM monitor_probe_run")).isZero();
     }
 
     @Test
