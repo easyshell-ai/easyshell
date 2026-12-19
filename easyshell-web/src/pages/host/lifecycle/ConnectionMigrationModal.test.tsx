@@ -102,7 +102,7 @@ describe('Agent server address migration', () => {
     render(<ConnectionMigrationModal open host={host} onClose={vi.fn()} />);
 
     const input = await screen.findByLabelText('New address');
-    expect((input as HTMLInputElement).value).toBe('https://old.example.com');
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe('https://old.example.com'));
     fireEvent.change(input, { target: { value: 'https://new.example.com' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm address update' }));
 
