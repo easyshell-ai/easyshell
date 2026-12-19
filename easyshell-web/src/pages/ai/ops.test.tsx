@@ -12,7 +12,7 @@ import MonitorPage from '../monitor';
 import { CleanupSettings, ProbeRetentionSettings } from '../monitor/RetentionSettings';
 import {
   askAboutOpsApproval, getOpsConfigurationSession, getOpsIncident, getOpsPlan, getOpsRepairDetail, getOpsScriptVersion, listOpsCollectors, listOpsExperiences, listOpsIncidents, listOpsInquiries, listOpsPlanMonitors, listOpsPlans, listOpsRules,
-  getOpsPlanSubmission, listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, type OpsPlan, type OpsPlanInput, type OpsRule,
+  getOpsPlanSubmission, listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, switchOpsPlans, type OpsPlan, type OpsPlanInput, type OpsRule,
 } from '../../api/aiOps';
 import { getAiConfig, getAiReadiness, getChatRun } from '../../api/ai';
 import request, { getSessionEpoch } from '../../api/request';
@@ -31,7 +31,7 @@ import LegacyOpsPlan from '../../router/LegacyOpsPlan';
 
 vi.mock('../../api/aiOps', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/aiOps')>(),
-  getOpsPlanSubmission: vi.fn(), listOpsPlanHosts: vi.fn(), saveOpsApprovals: vi.fn(),
+  getOpsPlanSubmission: vi.fn(), listOpsPlanHosts: vi.fn(), saveOpsApprovals: vi.fn(), switchOpsPlans: vi.fn(),
   askAboutOpsApproval: vi.fn(), getOpsConfigurationSession: vi.fn(), getOpsIncident: vi.fn(), getOpsPlan: vi.fn(), getOpsRepairDetail: vi.fn(), getOpsScriptVersion: vi.fn(), listOpsExperiences: vi.fn(),
   listOpsCollectors: vi.fn(), listOpsIncidents: vi.fn(), listOpsInquiries: vi.fn(), listOpsPlanMonitors: vi.fn(), listOpsPlans: vi.fn(), listOpsRules: vi.fn(),
   revokeOpsAuthorization: vi.fn(), rollbackOpsRule: vi.fn(), runOpsPlan: vi.fn(), saveOpsPlan: vi.fn(), saveOpsRule: vi.fn(), setOpsRuleLocked: vi.fn(),
@@ -391,9 +391,24 @@ it('detaches only the selected subscription and never treats a sibling as a repl
   expect(screen.getByRole('button', { name: 'HTTP 500' }).getAttribute('aria-expanded')).toBe('false');
 });
 
-it('pauses alert wake-up from the plan list with its own version and explicit optional rule scope', async () => {
-  vi.mocked(setPlanWake).mockResolvedValue(ok(undefined));
+it.each([true, false])('switches only eligible selected plans, enabled=%s', async enabled => {
+  const plans = [initialPlan, { ...initialPlan, id: 5, name: 'Other plan', enabled: false }];
+  vi.mocked(listOpsPlans).mockResolvedValue(ok(plans));
+  vi.mocked(switchOpsPlans).mockResolvedValue(ok(plans.map(plan => ({ ...plan, enabled }))));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
+  for (const plan of plans) fireEvent.click(await screen.findByRole('checkbox', { name: plan.name }));
+  expect(screen.queryByRole('switch', { name: /monitorRules.allowWake/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: enabled ? /listTools.enableBatch/ : /listTools.pauseBatch/ }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: enabled ? 'listTools.enable' : 'listTools.pause' }));
+  await waitFor(() => expect(switchOpsPlans).toHaveBeenCalledExactlyOnceWith([plans[enabled ? 1 : 0]], enabled));
+  expect(setPlanWake).not.toHaveBeenCalled();
+});
+
+it('pauses alert wake-up from plan details with its own version and explicit optional rule scope', async () => {
+  vi.mocked(setPlanWake).mockResolvedValue(ok(undefined));
+  vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('switch', { name: /monitorRules.allowWake/ }));
   const dialog = within(await screen.findByRole('dialog'));
   fireEvent.click(dialog.getByRole('checkbox', { name: 'planRules.pauseExclusive' }));
@@ -795,7 +810,7 @@ it('preserves a legacy cluster plan’s explicit probe binding and notification 
   fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'API availability' } });
-  fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Keep the API available' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'aiOps.objective' }), { target: { value: 'Keep the API available' } });
   fireEvent.click(screen.getByText('aiOps.linkNetworkMonitors'));
   const binding = await screen.findByRole('combobox', { name: 'aiOps.bindingHost Public page · https://example.test' });
   fireEvent.mouseDown(binding);
@@ -816,7 +831,7 @@ it('links a monitor for manual network-only plans and locates a missing selectio
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(screen.getByRole('radio', { name: 'aiOps.manualSetup' }));
-  fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Check the public page' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'aiOps.objective' }), { target: { value: 'Check the public page' } });
   await choose('aiOps.targetType', 'aiOps.networkOnly');
   await waitFor(() => expect(screen.queryByRole('combobox', { name: 'aiOps.hosts' })).toBeNull());
   expect(screen.queryByRole('combobox', { name: 'aiOps.planView.networkTargets' })).toBeNull();
@@ -882,7 +897,7 @@ it('creates a manual plan, opens its rules, and only starts AI setup when explic
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(screen.getByRole('radio', { name: 'aiOps.manualSetup' }));
-  fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Manual watch' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'aiOps.objective' }), { target: { value: 'Manual watch' } });
   await choose('aiOps.targetType', 'aiOps.clusters');
   await choose('aiOps.clusters', 'aiOps.ruleCluster Production');
   expect(screen.queryByRole('combobox', { name: 'aiOps.planView.networkTargets' })).toBeNull();
@@ -1436,8 +1451,8 @@ it.each([
 
 it('uses only history source to distinguish identical approval titles and never derives an interval', () => {
   const item = { taskId: collectorTask.id, name: collectorTask.name, state: 'SUCCESS', approvalStatus: 'approved' };
-  const row = (source?: string) => <ToolCallView toolName="collect" toolArgs="{}"
-    approval={approvalRequestFromHistory({ ...item, source })!} />;
+  const row = (source?: string, dispatchedTaskId?: string) => <ToolCallView toolName="collect" toolArgs="{}"
+    approval={approvalRequestFromHistory({ ...item, source, dispatchedTaskId })!} />;
   const view = render(row());
   expect(screen.getByText(item.name)).toBeTruthy();
   expect(view.container.querySelector('[data-approval-task-state]')).toBeNull();
@@ -1446,6 +1461,8 @@ it('uses only history source to distinguish identical approval titles and never 
   expect(view.container.querySelector('.workspace-approval-script-details')).toBeTruthy();
   fireEvent.click(screen.getAllByText(item.name)[0]);
   view.rerender(row('ai_auto'));
+  expect(view.container.querySelector('[data-approval-task-state]')).toBeNull();
+  view.rerender(row('ai_auto', 'executed'));
   expect(view.container.querySelector('[data-approval-task-state]')).toBeTruthy();
   view.rerender(row('ai_ops_collector'));
   expect(view.container.querySelector('[data-approval-task-state]')).toBeNull();

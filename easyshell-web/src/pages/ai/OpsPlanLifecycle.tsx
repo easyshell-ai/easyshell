@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Modal, Skeleton, Switch } from 'antd';
+import { Alert, Button, Checkbox, message, Modal, Skeleton, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
-import type { OpsPlan } from '../../api/aiOps';
+import { switchOpsPlans, type OpsPlan } from '../../api/aiOps';
+import { getSessionEpoch } from '../../api/request';
 import { setPlanWake } from '../../api/monitor';
 import { getPlanImpact, retirePlan } from '../../api/planRules';
 import { useOpsResource } from '../../hooks/useOpsResource';
@@ -11,6 +12,7 @@ import { maskChatSecrets } from '../../utils/chatDisplay';
 export function PlanWake({ plan, disabled, saved }: { plan: OpsPlan; disabled: boolean; saved: () => void }) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<OpsPlan>();
+  if (!plan.enabled) return null;
   return <>
     <span className="ops-plan-wake">
       <Switch size="small" checked={plan.wakeEnabled} disabled={disabled}
@@ -20,6 +22,40 @@ export function PlanWake({ plan, disabled, saved }: { plan: OpsPlan; disabled: b
     </span>
     {snapshot && <PlanLifecycleDialog plan={snapshot} close={() => setSnapshot(undefined)} saved={saved} />}
   </>;
+}
+
+export function PlanSwitchDialog({ plans, enabled, close, saved }: {
+  plans: OpsPlan[]; enabled: boolean; close: () => void; saved: () => void;
+}) {
+  const { t } = useTranslation();
+  const [epoch] = useState(getSessionEpoch);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  const submit = async () => {
+    if (pending.current || epoch !== getSessionEpoch()) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      const response = await switchOpsPlans(plans, enabled);
+      if (epoch !== getSessionEpoch()) return;
+      if (response.code !== 200) message.error(monitorError(t, response, 'aiOps.saveFailed'));
+      else if (plans.every(plan => response.data?.some(item => item.id === plan.id && item.enabled === enabled))) {
+        message.success(t('common.updateSuccess'));
+      } else message.warning(t('listTools.verify'));
+    } catch {
+      if (epoch === getSessionEpoch()) message.warning(t('listTools.verify'));
+    } finally {
+      if (epoch === getSessionEpoch()) { close(); saved(); }
+    }
+  };
+  const label = t(enabled ? 'listTools.enable' : 'listTools.pause');
+  return <Modal open title={`${label} (${plans.length})`} onCancel={() => { if (!pending.current) close(); }}
+    okText={label} cancelText={t('common.cancel')} confirmLoading={saving} cancelButtonProps={{ disabled: saving }} onOk={submit}>
+    <p>{t(enabled ? 'listTools.enableNote' : 'listTools.pauseNote')}</p>
+    <ul style={{ maxHeight: '35dvh', overflow: 'auto', overflowWrap: 'anywhere' }}>
+      {plans.map(plan => <li key={plan.id}>{maskChatSecrets(plan.name)} · #{plan.id}</li>)}
+    </ul>
+  </Modal>;
 }
 
 export default function PlanLifecycleDialog({ plan, retire = false, close, saved }: {

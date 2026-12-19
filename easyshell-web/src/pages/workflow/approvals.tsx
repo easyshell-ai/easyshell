@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useListTools } from '../../components/common/useListTools';
 import {
   Alert,
   Button,
@@ -49,7 +50,6 @@ const Inbox: React.FC<ApprovalProps & { epoch: number }> = ({ embedded = false, 
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ApprovalStatus | 'all'>('all');
-  const [keyword, setKeyword] = useState('');
   const view = useMemo(() => ({ active, statusFilter, epoch }), [active, statusFilter, epoch]);
   const read = useChatRead(view);
   const ownsAccount = useWorkflowOwner();
@@ -131,12 +131,14 @@ const Inbox: React.FC<ApprovalProps & { epoch: number }> = ({ embedded = false, 
     [active, ownsView, ownsAccount, t, staleIds]
   );
 
-  const visibleApprovals = useMemo(() => {
-    const term = keyword.trim().toLowerCase();
-    if (!term) return approvals;
-    return approvals.filter(item => [item.title, item.workflowName, item.nodeKey, item.runId]
-      .some(value => String(value || '').toLowerCase().includes(term)));
-  }, [approvals, keyword]);
+  const tools = useListTools(approvals, [
+    { key: 'title', label: t('workflow.approval.col.title'), value: item => [item.title, item.workflowName, item.nodeKey, item.runId].join(' ') },
+    { key: 'nodeType', label: t('workflow.approval.col.nodeType'), value: item => item.nodeType && t(`workflow.node.type.${item.nodeType}`, item.nodeType) },
+    { key: 'riskLevel', label: t('workflow.approval.col.risk'), value: item => item.riskLevel },
+    { key: 'status', label: t('common.status'), value: item => t(`workflow.approval.status.${item.status}`) },
+    { key: 'expiresAt', label: t('workflow.approval.col.expiresAt'), value: item => item.expiresAt, date: true },
+    { key: 'createdAt', label: t('common.createdAt'), value: item => item.createdAt, date: true },
+  ]);
 
   if (!active) return null;
 
@@ -241,7 +243,8 @@ const Inbox: React.FC<ApprovalProps & { epoch: number }> = ({ embedded = false, 
 
   const toolbar = (
         <Space className="ops-toolbar-filters" wrap>
-          <Input.Search allowClear value={keyword} onChange={event => setKeyword(event.target.value)}
+          {tools.button}
+          <Input.Search allowClear value={tools.query} onChange={event => tools.search(event.target.value)}
             placeholder={t('approval.searchWorkflowPlaceholder')}
             aria-label={t('approval.searchWorkflowPlaceholder')}
             style={{ width: 220 }} />
@@ -266,8 +269,8 @@ const Inbox: React.FC<ApprovalProps & { epoch: number }> = ({ embedded = false, 
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<ApprovalItem>
           className="ops-table"
-          columns={columns}
-          dataSource={visibleApprovals}
+          columns={columns.map(column => ({ ...column, ...tools.column(String(column.key)) }))}
+          dataSource={tools.rows}
           rowKey="id"
           loading={loading && approvals.length === 0}
           scroll={{ x: 1060 }}

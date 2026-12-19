@@ -9,6 +9,7 @@ import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, EyeOutlin
 import dayjs from 'dayjs';
 import { getScriptList, getScript, deleteScript } from '../../api/script';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { useListTools } from '../../components/common/useListTools';
 import PageShell from '../../layouts/PageShell';
 import MarketPanel from '../market/MarketPanel';
 import type { ScriptSummary } from '../../types';
@@ -28,7 +29,6 @@ const ScriptPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'market' ? 'market' : 'library';
   const library = useOpsResource(getScriptList, undefined, activeTab === 'library');
-  const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [osFilter, setOSFilter] = useState<string>();
   const [viewId, setViewId] = useState<number>();
@@ -41,13 +41,18 @@ const ScriptPage: React.FC = () => {
   const detail = useOpsResource(loadDetail, undefined, viewId != null);
   const viewScript = detail.data;
 
-  const filteredScripts = (library.data ?? []).filter(script => {
+  const tools = useListTools((library.data ?? []).filter(script => {
     if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
     if (osFilter && !normalizeScriptOS(script.supportedOS).includes(osFilter)) return false;
-    const term = query.trim().toLowerCase();
-    if (!term) return true;
-    return `${script.name} ${script.description || ''}`.toLowerCase().includes(term);
-  });
+    return true;
+  }), [
+    { key: 'name', label: t('script.name'), value: item => item.name },
+    { key: 'scriptType', label: t('script.type'), value: item => item.scriptType },
+    { key: 'supportedOS', label: t('script.operatingSystems'), value: item => normalizeScriptOS(item.supportedOS).join(' ') },
+    { key: 'description', label: t('script.description'), value: item => item.description },
+    { key: 'version', label: t('script.version'), value: item => item.version },
+    { key: 'updatedAt', label: t('common.updateTime'), value: item => item.updatedAt, date: true },
+  ]);
 
   const changeTab = (key: string) => {
     const next = new URLSearchParams(searchParams);
@@ -139,7 +144,8 @@ const ScriptPage: React.FC = () => {
             children: (
               <>
                 <div className="script-filter-bar">
-                  <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
+                  <Input allowClear prefix={<SearchOutlined />} value={tools.query} onChange={event => tools.search(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
+                  {tools.button}
                   <Select value={typeFilter} onChange={setTypeFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
                     options={[
                       { value: 'all', label: t('script.filterAll') },
@@ -163,8 +169,8 @@ const ScriptPage: React.FC = () => {
                       action={<Button size="small" onClick={library.reload}>{t('common.retry')}</Button>} />}
                     <Table<ScriptSummary>
                       className="script-table ops-table"
-                      columns={columns}
-                      dataSource={filteredScripts}
+                      columns={columns.map(column => ({ ...column, ...tools.column(String(column.key ?? ('dataIndex' in column ? column.dataIndex : ''))) }))}
+                      dataSource={tools.rows}
                       rowKey="id"
                       loading={library.loading}
                       scroll={{ x: 960 }}

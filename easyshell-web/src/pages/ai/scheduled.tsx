@@ -1,4 +1,5 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { useListTools } from '../../components/common/useListTools';
 import { useLocation } from 'react-router-dom';
 import {
   Card,
@@ -381,7 +382,6 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
   const tasks = result?.code === 200 && result.data ? result.data : [];
   const listError = result === null ? t('scheduled.fetchError')
     : result && (result.code !== 200 || !result.data) ? operationError(t, result, 'scheduled.fetchError') : '';
-  const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(0);
   const [saveError, setSaveError] = useState('');
   const [replaceOriginal, setReplaceOriginal] = useState(false);
@@ -754,10 +754,17 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
     ? t('security.invest.launch.clusterHostCount', { count })
     : `${t(`scheduled.targetType.${type}`, { defaultValue: t('common.unknown') })} ${count}`;
   const typeLabel = (type: string) => t(taskTypeMap[type]?.label ?? type);
-  const term = query.trim().toLowerCase();
   const groups = [tasks, tasks.filter(task => task.enabled && !task.creatorReviewRequired),
     tasks.filter(task => !task.enabled && !task.creatorReviewRequired), tasks.filter(task => task.creatorReviewRequired)];
-  const visibleTasks = groups[filter].filter(task => !term || [task.name, typeLabel(task.taskType)].some(text => text.toLowerCase().includes(term)));
+  const tools = useListTools(groups[filter], [
+    { key: 'name', label: t('scheduled.col.name'), value: task => `${task.name} ${typeLabel(task.taskType)}` },
+    { key: 'frequency', label: t('scheduled.field.cronExpression'), value: task => `${task.cronExpression} ${scheduleLabel(task.cronExpression)}` },
+    { key: 'time', label: t('scheduled.col.lastRun'), value: task => task.lastRunAt, date: true },
+    { key: 'status', label: t('scheduled.col.status'), value: task => task.creatorReviewRequired ? 'review' : task.enabled ? 'on' : 'off',
+      options: [{ value: 'on', label: t('security.schedules.enabled') }, { value: 'off', label: t('aiOps.paused') },
+        { value: 'review', label: t('scheduled.creatorReview') }] },
+  ]);
+  const visibleTasks = tools.rows;
   const taskInfo = (task: AiScheduledTask) => {
     const creator = accounts.find(account => account.id === task.createdBy)?.username;
     const otherOwner = task.createdBy != null && task.createdBy !== currentAccountId;
@@ -839,20 +846,20 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
         { label: t('scheduled.creatorReview'), tone: 'warning' as const },
       ].map((item, index) => ({ ...item, value: listError || !result ? undefined : groups[index].length }))}
         selected={filter} onSelect={setFilter} />
-      <OpsListToolbar search={t('scheduled.searchTasks')} query={query} onSearch={setQuery} refresh={fetchTasks}
+      <OpsListToolbar search={t('scheduled.searchTasks')} query={tools.query} onSearch={tools.search} filters={tools.button} refresh={fetchTasks}
         create={() => handleCreate()} label={t('scheduled.createTask')} />
       {listError ? <Alert showIcon type="error" title={listError} action={<Button onClick={fetchTasks}>{t('common.retry')}</Button>} />
         : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiScheduledTask>
           className="ops-table"
           dataSource={visibleTasks}
-          columns={columns}
+          columns={columns.map(column => ({ ...tools.column(column.key), ...column }))}
           rowKey="id"
           loading={loading}
           tableLayout="fixed"
           showHeader={!compact}
           pagination={{ defaultPageSize: 20, showSizeChanger: !compact, hideOnSinglePage: visibleTasks.length <= 10 }}
-          locale={{ emptyText: t(term || filter ? 'host.noMatchingRecords' : 'scheduled.noTasks') }}
+          locale={{ emptyText: t(tools.filtered || filter ? 'host.noMatchingRecords' : 'scheduled.noTasks') }}
         />
       </Card>}
 

@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Dropdown, Modal, Table, Tooltip } from 'antd';
+import { Alert, Button, Card, Checkbox, Dropdown, Modal, Space, Table, Tooltip } from 'antd';
+import dayjs from 'dayjs';
+import { useListTools } from '../../components/common/useListTools';
 import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -9,7 +11,7 @@ import OpsStats from './OpsStats';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
-import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
+import PlanLifecycleDialog, { PlanSwitchDialog } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions } from './opsPlanActions';
 import './ops-plan-detail.css';
@@ -34,19 +36,13 @@ export default function OpsPlans() {
       setParams(next, { replace: true });
     }
   };
-  const [query, setQuery] = useState('');
+  const [selection, select] = useState<React.Key[]>([]);
+  const [change, setChange] = useState<{ plans: OpsPlan[]; enabled: boolean }>();
   const [filter, setFilter] = useState(0);
-  const term = query.trim().toLowerCase();
   const all = plans.data ?? [];
   const groups = [all, all.filter(plan => plan.enabled), all.filter(plan => (plan.firingIncidents ?? 0) > 0),
     all.filter(plan => plan.autoConfigure !== false && configurationStatus(plan) === 'FAILED')];
-  const visiblePlans = groups[filter].filter(plan =>
-    !term || [plan.name, plan.objective].some(text => text.toLowerCase().includes(term)));
-  const empty = t(term || filter ? 'host.noMatchingRecords' : 'aiOps.noPlans');
   const requestedPage = readOpsPlansPage(params);
-  const page = plans.data ? Math.min(requestedPage, Math.max(1, Math.ceil(visiblePlans.length / opsListPageSize))) : requestedPage;
-  const { run, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(
-    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, page);
   const setPage = useCallback((nextPage: number, replace = false) => {
     setParams(previous => {
       const next = new URLSearchParams(previous);
@@ -55,10 +51,32 @@ export default function OpsPlans() {
       return next;
     }, { replace });
   }, [setParams]);
+  const resetPage = () => { select([]); if (requestedPage !== 1) setPage(1, true); };
+  const tools = useListTools(groups[filter], [
+    { key: 'name', label: t('aiOps.plan'), value: plan => plan.name },
+    { key: 'objective', label: t('aiOps.objective'), value: plan => plan.objective },
+    { key: 'status', label: t('aiOps.statusLabel'), value: plan => plan.enabled ? 'on' : 'off', options: [
+      { value: 'on', label: t('security.schedules.enabled') }, { value: 'off', label: t('aiOps.paused') },
+    ] },
+    { key: 'updatedAt', label: t('common.updateTime'), value: plan => plan.updatedAt, date: true },
+  ], resetPage);
+  const visiblePlans = tools.rows;
+  const empty = t(tools.filtered || filter ? 'host.noMatchingRecords' : 'aiOps.noPlans');
+  const page = plans.data ? Math.min(requestedPage, Math.max(1, Math.ceil(visiblePlans.length / opsListPageSize))) : requestedPage;
+  const { run, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(
+    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, page);
   useEffect(() => {
     if (!plans.error && page !== requestedPage) setPage(page, true);
   }, [page, plans.error, requestedPage, setPage]);
 
+  const locked = (plan: OpsPlan) => plans.stale || !!permissionIssue(plan) || plan.version == null || runningId != null;
+  const selected = visiblePlans.filter(plan => selection.includes(plan.id) && !locked(plan));
+  const batch = (enabled: boolean) => {
+    const targets = selected.filter(plan => plan.enabled !== enabled);
+    return <Button disabled={!targets.length || targets.length > 50} onClick={() => setChange({ enabled, plans: targets })}>
+      {t(enabled ? 'listTools.enableBatch' : 'listTools.pauseBatch')} ({targets.length})
+    </Button>;
+  };
   const planLink = (plan: OpsPlan) => <Link className="ops-plan-list-link" to={opsPlanPath(plan.id, undefined, page)}>
     <span>{plan.name}</span><RightOutlined aria-hidden />
   </Link>;
@@ -67,7 +85,7 @@ export default function OpsPlans() {
       {t('aiOps.firingCount', { count: plan.firingIncidents })}
     </Link>;
   const enabledState = (plan: OpsPlan) => <span className="ops-plan-state" data-tone={plans.stale ? 'unknown' : plan.enabled ? 'active' : undefined}>
-    {t(plans.stale ? 'common.unknown' : plan.enabled ? 'security.schedules.enabled' : 'aiOps.paused')}
+    {t(plans.stale ? 'common.unknown' : !plan.enabled ? 'aiOps.paused' : plan.wakeEnabled ? 'security.schedules.enabled' : 'listTools.muted')}
     {!mobile && faultCount(plan)}
   </span>;
   const configuration = (plan: OpsPlan) => {
@@ -86,6 +104,9 @@ export default function OpsPlans() {
     const showSetup = status === 'UNKNOWN' || activePlanStates.has(status ?? '')
       || (plan.enabled && plan.autoConfigure !== false && (!status || status === 'FAILED'));
     return <div className="ops-row-actions">
+      <Button type="text" size="small" disabled={locked(plan)} onClick={() => setChange({ plans: [plan], enabled: !plan.enabled })}>
+        {t(plan.enabled ? 'listTools.pause' : 'listTools.enable')}
+      </Button>
       {showSetup ? <Tooltip title={issue ? t(issue) : undefined}>
         <Button type="text" className="ops-row-action" size="small" loading={runningId === plan.id} disabled={!!issue || runningId != null}
           onClick={() => void run(plan)}>{t(label)}</Button>
@@ -113,6 +134,7 @@ export default function OpsPlans() {
   ].filter(Boolean).join(' · ') || t('aiOps.networkOnly');
 
   return <div className="ops-stack">
+    {change && <PlanSwitchDialog {...change} close={() => setChange(undefined)} saved={() => { select([]); plans.reload(); }} />}
     {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={plans.reload} />}
     <OpsStats items={[
       { label: t('aiOps.allPlans') },
@@ -121,42 +143,49 @@ export default function OpsPlans() {
       { label: t('aiOps.setupFailures'), tone: 'error' as const },
     ].map((item, index) => ({ ...item, value: plans.stale || !plans.data || index === 2 && all.some(plan => plan.firingIncidents == null)
       ? undefined : groups[index].length }))}
-    selected={filter} onSelect={index => { setFilter(index); if (page !== 1) setPage(1, true); }} />
-    <OpsListToolbar search={t('aiOps.searchPlans')} query={query} onSearch={value => {
-      setQuery(value);
-      if (page !== 1) setPage(1, true);
-    }} refresh={plans.reload} create={() => setEditor({ plan: null })} label={t('aiOps.newPlan')} />
+    selected={filter} onSelect={index => { setFilter(index); resetPage(); }} />
+    <OpsListToolbar search={t('aiOps.searchPlans')} query={tools.query} onSearch={tools.search} filters={tools.button}
+      refresh={plans.reload} create={() => setEditor({ plan: null })} label={t('aiOps.newPlan')} />
+    {selection.length > 0 && <Space wrap>
+      <strong>{t('listTools.selected', { count: selected.length })}</strong>
+      {batch(false)}{batch(true)}<Button type="text" onClick={() => select([])}>{t('common.cancel')}</Button>
+      {selected.length > 50 && <span>{t('listTools.limit')}</span>}
+    </Space>}
     {plans.error && <Alert showIcon type="error" title={t('aiOps.plansUnavailable')}
       action={<Button onClick={plans.reload}>{t('common.retry')}</Button>} />}
     {error && <Alert showIcon type="error" title={error} />}
     {mobile ? <OpsCompactList items={visiblePlans} loading={plans.loading} empty={empty}
       page={page} onPageChange={setPage}
       itemKey={plan => plan.id} renderItem={plan => <article className="ops-record">
-        <div className="ops-record-main">{planLink(plan)}{enabledState(plan)}</div>
+        <div className="ops-record-main"><Checkbox disabled={locked(plan)} aria-label={plan.name} checked={selection.includes(plan.id)}
+          onChange={event => select(event.target.checked ? [...selection, plan.id] : selection.filter(id => id !== plan.id))} />
+          {planLink(plan)}{enabledState(plan)}</div>
         <div className="ops-record-meta">
-          <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
+          {plan.updatedAt && <time>{dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm')}</time>}
           <span>{scope(plan)}</span>
-          <span>{configuration(plan)}</span>
+          {plan.enabled && <span>{configuration(plan)}</span>}
           {faultCount(plan)}
         </div>
         {plan.name.trim() !== plan.objective.trim() && <p className="ops-record-preview">{plan.objective}</p>}
         <div className="ops-record-actions">{actions(plan)}</div>
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<OpsPlan> rowKey="id" loading={plans.loading} dataSource={visiblePlans} tableLayout="fixed"
+        scroll={{ x: 1080 }} rowSelection={{ selectedRowKeys: selection, onChange: select,
+          getCheckboxProps: plan => ({ disabled: locked(plan), 'aria-label': plan.name }) }}
         locale={{ emptyText: empty }}
         pagination={{ current: page, pageSize: opsListPageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: nextPage => setPage(nextPage) }} columns={[
-          { title: t('aiOps.plan'), width: '28%', render: (_, plan) => <div className="ops-cell">
+          { ...tools.column('name'), width: '21%', render: (_, plan) => <div className="ops-cell">
             {planLink(plan)}<small>{scope(plan)}</small>
           </div> },
-          { title: t('aiOps.objective'), render: (_, plan) => <p className="ops-record-preview" title={plan.objective}>
+          { ...tools.column('objective'), render: (_, plan) => <p className="ops-record-preview" title={plan.objective}>
             {plan.name.trim() === plan.objective.trim() ? '—' : plan.objective}
           </p> },
-          { title: t('aiOps.statusLabel'), width: '18%', render: (_, plan) => <div className="ops-cell">
+          { ...tools.column('status'), width: 156, render: (_, plan) => <div className="ops-cell">
             {enabledState(plan)}
-            <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
-            <small>{configuration(plan)}</small>
+            {plan.enabled && <small>{configuration(plan)}</small>}
           </div> },
-          { title: t('common.actions'), align: 'right', width: 232, render: (_, plan) => actions(plan) },
+          { ...tools.column('updatedAt'), width: 168, render: (_, plan) => plan.updatedAt ? dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
+          { title: t('common.actions'), align: 'right', width: 292, render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
     {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={closeEditor} />}>

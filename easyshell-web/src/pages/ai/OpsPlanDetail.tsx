@@ -18,7 +18,7 @@ import {
 } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 import OpsPlanEditor from './OpsPlanEditor';
-import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
+import PlanLifecycleDialog, { PlanSwitchDialog, PlanWake } from './OpsPlanLifecycle';
 import OpsRules from './OpsRules';
 import OpsStats from './OpsStats';
 import OpsAutoApproval from './OpsAutoApproval';
@@ -48,6 +48,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const [params] = useSearchParams();
   const active = sections.find(key => key === params.get('section'));
   const [retiring, setRetiring] = useState<OpsPlan>();
+  const [switching, setSwitching] = useState<OpsPlan>();
   const [rulesRevision, setRulesRevision] = useState(0);
   const plansPage = readOpsPlansPage(params);
   const monitorReturn = readMonitorReturn(params);
@@ -148,6 +149,8 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const name = maskChatSecrets(plan.name.trim());
   const showSetupError = setupError && !manual && configStatus === 'FAILED';
   return <div className="ops-plan-page" ref={pageRef}>
+    {switching && <PlanSwitchDialog plans={[switching]} enabled={!switching.enabled} close={() => setSwitching(undefined)}
+      saved={() => { reload(); sources.reload(); }} />}
     {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)}
       saved={() => navigate(opsPlansPath(plansPage), { replace: true })} />}
     <PageShell
@@ -161,6 +164,9 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
       extra={<div className="ops-plan-toolbar-actions">
         {monitorReturn && <Link to={monitorReturn}><ArrowLeftOutlined aria-hidden /> {t('monitor.title')}</Link>}
         <PlanWake plan={plan} disabled={stale || !!sessionBlocked} saved={() => { reload(); sources.reload(); }} />
+        <Button disabled={stale || !!sessionBlocked || plan.version == null} onClick={() => setSwitching(plan)}>
+          {t(plan.enabled ? 'listTools.pause' : 'listTools.enable')}
+        </Button>
         <Link to={opsPlanIncidentsPath(plan.id, plansPage, active)}>{t('aiOps.incidents')}</Link>
         <Tooltip title={editIssue && t(editIssue)}>
           <Button type="primary" disabled={!!editIssue} onClick={() => editPlan()}>{t('aiOps.editPlan')}</Button>

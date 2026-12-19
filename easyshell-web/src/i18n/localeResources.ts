@@ -11,6 +11,7 @@ import { planRules } from './planRules';
 import opsPlanForm from './opsPlanForm.json';
 import { scheduledRuns } from './scheduledRuns';
 import { calendarLabels } from './scheduleCalendar';
+import listTools from './listTools.json';
 
 export type SupportedLanguage =
   | 'zh-CN' | 'zh-TW' | 'en-US'
@@ -65,6 +66,7 @@ export function normalizeLanguage(value: string | null | undefined): SupportedLa
 export async function loadLocale(language: SupportedLanguage): Promise<Record<string, unknown>> {
   return {
     ...(await localeLoaders[language]()).default,
+    listTools: listTools[language],
     aiInventoryCapabilities: aiInventoryCapabilitiesFor(language),
     classificationGuide: classificationGuideFor(language),
     inventoryAudit: inventoryAuditFor(language),

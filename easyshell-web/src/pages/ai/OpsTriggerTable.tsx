@@ -11,6 +11,7 @@ import { setSubscriptionEnabled } from '../../api/monitor';
 import { detachSubscription } from '../../api/planRules';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
+import { useListTools } from '../../components/common/useListTools';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import {
   chatSessionPath, monitorProbePath, monitorTriggerPath, opsIncidentPath, selectPlanRule,
@@ -291,10 +292,13 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
       </Tag></div>}
     </div>;
   };
-  const last = (item: PlanTrigger) => {
+  const lastFired = (item: PlanTrigger) => {
     if (item.kind === 'missing') return;
     const bindings = item.kind === 'host' ? [...item.instances.values()] : [item.binding];
-    const at = bindings.flatMap(binding => binding.rule.lastFiredAt ? [binding.rule.lastFiredAt] : []).sort().at(-1);
+    return bindings.flatMap(binding => binding.rule.lastFiredAt ? [binding.rule.lastFiredAt] : []).sort().at(-1);
+  };
+  const last = (item: PlanTrigger) => {
+    const at = lastFired(item);
     return compact && !at ? null : <small>{compact && `${t('monitorRules.lastFired')}: `}<Timestamp at={at} /></small>;
   };
   const heading = (item: PlanTrigger) => {
@@ -328,20 +332,35 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
       {compact && <>{measurement(item)}{last(item)}</>}
     </div>;
   };
+  const tools = useListTools(rows, [
+    { key: 'name', label: t('monitorRules.rules'), value: name },
+    { key: 'threshold', label: t('monitor.alertThreshold'), value: item => item.kind === 'missing' ? undefined
+      : item.kind === 'host' ? item.definition.threshold : item.binding.rule.threshold },
+    { key: 'setting', label: t('planRules.setting'), value: item => item.kind === 'missing' ? undefined
+      : String(item.kind === 'host' ? item.definition.enabled : item.kind === 'trigger' ? item.binding.sub.enabled : item.binding.row.probe.enabled),
+      options: [{ value: 'true', label: t('monitor.enabled') }, { value: 'false', label: t('aiOps.paused') }] },
+    { key: 'status', label: t('aiOps.statusLabel'), value: item => item.kind === 'missing' || stale || item.active == null
+      ? 'unknown' : item.active ? 'active' : 'inactive', options: [
+        { value: 'active', label: t('aiOps.status.ACTIVE') }, { value: 'inactive', label: t('aiOps.status.INACTIVE') },
+        { value: 'unknown', label: t('aiOps.monitoringUnconfirmed') },
+      ] },
+    { key: 'last', label: t('monitorRules.lastFired'), value: lastFired, date: true },
+  ]);
   return <div className="ops-trigger-table" ref={table}>
+    {tools.toolbar}
     {!loading && !stale && selected && !current && <Alert showIcon type="warning" title={t('aiOps.referenceUnavailable')}
       action={<Button type="link" onClick={() => select()}>{t('monitorRules.rules')}</Button>} />}
-    <Table<PlanTrigger> size="small" rowKey="key" dataSource={rows} loading={loading} tableLayout="fixed" pagination={false}
+    <Table<PlanTrigger> size="small" rowKey="key" dataSource={tools.rows} loading={loading} tableLayout="fixed" pagination={false}
       locale={{ emptyText: stale ? t('aiOps.monitoringUnconfirmed') : t('aiOps.noRules') }}
       rowClassName={item => expanded.includes(item.key) ? 'ops-trigger-focus' : ''}
       expandable={{ expandedRowKeys: expanded, showExpandColumn: false, expandedRowRender: details, rowExpandable: item => item.kind !== 'missing' }}
       columns={[
-        { title: t('monitorRules.rules'), render: (_, item) => heading(item) },
-        { title: t('monitor.alertThreshold'), hidden: compact, width: '27%', render: (_, item) => measurement(item) },
-        { title: t('planRules.setting'), hidden: compact, width: '13%', render: (_, item) => desired(item) },
-        { title: t('aiOps.statusLabel'), width: compact ? '38%' : '18%', render: (_, item) =>
+        { ...tools.column('name'), render: (_, item) => heading(item) },
+        { ...tools.column('threshold'), hidden: compact, width: '27%', render: (_, item) => measurement(item) },
+        { ...tools.column('setting'), hidden: compact, width: '13%', render: (_, item) => desired(item) },
+        { ...tools.column('status'), width: compact ? '38%' : '18%', render: (_, item) =>
           <div className="ops-cell">{compact && desired(item)}{state(item)}</div> },
-        { title: t('monitorRules.lastFired'), hidden: compact, width: '15%', render: (_, item) => last(item) },
+        { ...tools.column('last'), hidden: compact, width: '15%', render: (_, item) => last(item) },
       ]} />
   </div>;
 }

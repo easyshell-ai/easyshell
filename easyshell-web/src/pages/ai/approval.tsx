@@ -1,4 +1,5 @@
 import { useState, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { useListTools } from '../../components/common/useListTools';
 import {
   Table,
   Card,
@@ -260,6 +261,14 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
     );
   };
 
+  const tools = useListTools(visibleTasks, [
+    { key: 'name', label: t('approval.col.taskName'), value: reviewName },
+    { key: 'submittedBy', label: t('approval.submittedBy'), value: submittedBy },
+    { key: 'scriptContent', label: t('approval.col.scriptContent'), value: row => row.scriptContent },
+    { key: 'riskLevel', label: t('approval.col.riskLevel'), value: row => row.riskLevel && t(riskLevelMap[row.riskLevel]?.text ?? 'common.unknown') },
+    { key: 'approvalStatus', label: t('approval.col.approvalStatus'), value: row => row.approvalStatus && t(approvalStatusMap[row.approvalStatus]?.text ?? 'common.unknown') },
+    { key: 'createdAt', label: t('common.createdAt'), value: row => row.createdAt, date: true },
+  ]);
   const columns: ColumnsType<ApprovalTask> = compact ? [{
     key: 'summary',
     render: (_, record) => (
@@ -337,6 +346,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
             <Tag className="ops-chip">{t('hostDetail.taskId')}: {scope.id || '—'}</Tag>
             <Button onClick={scope.clear}>{t('common.reset')}</Button>
           </> : <>
+            {tools.button}
             <Input.Search allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)}
               placeholder={t('approval.searchPlaceholder')} aria-label={t('approval.searchPlaceholder')}
               className="approval-search" />
@@ -372,8 +382,8 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table
           className="ops-table"
-          dataSource={visibleTasks}
-          columns={columns}
+          dataSource={scope ? visibleTasks : tools.rows}
+          columns={scope ? columns : columns.map(column => ({ ...column, ...tools.column(String(column.key)) }))}
           rowKey="id"
           size="small"
           loading={loading && tasks.length === 0}

@@ -4,6 +4,7 @@ import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useListTools } from '../../components/common/useListTools';
 import { getHostDetail } from '../../api/host';
 import { getMonitorRuns, getMonitorSeries, type MonitorProbe, type MonitorRun } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
@@ -75,8 +76,14 @@ export default function MonitorDetails({ probe, returnPath, onRetention, childre
   }
   if (probe.kind === 'TCP') settings.push([t('monitor.port'), value(config.port)], [t('monitor.attempts'), value(config.attempts, 3)]);
   if (probe.kind === 'PING') settings.push([t('monitor.pingCount'), value(config.count, 5)]);
+  const stateLabel = (state: string) => t(state === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${state}`, { defaultValue: t('monitor.status.UNKNOWN') });
+  const tools = useListTools(runs.data ?? [], [
+    { key: 'startedAt', label: t('monitor.started'), value: run => run.startedAt, date: true },
+    { key: 'status', label: t('monitor.statusLabel'), value: run => stateLabel(run.status) },
+    { key: 'durationMs', label: t('monitor.duration'), value: run => run.durationMs },
+  ]);
   const status = (state: string) => <Tag color={monitorStatusColors[state] || 'default'}>
-    {t(state === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${state}`, { defaultValue: t('monitor.status.UNKNOWN') })}
+    {stateLabel(state)}
   </Tag>;
   return <>
     <div className="monitor-detail-intro">
@@ -122,7 +129,8 @@ export default function MonitorDetails({ probe, returnPath, onRetention, childre
     <section className="es-detail-section">
       <h3 className="es-detail-section-title">{t('monitor.recentRuns')}</h3>
       {runs.error && <Alert type="warning" title={t('monitor.loadFailed')} action={<Button size="small" onClick={runs.reload}>{t('common.retry')}</Button>} />}
-      <Table<MonitorRun> rowKey="id" size="small" loading={runs.loading} dataSource={runs.data ?? []}
+      {tools.toolbar}
+      <Table<MonitorRun> rowKey="id" size="small" loading={runs.loading} dataSource={tools.rows}
         expandable={{
           rowExpandable: run => Boolean(run.resultJson || run.errorCode || run.message),
           expandedRowRender: run => <div className="monitor-run-result">
@@ -136,9 +144,9 @@ export default function MonitorDetails({ probe, returnPath, onRetention, childre
           </div>,
         }}
         scroll={{ x: 480 }} columns={[
-          { title: t('monitor.started'), dataIndex: 'startedAt', render: localTime },
-          { title: t('monitor.statusLabel'), dataIndex: 'status', render: status },
-          { title: t('monitor.duration'), dataIndex: 'durationMs', render: ms => ms == null ? '—' : `${ms} ms` },
+          { ...tools.column('startedAt'), dataIndex: 'startedAt', render: localTime },
+          { ...tools.column('status'), dataIndex: 'status', render: status },
+          { ...tools.column('durationMs'), dataIndex: 'durationMs', render: ms => ms == null ? '—' : `${ms} ms` },
         ]} pagination={{ pageSize: 10, hideOnSinglePage: true }} />
     </section>
   </>;

@@ -98,7 +98,7 @@ describe('account administration setup-token gate', () => {
     await screen.findByText('Existing');
 
     fireEvent.click(screen.getByRole('button', { name: /新增用户/ }));
-    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'new-account' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '用户名' }), { target: { value: 'new-account' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'synthetic-password' } });
     fireEvent.click(screen.getByRole('button', { name: /创\s*建/ }));
     await waitFor(() => expect(createUser).toHaveBeenCalledWith(
@@ -134,7 +134,7 @@ describe('account administration setup-token gate', () => {
     await screen.findByText('Existing');
 
     fireEvent.click(screen.getByRole('button', { name: /新增用户/ }));
-    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'new-account' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '用户名' }), { target: { value: 'new-account' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'synthetic-password' } });
     fireEvent.click(screen.getByRole('button', { name: /创\s*建/ }));
 

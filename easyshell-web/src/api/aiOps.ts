@@ -30,6 +30,7 @@ export interface OpsNetworkBinding {
 
 export interface OpsPlan extends OpsPlanInput {
   id: number;
+  updatedAt?: string;
   actorId?: number;
   approvalRevision: number;
   wakeEnabled: boolean;
@@ -123,6 +124,12 @@ export type OpsIncidentPage = { items: OpsIncident[]; counts: Record<string, num
 
 export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
   return request.get(`${root}/plans`);
+}
+
+export function switchOpsPlans(plans: OpsPlan[], enabled: boolean): Promise<ApiResponse<OpsPlan[]>> {
+  return request.put(`${root}/plans/enabled`, {
+    enabled, plans: plans.map(({ id, version, approvalRevision, wakeVersion }) => ({ id, version, approvalRevision, wakeVersion })),
+  });
 }
 
 export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {

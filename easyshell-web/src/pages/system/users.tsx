@@ -35,6 +35,7 @@ import {
   resetUserPassword,
 } from '../../api/system';
 import type { UserVO } from '../../types';
+import { useListTools } from '../../components/common/useListTools';
 
 const { Title, Text } = Typography;
 
@@ -44,7 +45,15 @@ const Users: React.FC = () => {
   const { isMobile } = useResponsive();
   const [users, setUsers] = useState<UserVO[]>([]);
   const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
+  const tools = useListTools(users, [
+    { key: 'username', label: t('users.col.username'), value: user => user.username },
+    { key: 'email', label: t('users.col.email'), value: user => user.email },
+    { key: 'status', label: t('users.col.status'), value: user => user.status, options: [
+      { value: '1', label: t('users.status.enabled') }, { value: '0', label: t('users.status.disabled') },
+    ] },
+    { key: 'lastLoginAt', label: t('users.col.lastLogin'), value: user => user.lastLoginAt, date: true },
+    { key: 'createdAt', label: t('users.col.createdAt'), value: user => user.createdAt, date: true },
+  ]);
   const [setupToken, setSetupToken] = useState('');
   const [tokenInput, setTokenInput] = useState('');
   const [tokenVerified, setTokenVerified] = useState(false);
@@ -67,7 +76,6 @@ const Users: React.FC = () => {
     setSetupToken('');
     setTokenVerified(false);
     setUsers([]);
-    setTotal(0);
     setCreateModalOpen(false);
     setEditModalOpen(false);
     setPasswordModalOpen(false);
@@ -86,7 +94,6 @@ const Users: React.FC = () => {
       if (res.code === 200) {
         const list = res.data || [];
         setUsers(list);
-        setTotal(list.length);
         setSetupToken(candidate);
         setTokenInput('');
         setTokenVerified(true);
@@ -112,7 +119,6 @@ const Users: React.FC = () => {
         if (res.code === 200) {
           const list = res.data || [];
           setUsers(list);
-          setTotal(list.length);
         } else if (!returnToGate(res.code)) {
           message.error(t('users.fetchError'));
         }
@@ -360,18 +366,18 @@ const Users: React.FC = () => {
         </Button>
       </div>
 
+      {tools.toolbar}
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<UserVO>
           className="ops-table"
-          columns={columns}
-          dataSource={users}
+          columns={columns.map(column => ({ ...column, ...tools.column(String(column.key)) }))}
+          dataSource={tools.rows}
           rowKey="id"
           loading={loading}
           scroll={{ x: isMobile ? 600 : undefined }}
           size={isMobile ? 'small' : 'middle'}
           pagination={{
             pageSize: 20,
-            total,
             showTotal: isMobile ? undefined : (total) => t('common.total', { count: total }),
             size: isMobile ? 'small' : undefined,
           }}

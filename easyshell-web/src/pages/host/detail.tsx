@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
+import { useListTools } from '../../components/common/useListTools';
 import { getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics } from '../../api/host';
 import type { Agent, TagVO, Job, ClusterVO } from '../../types';
 import { useHostKey, useHostOwner } from './useHostOwner';
@@ -129,7 +130,6 @@ function HostView({ agent, refreshing, refresh }: { agent: Agent; refreshing: bo
   const appearance = useAssetAppearance({ kind: 'agents', id: agentId });
   const [tags, setTags] = useState<TagVO[]>([]);
   const tagRevision = useRef(0);
-  const [jobSearch, setJobSearch] = useState('');
   const readJobs = useCallback(() => getAgentJobs(agentId), [agentId]);
   const { data: jobRows, reload: reloadJobs } = useOpsResource(readJobs, 10000);
   const jobs = (jobRows ?? []).filter(job => job.agentId === agentId);
@@ -187,6 +187,14 @@ function HostView({ agent, refreshing, refresh }: { agent: Agent; refreshing: bo
     ? distributionLabels[distributionId] : distributionId;
   const distribution = distroName ? [distroName, currentInventoryOs?.versionId].filter(Boolean).join(' ') : undefined;
 
+  const tools = useListTools(jobs, [
+    { key: 'taskId', label: t('hostDetail.taskId'), value: row => row.taskId },
+    { key: 'status', label: t('host.status'), value: row => t(jobStatusMap[row.status]?.text ?? 'common.unknown') },
+    { key: 'exitCode', label: t('hostDetail.exitCode'), value: row => row.exitCode },
+    { key: 'output', label: t('hostDetail.output'), value: row => row.output },
+    { key: 'startedAt', label: t('hostDetail.startTime'), value: row => row.startedAt, date: true },
+    { key: 'finishedAt', label: t('hostDetail.finishTime'), value: row => row.finishedAt, date: true },
+  ]);
   const jobColumns: ColumnsType<Job> = [
     { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true, render: (id: string) => <Typography.Link href={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Typography.Link> },
     {
@@ -485,10 +493,11 @@ function HostView({ agent, refreshing, refresh }: { agent: Agent; refreshing: bo
         size="small"
         title={<span style={{ color: token.colorText }}><HistoryOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.executionHistory')}</span>}
       >
-        <Input.Search allowClear value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder={t('hostDetail.searchExecutions')} style={{ maxWidth: 360, marginBottom: 16 }} />
+        {tools.button}
+        <Input.Search allowClear value={tools.query} onChange={event => tools.search(event.target.value)} placeholder={t('hostDetail.searchExecutions')} style={{ maxWidth: 360, marginBottom: 16 }} />
         <Table<Job>
-          columns={jobColumns}
-          dataSource={jobs.filter(job => `${job.taskId} ${job.output || ''}`.toLowerCase().includes(jobSearch.toLowerCase()))}
+          columns={jobColumns.map(column => ({ ...column, ...tools.column(String(column.key)) }))}
+          dataSource={tools.rows}
           rowKey="id"
           size="small"
           scroll={{ x: 1000 }}
