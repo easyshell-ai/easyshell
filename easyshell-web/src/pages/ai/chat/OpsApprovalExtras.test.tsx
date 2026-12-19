@@ -48,7 +48,7 @@ it('recovers a lost POST by key, highlights only its matched reply and uses the 
   render(modal());
   open();
   await ask();
-  expect((await screen.findByText(reply.answer)).closest('article')).toBe(document.activeElement);
+  await waitFor(() => expect(screen.getByText(reply.answer).closest('article')).toBe(document.activeElement));
   expect(screen.getByText('Different answer').closest('details')).toBeTruthy();
   const key = post.mock.calls[0][2]?.headers?.['Idempotency-Key'];
   expect(key).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
