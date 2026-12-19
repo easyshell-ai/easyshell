@@ -621,6 +621,29 @@ function attemptEverySend() {
 }
 
 describe('resource session admission', () => {
+  it('silently rechecks this visit on foreground, blocking writes until the result and surfacing withdrawal', async () => {
+    state.restored = 'alpha';
+    mount('/ai/chat?session=alpha');
+    await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+    let finish!: (result: unknown) => void;
+    state.detail.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    try {
+      for (const value of [true, false]) {
+        hidden.mockReturnValue(value);
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        expect(screen.queryByText('workspace.resourceSessionLoading')).toBeNull();
+        expect(screen.getByTestId('scope-locked').textContent).toBe('true');
+      }
+      fireEvent.click(screen.getByText('Approve pending task'));
+      expect(state.approve).not.toHaveBeenCalled();
+      await act(async () => finish({ code: 403 }));
+      expect(screen.getByText('workspace.resourceSessionDenied')).toBeTruthy();
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
   it('retries the failed admission lookup in place without delivering the draft', async () => {
     state.detail.mockResolvedValueOnce({ code: 503 }).mockResolvedValue({ code: 200, data: resourceDetail('alpha') });
     mount('/ai/chat?session=alpha');

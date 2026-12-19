@@ -403,7 +403,8 @@ const AiChat: React.FC = () => {
   const admissionError = admission.reason === 'temporary' ? 'workspace.resourceSessionTemporary'
     : admission.reason === 'denied' ? 'workspace.resourceSessionDenied'
     : admission.reason === 'missing' ? 'workspace.resourceSessionMissing' : 'workspace.resourceSessionUnavailable';
-  const resource = admission.detail?.resourceAgent;
+  const displayScope = admission.preview ?? admission;
+  const resource = displayScope.detail?.resourceAgent;
   const [followUpMode, setFollowUpMode] = useState<'queue' | 'steer'>(() => {
     try { return localStorage.getItem('easyshell-followup-mode') === 'steer' ? 'steer' : 'queue'; } catch { return 'queue'; }
   });
@@ -934,7 +935,7 @@ const AiChat: React.FC = () => {
     resetToGlobalDraft();
   };
 
-  const explicitTitle = opsSetup.context?.planName || admission.detail?.session.title;
+  const explicitTitle = opsSetup.context?.planName || displayScope.detail?.session.title;
   const rawSessionTitle = explicitTitle || currentSession?.title;
   const sessionTitle = explicitTitle ? maskChatSecrets(explicitTitle) : chatTitle(currentSession, t('ai.chat.new_chat'));
 
@@ -1612,14 +1613,15 @@ const AiChat: React.FC = () => {
               : t(activeTargetContext?.status === 'error' || chat.targetsStatus === 'error' ? 'workspace.targetLoadFailed' : 'workspace.targetInvalid')}
           />
         )}
-        {resourceScopeLocked && !currentSession?.parentSessionId && (admission.status !== 'bound' || resourceBlocked || !resource?.qualification.executionAvailable) && (
+        {displayScope.status !== 'legacy' && !currentSession?.parentSessionId && (displayScope.status !== 'bound'
+          || !displayScope.conversationAvailable || !resource?.qualification.executionAvailable) && (
           <Alert
             showIcon
-            type={resourceBlocked && admission.status !== 'loading' ? 'warning' : 'info'}
+            type={!displayScope.conversationAvailable && displayScope.status !== 'loading' ? 'warning' : 'info'}
             style={{ margin: '12px 16px 0' }}
-            title={t(admission.status === 'loading' ? 'workspace.resourceSessionLoading'
-              : admission.status === 'blocked' ? admissionError
-                : resourceBlocked ? 'workspace.resourceSessionReadOnly' : 'workspace.resourceExecutionUnavailable')}
+            title={t(displayScope.status === 'loading' ? 'workspace.resourceSessionLoading'
+              : displayScope.status === 'blocked' ? admissionError
+                : !displayScope.conversationAvailable ? 'workspace.resourceSessionReadOnly' : 'workspace.resourceExecutionUnavailable')}
             action={admission.status === 'blocked' && admission.reason === 'temporary' && admission.retry
               ? <Button size="small" onClick={admission.retry}>{t('common.retry')}</Button> : undefined}
             description={resource ? <>
@@ -1647,8 +1649,9 @@ const AiChat: React.FC = () => {
         }}>
         <SetupDiscovery.Provider value={chat.discoverSetup}>
         <ReceiptGuards.Provider value={receiptVisit}>
-        <ReadOnlyEvidence.Provider value={!!(passiveView || investigation || setupLocked || resourceScopeLocked || !activeContext
-          || activeContextError === 'unavailable' || chat.runIssue || chat.readingHistory)}>
+        <ReadOnlyEvidence.Provider value={passiveView || investigation || setupLocked || displayScope.status !== 'legacy'
+          || !activeContext || activeContextError === 'unavailable' || chat.runIssue || chat.readingHistory
+          ? true : admission.preview ? 'checking' : false}>
         <ChatMessages
           contextActionsDisabled={contextActionsDisabled}
           trustedContextMessages={trustedContextMessages}
@@ -1819,7 +1822,7 @@ const AiChat: React.FC = () => {
             if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
           }}
            resourceScopeLocked={resourceScopeLocked || !!opsSetup.sessionId}
-          resourceScopeLoading={admission.status === 'loading'}
+          resourceScopeLoading={admission.status === 'loading' && displayScope.status !== 'bound'}
             extensionsAllowed={!opsSession && !investigation && chat.activeWorkspaceClusterId == null
             && chat.targetSelectionMode === 'default'}
           provider={chat.provider}
@@ -1851,8 +1854,8 @@ const AiChat: React.FC = () => {
           blockedHint={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledDescription' : 'workspace.aiNotConfiguredDescription')}
           followUpMode={followUpMode}
            onFollowUpModeChange={setupLocked ? undefined : setFollowUpMode}
-          targetTreeData={resourceScopeLocked ? [] : chat.targetTreeData}
-          selectedTargetIds={resourceScopeLocked ? [] : chat.selectedTargetIds}
+          targetTreeData={displayScope.status === 'legacy' ? chat.targetTreeData : []}
+          selectedTargetIds={displayScope.status === 'legacy' ? chat.selectedTargetIds : []}
           targetSelectionMode={chat.targetSelectionMode}
           defaultTargetScope={chat.activeWorkspaceClusterId == null ? 'global' : 'cluster'}
           onResetTargetSelection={() => {

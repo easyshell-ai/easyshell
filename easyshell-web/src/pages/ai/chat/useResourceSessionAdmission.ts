@@ -10,6 +10,8 @@ export interface ResourceSessionAdmission {
   status: 'loading' | 'legacy' | 'bound' | 'blocked';
   conversationAvailable: boolean;
   detail: ResourceChatSessionDetailVO | null;
+  /** Presentation only, never a grant for dispatch or approval. */
+  preview?: Pick<ResourceSessionAdmission, 'status' | 'detail' | 'conversationAvailable'>;
   reason?: ReadFailure;
   retry?: () => void;
 }
@@ -76,6 +78,12 @@ export function useResourceSessionAdmission(sessionId: string | null, routeKey: 
       controller = undefined;
     };
     const publish = (admission: ResourceSessionAdmission) => setResult({ view, admission });
+    const checking = () => setResult(previous => {
+      const last = previous?.view === view ? previous.admission : undefined;
+      if (last?.status === 'loading') return previous;
+      if (last?.status !== 'legacy' && last?.status !== 'bound') return { view, admission: loading };
+      return { view, admission: { ...loading, preview: last } };
+    });
     const schedule = () => {
       if (document.hidden || navigator.onLine === false || attempt >= RETRY_DELAYS.length) return;
       const request = sequence;
@@ -100,7 +108,7 @@ export function useResourceSessionAdmission(sessionId: string | null, routeKey: 
       // A local server may be reachable even when the browser reports no network.
       // Only suppress scheduled retries. A fresh view or explicit retry can check.
       controller = new AbortController();
-      publish(loading);
+      checking();
       let admission: ResourceSessionAdmission;
       try {
         admission = admissionFor(target, await getResourceChatSessionDetail(target, controller.signal));
@@ -131,7 +139,7 @@ export function useResourceSessionAdmission(sessionId: string | null, routeKey: 
     const pause = () => {
       if (!current()) return;
       cancel();
-      if (document.hidden) publish(loading);
+      if (document.hidden) checking();
       else temporary();
     };
     const resume = () => { void check(); };

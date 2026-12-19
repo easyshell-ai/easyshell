@@ -577,10 +577,11 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
   const actor = useVerifiedSession();
   const [epoch] = useState(getSessionEpoch);
   const sameEpoch = epoch === getSessionEpoch();
-  const passive = useContext(ReadOnlyEvidence) || !!readOnly;
+  const access = useContext(ReadOnlyEvidence);
+  const passive = access === true || !!readOnly;
   const owner = !passive && !actionsOnly && sessionId && (positive(messageId) || runId) ? actor?.userId : undefined;
   const viewer = useRef(owner);
-  useLayoutEffect(() => { viewer.current = owner; }, [owner]);
+  useLayoutEffect(() => { viewer.current = access === 'checking' ? undefined : owner; }, [access, owner]);
   const sameOwner = useCallback(() => !!owner && viewer.current === owner, [owner]);
   const load = useCallback(async (signal: AbortSignal) => {
     const items = await getChatEvidence(sessionId, messageId != null ? { messageId } : { runId: runId! }, signal, actionsOnly);
@@ -648,7 +649,7 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
   const sources = data?.cards.filter(item => item?.kind !== 'FORM');
   const forms = data?.cards.filter(item => item?.kind === 'FORM');
   const failure = enabled && error && readFailure(cause);
-  return <div className="chat-evidence" ref={row}>
+  return <div className="chat-evidence" ref={row} inert={access === 'checking'}>
     {owner && actor && forms?.map(({ value }) =>
       <BusinessDraftCard key={`${actor.epoch}:${owner}:${value.id}`} draft={value} actor={actor}
         sameOwner={sameOwner} onInteract={onExpand} />)}
