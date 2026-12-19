@@ -56,7 +56,15 @@ public final class AiOpsModels {
         }
 
         boolean usesAutomaticSetup() { return !Boolean.FALSE.equals(autoConfigure); }
+
+        PlanInput withEnabled(boolean value) {
+            return new PlanInput(name, objective, targetType, targetIds, probeIds, value, notifyCompleted,
+                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, autoApproveLevels, reasoningEffort);
+        }
     }
+
+    public record PlanRevision(long id, long version, long wakeVersion, long approvalRevision) {}
+    public record PlanSwitch(Boolean enabled, List<PlanRevision> plans) {}
 
     public record NetworkBinding(Long probeId, String agentId) {}
 

@@ -188,6 +188,38 @@ class AiOpsPlans {
         return updateLocked(current, input, approvalRevision);
     }
 
+    /** Lock the complete selection before any lifecycle effects, in a consistent order across batches. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<Plan> setEnabled(long actor, PlanSwitch change) {
+        if (change == null || change.enabled() == null || change.plans() == null || change.plans().isEmpty()
+                || change.plans().size() > 50 || change.plans().stream().anyMatch(p -> p == null || p.id() <= 0)
+                || change.plans().stream().map(PlanRevision::id).distinct().count() != change.plans().size()) {
+            throw invalid("PLANS_INVALID");
+        }
+        requireActive(actor);
+        var locked = change.plans().stream().sorted(java.util.Comparator.comparingLong(PlanRevision::id)).map(item -> {
+            var row = requirePlan(item.id(), true);
+            if (row.actorId() != actor) throw new BusinessException(403, "ACCESS_DENIED");
+            requireVersion(row, item.version());
+            if (row.wakeVersion() != item.wakeVersion() || row.approvalRevision() != item.approvalRevision()) {
+                throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+            }
+            return row;
+        }).toList();
+        return locked.stream().map(row -> {
+            if (row.enabled() == change.enabled()) return detail(row.id());
+            var definition = row.definition().withEnabled(change.enabled());
+            if (change.enabled()) {
+                validateModel(definition);
+                validateTargets(definition, actor, false);
+            }
+            var result = changeScope(row, definition, row.approvalRevision(), false);
+            MonitorPlanBindings.audit(store, row, change.enabled() ? "PLAN_ENABLE" : "PLAN_PAUSE",
+                    Map.of("version", result.version()));
+            return result;
+        }).toList();
+    }
+
     private PlanRow lockOwnedPlan(long actor, long id) {
         requireActive(actor);
         PlanRow current = requirePlan(id, true);
@@ -216,6 +248,11 @@ class AiOpsPlans {
                     """, definition.name(), store.json(definition), revision, id);
             return detail(id);
         }
+        return changeScope(current, definition, revision, input.networkProbes() != null);
+    }
+
+    private Plan changeScope(PlanRow current, PlanInput definition, long revision, boolean rebind) {
+        long id = current.id();
         var bindings = new MonitorPlanBindings(store, targets);
         var sources = bindings.lockSources(id, definition.probeIds());
         store.jdbc.update("""
@@ -228,7 +265,7 @@ class AiOpsPlans {
         if (current.enabled() && !plan.enabled()) bindings.fenceStarts(id, sources);
         bindings.changed(plan);
         reconciler.reconcile(plan);
-        syncNetwork(plan, input.networkProbes() != null);
+        syncNetwork(plan, rebind);
         bindings.fenceLegacy(id);
         store.jdbc.update("UPDATE ai_ops_signal_state SET plan_version=? WHERE plan_id=?", plan.version(), id);
         if (!plan.enabled()) retireIncidents(id);

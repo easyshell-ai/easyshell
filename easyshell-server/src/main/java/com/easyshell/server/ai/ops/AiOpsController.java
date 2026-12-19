@@ -68,6 +68,11 @@ public class AiOpsController {
         return R.ok(plans.submitted(actor.id(), key));
     }
 
+    @PutMapping("/plans/enabled")
+    public R<List<Plan>> setEnabled(@RequestBody PlanSwitch change, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.setEnabled(actor.id(), change));
+    }
+
     @PutMapping("/plans/{planId}")
     public R<Plan> update(@PathVariable long planId, @RequestBody PlanInput input, @CurrentUser ActiveUser actor,
                           @RequestHeader(value = "X-Plan-Version", required = false) Long planVersion,

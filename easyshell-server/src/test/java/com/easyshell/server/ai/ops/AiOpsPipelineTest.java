@@ -508,6 +508,38 @@ class AiOpsPipelineTest {
     }
 
     @Test
+    void switchingPlansChecksTheWholeSelectionAndPreservesSharedMonitoringAndConsent() {
+        long probe = networkProbe("HTTP", "https://external.example/health");
+        var input = new PlanInput("Manual plan", "Investigate 5xx", null, List.of(), List.of(probe),
+                true, false, List.of(), null, null, null, null, false);
+        var a = create(input);
+        var b = create(input);
+        var first = revision(a);
+        var second = revision(b);
+        var stale = new PlanRevision(b.id(), b.version(), b.wakeVersion() + 1, b.approvalRevision());
+        assertPlanChanged(() -> tx.execute(s -> api.setEnabled(new PlanSwitch(false, List.of(first, stale)), USER)));
+        assertThat(api.plan(a.id(), USER).getData().enabled()).isTrue();
+        var pause = new PlanSwitch(false, List.of(second, first));
+        var paused = tx.execute(s -> api.setEnabled(pause, USER).getData());
+        assertThat(paused).extracting(Plan::enabled).containsExactly(false, false);
+        assertPlanChanged(() -> tx.execute(s -> api.setEnabled(pause, USER)));
+        assertThat(jdbc.queryForObject("SELECT enabled FROM monitor_probe WHERE id=?", Boolean.class, probe)).isTrue();
+        var resume = new PlanSwitch(true, paused.stream().map(AiOpsPipelineTest::revision).toList());
+        var resumed = tx.execute(s -> api.setEnabled(resume, USER).getData());
+        assertThat(resumed).allSatisfy(row -> {
+            assertThat(row.enabled()).isTrue();
+            assertThat(row.configuration()).isNull();
+            assertThat(row.approvalRevision()).isEqualTo(a.approvalRevision());
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action IN ('PLAN_ENABLE','PLAN_PAUSE')",
+                Integer.class)).isEqualTo(4);
+    }
+
+    private static PlanRevision revision(Plan plan) {
+        return new PlanRevision(plan.id(), plan.version(), plan.wakeVersion(), plan.approvalRevision());
+    }
+
+    @Test
     void manualPlanDoesNotStartConfigurationOnSaveOrEnableButStillInvestigatesItsLinkedMonitor() {
         long probe = networkProbe("HTTP", "https://external.example/health");
         var input = new PlanInput("Manual plan", "Investigate 5xx", null, List.of(), List.of(probe),
