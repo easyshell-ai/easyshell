@@ -65,6 +65,7 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
         data: snapshotMode === 'approved'
           ? [{
             taskId: 'risk-task-1', name: 'Restart nginx on prod-1', state: 'RUNNING',
+            source: 'ai_auto', dispatchedTaskId: 'execution-1', confirmationStatus: 'approved',
             approvalStatus: 'approved', riskLevel: 'HIGH', createdAt: '2025-01-01T00:00:02.500Z',
           }]
           : [],
@@ -117,6 +118,7 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
     await expect(inlineTool.locator('[data-approval-task-state="RUNNING"]')).toBeAttached();
     await inlineTool.locator('button.tool-call-header').click();
     await expect(inlineTool.locator('.workspace-approval-inline-body')).toContainText('risk-task-1');
+    await expect(inlineTool.locator('[data-dispatched-task-id="execution-1"]')).toHaveAttribute('href', '/task?taskId=execution-1');
 
     // Approving never spawns a synthetic POST /runs follow-up submission.
     expect(fixture.state().submissions).toBe(1);
