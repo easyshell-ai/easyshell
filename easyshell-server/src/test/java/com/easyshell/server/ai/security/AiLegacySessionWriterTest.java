@@ -132,12 +132,15 @@ public class AiLegacySessionWriterTest {
         assistant.setId(7L); assistant.setSessionId("s"); assistant.setRole("assistant");
         when(sessions.findByIdForUpdate("s")).thenReturn(Optional.of(session));
         when(messages.findById(7L)).thenReturn(Optional.of(assistant));
-        writer.saveProcessData("s", 7L, "process");
+        String trace = "{\"thinkingLog\":[\"step 1\"]}";
+        writer.saveProcessData("s", 7L, trace);
         var order = inOrder(sessions, messages);
         order.verify(sessions).findByIdForUpdate("s");
         order.verify(messages).findById(7L);
         order.verify(messages).save(assistant);
-        assertThat(assistant.getProcessData()).isEqualTo("process");
+        assertThat(assistant.getProcessData()).isEqualTo(trace);
+        writer.saveProcessData("s", 7L, "malformed trace");
+        assertThat(assistant.getProcessData()).isEqualTo(trace);
     }
 
     @Test void processDataCannotUpdateForeignOrNonAssistantMessage() {
