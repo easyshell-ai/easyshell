@@ -573,6 +573,8 @@ class AiOpsRepairIntegrationTest {
         assertThat(sent).isEmpty();
         var reused = reuseTool(recurrence, "experienceId", experienceId);
         assertThat(reused.status()).isEqualTo("DISPATCHED");
+        assertThat(library.awaitingVerification(recurrence.binding(), reused.attemptId())).isTrue();
+        assertThat(library.awaitingVerification(incident.binding(), reused.attemptId())).isFalse();
         assertThat(jdbc.queryForObject("SELECT authorization_id FROM ai_ops_repair_attempt WHERE id=?",
                 Long.class, reused.attemptId())).isEqualTo(authorizationId);
         Job second = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
@@ -588,6 +590,7 @@ class AiOpsRepairIntegrationTest {
         assertThatThrownBy(() -> reuse(recurrence, authorizationId)).hasMessageContaining("existing repair");
         ledger.unknown(second.getId());
         results.reconcile();
+        assertThat(library.awaitingVerification(recurrence.binding(), reused.attemptId())).isFalse();
         assertThat(library.details(fixture.actor().getId(), recurrence.binding().incidentId()).verification().status())
                 .isEqualTo("UNKNOWN");
         assertThatThrownBy(() -> reuse(incident(fixture), authorizationId)).hasMessageContaining("unresolved result");
@@ -658,6 +661,7 @@ class AiOpsRepairIntegrationTest {
         assertThat(library.details(peer, noGrant.binding().incidentId()).verification()).isNull();
         var fresh = propose(noGrant).admission();
         assertThat(fresh.status()).isEqualTo("WAITING_CONFIRMATION");
+        assertThat(library.awaitingVerification(noGrant.binding(), fresh.attemptId())).isFalse();
         assertThat(fresh.confirmationTaskId()).isNotBlank().isNotEqualTo(copy.confirmationTaskId());
         assertThat(fresh.taskId()).isNull();
         assertThat(sent).isEmpty();

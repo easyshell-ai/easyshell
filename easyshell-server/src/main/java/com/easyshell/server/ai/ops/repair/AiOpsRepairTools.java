@@ -3,6 +3,8 @@ package com.easyshell.server.ai.ops.repair;
 import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
+import com.easyshell.server.ai.tool.TaskDetailWait;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
@@ -130,10 +132,18 @@ public class AiOpsRepairTools {
             return toolJson(repairs.reuseExperience(context, binding, invocation("reuseOpsRepair"), experienceId));
         }
 
-        @Tool(description = "Read the repair status, durable receipt and independent verification evidence for the current incident.")
+        @Tool(description = "Read the repair status, durable receipt and independent retest. Waits up to 15 seconds for an in-flight repair. Only VERIFIED establishes successful repair.")
         public String getOpsRepairStatus() {
             invocation("getOpsRepairStatus");
-            return toolJson(library.toolStatus(context, binding));
+            var status = library.toolStatus(context, binding);
+            var current = status.verification();
+            var run = OrchestrationRun.current();
+            if (current != null && current.inFlight() && run != null) {
+                // Wait outside the read transaction; reauthorize before returning fresh evidence.
+                TaskDetailWait.await(() -> library.awaitingVerification(binding, current.attemptId()), 15_000, run);
+                status = library.toolStatus(context, binding);
+            }
+            return toolJson(status);
         }
 
         @Tool(description = """

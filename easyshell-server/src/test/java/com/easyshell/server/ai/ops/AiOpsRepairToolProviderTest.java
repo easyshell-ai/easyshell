@@ -7,11 +7,13 @@ import com.easyshell.server.ai.ops.repair.AiOpsRepairLibrary;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairTools;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TaskService;
@@ -26,6 +28,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -89,6 +92,24 @@ class AiOpsRepairToolProviderTest {
         assertThat(identities(build, provider.operationsCallbacks(build)))
                 .containsExactlyInAnyOrderElementsOf(identities(build, actions));
         verifyNoInteractions(tasks, library);
+    }
+
+    @Test
+    void runningRepairReadReturnsTheReauthorizedRetestInsteadOfAnEarlySnapshot() {
+        qualify(true);
+        var tool = Arrays.stream(provider.operationsCallbacks(build))
+                .filter(callback -> "getOpsRepairStatus".equals(callback.getToolDefinition().name()))
+                .findFirst().orElseThrow();
+        when(library.toolStatus(build, binding)).thenReturn(status("VERIFYING"), status("VERIFIED"));
+        when(library.awaitingVerification(binding, 12L)).thenReturn(false);
+        var result = new OrchestrationRun("run").call(() -> ServerToolInvocation.call("read", build,
+                "getOpsRepairStatus", () -> tool.call("{}")));
+        assertThat(result).contains("VERIFIED", "task-id").doesNotContain("VERIFYING");
+    }
+
+    private AiOpsRepairLibrary.ToolStatus status(String state) {
+        return new AiOpsRepairLibrary.ToolStatus(2L, new AiOpsRepairLibrary.ToolVerification(12, state,
+                "task-id", "job-id", "test cause", List.of(), List.of(), List.of(), List.of(), null, List.of()));
     }
 
     @Test

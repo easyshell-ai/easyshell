@@ -31,7 +31,7 @@ public final class TaskDetailWait {
         return authorized.get();
     }
 
-    static void await(BooleanSupplier running, long budgetMs, OrchestrationRun run) {
+    public static void await(BooleanSupplier running, long budgetMs, OrchestrationRun run) {
         var stop = new CountDownLatch(1);
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
         try (var hook = run == null ? null : run.onCancel(stop::countDown)) {

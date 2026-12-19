@@ -51,6 +51,10 @@ public class AiOpsRepairLibrary {
     public record ToolVerification(long attemptId, String status, String taskId, String jobId, String cause,
                                    List<Predicate> prerequisites, List<Predicate> postconditions, List<Sample> before,
                                    List<Sample> atSend, LocalDateTime receiptAt, List<Sample> after) {
+        boolean inFlight() {
+            return "DISPATCHED".equals(status) || "VERIFYING".equals(status);
+        }
+
         Verification forOwner(String releaseBasis) {
             return new Verification(attemptId, status, taskId, jobId, cause, prerequisites, postconditions,
                     before, atSend, receiptAt, after, releaseBasis);
@@ -102,6 +106,16 @@ public class AiOpsRepairLibrary {
         }
         matches.addAll(store.jdbc.query(EXPERIENCES + " WHERE e.scope_kind='GENERAL' ORDER BY e.id DESC LIMIT 20", mapper));
         return new References(List.copyOf(matches));
+    }
+
+    @Transactional(readOnly = true)
+    public boolean awaitingVerification(Binding binding, long attemptId) {
+        return Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM ai_ops_repair_attempt
+                    WHERE id=? AND actor_id=? AND session_id=? AND incident_id=? AND plan_id=?
+                      AND agent_id=? AND generation=? AND state IN ('DISPATCHED','VERIFYING'))
+                """, Boolean.class, attemptId, binding.actorId(), binding.sessionId(), binding.incidentId(),
+                binding.planId(), binding.agentId(), binding.generation()));
     }
 
     @Transactional(readOnly = true)
