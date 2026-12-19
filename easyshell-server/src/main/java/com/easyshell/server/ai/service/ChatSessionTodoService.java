@@ -44,19 +44,22 @@ public class ChatSessionTodoService {
     List<TodoView> replace(String sessionId, Long userId, List<Item> items, NotebookWrites.Claim claim) {
         if (claim == null) sessions.requireReadable(sessionId, userId);
         if (items == null || items.size() > MAX_TODOS) throw BusinessException.coded(400, "SESSION_TODO_LIST_INVALID");
+        var validated = new ArrayList<Item>(items.size());
         for (var item : items) {
+            if (item == null) throw BusinessException.coded(400, "SESSION_TODO_ITEM_INVALID");
             if (item.text() == null || item.text().isBlank()) throw BusinessException.coded(400, "SESSION_TODO_TEXT_REQUIRED");
             if (item.text().trim().length() > MAX_TEXT) throw BusinessException.coded(400, "SESSION_TODO_TEXT_TOO_LARGE");
+            validated.add(new Item(item.text().trim(), normalizeState(item.state())));
         }
         LocalDateTime now = LocalDateTime.now();
         return transaction.execute(status -> {
             if (claim != null) claim.admit();
             jdbc.update("DELETE FROM ai_chat_session_todo WHERE session_id=?", sessionId);
             int position = 0;
-            for (Item item : items) {
+            for (Item item : validated) {
                 jdbc.update("INSERT INTO ai_chat_session_todo(id,session_id,user_id,todo_text,state,position_index,"
                                 + "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                        UUID.randomUUID().toString(), sessionId, userId, item.text().trim(), normalizeState(item.state()),
+                        UUID.randomUUID().toString(), sessionId, userId, item.text(), item.state(),
                         position++, now, now);
             }
             var saved = rows(sessionId);
@@ -79,7 +82,8 @@ public class ChatSessionTodoService {
             case "IN_PROGRESS", "INPROGRESS", "RUNNING" -> "IN_PROGRESS";
             case "COMPLETED", "DONE" -> "COMPLETED";
             case "CANCELLED", "CANCELED" -> "CANCELLED";
-            default -> "PENDING";
+            case "PENDING" -> "PENDING";
+            default -> throw BusinessException.coded(400, "SESSION_TODO_ITEM_INVALID");
         };
     }
 }

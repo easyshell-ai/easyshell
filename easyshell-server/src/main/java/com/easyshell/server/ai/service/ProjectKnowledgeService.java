@@ -353,10 +353,15 @@ public class ProjectKnowledgeService {
         }
     }
 
-    private List<String> dependsOn(List<String> values) {
+    private static List<String> dependsOn(List<String> values) {
         if (values == null) return List.of();
-        return values.stream().filter(Objects::nonNull).map(String::trim).filter(v -> !v.isEmpty())
-                .distinct().limit(MAX_DEPENDENCIES).toList();
+        var ids = new LinkedHashSet<String>();
+        for (String value : values) {
+            if (value == null || value.isBlank()) throw BusinessException.coded(400, "KNOWLEDGE_DEPENDENCY_INVALID");
+            ids.add(value.trim());
+            if (ids.size() > MAX_DEPENDENCIES) throw BusinessException.coded(400, "KNOWLEDGE_DEPENDENCY_LIMIT");
+        }
+        return List.copyOf(ids);
     }
 
     private static String kind(String value) {

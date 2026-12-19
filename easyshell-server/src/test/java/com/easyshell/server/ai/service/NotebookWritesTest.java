@@ -221,6 +221,44 @@ class NotebookWritesTest {
         assertThat(jdbc.queryForObject("SELECT completed FROM ai_project_knowledge WHERE id=?", Boolean.class, id)).isFalse();
     }
 
+    @Test void unsupportedExplicitStateCannotReplaceAnExistingChecklist() throws Exception {
+        assertThat(invoke("saved", todos, checklist("existing")).outcome().status()).isEqualTo(Status.SUCCEEDED);
+        var blocked = invoke("blocked", todos, checklist("replacement").replace("PENDING", "BLOCKED"));
+        assertThat(blocked.admitted()).isFalse();
+        assertThat(blocked.outcome()).isEqualTo(new ToolOutcome("blocked", "sessionTodos", Status.REJECTED, "SESSION_TODO_ITEM_INVALID"));
+        assertThat(writes).isOne();
+        assertThat(jdbc.queryForObject("SELECT todo_text FROM ai_chat_session_todo", String.class)).isEqualTo("existing");
+    }
+
+    @Test void tooManyDistinctDependenciesRejectBothCreateAndUpdateWithoutPartialSuccess() throws Exception {
+        var ids = new java.util.ArrayList<String>();
+        for (int i = 0; i < 51; i++) {
+            var saved = invoke("seed" + i, todos, """
+                    {"operation":"saveProjectTodo","arguments":{"title":"dependency"}}
+                    """);
+            ids.add(json.readTree(saved.value()).required("id").asText());
+        }
+        var accepted = new java.util.ArrayList<>(ids.subList(0, 50));
+        accepted.add(ids.get(0));
+        var input = json.writeValueAsString(Map.of("operation", "saveProjectTodo", "arguments",
+                Map.of("title", "original", "dependsOn", accepted)));
+        var saved = invoke("limit", todos, input);
+        assertThat(saved.outcome().status()).isEqualTo(Status.SUCCEEDED);
+        String id = json.readTree(saved.value()).required("id").asText();
+        for (String op : List.of("saveProjectTodo", "updateProjectTodo")) {
+            var args = json.createObjectNode().put("title", "changed");
+            args.set("dependsOn", json.valueToTree(ids));
+            if (op.equals("updateProjectTodo")) args.put("todoId", id);
+            var rejected = invoke(op, todos, json.writeValueAsString(Map.of("operation", op, "arguments", args)));
+            assertThat(rejected.admitted()).isFalse();
+            assertThat(rejected.outcome()).isEqualTo(new ToolOutcome(op, "sessionTodos", Status.REJECTED, "KNOWLEDGE_DEPENDENCY_LIMIT"));
+        }
+        assertThat(writes).isEqualTo(52);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_project_knowledge", Integer.class)).isEqualTo(52);
+        var stored = jdbc.queryForObject("SELECT depends_on_json FROM ai_project_knowledge WHERE id=? AND version=1 AND title='original'", String.class, id);
+        assertThat(json.readTree(stored)).isEqualTo(json.valueToTree(ids.subList(0, 50)));
+    }
+
     @Test void invalidItemsDoNotClearAListAndSharedReadHasItsOwnOutcome() throws Exception {
         invoke("saved", todos, checklist("existing"));
         var malformed = invoke("bad", todos, """
