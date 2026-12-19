@@ -44,18 +44,17 @@ export default function LiveReply({
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { content, segments, reasoningActive } = useSyncExternalStore(
+  const { content, segments } = useSyncExternalStore(
     active ? reply.subscribe : subscribeIdle,
     active ? reply.getSnapshot : readEmptyReply,
     readEmptyReply,
   );
   const useSegments = segments.length > 0;
   const fallbackContent = !useSegments && content.trim() ? content : '';
-  const modelReasoning = active && !waitingForInput && reasoningActive;
   const investigating = active && !waitingForInput && opsIncident;
   // CSS checks rendered Markdown output. Count only visible non-Markdown
   // progress here; a delegation marker itself has no row.
-  const showWait = active && !modelReasoning && !investigating && !waitingForInput && !streamingPlan && !streamingAgent
+  const showWait = active && !investigating && !waitingForInput && !streamingPlan && !streamingAgent
     && parallelProgress.length === 0
     && !(useSegments ? segments.some(segment => segment.kind === 'facts' || segment.kind === 'tool' && segment.call.toolName !== 'delegateTask')
       : streamingToolCalls.length);
@@ -87,8 +86,8 @@ export default function LiveReply({
     )}
     {/* Keep the live region mounted and outside aria-busy, adjacent for the CSS selector. */}
     <div role="status" aria-atomic="true" className="workspace-reply-status workspace-message-body">
-      {(modelReasoning || investigating) && <div className="workspace-investigation-progress" style={{ color: token.colorTextSecondary }}>
-        {modelReasoning ? t('workspace.modelReasoningRunning') : t('workspace.investigationRunning')}
+      {investigating && <div className="workspace-investigation-progress" style={{ color: token.colorTextSecondary }}>
+        {t('workspace.investigationRunning')}
       </div>}
       {showWait && (
         <div className="workspace-reply-wait" style={{ color: token.colorTextSecondary }}>

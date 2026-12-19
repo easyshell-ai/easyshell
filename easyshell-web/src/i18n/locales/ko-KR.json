@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "조사 중입니다. 모델 또는 도구의 응답을 기다리고 있습니다.",
-    "modelReasoningRunning": "모델이 추론 중입니다. 아직 이번 단계의 답변이나 도구 호출이 없습니다.",
     "investigationFailed": "이번 조사 단계가 완료되지 않았습니다",
     "history": {
       "loadEarlier": "이전 메시지 불러오기",

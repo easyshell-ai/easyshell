@@ -1055,7 +1055,6 @@
   },
   "workspace": {
     "investigationRunning": "调查进行中，正在等待模型或工具返回。",
-    "modelReasoningRunning": "模型正在推理，尚未返回本步的答复或工具调用。",
     "investigationFailed": "此轮未完成",
     "history": {
       "loadEarlier": "加载更早消息",

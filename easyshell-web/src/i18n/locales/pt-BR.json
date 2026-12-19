@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "Investigação em andamento. Aguardando a resposta do modelo ou de uma ferramenta.",
-    "modelReasoningRunning": "O modelo está raciocinando antes de responder ou chamar uma ferramenta.",
     "investigationFailed": "Esta etapa da investigação não foi concluída",
     "history": {
       "loadEarlier": "Carregar mensagens anteriores",

@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "調査中です。モデルまたはツールの応答を待っています。",
-    "modelReasoningRunning": "モデルが推論中です。このステップの回答やツールの呼び出しはまだありません。",
     "investigationFailed": "今回の調査は完了しませんでした",
     "history": {
       "loadEarlier": "以前のメッセージを読み込む",

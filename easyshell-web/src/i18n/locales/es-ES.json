@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "Investigación en curso. Esperando al modelo o a una herramienta.",
-    "modelReasoningRunning": "El modelo está razonando antes de responder o llamar a una herramienta.",
     "investigationFailed": "La ronda de investigación no se completó",
     "history": {
       "loadEarlier": "Cargar mensajes anteriores",

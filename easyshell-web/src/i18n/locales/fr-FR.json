@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "Enquête en cours. En attente d’une réponse du modèle ou d’un outil.",
-    "modelReasoningRunning": "Le modèle réfléchit avant de répondre ou d’appeler un outil.",
     "investigationFailed": "Ce tour d’enquête n’a pas abouti",
     "history": {
       "loadEarlier": "Charger les messages précédents",

@@ -256,7 +256,7 @@ it('shows investigation progress after tool evidence and a terminal timeout with
   expect(screen.getByTestId('tool-call')).toBeTruthy();
   view.rerender(<ChatMessages {...input} loading reasoningActive
     streamingSegments={[{ kind: 'tool', call: { toolName: 'readOpsIncident', toolArgs: '{}' } }]} />);
-  expect(within(screen.getByRole('status')).getByText('workspace.modelReasoningRunning')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('workspace.investigationRunning');
   expect(screen.getByTestId('tool-call')).toBeTruthy();
   const failure = { sessionId: input.currentSessionId, runId: 'r', status: 'FAILED' as const, errorCode: 'MODEL_STREAM_TIMEOUT' };
   view.rerender(<ChatMessages {...input} runState={{ ...failure, finalized: false }} />);
@@ -267,7 +267,6 @@ it('shows investigation progress after tool evidence and a terminal timeout with
   expect(screen.getByText('workspace.investigationFailed')).toBeTruthy();
   expect(screen.getByText('errors.MODEL_STREAM_TIMEOUT')).toBeTruthy();
   expect(screen.queryByText('workspace.investigationRunning')).toBeNull();
-  expect(screen.queryByText('workspace.modelReasoningRunning')).toBeNull();
 });
 
 it('announces the initial wait outside the busy reply, then clears it when the run is no longer loading', () => {

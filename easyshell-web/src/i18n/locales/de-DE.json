@@ -972,7 +972,6 @@
   },
   "workspace": {
     "investigationRunning": "Die Untersuchung läuft. Es wird auf das Modell oder ein Werkzeug gewartet.",
-    "modelReasoningRunning": "Das Modell denkt nach, bevor es antwortet oder ein Werkzeug aufruft.",
     "investigationFailed": "Der Untersuchungsschritt wurde nicht abgeschlossen",
     "history": {
       "loadEarlier": "Frühere Nachrichten laden",

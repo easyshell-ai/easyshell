@@ -1055,7 +1055,6 @@
   },
   "workspace": {
     "investigationRunning": "Investigation in progress. Waiting for the model or a tool to respond.",
-    "modelReasoningRunning": "The model is reasoning before answering or calling a tool.",
     "investigationFailed": "Investigation turn did not finish",
     "history": {
       "loadEarlier": "Load earlier messages",
