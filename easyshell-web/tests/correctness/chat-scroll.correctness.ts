@@ -167,11 +167,16 @@ test('follows stream and composer growth until a user scrolls away, then keeps t
     await expect.poll(() => bottomGap(viewport)).toBeLessThanOrEqual(2);
     const bounds = (await viewport.boundingBox())!;
     await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const tailTop = await viewport.evaluate(node => node.scrollTop);
     await page.mouse.wheel(0, -1020);
     second.release();
     await expect(jump).toBeVisible();
     await expect(viewport.getByText(/chunk 8\./)).toBeAttached();
     await expect.poll(() => bottomGap(viewport)).toBeGreaterThan(300);
+    // WebKit can deliver a wheel gesture across multiple frames. Measure the
+    // reading anchor only after the requested motion has reached its destination.
+    await expect.poll(() => viewport.evaluate((node, start) => Math.abs(start - node.scrollTop - 1020), tailTop))
+      .toBeLessThanOrEqual(2);
 
     const anchor = await viewport.evaluate(node => {
       const top = node.getBoundingClientRect().top;

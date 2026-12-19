@@ -17,12 +17,16 @@ export function useChatScroll(view: number | string) {
   const columnRef = useRef<HTMLDivElement>(null);
   const detachedRef = useRef(false);
   const lastTop = useRef(0);
+  const lastEnd = useRef(0);
   const touchY = useRef<number | null>(null);
   const frame = useRef<number | null>(null);
   const [detached, setDetached] = useState(false);
 
   const changeMode = useCallback((next: boolean) => {
     if (detachedRef.current === next) return;
+    // An upward gesture can precede the scroll event for a move to the tail.
+    // Only motion after the gesture can resume following.
+    if (next && viewportRef.current) lastTop.current = viewportRef.current.scrollTop;
     detachedRef.current = next;
     setDetached(next);
   }, []);
@@ -37,8 +41,37 @@ export function useChatScroll(view: number | string) {
       if (Math.abs(viewport.scrollTop - end) > EDGE) viewport.scrollTop = end;
       // Record our own write before the browser dispatches the scroll event.
       lastTop.current = viewport.scrollTop;
+      lastEnd.current = end;
     });
   }, []);
+
+  const reconcile = useCallback((viewport: HTMLDivElement) => {
+    const top = viewport.scrollTop;
+    const end = endOf(viewport);
+    const previous = lastTop.current;
+    const oldEnd = lastEnd.current;
+    lastEnd.current = end;
+
+    // The composer or reply can grow between reaching the tail and delivery
+    // of the scroll event. A prepend correction also moves down, so require
+    // a landing at the actual edge, not just movement past the old end.
+    const reachedTail = top > previous && (end - top <= EDGE || Math.abs(oldEnd - top) <= EDGE);
+    if (end <= EDGE || reachedTail) {
+      changeMode(false);
+      if (end - top > EDGE) follow();
+    }
+    else if (!detachedRef.current && top < previous && end - top > EDGE) {
+      // Replacing a pending row can clamp the scroller and grow the range
+      // again before delivery. Wheel, key and touch already detach on input.
+      const tailReflow = oldEnd !== end && Math.abs(oldEnd - previous) <= EDGE;
+      if (!tailReflow) {
+        // Keep the baseline across small WebKit nudges so they accumulate.
+        if (previous - top <= EDGE) return;
+        changeMode(true);
+      }
+    }
+    lastTop.current = top;
+  }, [changeMode, follow]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -46,9 +79,10 @@ export function useChatScroll(view: number | string) {
     changeMode(false);
     touchY.current = null;
     lastTop.current = viewport?.scrollTop ?? 0;
+    lastEnd.current = viewport ? endOf(viewport) : 0;
     follow();
     const observer = viewport && column && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
-      if (detachedRef.current && endOf(viewport) <= EDGE) changeMode(false);
+      reconcile(viewport);
       follow();
     }) : null;
     if (viewport && column && observer) {
@@ -60,20 +94,12 @@ export function useChatScroll(view: number | string) {
       if (frame.current != null) cancelAnimationFrame(frame.current);
       frame.current = null;
     };
-  }, [view, changeMode, follow]);
+  }, [view, changeMode, follow, reconcile]);
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     const viewport = event.currentTarget;
     if (event.target !== viewport) return;
-    const end = endOf(viewport);
-    const top = viewport.scrollTop;
-    const previous = Math.min(end, lastTop.current); // Ignore clamping when content shrinks.
-    // WebKit can nudge the old tail upward during a layout change. Keep the
-    // baseline so successive small upward moves still detach the reader.
-    if (!detachedRef.current && top < previous && previous - top <= EDGE && end - top > EDGE) return;
-    lastTop.current = top;
-    if (end <= EDGE || (end - top <= EDGE && top > previous)) changeMode(false);
-    else if (top < previous && end - top > EDGE) changeMode(true);
+    reconcile(viewport);
   };
 
   const onWheel = (event: WheelEvent<HTMLDivElement>) => {
@@ -105,6 +131,8 @@ export function useChatScroll(view: number | string) {
 
   /** History reads pin the current eye line instead of following the newest row. */
   const suspendFollow = useCallback(() => changeMode(true), [changeMode]);
+  // Resize observers can run between the native scroll and React's next commit.
+  const isDetached = useCallback(() => detachedRef.current, []);
 
-  return { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow };
+  return { viewportRef, columnRef, detached, isDetached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow };
 }

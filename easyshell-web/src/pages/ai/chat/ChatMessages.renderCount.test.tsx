@@ -132,6 +132,31 @@ function longHistory(): ChatContextMessage[] {
   }));
 }
 
+it('does not restore a stale prepend anchor over a return to the tail before scroll delivery', () => {
+  const messages = longHistory().slice(0, 100);
+  const input = { ...props(), questionHistory: [] };
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, 640, this.dataset.historyRow ? 120 : 0);
+  });
+  const view = render(<ChatMessages {...input} messages={messages.slice(50)} hasOlderMessages />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 600 },
+    scrollHeight: { get: () => viewport.querySelectorAll('[data-history-row]').length * 120 },
+  });
+  fireEvent.scroll(viewport);
+  view.rerender(<ChatMessages {...input} messages={messages} />);
+  expect(viewport.scrollTop).toBe(6000);
+  fireEvent.scroll(viewport);
+  expect(viewport.dataset.following).toBe('false');
+
+  viewport.scrollTop = 11400;
+  view.rerender(<ChatMessages {...input} messages={[...messages, { ...messages[0], id: 101 }]} />);
+  fireEvent.scroll(viewport);
+  expect(viewport.dataset.following).toBe('true');
+  expect(viewport.scrollTop).toBe(11400);
+});
+
 it('windows 1200 rows in both directions and keeps a detached anchor through resize, prepend and live growth', () => {
   const reply = createLiveReplyStore();
   const messages = longHistory();

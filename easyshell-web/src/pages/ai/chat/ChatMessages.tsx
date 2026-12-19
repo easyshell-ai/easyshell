@@ -215,7 +215,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const { token } = theme.useToken();
   const { t, i18n } = useTranslation();
   const view = JSON.stringify([currentSessionId, chatView]);
-  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(view);
+  const { viewportRef, columnRef, detached, isDetached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(view);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
@@ -421,7 +421,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     return { visibleHistory, pinned };
   }, [historyEntries, liveEndQuestions, liveQuestionIds, orderedMessages, questionsById, storedQuestionOwner]);
   const { historyRef, rows, windowed, onHistoryScroll, reveal, pinReader } = useChatWindow(
-    view, visibleHistory, pinned, viewportRef, detached, suspendFollow,
+    view, visibleHistory, pinned, viewportRef, detached, suspendFollow, isDetached,
   );
   const beginLoadOlder = () => {
     pinReader();

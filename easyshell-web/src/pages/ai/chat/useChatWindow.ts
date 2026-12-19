@@ -64,6 +64,7 @@ function slots(entries: ChatTimelineEntry[], start: number, end: number, pins: S
 export function useChatWindow(
   view: string, entries: ChatTimelineEntry[], pinned: ReadonlySet<string>,
   viewportRef: RefObject<HTMLDivElement | null>, detached: boolean, suspendFollow: () => void,
+  isDetached: () => boolean,
 ) {
   const historyRef = useRef<HTMLDivElement>(null);
   const previous = useRef<Layout | null>(null);
@@ -137,7 +138,10 @@ export function useChatWindow(
       requested.current = null;
       if (typeof target === 'number') {
         viewport.scrollTop = Math.max(0, origin + offsets[target] - viewport.clientHeight / 4);
-      } else if (detached && old && (afterCommit || changed || old.origin !== origin)) {
+      } else if (isDetached() && old && (afterCommit || changed || old.origin !== origin)) {
+        // A reader can move down before the scroll event arrives. Anchor the
+        // newer position, but ignore temporary clamping from replaced spacers.
+        old.top = Math.max(old.top, viewport.scrollTop);
         // Anchor by identity and intra-row offset, not total scrollHeight: new
         // content below the reader must not count towards a prepend correction.
         if (!sizes.size && indices.get(old.entries[0].key)) {
@@ -147,7 +151,7 @@ export function useChatWindow(
           const top = Math.min(viewport.scrollHeight, anchoredTop(old, indices, offsets, origin));
           if (Math.abs(viewport.scrollTop - top) > 0.5) viewport.scrollTop = top;
         }
-      } else if (!detached && windowed && afterCommit && viewport.clientHeight) {
+      } else if (!isDetached() && windowed && afterCommit && viewport.clientHeight) {
         // A replaced spacer can temporarily clamp scrollTop while measuring.
         // Restore the tail before the browser delivers that scroll event.
         viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
@@ -161,7 +165,7 @@ export function useChatWindow(
     for (let header = history.previousElementSibling; header; header = header.previousElementSibling) observer.observe(header);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [cursor, detached, entries, indices, rows, viewportRef, windowed]);
+  }, [cursor, detached, entries, indices, isDetached, rows, viewportRef, windowed]);
 
   const remember = (viewport: HTMLDivElement, first: number) => {
     const focus = viewport.contains(document.activeElement)

@@ -76,6 +76,53 @@ it('follows a growing tail after a small layout shift but respects cumulative up
   expect(viewport.dataset.follow).toBe('false');
 });
 
+it.each(['scroll', 'resize'])('rejoins the pre-growth tail after paging when %s arrives first', first => {
+  const { container } = render(<Transcript view={1} />);
+  const viewport = container.firstElementChild as HTMLElement;
+  setRange(viewport, 500);
+  drainFrame();
+  viewport.scrollTop = 0;
+  fireEvent.scroll(viewport);
+  setRange(viewport, 1100);
+  viewport.scrollTop = 600;
+  act(resize);
+  fireEvent.scroll(viewport);
+  expect(viewport.dataset.follow).toBe('false');
+
+  // The composer takes space before the browser delivers the return scroll.
+  viewport.scrollTop = 1100;
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 60 });
+  if (first === 'resize') act(resize);
+  fireEvent.scroll(viewport);
+  if (first === 'scroll') act(resize);
+  drainFrame();
+  expect(viewport.scrollTop).toBe(1140);
+  expect(viewport.dataset.follow).toBe('true');
+  setRange(viewport, 2000);
+  act(resize);
+  drainFrame();
+  expect(viewport.scrollTop).toBe(2000);
+});
+
+it('keeps following when a transient clamp and reply growth share a scroll event', () => {
+  const { container } = render(<Transcript view={1} />);
+  const viewport = container.firstElementChild as HTMLElement;
+  setRange(viewport, 500);
+  drainFrame();
+  // Removing a pending row clamps the native scroller before the reply replaces it.
+  setRange(viewport, 460);
+  viewport.scrollTop = 460;
+  setRange(viewport, 700);
+  fireEvent.scroll(viewport);
+  act(resize);
+  drainFrame();
+  expect(viewport.scrollTop).toBe(700);
+  expect(viewport.dataset.follow).toBe('true');
+  viewport.scrollTop = 600;
+  fireEvent.scroll(viewport);
+  expect(viewport.dataset.follow).toBe('false');
+});
+
 it('cancels the old follow frame on view change and observes the new range', () => {
   const { container, rerender } = render(<Transcript view={1} />);
   const viewport = container.firstElementChild as HTMLElement;
