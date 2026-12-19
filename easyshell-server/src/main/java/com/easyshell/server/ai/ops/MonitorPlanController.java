@@ -9,11 +9,12 @@ import com.fasterxml.jackson.annotation.Nulls;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
 @PreAuthorize("hasRole('USER')")
-@RequestMapping("/api/v1/monitor/plans/{id}")
+@RequestMapping("/api/v1/monitor/plans")
 public class MonitorPlanController {
     private final MonitorPlanLifecycle lifecycle;
 
@@ -21,12 +22,26 @@ public class MonitorPlanController {
                       @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) boolean retireRules,
                       @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) boolean retireProbes) {}
 
-    @GetMapping("/impact")
+    record BatchRetirement(List<AiOpsModels.PlanRevision> plans, String token) {}
+
+    @PostMapping("/impact")
+    public R<MonitorPlanLifecycle.BatchImpact> preview(@RequestBody List<AiOpsModels.PlanRevision> plans,
+                                                       @CurrentUser ActiveUser actor) {
+        return R.ok(lifecycle.preview(actor.id(), plans));
+    }
+
+    @PostMapping("/retire")
+    public R<Void> retireBatch(@RequestBody BatchRetirement input, @CurrentUser ActiveUser actor) {
+        lifecycle.retireBatch(actor.id(), input.plans(), input.token());
+        return R.ok(null);
+    }
+
+    @GetMapping("/{id}/impact")
     public R<MonitorPlanImpact.Impact> impact(@PathVariable long id, @CurrentUser ActiveUser actor) {
         return R.ok(lifecycle.impact(actor.id(), id));
     }
 
-    @PostMapping("/retire")
+    @PostMapping("/{id}/retire")
     public R<Void> retire(@PathVariable long id, @RequestBody Retirement input, @CurrentUser ActiveUser actor) {
         lifecycle.retire(actor.id(), id, input.token(), input.retireRules(), input.retireProbes());
         return R.ok(null);

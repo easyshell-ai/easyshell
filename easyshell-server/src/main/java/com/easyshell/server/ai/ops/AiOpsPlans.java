@@ -191,22 +191,8 @@ class AiOpsPlans {
     /** Lock the complete selection before any lifecycle effects, in a consistent order across batches. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Plan> setEnabled(long actor, PlanSwitch change) {
-        if (change == null || change.enabled() == null || change.plans() == null || change.plans().isEmpty()
-                || change.plans().size() > 50 || change.plans().stream().anyMatch(p -> p == null || p.id() <= 0)
-                || change.plans().stream().map(PlanRevision::id).distinct().count() != change.plans().size()) {
-            throw invalid("PLANS_INVALID");
-        }
-        requireActive(actor);
-        var locked = change.plans().stream().sorted(java.util.Comparator.comparingLong(PlanRevision::id)).map(item -> {
-            var row = requirePlan(item.id(), true);
-            if (row.actorId() != actor) throw new BusinessException(403, "ACCESS_DENIED");
-            requireVersion(row, item.version());
-            if (row.wakeVersion() != item.wakeVersion() || row.approvalRevision() != item.approvalRevision()) {
-                throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
-            }
-            return row;
-        }).toList();
-        return locked.stream().map(row -> {
+        if (change == null || change.enabled() == null) throw invalid("PLANS_INVALID");
+        return lockSelection(actor, change.plans()).stream().map(row -> {
             if (row.enabled() == change.enabled()) return detail(row.id());
             var definition = row.definition().withEnabled(change.enabled());
             if (change.enabled()) {
@@ -217,6 +203,24 @@ class AiOpsPlans {
             MonitorPlanBindings.audit(store, row, change.enabled() ? "PLAN_ENABLE" : "PLAN_PAUSE",
                     Map.of("version", result.version()));
             return result;
+        }).toList();
+    }
+
+    List<PlanRow> lockSelection(long actor, List<PlanRevision> selection) {
+        if (selection == null || selection.isEmpty() || selection.size() > 50
+                || selection.stream().anyMatch(p -> p == null || p.id() <= 0)
+                || selection.stream().map(PlanRevision::id).distinct().count() != selection.size()) {
+            throw invalid("PLANS_INVALID");
+        }
+        requireActive(actor);
+        return selection.stream().sorted(java.util.Comparator.comparingLong(PlanRevision::id)).map(item -> {
+            var row = requirePlan(item.id(), true);
+            if (row.actorId() != actor) throw new BusinessException(403, "ACCESS_DENIED");
+            requireVersion(row, item.version());
+            if (row.wakeVersion() != item.wakeVersion() || row.approvalRevision() != item.approvalRevision()) {
+                throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+            }
+            return row;
         }).toList();
     }
 

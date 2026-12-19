@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Map;
+import java.util.List;
 import java.util.Set;
 
 import static com.easyshell.server.ai.ops.MonitorTriggerPolicy.conflict;
@@ -22,6 +23,33 @@ class MonitorPlanLifecycle {
     private final AiOpsTargets targets;
     private final AiOpsPlans plans;
     private final MonitorProbeAccess access;
+
+    record BatchImpact(String token, int subscriptions, long sharedProbes) {}
+    private record Selected(AiOpsStore.PlanRow plan, MonitorPlanImpact.Snapshot snapshot) {}
+
+    private List<Selected> selection(long actor, List<AiOpsModels.PlanRevision> revisions) {
+        var impact = new MonitorPlanImpact(store, targets);
+        return plans.lockSelection(actor, revisions).stream().map(plan -> new Selected(plan, impact.lock(plan))).toList();
+    }
+
+    private BatchImpact summarize(List<Selected> selected) {
+        var tokens = selected.stream().map(row -> row.snapshot().impact().token()).toList();
+        return new BatchImpact(MonitorTriggerPolicy.digest(store.json(tokens)),
+                selected.stream().mapToInt(row -> row.snapshot().impact().subscriptions()).sum(),
+                selected.stream().flatMap(row -> row.snapshot().shared().stream()).distinct().count());
+    }
+
+    public BatchImpact preview(long actor, List<AiOpsModels.PlanRevision> revisions) {
+        return summarize(selection(actor, revisions));
+    }
+
+    public void retireBatch(long actor, List<AiOpsModels.PlanRevision> revisions, String token) {
+        if (token == null || token.isBlank()) throw invalid("IMPACT_TOKEN");
+        // Validate all edges before detaching the first plan: two selected plans may share a source.
+        var selected = selection(actor, revisions);
+        if (!summarize(selected).token().equals(token)) throw conflict("IMPACT_CHANGED");
+        for (var row : selected) plans.deleteLocked(row.plan(), row.snapshot(), false, false);
+    }
 
     public MonitorPlanImpact.Impact impact(long actor, long id) {
         var plan = lock(actor, id);

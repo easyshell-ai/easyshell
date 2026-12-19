@@ -176,6 +176,35 @@ class MonitorPlanLifecycleTest {
     }
 
     @Test
+    void batchRemovalRechecksEveryOwnerRevisionAndSharedEdgeBeforeAnyDeletion() {
+        create(1, "shared", 5L, 6L);
+        var a = new AiOpsModels.PlanRevision(5, 1, 1, 0);
+        var b = new AiOpsModels.PlanRevision(6, 1, 1, 0);
+        var selection = List.of(b, a);
+        var preview = tx.execute(s -> lifecycle.preview(selection, OWNER).getData());
+        assertThat(preview.subscriptions()).isEqualTo(2);
+        assertThat(preview.sharedProbes()).isOne();
+        var command = new MonitorPlanController.BatchRetirement(selection, preview.token());
+        assertThatThrownBy(() -> tx.execute(s -> lifecycle.retireBatch(command, OTHER))).hasMessage("ACCESS_DENIED");
+        assertThatThrownBy(() -> tx.execute(s -> lifecycle.preview(List.of(a, a), OWNER)))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        jdbc.update("UPDATE ai_ops_plan SET wake_version=2 WHERE id=6");
+        assertThatThrownBy(() -> tx.execute(s -> lifecycle.retireBatch(command, OWNER))).hasMessage("AI_OPS_PLAN_CHANGED");
+        jdbc.update("UPDATE ai_ops_plan SET wake_version=1 WHERE id=6");
+        create(2, "late", 6L);
+        assertThatThrownBy(() -> tx.execute(s -> lifecycle.retireBatch(command, OWNER))).hasMessage("MONITOR_IMPACT_CHANGED");
+        assertThat(number("SELECT COUNT(*) FROM ai_ops_plan WHERE deleted=TRUE")).isZero();
+        var fresh = tx.execute(s -> lifecycle.preview(List.of(a, b), OWNER).getData());
+        var confirmed = new MonitorPlanController.BatchRetirement(selection, fresh.token());
+        tx.execute(s -> lifecycle.retireBatch(confirmed, OWNER));
+        assertThatThrownBy(() -> tx.execute(s -> lifecycle.retireBatch(confirmed, OWNER))).hasMessage("AI_OPS_PLAN_NOT_FOUND");
+        assertThat(number("SELECT COUNT(*) FROM ai_ops_plan WHERE deleted=TRUE")).isEqualTo(2);
+        assertThat(number("SELECT COUNT(*) FROM monitor_subscription WHERE retired=FALSE")).isZero();
+        assertThat(number("SELECT COUNT(*) FROM monitor_probe WHERE enabled=TRUE")).isEqualTo(2);
+        assertThat(number("SELECT COUNT(*) FROM audit_log WHERE action='MONITOR_PLAN_RETIRE'")).isEqualTo(2);
+    }
+
+    @Test
     void defaultPlanRemovalLeavesItsConditionAndAnIndependentAlertIntact() {
         create(1, "solo", 5L);
         jdbc.update("UPDATE monitor_probe SET alert_json='{}' WHERE id=1");
