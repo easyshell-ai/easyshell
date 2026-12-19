@@ -28,9 +28,9 @@ public class ActualUsageController {
             @RequestParam(required = false) String sessionId,
             @RequestParam(defaultValue = "false") boolean includeDescendants,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size, @RequestParam java.util.Map<String, String> params) {
         users.requireActive(authentication);
-        return R.ok(usage.read(new ActualUsageQuery(from, to, groupBy, model, agentId, sessionId,
-                page, size, includeDescendants)));
+        var query = new ActualUsageQuery(from, to, groupBy, model, agentId, sessionId, page, size, includeDescendants);
+        return R.ok(usage.read(query, params));
     }
 }

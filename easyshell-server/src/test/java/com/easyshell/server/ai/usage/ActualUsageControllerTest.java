@@ -25,7 +25,7 @@ class ActualUsageControllerTest {
             when(repository.findById(id)).thenReturn(Optional.of(user));
             read(controller, new UsernamePasswordAuthenticationToken(id, null, List.of()));
         }
-        verify(service, times(2)).read(any());
+        verify(service, times(2)).read(any(), any());
         var disabled = new User(); disabled.setStatus(0);
         when(repository.findById(3L)).thenReturn(Optional.of(disabled));
         for (Authentication auth : new Authentication[]{null,
@@ -39,6 +39,6 @@ class ActualUsageControllerTest {
 
     private void read(ActualUsageController controller, Authentication auth) {
         controller.read(auth, Instant.parse("2026-11-01T00:00:00Z"), Instant.parse("2026-11-02T00:00:00Z"),
-                ActualUsageQuery.GroupBy.DAY, null, null, null, false, 0, 20);
+                ActualUsageQuery.GroupBy.DAY, null, null, null, false, 0, 20, java.util.Map.of());
     }
 }

@@ -6,6 +6,7 @@ import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageGroupBy, type UsageMetrics, type UsageQuery, type UsageReport } from '../../api/usage';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import { usePagedList } from '../../components/common/useListTools';
 
 type MessageKey = keyof typeof import('../../i18n/locales/en-US.json')['usage'];
 
@@ -26,6 +27,11 @@ function UsageContent({ epoch }: { epoch: number }) {
   const { token } = theme.useToken();
   const text = (key: MessageKey) => t(`usage.${key}`);
   const [query, setQuery] = useState<UsageQuery>(() => ({ ...recentRange(7), groupBy: 'DAY', page: 0, size: 20 }));
+  const { grid, column, button, reset } = usePagedList<UsageReport['items'][number]>([
+    { key: 'key', label: text(query.groupBy), date: query.groupBy === 'DAY' },
+    ...(['inputTokens', 'outputTokens', 'calls'] as const).map(key => ({ key, label: text(key) })),
+    { key: 'status', label: text('status'), options: [{ value: 'true', label: text('complete') }, { value: 'false', label: text('incomplete') }] },
+  ], () => setQuery(previous => ({ ...previous, page: 0 })), 'utcDay');
   const [draft, setDraft] = useState(() => ({ from: draftTime(query.from), to: draftTime(query.to) }));
   const [invalid, setInvalid] = useState(false);
   const [reload, setReload] = useState(0);
@@ -34,13 +40,13 @@ function UsageContent({ epoch }: { epoch: number }) {
   useEffect(() => {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && getSessionEpoch() === epoch;
-    getActualUsage(query, controller.signal).then(response => {
+    getActualUsage({ ...query, ...grid }, controller.signal).then(response => {
       if (!current()) return;
       if (response.code === 200 && response.data) setResult({ query, reload, report: response.data });
       else setResult({ query, reload, error: (response.errorCode ?? response.message) === 'USAGE_RANGE_TOO_DENSE_NARROW_RANGE' ? 'denseRange' : 'loadError' });
     }).catch(() => { if (current()) setResult({ query, reload, error: 'loadError' }); });
     return () => controller.abort();
-  }, [query, reload, epoch]);
+  }, [query, reload, epoch, grid]);
 
   // Hide previous results in the same render that changes the query, before the next effect runs.
   const active = result?.query === query && result.reload === reload ? result : null;
@@ -99,9 +105,10 @@ function UsageContent({ epoch }: { epoch: number }) {
         <label style={{ display: 'grid', gap: 4 }}>{text('groupBy')}
           <Select aria-label={text('groupBy')} style={{ minWidth: 150 }} value={query.groupBy}
             options={(['DAY', 'MODEL', 'AGENT', 'SESSION'] as const).map(group => ({ value: group, label: text(group) }))}
-            onChange={value => setQuery(previous => ({ ...previous, groupBy: value as UsageGroupBy, page: 0 }))} />
+            onChange={value => { reset(); setQuery(previous => ({ ...previous, groupBy: value as UsageGroupBy, page: 0 })); }} />
         </label>
         <Button htmlType="submit" size="small" type="primary">{text('apply')}</Button>
+        {button}
       </Space>
     </form>
     {invalid && <Alert type="warning" title={text('invalidRange')} showIcon style={{ marginBottom: token.marginSM }} />}
@@ -147,14 +154,14 @@ function UsageContent({ epoch }: { epoch: number }) {
           </div>,
         }}
         columns={[
-          { title: text(query.groupBy), dataIndex: 'key', width: 220, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },
+          { ...column('key'), dataIndex: 'key', width: 220, render: (value: string) => <span style={{ overflowWrap: 'anywhere' }}>{value}</span> },
           ...(['inputTokens', 'outputTokens', 'calls'] as const).map(key => ({
-            title: text(key), key, align: 'right' as const,
+            ...column(key), align: 'right' as const,
             render: (_: unknown, row: UsageReport['items'][number]) => key === 'inputTokens' || key === 'outputTokens' ? totalTokens(row.usage, key) : number(key === 'calls' ? row.usage.recordedCalls : row.usage[key]),
           })),
-          { title: text('status'), key: 'status', width: 120, render: (_: unknown, row: UsageReport['items'][number]) => <Tag color={row.usage.complete ? 'success' : 'warning'}>{text(row.usage.complete ? 'complete' : 'incomplete')}</Tag> },
+          { ...column('status'), width: 150, render: (_: unknown, row: UsageReport['items'][number]) => <Tag color={row.usage.complete ? 'success' : 'warning'}>{text(row.usage.complete ? 'complete' : 'incomplete')}</Tag> },
         ]}
-        pagination={{ current: query.page + 1, pageSize: query.size, total: report.totalGroups, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100],
+        scroll={{ x: 840 }} pagination={{ current: query.page + 1, pageSize: query.size, total: report.totalGroups, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100],
           onChange: (page, size) => setQuery(previous => ({ ...previous, page: size === previous.size ? page - 1 : 0, size })) }} />
     </>}
   </main>;

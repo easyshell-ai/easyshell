@@ -105,7 +105,6 @@ const TaskPage: React.FC = () => {
   };
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   const [workflowLoading, setWorkflowLoading] = useState(false);
-  const [workflowPage, setWorkflowPage] = useState({ content: [] as WorkflowSummary[], number: 0, totalElements: 0, size: 20 });
   const [triggerTarget, setTriggerTarget] = useState<{ id: number; name: string; versionId: number; version: number; definition: WorkflowDefinition; selection: number } | null>(null);
   const [triggerLoading, setTriggerLoading] = useState(false);
   const workflowRequestRef = useRef(0);
@@ -170,25 +169,19 @@ const TaskPage: React.FC = () => {
     return () => { active = false; };
   }, [current, statsRevision]);
 
-  const loadWorkflows = async (page: number) => {
-    const requestId = ++workflowRequestRef.current;
-    const valid = () => current() && requestId === workflowRequestRef.current;
-    setWorkflowLoading(true);
-    setWorkflowPage((prev) => ({ ...prev, content: [] }));
-    try {
-      const res = await getWorkflowPage({ page, size: 20, status: 'published' });
-      if (!valid()) return;
-      if (res.code !== 200 || !res.data) {
-        message.error(res.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
-        return;
-      }
-      setWorkflowPage(res.data);
-    } catch {
-      if (valid()) message.error(t('workflow.list.fetchFailed'));
-    } finally {
-      if (valid()) setWorkflowLoading(false);
-    }
+  const [pickerPage, setPickerPage] = useState(0);
+  const changePickerPage = (page: number) => {
+    ++workflowRequestRef.current;
+    setWorkflowLoading(false);
+    setPickerPage(page);
   };
+  const picker = usePagedList<WorkflowSummary>([
+    { key: 'name', label: t('workflow.list.col.name') },
+    { key: 'currentVersion', label: t('workflow.list.col.version') },
+  ], () => changePickerPage(0));
+  const pickerQuery = useMemo(() => ({ ...picker.grid, page: pickerPage, size: 20, status: 'published' }), [pickerPage, picker.grid]);
+  const pickerResult = useHistoryPage<WorkflowSummary, typeof pickerQuery>(pickerQuery, 0, getWorkflowPage, workflowPickerOpen);
+  const workflowPage = pickerResult.page ?? emptyPage<WorkflowSummary>(20, pickerPage);
 
   const selectWorkflow = async (workflow: WorkflowSummary) => {
     const requestId = ++workflowRequestRef.current;
@@ -346,7 +339,7 @@ const TaskPage: React.FC = () => {
       icon={<PlayCircleOutlined />}
       extra={<Space wrap>
         <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setComposerOpen(true)}>{t('task.composer.newTask')}</Button>
-        <Button icon={<PartitionOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
+        <Button icon={<PartitionOutlined />} onClick={() => { picker.reset(); setWorkflowPickerOpen(true); }}>{t('task.runWorkflow')}</Button>
       </Space>}
     >
       <PageStats items={[
@@ -482,13 +475,15 @@ const TaskPage: React.FC = () => {
       </Card>
 
       <Modal title={t('task.runWorkflow')} open={workflowPickerOpen} footer={null} onCancel={() => { ++workflowRequestRef.current; setWorkflowPickerOpen(false); setWorkflowLoading(false); }}>
-        <Table<WorkflowSummary> rowKey="id" loading={workflowLoading} dataSource={workflowPage.content}
+        {picker.toolbar}
+        {pickerResult.error && <Alert type="error" title={t('workflow.list.fetchFailed')} />}
+        <Table<WorkflowSummary> rowKey="id" loading={workflowLoading || pickerResult.loading} dataSource={workflowPage.content}
           columns={[
-            { title: t('workflow.list.col.name'), dataIndex: 'name' },
-            { title: t('workflow.list.col.version'), dataIndex: 'currentVersion', render: (version: number | null) => version != null ? `v${version}` : '-' },
+            { ...picker.column('name'), dataIndex: 'name' },
+            { ...picker.column('currentVersion'), dataIndex: 'currentVersion', render: (version: number | null) => version != null ? `v${version}` : '-' },
             { title: t('common.actions'), render: (_, workflow) => <Button disabled={workflowLoading} onClick={() => void selectWorkflow(workflow)}>{t('workflow.trigger.action')}</Button> },
           ]}
-          pagination={{ current: workflowPage.number + 1, pageSize: workflowPage.size, total: workflowPage.totalElements, showSizeChanger: false, onChange: (page) => void loadWorkflows(page - 1) }} />
+          pagination={{ current: workflowPage.number + 1, pageSize: workflowPage.size, total: workflowPage.totalElements, showSizeChanger: false, onChange: page => changePickerPage(page - 1) }} />
       </Modal>
       {triggerTarget && <TriggerModal open definition={triggerTarget.definition} workflowName={triggerTarget.name} version={triggerTarget.version} loading={triggerLoading} onCancel={() => {
         ++workflowRequestRef.current;

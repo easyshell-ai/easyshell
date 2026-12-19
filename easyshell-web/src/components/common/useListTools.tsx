@@ -52,7 +52,7 @@ export function useListTools<T extends object>(items: readonly T[], fields: Loca
 }
 
 /** Range endpoints are viewer-local calendar days. The upper bound is exclusive. */
-export function usePagedList<T extends object>(fields: ListField[], onChange?: () => void) {
+export function usePagedList<T extends object>(fields: ListField[], onChange?: () => void, calendar: 'local' | 'utcDay' = 'local') {
   const controls = useListControls<T>(fields, onChange);
   const { query, filters, order } = controls;
   const grid = useMemo(() => {
@@ -61,12 +61,16 @@ export function usePagedList<T extends object>(fields: ListField[], onChange?: (
     if (order) result['grid.sort'] = (order.descending ? '-' : '') + order.key;
     for (const [key, value] of Object.entries(filters)) {
       if (Array.isArray(value)) {
-        if (value[0]) result[`grid.${key}.from`] = dayjs(value[0]).startOf('day').toISOString();
-        if (value[1]) result[`grid.${key}.to`] = dayjs(value[1]).add(1, 'day').startOf('day').toISOString();
+        const boundary = (date: string, days: number) => {
+          const day = dayjs(date).add(days, 'day').startOf('day');
+          return calendar === 'utcDay' ? day.format('YYYY-MM-DD') : day.toISOString();
+        };
+        if (value[0]) result[`grid.${key}.from`] = boundary(value[0], 0);
+        if (value[1]) result[`grid.${key}.to`] = boundary(value[1], 1);
       } else if (value.trim()) result[`grid.${key}`] = value.trim();
     }
     return result;
-  }, [query, filters, order]);
+  }, [query, filters, order, calendar]);
   return { ...controls, grid };
 }
 

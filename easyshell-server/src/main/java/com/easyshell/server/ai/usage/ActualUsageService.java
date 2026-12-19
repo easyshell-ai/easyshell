@@ -12,6 +12,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Predicate;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeMap;
@@ -45,6 +49,13 @@ public class ActualUsageService {
 
     @Transactional(readOnly = true)
     public Report read(ActualUsageQuery query) {
+        return read(query, Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public Report read(ActualUsageQuery query, Map<String, String> params) {
+        var match = groupFilters(params);
+        var order = groupOrder(params.getOrDefault("grid.sort", "key"));
         // JDBC timestamps are converted to UTC LocalDateTime explicitly, independent of host timezone.
         LinkedHashSet<String> scope = query.sessionId() == null ? null
                 : resolveSessionScope(query.sessionId(), query.includeDescendants());
@@ -92,15 +103,49 @@ public class ActualUsageService {
             if (scope != null) (query.sessionId().equals(row.session()) ? own : descendants).add(row);
             groups.computeIfAbsent(key, ignored -> new Counter()).add(row);
         }
-        List<Bucket> items = groups.entrySet().stream().skip((long) query.page() * query.size())
-                .limit(query.size()).map(e -> new Bucket(e.getKey(), e.getValue().metrics())).toList();
+        var visible = groups.entrySet().stream().map(e -> new Bucket(e.getKey(), e.getValue().metrics()))
+                .filter(match).sorted(order).toList();
+        var items = visible.stream().skip((long) query.page() * query.size()).limit(query.size()).toList();
         LocalDateTime firstChat = jdbc.queryForObject("SELECT MIN(started_at) FROM ai_chat_actual_usage",
                 (rs, n) -> rs.getObject(1, LocalDateTime.class));
         return new Report(query.from(), query.to(), "UTC", query.groupBy(), "RECORDED_CHAT_ONLY", false,
-                totals.metrics(), items, query.page(), query.size(), groups.size(), false,
+                totals.metrics(), items, query.page(), query.size(), visible.size(), false,
                 "RECORDED_INVOCATIONS_ONLY", firstChat == null ? null : firstChat.toInstant(ZoneOffset.UTC),
                 scope == null ? null : own.metrics(), scope == null ? null : descendants.metrics(),
                 scope == null ? 0 : scope.size() - 1, scope != null && query.includeDescendants());
+    }
+
+    private static Comparator<Bucket> groupOrder(String key) {
+        boolean descending = key.startsWith("-");
+        Comparator<Bucket> order = switch (descending ? key.substring(1) : key) {
+            case "key" -> Comparator.comparing(Bucket::key);
+            case "inputTokens" -> Comparator.comparingLong(b -> b.usage().knownInputTokens());
+            case "outputTokens" -> Comparator.comparingLong(b -> b.usage().knownOutputTokens());
+            case "calls" -> Comparator.comparingLong(b -> b.usage().recordedCalls());
+            case "status" -> Comparator.comparing(b -> b.usage().complete());
+            default -> throw BusinessException.coded(400, "USAGE_INVALID_FILTER");
+        };
+        return (descending ? order.reversed() : order).thenComparing(Bucket::key);
+    }
+
+    private static Predicate<Bucket> groupFilters(Map<String, String> params) {
+        Predicate<Bucket> match = b -> true;
+        for (var entry : params.entrySet()) {
+            if (!entry.getKey().startsWith("grid.") || entry.getKey().equals("grid.sort")) continue;
+            String value = entry.getValue().strip().toLowerCase(Locale.ROOT);
+            if (value.length() > 256) throw BusinessException.coded(400, "USAGE_INVALID_FILTER");
+            match = match.and(switch (entry.getKey()) {
+                case "grid.key", "grid.search" -> b -> b.key().toLowerCase(Locale.ROOT).contains(value);
+                case "grid.key.from" -> b -> b.key().compareTo(value) >= 0;
+                case "grid.key.to" -> b -> b.key().compareTo(value) < 0;
+                case "grid.calls" -> b -> Long.toString(b.usage().recordedCalls()).equals(value);
+                case "grid.inputTokens" -> b -> Long.toString(b.usage().knownInputTokens()).equals(value);
+                case "grid.outputTokens" -> b -> Long.toString(b.usage().knownOutputTokens()).equals(value);
+                case "grid.status" -> b -> Boolean.toString(b.usage().complete()).equals(value);
+                default -> throw BusinessException.coded(400, "USAGE_INVALID_FILTER");
+            });
+        }
+        return match;
     }
 
     /**

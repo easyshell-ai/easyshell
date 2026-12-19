@@ -153,6 +153,10 @@ class ActualUsageServiceTest {
         assertFalse(ownOnly.includeDescendants());
 
         var tree = service.read(scoped("root", true, 0, 20));
+        var filtered = service.read(scoped("root", true, 1, 1), java.util.Map.of("grid.key", "child", "grid.sort", "-inputTokens"));
+        assertEquals(2, filtered.totalGroups());
+        assertEquals("grandchild", filtered.items().get(0).key());
+        assertEquals(tree.totals(), filtered.totals());
         assertEquals(3, tree.totals().calls());
         assertEquals(Long.valueOf(18), tree.totals().inputTokens());
         assertEquals(Long.valueOf(4), tree.totals().outputTokens());

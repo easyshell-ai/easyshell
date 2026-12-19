@@ -1102,8 +1102,9 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 List.of(), List.of(probeId), false, false, List.of(), null, null, null)))
                 .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NETWORK_PROBE_NOT_FOUND");
 
-        var kept = opsPlans.update(actor, planId, new AiOpsModels.PlanInput("Native endpoint", "Check", null,
-                List.of(), List.of(), false, false, List.of(), null, null, null));
+        var current = opsPlans.detail(planId);
+        var kept = opsPlans.setEnabled(actor, new AiOpsModels.PlanSwitch(false, List.of(new AiOpsModels.PlanRevision(
+                planId, current.version(), current.wakeVersion(), current.approvalRevision())))).get(0);
         assertThat(kept.networkTargets()).containsExactly(endpoint);
         var suspended = nativeMonitors.detail(planId, probeId, null);
         assertThat(suspended.monitor().enabled()).isFalse();
@@ -1112,8 +1113,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
         assertThat(suspended.probeVersion()).isGreaterThan(activeVersion);
         assertThat(nativeAccess.permits(probeId, suspended.probeVersion())).isFalse();
         assertThat(incidents(token, planId).required(0).path("status").asText()).isEqualTo("RETIRED");
-        opsPlans.update(actor, planId, new AiOpsModels.PlanInput("Native endpoint", "Check", null,
-                List.of(), List.of(), true, false, List.of(), null, null, null));
+        opsPlans.setEnabled(actor, new AiOpsModels.PlanSwitch(true, List.of(new AiOpsModels.PlanRevision(
+                planId, kept.version(), kept.wakeVersion(), kept.approvalRevision()))));
         var resumed = nativeMonitors.detail(planId, probeId, null);
         assertThat(resumed.monitor().enabled()).isTrue();
         assertThat(resumed.probeVersion()).isGreaterThan(suspended.probeVersion());

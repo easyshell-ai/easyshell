@@ -55,8 +55,9 @@ export default function OpsPlans() {
   const tools = useListTools(groups[filter], [
     { key: 'name', label: t('aiOps.plan'), value: plan => plan.name },
     { key: 'objective', label: t('aiOps.objective'), value: plan => plan.objective },
-    { key: 'status', label: t('aiOps.statusLabel'), value: plan => plan.enabled ? 'on' : 'off', options: [
+    { key: 'status', label: t('aiOps.statusLabel'), value: plan => !plan.enabled ? 'off' : plan.wakeEnabled ? 'on' : 'muted', options: [
       { value: 'on', label: t('security.schedules.enabled') }, { value: 'off', label: t('aiOps.paused') },
+      { value: 'muted', label: t('listTools.muted') },
     ] },
     { key: 'updatedAt', label: t('common.updateTime'), value: plan => plan.updatedAt, date: true },
   ], resetPage);
