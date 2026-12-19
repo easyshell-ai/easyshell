@@ -122,6 +122,10 @@ public record ContinuationPayload(
                               @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort,
                               @JsonInclude(JsonInclude.Include.NON_NULL) AiModelSelection planModelOverride,
                               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskObservation> taskObservations) {
+        public LoopPayload {
+            taskObservations = taskObservations == null ? List.of() : List.copyOf(taskObservations);
+        }
+
         public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
                            String reasoningEffort, AiModelSelection planModelOverride) {
             this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, reasoningEffort, planModelOverride, List.of());
