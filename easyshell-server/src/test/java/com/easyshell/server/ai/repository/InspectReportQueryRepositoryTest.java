@@ -17,7 +17,7 @@ class InspectReportQueryRepositoryTest {
         when(em.createNativeQuery("SELECT id FROM sys_user WHERE id=:actor AND status=1")).thenReturn(active);
         when(active.setParameter(eq("actor"),any())).thenReturn(active);
         when(active.getResultList()).thenReturn(List.of(1L));
-        when(em.createNativeQuery("SELECT COUNT(*) FROM ai_inspect_report")).thenReturn(count);
+        when(em.createNativeQuery("SELECT COUNT(*) FROM ai_inspect_report r")).thenReturn(count);
         when(count.getSingleResult()).thenReturn(3L);
         when(em.createNativeQuery("SELECT r.* FROM ai_inspect_report r ORDER BY r.created_at DESC,r.id DESC",AiInspectReport.class)).thenReturn(data);
         when(data.setFirstResult(anyInt())).thenReturn(data);when(data.setMaxResults(anyInt())).thenReturn(data);

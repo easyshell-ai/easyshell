@@ -50,6 +50,22 @@ class MonitorProjectionTest {
     }
 
     @Test
+    void columnFiltersUseEffectiveRulesAndExactHealthBeforePaging() {
+        probe(21, "HTTP", STATUS);
+        probe(22, "HTTP", null);
+        probe(23, "HTTP", null);
+        jdbc.update("UPDATE monitor_probe SET last_status=CASE WHEN id=23 THEN 'UNHEALTHY' ELSE 'HEALTHY' END");
+        var first = api.page(1, 1, null, null, null, null, null, null, null, null, USER,
+                java.util.Map.of("grid.status", "HEALTHY", "grid.sort", "-rules")).getData();
+        assertThat(first.total()).isEqualTo(2);
+        assertThat(first.items()).extracting(r -> r.probe().id()).containsExactly(21L);
+        var filtered = api.page(1, 1, null, null, null, null, null, null, null, null, USER,
+                java.util.Map.of("grid.rules", "1", "grid.sort", "value")).getData();
+        assertThat(filtered.total()).isOne();
+        assertThat(filtered.items()).extracting(Row::ruleCount).containsExactly(1L);
+    }
+
+    @Test
     void ownerScopePrecedesCountsSearchReverseLinksAndFullDetail() throws Exception {
         probe(21, "HTTP", null);
         probe(22, "HTTP", STATUS);

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState, useMemo, useRef } from 'react';
 import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
+import { usePagedList } from '../../components/common/useListTools';
 import { useTranslation } from 'react-i18next';
 import {
   Table, Button, Tag, Space, Card, Tabs, Input, Select, DatePicker,
@@ -137,12 +138,19 @@ const TaskPage: React.FC = () => {
 
   const [runPageIndex, setRunPageIndex] = useState(0);
   const [runRefresh, setRunRefresh] = useState(0);
+  const { grid, column, button, reset } = usePagedList<Task>([
+    { key: 'name', label: t('task.col.name') },
+    { key: 'status', label: t('task.col.status'), options: Object.entries(taskStatusMap).map(([value, entry]) => ({ value, label: t(entry.text) })) },
+    { key: 'progress', label: t('task.col.progress') }, { key: 'createdBy', label: t('task.col.createdBy') },
+    { key: 'createdAt', label: t('task.col.createdAt'), date: true },
+  ], () => setTaskPageIndex(0));
   const taskQuery = useMemo(() => ({
+      ...grid,
       page: taskPageIndex, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
       source: sourceFilter, riskLevel: riskFilter,
       from: dateRange?.[0]?.startOf('second').toISOString(),
       to: dateRange?.[1]?.startOf('second').add(1, 'second').toISOString(),
-  }), [taskPageIndex, dateRange, keyword, riskFilter, sourceFilter, statusFilter]);
+  }), [taskPageIndex, dateRange, keyword, riskFilter, sourceFilter, statusFilter, grid]);
   const runQuery = useMemo(() => ({ page: runPageIndex, size: RUN_PAGE_SIZE }), [runPageIndex]);
   const { page: taskPage, loading: taskLoading, error: taskListError } = useHistoryPage<Task, typeof taskQuery>(
     taskQuery, taskRefresh, getTaskPage);
@@ -312,6 +320,7 @@ const TaskPage: React.FC = () => {
   ];
 
   const resetTaskFilters = () => {
+    reset();
     setKeywordInput('');
     setKeyword('');
     setStatusFilter(undefined);
@@ -373,6 +382,7 @@ const TaskPage: React.FC = () => {
               children: historyTab !== 'tasks' ? null : <>
                 <div className="ops-toolbar task-filter-bar" role="search">
                   <div className="ops-toolbar-filters">
+                    {button}
                     <Input.Search allowClear prefix={<SearchOutlined />} value={keywordInput}
                       placeholder={t('taskCenter.filters.keywordPlaceholder')}
                       aria-label={t('taskCenter.filters.keyword')}
@@ -409,7 +419,7 @@ const TaskPage: React.FC = () => {
                 ) : (
                   <Table<Task>
                     className="ops-table"
-                    columns={taskColumns}
+                    columns={taskColumns.map(item => ({ ...item, ...column(String(item.key)) }))}
                     dataSource={taskPage?.content ?? []}
                     rowKey="id"
                     size="small"

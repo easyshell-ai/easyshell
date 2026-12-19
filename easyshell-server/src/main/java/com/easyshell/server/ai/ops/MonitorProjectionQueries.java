@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.common.query.ListQuery;
+
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorPassiveScope;
@@ -115,8 +117,27 @@ class MonitorProjectionQueries {
                 + " WHERE s.trigger_id=t.id AND " + VISIBLE_SUB + predicate + ")";
     }
 
+    private static final String RULE_COUNT = "((SELECT COUNT(*) FROM monitor_trigger t WHERE " + TRIGGER
+            + ") + CASE WHEN " + legacy("") + " THEN 1 ELSE 0 END)";
+    private static final String SAMPLE_TIME = """
+            (CASE WHEN p.sample_revision=p.collection_revision AND p.sample_at IS NOT NULL
+                    AND (o.observed_at IS NULL OR o.observed_at<=p.sample_at)
+                THEN p.sample_at ELSE o.observed_at END)
+            """;
+    private static final String PROBE_SCOPE = """
+            FROM monitor_probe p
+            LEFT JOIN monitor_probe_observation o ON o.probe_id=p.id AND o.probe_version=p.version
+            WHERE
+            """;
+
+    static ListQuery columns(Map<String, String> params) {
+        return ListQuery.of(params, Map.of("probe", "p.name", "target", "p.target",
+                "status", "COALESCE(p.last_status,'UNKNOWN')", "rules", RULE_COUNT),
+                Map.of("value", SAMPLE_TIME, "lastRunAt", "p.last_run_at"), Set.of("status", "rules"));
+    }
+
     /** The same predicate selects IDs and totals. All interpolated expressions are fixed SQL fragments. */
-    record Scope(String where, Map<String, Object> args, String priority) {}
+    record Scope(String where, Map<String, Object> args, String priority, String order) {}
 
     Scope scope(long actor, Filter filter) {
         var args = new HashMap<String, Object>();
@@ -171,7 +192,7 @@ class MonitorProjectionQueries {
                     .append(" AND ").append(match).append("))");
             priority = "CASE WHEN " + match + " THEN 0 ELSE 1 END," + priority;
         }
-        return new Scope(sql.toString(), args, priority);
+        return new Scope(sql.toString(), args, priority, "");
     }
 
     private static String normalized(String text) {
@@ -190,7 +211,7 @@ class MonitorProjectionQueries {
 
     long count(Scope scope, Summary summary) {
         if (OWNER.equals(scope.where())) return summary.total();
-        return jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe p WHERE " + scope.where(), scope.args(), Long.class);
+        return jdbc.queryForObject("SELECT COUNT(*) " + PROBE_SCOPE + scope.where(), scope.args(), Long.class);
     }
 
     MonitorProbe detail(long actor, long id) {
@@ -258,16 +279,13 @@ class MonitorProjectionQueries {
                        p.coverage_revision,p.coverage_expected,p.coverage_count,
                        CASE WHEN :planScope=TRUE AND p.kind='TCP' AND p.managed=FALSE THEN p.config_json END AS tcp_config,
                        CASE WHEN %s THEN TRUE ELSE FALSE END AS firing,
-                """.formatted(FIRING) + SOURCE_FIELDS + """
-                FROM monitor_probe p
-                LEFT JOIN monitor_probe_observation o ON o.probe_id=p.id AND o.probe_version=p.version
-                WHERE
-                """ + scope.where() + " ORDER BY p.id DESC" + (limit > 0 ? " LIMIT :limit OFFSET :offset" : ""),
+                """.formatted(FIRING) + SOURCE_FIELDS + PROBE_SCOPE + scope.where()
+                + " ORDER BY " + scope.order() + "p.id DESC" + (limit > 0 ? " LIMIT :limit OFFSET :offset" : ""),
                 args, (rs, row) -> source(rs, true));
     }
 
     List<Long> candidateIds(Scope scope, Set<String> agents, Set<String> clusters) {
-        return jdbc.query("SELECT p.id,p.target_agent_id,p.kind,p.target FROM monitor_probe p WHERE " + scope.where(),
+        return jdbc.query("SELECT p.id,p.target_agent_id,p.kind,p.target " + PROBE_SCOPE + scope.where(),
                 scope.args(), (rs, row) -> {
                     agents.add(rs.getString(2));
                     if ("CLUSTER".equals(rs.getString(3))) clusters.add(rs.getString(4));
@@ -284,7 +302,7 @@ class MonitorProjectionQueries {
                 });
         scope.args().put("inactive", matches);
         return new Scope(OWNER + (matches.isEmpty() ? " AND 1=0" : " AND p.id IN (:inactive)"),
-                scope.args(), scope.priority());
+                scope.args(), scope.priority(), scope.order());
     }
 
     private Source source(ResultSet rs, boolean display) throws SQLException {

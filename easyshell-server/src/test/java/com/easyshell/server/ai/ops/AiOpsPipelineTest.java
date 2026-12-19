@@ -508,6 +508,24 @@ class AiOpsPipelineTest {
     }
 
     @Test
+    void batchSwitchRetiresManagedHostsAndRestoresOnlyCurrentInstancesWithoutChangingWakeConsent() {
+        var plan = managedPlan();
+        var commands = new MonitorTriggerCommands(store, targets);
+        tx.executeWithoutResult(s -> commands.wake(ACTOR, plan.id(), plan.wakeVersion(), false));
+        Rule rule = tx.execute(s -> api.createRule(plan.id(), rule(70), USER).getData());
+        assertThat(rule.instances()).hasSize(2);
+        var current = api.plan(plan.id(), USER).getData();
+        var paused = tx.execute(s -> api.setEnabled(new PlanSwitch(false, List.of(revision(current))), USER).getData().get(0));
+        for (var instance : rule.instances()) verify(monitor).retireManaged(instance.probeId());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_rule_instance WHERE status='ACTIVE'", Integer.class)).isZero();
+        var resumed = tx.execute(s -> api.setEnabled(new PlanSwitch(true, List.of(revision(paused))), USER).getData().get(0));
+        assertThat(resumed.wakeEnabled()).isFalse();
+        assertThat(resumed.wakeVersion()).isEqualTo(current.wakeVersion());
+        assertThat(api.rule(plan.id(), rule.id(), USER).getData().instances()).extracting(Instance::agentId)
+                .containsExactlyInAnyOrder("a", "b");
+    }
+
+    @Test
     void switchingPlansChecksTheWholeSelectionAndPreservesSharedMonitoringAndConsent() {
         long probe = networkProbe("HTTP", "https://external.example/health");
         var input = new PlanInput("Manual plan", "Investigate 5xx", null, List.of(), List.of(probe),

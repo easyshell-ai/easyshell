@@ -1,6 +1,7 @@
 package com.easyshell.server.repository;
 
 import com.easyshell.server.common.time.StorageTime.Day;
+import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
@@ -143,11 +144,18 @@ public class TaskAccessQueryRepository {
         return page(actor, status, null, null, null, null, null, page, size);
     }
 
-    @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<Task> page(long actor, Integer status, String query, String source,
                            String riskLevel, LocalDateTime from, LocalDateTime to,
                            int page, int size) {
+        return page(actor, status, query, source, riskLevel, from, to, page, size, ListQuery.EMPTY);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<Task> page(long actor, Integer status, String query, String source,
+                           String riskLevel, LocalDateTime from, LocalDateTime to,
+                           int page, int size, ListQuery grid) {
         PageRequest pageable = PageRequest.of(page, size);
         StringBuilder filter = new StringBuilder();
         Map<String, Object> params = new HashMap<>();
@@ -167,9 +175,11 @@ public class TaskAccessQueryRepository {
         }
         if (from != null) { filter.append("AND t.created_at >= :from "); params.put("from", from); }
         if (to != null) { filter.append("AND t.created_at < :to "); params.put("to", to); }
+        filter.append(grid.where());
+        params.putAll(grid.values());
         Query count = bind(em.createNativeQuery("SELECT COUNT(*)" + VISIBLE + filter), actor);
         Query data = bind(em.createNativeQuery("SELECT t.*" + VISIBLE + filter
-                + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor);
+                + " ORDER BY " + (grid.order().isEmpty() ? "t.created_at DESC," : grid.order()) + " t.id DESC", Task.class), actor);
         params.forEach((name, value) -> { count.setParameter(name, value); data.setParameter(name, value); });
         long total = ((Number) count.getSingleResult()).longValue();
         if (total == 0) return Page.empty(pageable);

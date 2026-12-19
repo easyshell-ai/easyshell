@@ -1238,8 +1238,8 @@ export function getTemplates(): Promise<ApiResponse<BuiltInTemplate[]>> {
   return request.get('/v1/ai/scheduled-tasks/templates');
 }
 
-export function getInspectReports(page: number = 0, size: number = 10): Promise<ApiResponse<PageResponse<AiInspectReport>>> {
-  return request.get(`/v1/ai/inspect/reports?page=${page}&size=${size}`);
+export function getInspectReports(page = 0, size = 10, grid?: Record<string, string>): Promise<ApiResponse<PageResponse<AiInspectReport>>> {
+  return request.get('/v1/ai/inspect/reports', { params: { page, size, ...grid } });
 }
 
 export function getInspectReport(id: number): Promise<ApiResponse<AiInspectReport>> {

@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -674,27 +675,31 @@ class AiOpsStore {
         return sql.toString();
     }
 
-    Map<String, Long> incidentCounts(Long viewer, Long planId, String hostId, String repairStatus) {
+    private static final String INCIDENT_PLAN = " LEFT JOIN ai_ops_plan p ON p.id=i.plan_id AND p.actor_id=i.actor_id AND p.deleted=FALSE ";
+
+    Map<String, Long> incidentCounts(Long viewer, Long planId, String hostId, String repairStatus, ListQuery grid) {
         var args = new java.util.ArrayList<>();
         String sql = "SELECT i.status, COUNT(*) FROM ai_ops_incident i "
-                + (repairStatus == null || repairStatus.isBlank() ? "" : LATEST_REPAIR)
-                + incidentScope(viewer, planId, hostId, repairStatus, args) + " GROUP BY i.status";
+                + (grid.where().isEmpty() ? "" : INCIDENT_PLAN)
+                + (grid.where().isEmpty() && (repairStatus == null || repairStatus.isBlank()) ? "" : LATEST_REPAIR)
+                + incidentScope(viewer, planId, hostId, repairStatus, args) + grid.positional(args) + " GROUP BY i.status";
         Map<String, Long> result = new java.util.HashMap<>();
         jdbc.query(sql, rs -> { result.put(rs.getString(1), rs.getLong(2)); }, args.toArray());
         return result;
     }
 
-    List<IncidentListRow> incidents(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int limit, long offset) {
+    List<IncidentListRow> incidents(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int limit, long offset, ListQuery grid) {
         var args = new java.util.ArrayList<>();
         String sql = "SELECT i.*, a.state AS repair_status FROM ai_ops_incident i " + LATEST_REPAIR
-                + incidentScope(viewer, planId, hostId, repairStatus, args);
+                + (grid.equals(ListQuery.EMPTY) ? "" : INCIDENT_PLAN)
+                + incidentScope(viewer, planId, hostId, repairStatus, args) + grid.positional(args);
         if (eventStatus != null) {
             sql += " AND i.status=?";
             args.add(eventStatus);
         }
         args.add(limit);
         args.add(offset);
-        return jdbc.query(sql + " ORDER BY i.id DESC LIMIT ? OFFSET ?", (rs, n) -> new IncidentListRow(mapIncident(rs, n),
+        return jdbc.query(sql + " ORDER BY " + grid.order() + "i.id DESC LIMIT ? OFFSET ?", (rs, n) -> new IncidentListRow(mapIncident(rs, n),
                 rs.getString("repair_status")), args.toArray());
     }
 

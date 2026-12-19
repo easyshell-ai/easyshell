@@ -83,6 +83,7 @@ function Status({ row, stale, saved }: { row: MonitorRow; stale: boolean; saved:
 }
 
 interface Props {
+  column: (key: string) => import('antd').TableColumnType<MonitorRow>;
   data?: MonitorPageData;
   query: MonitorQuery;
   loading: boolean;
@@ -98,7 +99,7 @@ interface Props {
   trigger: (row: MonitorRow, rule?: RuleView) => void;
 }
 
-export default function MonitorTable({ data, query, loading, stale, empty, change, saved, run, deliveries, edit, retention, retire, trigger }: Props) {
+export default function MonitorTable({ data, query, loading, stale, empty, change, saved, run, deliveries, edit, retention, retire, trigger, column }: Props) {
   const { t } = useTranslation();
   const compact = useMediaQuery('(max-width: 991px)');
   const [params] = useSearchParams();
@@ -203,7 +204,7 @@ export default function MonitorTable({ data, query, loading, stale, empty, chang
   return <div ref={table}>
     {contextHolder}
     <Card className="ops-table-shell monitor-table-shell" styles={{ body: { padding: 0 } }}>
-      <Table<MonitorRow> rowKey={row => row.probe.id} className="ops-table" columns={columns} dataSource={rows}
+      <Table<MonitorRow> rowKey={row => row.probe.id} className="ops-table" columns={columns.map(item => ({ ...item, ...column(String(item.key)) }))} dataSource={rows}
         showHeader={!compact} tableLayout="fixed" loading={loading} size="small"
         rowClassName={row => row.probe.id === focused ? 'monitor-focused' : ''}
         expandable={{

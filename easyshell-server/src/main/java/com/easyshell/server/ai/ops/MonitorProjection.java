@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.common.query.ListQuery;
+
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import lombok.RequiredArgsConstructor;
@@ -26,7 +28,13 @@ class MonitorProjection {
                   Long triggerId, Long subscriptionId) {}
 
     public Page page(long actor, int page, int size, Filter filter) {
+        return page(actor, page, size, filter, ListQuery.EMPTY);
+    }
+
+    public Page page(long actor, int page, int size, Filter filter, ListQuery grid) {
         var scope = queries.scope(actor, filter);
+        scope.args().putAll(grid.values());
+        scope = new Scope(scope.where() + grid.where(), scope.args(), scope.priority(), grid.order());
         var summary = queries.summary(actor);
         var plans = queries.plans(actor);
         if ("inactive".equalsIgnoreCase(Objects.toString(filter.rules(), "").strip())) {

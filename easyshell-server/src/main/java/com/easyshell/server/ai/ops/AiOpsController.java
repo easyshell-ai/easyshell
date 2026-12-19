@@ -2,6 +2,8 @@ package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.common.query.ListQuery;
+import java.util.Map;
 import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
@@ -170,9 +172,13 @@ public class AiOpsController {
                                         @RequestParam(required = false) String hostId,
                                         @RequestParam(required = false) String repairStatus,
                                         @RequestParam(required = false) String eventStatus,
+                                        @RequestParam Map<String, String> params,
                                         @RequestParam(defaultValue = "1") int page,
                                         @RequestParam(defaultValue = "12") int size, @CurrentUser ActiveUser actor) {
-        return R.ok(incidents.page(actor.id(), planId, hostId, repairStatus, eventStatus, page, size));
+        var grid = ListQuery.of(params, Map.of("target", "i.target", "plan", "COALESCE(p.name,CONCAT('#',i.plan_id))",
+                "event", "i.status", "repair", "a.state", "id", "CONCAT('#',i.id)"),
+                Map.of("startedAt", "i.started_at"), java.util.Set.of("event", "repair"));
+        return R.ok(incidents.page(actor.id(), planId, hostId, repairStatus, eventStatus, page, size, grid));
     }
 
     @GetMapping("/incidents/{id}")

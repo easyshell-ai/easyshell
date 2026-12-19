@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.common.result.R;
+import java.util.Map;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
@@ -17,6 +18,11 @@ import static com.easyshell.server.ai.ops.MonitorViews.*;
 public class MonitorProjectionController {
     private final MonitorProjection projection;
 
+    R<Page> page(int page, int size, String q, String kind, String status, String rules, Long planId, Long probeId,
+                 Long triggerId, Long subscriptionId, ActiveUser actor) {
+        return page(page, size, q, kind, status, rules, planId, probeId, triggerId, subscriptionId, actor, Map.of());
+    }
+
     @GetMapping("/probes/page")
     public R<Page> page(@RequestParam(defaultValue = "1") int page,
                         @RequestParam(defaultValue = "20") int size,
@@ -28,9 +34,10 @@ public class MonitorProjectionController {
                         @RequestParam(required = false) Long probeId,
                         @RequestParam(required = false) Long triggerId,
                         @RequestParam(required = false) Long subscriptionId,
-                        @CurrentUser ActiveUser actor) {
+                        @CurrentUser ActiveUser actor, @RequestParam Map<String, String> params) {
         return R.ok(projection.page(actor.id(), page, size,
-                new MonitorProjection.Filter(q, kind, status, rules, planId, probeId, triggerId, subscriptionId)));
+                new MonitorProjection.Filter(q, kind, status, rules, planId, probeId, triggerId, subscriptionId),
+                MonitorProjectionQueries.columns(params)));
     }
 
     @GetMapping("/probes/{id}")

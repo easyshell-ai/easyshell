@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { runMonitorProbe, setPlanWake, type MonitorQuery, type MonitorRow, type ProbeSummary, type RuleView } from '../../api/monitor';
 import PageStats from '../../components/common/PageStats';
+import { usePagedList } from '../../components/common/useListTools';
 import PageShell from '../../layouts/PageShell';
 import { opsPlansPath, readOpsPlansPage } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
@@ -34,7 +35,20 @@ export default function MonitorPage() {
   const [params, setParams] = useSearchParams();
   const key = queryParams(readMonitorQuery(params)).toString();
   const query = useMemo(() => readMonitorQuery(new URLSearchParams(key)), [key]);
-  const { data, loading, refreshing, error, reload, invalidate } = useMonitorPage(query);
+  const { grid, column, button, reset: resetGrid } = usePagedList<MonitorRow>([
+    { key: 'probe', label: t('monitor.name') }, { key: 'target', label: t('monitor.target') },
+    { key: 'status', label: t('monitor.statusLabel'), options: ['HEALTHY', 'UNHEALTHY', 'FAILED', 'UNKNOWN', 'STALE']
+      .map(value => ({ value, label: t(value === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${value}`) })) },
+    { key: 'rules', label: t('monitorRules.rules') }, { key: 'value', label: t('aiOps.latestEvidence'), date: true },
+    { key: 'lastRunAt', label: t('monitor.lastRun'), date: true },
+  ], () => {
+    if (query.page === 1) return;
+    const next = new URLSearchParams(params);
+    next.delete('page');
+    setParams(next, { replace: true });
+  });
+  const request = useMemo(() => ({ ...query, ...grid }), [query, grid]);
+  const { data, loading, refreshing, error, reload, invalidate } = useMonitorPage(request);
   const [dialog, setDialog] = useState<Dialog>();
   const runs = useRef(new Map<number, { key: string; pending: boolean }>());
   const summary = data?.summary;
@@ -45,10 +59,11 @@ export default function MonitorPage() {
   const returnPath = planReturnPath(params);
   const focus = readMonitorFocus(params);
   const hasFocus = !!(focus.probeId || focus.triggerId || focus.subscriptionId || focus.rule);
-  const filtered = !!(query.q || query.kind || query.rules || query.status || query.planId || hasFocus);
+  const filtered = !!(query.q || query.kind || query.rules || query.status || query.planId || hasFocus || Object.keys(grid).length);
   const missing = data && !error && ((query.planId && !plan) || (hasFocus && !data.items.some(row => matchesFocus(row, focus))));
 
   const change = (patch: Partial<MonitorQuery>, reset = false) => {
+    if (reset) resetGrid();
     const next = queryParams({ ...(reset ? { size: query.size } : query), page: 1, ...patch });
     const page = readOpsPlansPage(params);
     if (page > 1) next.set('plansPage', String(page));
@@ -127,6 +142,7 @@ export default function MonitorPage() {
       { key: 'alerting', label: t('monitor.summary.alerting'), value: summary?.alerting ?? '—', tone: 'warning' },
     ]} />
     <div className="monitor-filter-bar">
+      {button}
       <Input.Search key={term} defaultValue={term} allowClear className="monitor-search" placeholder={t('monitorRules.search')}
         aria-label={t('monitorRules.search')} onSearch={raw => {
           const value = raw.trim();
@@ -169,7 +185,7 @@ export default function MonitorPage() {
       title={t(data ? 'monitorRules.stale' : error)} action={<Button size="small" onClick={reload}>{t('common.retry')}</Button>} />}
     {missing && <Alert type="warning" showIcon className="monitor-notice" title={t('aiOps.referenceUnavailable')}
       action={<Button size="small" onClick={() => change({}, true)}>{t('nav.monitor')}</Button>} />}
-    <MonitorTable key={`${key}:${focus.triggerId ?? ''}`} query={query} data={data} loading={loading} stale={!!error} change={change} saved={invalidate}
+    <MonitorTable key={`${key}:${focus.triggerId ?? ''}`} column={column} query={query} data={data} loading={loading} stale={!!error} change={change} saved={invalidate}
       empty={t(filtered ? 'host.noMatchingRecords' : 'monitor.empty')}
       run={run} deliveries={probe => setDialog({ mode: 'deliveries', probe })}
       edit={probe => setDialog({ mode: 'edit', probe })} retire={probe => setDialog({ mode: 'retire', probe })}

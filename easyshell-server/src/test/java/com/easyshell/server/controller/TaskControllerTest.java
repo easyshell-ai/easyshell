@@ -1,5 +1,7 @@
 package com.easyshell.server.controller;
 
+import com.easyshell.server.common.query.ListQuery;
+
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.vo.CommandRisk;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
@@ -127,10 +129,10 @@ class TaskControllerTest {
 
     @Test
     void collectionReadsDelegateToDatabaseAuthorization() {
-        when(taskAccessQueries.page(42L, 1, null, null, null, null, null, 2, 10)).thenReturn(Page.empty());
-        controller.page(1, null, null, null, null, null, 2, 10, user(42L));
+        when(taskAccessQueries.page(42L, 1, null, null, null, null, null, 2, 10, ListQuery.EMPTY)).thenReturn(Page.empty());
+        controller.page(1, null, null, null, null, null, java.util.Map.of(), 2, 10, user(42L));
         controller.agentJobs("agent-1", user(42L));
-        verify(taskAccessQueries).page(42L, 1, null, null, null, null, null, 2, 10);
+        verify(taskAccessQueries).page(42L, 1, null, null, null, null, null, 2, 10, ListQuery.EMPTY);
         verify(taskAccessQueries).agentJobs(42L, "agent-1");
     }
 

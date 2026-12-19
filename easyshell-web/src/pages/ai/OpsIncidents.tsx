@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { usePagedList } from '../../components/common/useListTools';
 import { Alert, Button, Card, Pagination, Popconfirm, Select, Space, Spin, Table, Typography } from 'antd';
 import { AimOutlined, HistoryOutlined, LineChartOutlined, MessageOutlined, PlayCircleOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -343,8 +344,19 @@ export default function OpsIncidents() {
   const incidentId = positiveId(params.get('incident'));
   const eventStatus = eventFilters.find(status => status === params.get('eventStatus'));
   const page = positiveId(params.get('eventsPage')) ?? 1;
-  const load = useCallback(() => listOpsIncidents({ planId, hostId, repairStatus, eventStatus, page, size: opsListPageSize }),
-    [planId, hostId, repairStatus, eventStatus, page]);
+  const { grid, column, toolbar } = usePagedList<OpsIncident>([
+    { key: 'target', label: t('aiOps.observedTarget') }, { key: 'plan', label: t('aiOps.plan') },
+    { key: 'event', label: t('aiOps.eventStatus'), options: eventFilters.flatMap(value => value ? [{ value, label: t(`aiOps.status.${value}`) }] : []) },
+    { key: 'repair', label: t('aiOps.repairStatus'), options: repairFilters.map(value => ({ value, label: t(`aiOps.status.${value}`) })) },
+    { key: 'startedAt', label: t('aiOps.startedAt'), date: true },
+  ], () => {
+    if (page === 1) return;
+    const next = new URLSearchParams(params);
+    next.delete('eventsPage');
+    setParams(next, { replace: true });
+  });
+  const load = useCallback(() => listOpsIncidents({ planId, hostId, repairStatus, eventStatus, page, size: opsListPageSize, ...grid }),
+    [planId, hostId, repairStatus, eventStatus, page, grid]);
   const items = useOpsResource(load, 15000);
   const counts = items.data?.counts;
   const count = (status?: string) => counts && (status ? counts[status] ?? 0
@@ -411,6 +423,7 @@ export default function OpsIncidents() {
     ].map((metric, index) => ({ ...metric, value: items.stale ? undefined : count(eventFilters[index]) }))}
       selected={eventFilters.indexOf(eventStatus)} onSelect={index => setFilter('eventStatus', eventFilters[index])} />
     <div className="ops-filter-bar">
+      {toolbar}
       <div className="ops-filter-field">
         <span>{t('aiOps.plan')}</span>
         <Select allowClear showSearch={{ optionFilterProp: 'label' }} aria-label={t('aiOps.filterPlan')} placeholder={t('aiOps.allPlans')}
@@ -447,12 +460,12 @@ export default function OpsIncidents() {
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<OpsIncident> rowKey="id" loading={items.loading} dataSource={items.data?.items ?? []} tableLayout="fixed"
         locale={{ emptyText: empty }} pagination={false} columns={[
-          { title: t('aiOps.observedTarget'), render: (_, item) => recordButton(item) },
-          { title: t('aiOps.plan'), render: (_, item) => planName(item) },
-          { title: t('aiOps.eventStatus'), width: '15%', render: (_, item) => <IncidentStatus status={item.status} /> },
-          { title: t('aiOps.repairStatus'), width: '16%', render: (_, item) => item.subscriptionId != null
+          { ...column('target'), render: (_, item) => recordButton(item) },
+          { ...column('plan'), render: (_, item) => planName(item) },
+          { ...column('event'), width: '15%', render: (_, item) => <IncidentStatus status={item.status} /> },
+          { ...column('repair'), width: '16%', render: (_, item) => item.subscriptionId != null
             ? t('aiOps.investigateOnly') : item.repairStatus ? <IncidentStatus status={item.repairStatus} /> : '—' },
-          { title: t('aiOps.startedAt'), render: (_, item) =>
+          { ...column('startedAt'), render: (_, item) =>
             <time className="ops-record-meta" dateTime={item.startedAt}>{formatTime(item.startedAt)}</time>, width: 184 },
         ]} />
     </Card>}

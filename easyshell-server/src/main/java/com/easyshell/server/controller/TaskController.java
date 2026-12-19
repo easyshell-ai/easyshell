@@ -1,5 +1,7 @@
 package com.easyshell.server.controller;
 
+import com.easyshell.server.common.query.ListQuery;
+
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.common.exception.BusinessException;
@@ -88,11 +90,15 @@ public class TaskController {
             @RequestParam(required = false) String riskLevel,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
+            @RequestParam java.util.Map<String, String> params,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @CurrentUser ActiveUser actor) {
         Page<Task> tasks = taskAccessQueries.page(actor.id(), status, q, source, riskLevel,
-                StorageTime.parse(from), StorageTime.parse(to), page, size);
+                StorageTime.parse(from), StorageTime.parse(to), page, size, ListQuery.of(params,
+                        java.util.Map.of("name", "t.name", "status", "t.status", "progress", "t.success_count",
+                                "createdBy", "t.created_by"), java.util.Map.of("createdAt", "t.created_at"),
+                        java.util.Set.of("status", "createdBy", "progress")));
         return R.ok(tasks.map(TaskSummaryVO::from));
     }
 

@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.monitor.service.MonitorObservation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.event.EventListener;
@@ -46,23 +47,28 @@ class AiOpsIncidents {
 
     @Transactional(readOnly = true)
     public List<Incident> list(Long viewer, Long planId, String hostId, String repairStatus, int limit) {
-        return views(store.incidents(viewer, planId, hostId, repairStatus, null, Math.min(Math.max(limit, 1), 500), 0));
+        return views(store.incidents(viewer, planId, hostId, repairStatus, null, Math.min(Math.max(limit, 1), 500), 0, ListQuery.EMPTY));
     }
 
     @Transactional(readOnly = true)
     public IncidentPage page(Long planId, String hostId, String repairStatus, String eventStatus, int page, int size) {
-        return page(null, planId, hostId, repairStatus, eventStatus, page, size);
+        return page(null, planId, hostId, repairStatus, eventStatus, page, size, ListQuery.EMPTY);
     }
 
     @Transactional(readOnly = true)
     public IncidentPage page(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int page, int size) {
+        return page(viewer, planId, hostId, repairStatus, eventStatus, page, size, ListQuery.EMPTY);
+    }
+
+    @Transactional(readOnly = true)
+    public IncidentPage page(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int page, int size, ListQuery grid) {
         // Totals reflect the selected scope, independent of page and status tab.
-        var counts = store.incidentCounts(viewer, planId, hostId, repairStatus);
+        var counts = store.incidentCounts(viewer, planId, hostId, repairStatus, grid);
         long total = eventStatus == null ? counts.values().stream().mapToLong(Long::longValue).sum()
                 : counts.getOrDefault(eventStatus, 0L);
         int limit = Math.min(Math.max(size, 1), 100);
         int current = (int) Math.max(1, Math.min(page, (total + limit - 1) / limit));
-        var items = views(store.incidents(viewer, planId, hostId, repairStatus, eventStatus, limit, (current - 1L) * limit));
+        var items = views(store.incidents(viewer, planId, hostId, repairStatus, eventStatus, limit, (current - 1L) * limit, grid));
         return new IncidentPage(items, counts, current);
     }
 

@@ -115,6 +115,11 @@ class AiOpsBatchReadsTest {
         var all = incidents.list(41L, 19L, null, null, 600);
         assertThat(queries.get()).isEqualTo(3);
         assertThat(all).hasSize(500);
+        var grid = com.easyshell.server.common.query.ListQuery.of(Map.of("grid.search", "HOST", "grid.sort", "plan",
+                "grid.event", "FIRING"), Map.of("target", "i.target", "plan", "p.name", "event", "i.status"), Map.of());
+        var filtered = incidents.page(41L, 19L, null, null, null, 2, 1, grid);
+        assertThat(filtered.counts()).containsExactlyEntriesOf(Map.of("FIRING", 499L));
+        assertThat(filtered.items()).extracting(Incident::id).containsExactly(498L);
         assertThat(all.get(1).start()).isNull();
         assertThat(all.get(2).start()).isEqualTo(new Start("session-498", null, "PENDING", null));
         assertThat(all.get(3).start().runId()).isEqualTo("legacy");

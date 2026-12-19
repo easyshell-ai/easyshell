@@ -5,6 +5,7 @@ import com.easyshell.server.ai.model.vo.AiInspectReportVO;
 import com.easyshell.server.ai.service.InspectReportAccessService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.security.AuditUsers;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -25,12 +26,15 @@ public class AiInspectController {
     @PreAuthorize("hasRole('USER')")
     public R<Map<String, Object>> listReports(
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size, Authentication auth) {
+            @RequestParam(defaultValue = "20") int size, Authentication auth, @RequestParam Map<String, String> params) {
         Long userId = requireUserId(auth);
         if (page < 0 || size < 1 || size > 100 || (long) page * size > Integer.MAX_VALUE) {
             throw BusinessException.coded(400, "INVALID_PAGINATION");
         }
-        Page<AiInspectReportVO> result = access.page(userId, page, size).map(this::toVO);
+        var grid = ListQuery.of(params, Map.of("taskName", "r.task_name", "targetSummary", "r.target_summary",
+                "status", "r.status", "taskType", "r.task_type", "id", "CONCAT('#',r.id)"), Map.of("createdAt", "r.created_at"),
+                java.util.Set.of("status", "taskType"));
+        Page<AiInspectReportVO> result = access.page(userId, page, size, grid).map(this::toVO);
         return R.ok(Map.of("content", result.getContent(), "totalElements", result.getTotalElements(),
                 "totalPages", result.getTotalPages(), "number", result.getNumber(), "size", result.getSize()));
     }

@@ -4,6 +4,7 @@ import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.repository.AiInspectReportRepository;
 import com.easyshell.server.ai.repository.InspectReportQueryRepository;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -19,8 +20,12 @@ public class InspectReportAccessService {
     private final UserRepository users;
 
     public Page<AiInspectReport> page(long userId, int page, int size) {
+        return page(userId, page, size, ListQuery.EMPTY);
+    }
+
+    public Page<AiInspectReport> page(long userId, int page, int size, ListQuery grid) {
         // Historical reports are readable by every active account; execution is gated separately.
-        return reportQuery.page(userId, page, size);
+        return reportQuery.page(userId, page, size, grid);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

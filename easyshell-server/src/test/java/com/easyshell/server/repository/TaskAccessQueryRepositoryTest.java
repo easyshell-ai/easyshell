@@ -1,5 +1,7 @@
 package com.easyshell.server.repository;
 
+import com.easyshell.server.common.query.ListQuery;
+
 import com.easyshell.server.EasyShellServerApplication;
 import com.easyshell.server.ai.tool.TaskManageTool;
 import com.easyshell.server.common.time.StorageTime.Day;
@@ -81,6 +83,18 @@ class TaskAccessQueryRepositoryTest extends MigratedH2TestSupport {
         assertThat(reads.running(42, "actual")).isFalse();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> reads.running(42, "alice-pending"))
                 .isInstanceOf(java.util.NoSuchElementException.class);
+    }
+
+    @Test
+    void columnFiltersRespectVisibilityAndApplyBeforeSortingAndPaging() {
+        var terms = java.util.Map.of("grid.name", "A", "grid.sort", "name", "grid.createdAt.from",
+                com.easyshell.server.common.time.StorageTime.iso(START));
+        var grid = ListQuery.of(terms, java.util.Map.of("name", "t.name"), java.util.Map.of("createdAt", "t.created_at"));
+        var result = reads.page(42, null, null, null, null, null, null, 1, 1, grid);
+        assertThat(result.getTotalElements()).isEqualTo(2);
+        assertThat(result.getContent()).extracting(Task::getId).containsExactly("failed");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> ListQuery.of(java.util.Map.of("grid.sort", "unknown"),
+                java.util.Map.of("name", "t.name"), java.util.Map.of())).isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
     }
 
     @Test
