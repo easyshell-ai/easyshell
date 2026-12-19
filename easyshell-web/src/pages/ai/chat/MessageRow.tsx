@@ -10,7 +10,7 @@ import MessageAttachments from '../../../components/conversation/MessageAttachme
 import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { splitDraftResources } from '../../../utils/chatResources';
-import { ToolCallView } from './components';
+import { ApprovalInlineRow, ToolCallView } from './components';
 import { matchingToolOutcome } from './toolOutcome';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import EvidenceCards from './EvidenceCards';
@@ -46,7 +46,7 @@ export const StreamingToolGroup: React.FC<{
   if (calls.length === 0) return null;
   const seen = new Set<string>();
   const pending = calls.some(call => toolCallActive(call)
-    && (!call.toolCallId || approvalsByCallId?.get(call.toolCallId)?.status !== 'pending')
+    && (!call.toolCallId || !approvalsByCallId?.has(call.toolCallId))
     && !shellCallFact(call, shellInvocationsById));
   return <div className="workspace-tool-group">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -58,6 +58,12 @@ export const StreamingToolGroup: React.FC<{
       </span>
       {pending && <Tag color="processing">{t('workspace.toolRunning')}</Tag>}
     </button>
+    {!open && approvalsByCallId && calls.map(call => {
+      const approval = call.toolCallId && approvalsByCallId.get(call.toolCallId);
+      if (!approval || approval.status === 'pending' || seen.has(approval.taskId)) return null;
+      seen.add(approval.taskId);
+      return <ApprovalInlineRow key={approval.taskId} approval={approval} />;
+    })}
     {open && <div className="workspace-tool-list">
       {calls.map((call, index) => {
         const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;

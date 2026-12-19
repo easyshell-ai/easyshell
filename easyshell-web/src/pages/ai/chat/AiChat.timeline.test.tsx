@@ -1460,6 +1460,56 @@ it('times the stable restored history, live question and committed decision thro
   expect(clearMeasures.mock.calls).toEqual(measure.mock.calls.map(([name]) => [name]));
 });
 
+it.each(['approve', 'reject'])('keeps the %s receipt visible through resume and history reload with the tool group folded', async action => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  messages[1] = { ...messages[1], content: '', segments: [
+    { kind: 'tool', toolCallId: 'hosts', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+    { kind: 'tool', toolCallId: 'invoke', toolName: 'executeScript', toolArgs: '{}', approvalTaskId: 'review' },
+  ] };
+  const approval = { id: 'review', sessionId, name: 'Disk check', canConfirm: true, approvalStatus: 'pending' };
+  reads[`${sessionPath}/snapshot`] = { approvals: [approval], questions: [], history: [], workStates: [] };
+  const history = { taskId: approval.id, name: approval.name, assistantMessageId: 2, toolCallId: 'invoke',
+    source: 'ai_chat', state: 'PENDING_CONFIRMATION', approvalStatus: 'pending' };
+  reads[`${sessionPath}/approval-history`] = [history];
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  let settle!: () => void;
+  const post = vi.spyOn(request, 'post').mockImplementation(() => new Promise(resolve => {
+    settle = () => resolve({ code: 200, data: { suspended: true, suspendedRunId: 'prior', resumedRunId: 'next' } });
+  }));
+  const send = vi.mocked(sendChatRunStream);
+  const page = () => <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>;
+  const mounted = await act(async () => render(page()));
+  const approve = action === 'approve';
+  const button = screen.getByRole('button', { name: approve ? /confirmExecute/ : /cancelExecute/ });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(post).toHaveBeenCalledOnce();
+  expect(post.mock.calls[0][0]).toBe(`/v1/ai/chat/${action}/review`);
+  expect(document.querySelector('.workspace-shell-approval-dock .ant-btn-loading')).toBeTruthy();
+  await act(async () => settle());
+  const receipt = () => {
+    const rows = document.querySelectorAll('[data-approval-inline-task-id="review"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(approve ? 'approval.filter.approved' : 'approval.filter.rejected');
+    expect(document.querySelector('.workspace-shell-approval-dock')).toBeNull();
+    return rows[0];
+  };
+  expect(receipt().querySelector('[data-approval-task-state]')).toBeNull();
+  mounted.unmount();
+  reads[`${sessionPath}/approval-history`] = [{ ...history, approvalStatus: approve ? 'approved' : 'rejected',
+    state: approve ? 'SUCCESS' : 'REJECTED', dispatchedTaskId: approve ? 'exec' : null }];
+  await act(async () => { render(page()); });
+  const toggle = document.querySelector('.workspace-tool-group > button')!;
+  for (const expanded of [false, true, false]) {
+    if (toggle.getAttribute('aria-expanded') !== String(expanded)) fireEvent.click(toggle);
+    expect(!!receipt().querySelector('[data-approval-task-state="SUCCESS"]')).toBe(approve);
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledOnce();
+});
+
 it('projects AWAITING_INPUT risk confirmation onto the dock and matching tool row, and never sends a synthetic prompt on snapshot approval', async () => {
   const { reads, sessionId, sessionPath } = setupTimeline();
   reads[`${sessionPath}/snapshot`] = {

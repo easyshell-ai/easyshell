@@ -360,18 +360,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       if (entry.kind === 'approval') {
         const { approval } = entry;
         const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
-        let liveAnchoredMatch = false;
-        const liveAnchor = liveAnchorsByTaskId.get(approval.taskId);
-        const toolCallId = approval.toolCallId ?? liveAnchor?.toolCallId;
-        const runId = approval.runId ?? liveAnchor?.runId;
-        if (belongsToCurrentSession && toolCallId && (
-          (!!streamingRunId && runId === streamingRunId)
-          || liveToolCallIds.has(toolCallId)
-        )) {
-          if (!liveAnchored) liveAnchored = new Map();
-          liveAnchored.set(toolCallId, approval);
-          liveAnchoredMatch = true;
-        }
+        if (!belongsToCurrentSession) continue;
         let historicalAnchor: { messageId: number; toolCallId: string } | undefined;
         if (approval.assistantMessageId != null && approval.toolCallId
             && storedToolCallIdsByMessage.get(approval.assistantMessageId)?.has(approval.toolCallId)) {
@@ -388,10 +377,21 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           }
           byCall.set(historicalAnchor.toolCallId, approval);
         }
+        // The suspended run can outlive its rendered tools. Keep a standalone
+        // receipt until a visible call owns it, preferring persisted history.
+        const liveAnchor = liveAnchorsByTaskId.get(approval.taskId);
+        const toolCallId = approval.toolCallId ?? liveAnchor?.toolCallId;
+        const runId = approval.runId ?? liveAnchor?.runId;
+        const liveMatch = liveActive && !historicalAnchor && toolCallId && (liveToolCallIds.has(toolCallId)
+          || (approval.status === 'pending' && streamingRunId && runId === streamingRunId));
+        if (liveMatch && toolCallId) {
+          if (!liveAnchored) liveAnchored = new Map();
+          liveAnchored.set(toolCallId, approval);
+        }
         // The dock is a per-conversation decision queue, never a cross-session inbox.
         if (approval.status === 'pending') {
-          if (belongsToCurrentSession) pending.push(approval);
-        } else if (!historicalAnchor && !liveAnchoredMatch && belongsToCurrentSession) {
+          pending.push(approval);
+        } else if (!historicalAnchor && !liveMatch) {
           history.push(entry);
         }
       } else {
@@ -404,7 +404,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       liveApprovalsByCallId: liveAnchored,
       historicalApprovalsByMessage: historicalAnchored,
     };
-  }, [currentSessionId, liveApprovals, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
+  }, [currentSessionId, liveActive, liveApprovals, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
   const { visibleHistory, pinned } = useMemo(() => {
     const pinned = new Set<string>();
     const tail = orderedMessages.at(-1);

@@ -4114,8 +4114,8 @@
     "approval": {
       "needConfirm": "Confirmation Required",
       "taskId": "Task ID:",
-      "confirmExecute": "Confirm Execute",
-      "cancelExecute": "Cancel Execute",
+      "confirmExecute": "Allow execution",
+      "cancelExecute": "Reject",
       "expired": "This confirmation expired and will not dispatch; submit the operation again.",
       "approved": "Execution confirmed",
       "rejected": "Execution cancelled"

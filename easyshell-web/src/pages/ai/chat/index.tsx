@@ -703,9 +703,7 @@ const AiChat: React.FC = () => {
       }
       if (result.ok) {
         if (live) current.recordLiveApproval(taskId, decision, live);
-        message.success(t(decision === 'approved'
-          ? collector ? 'aiOps.collectorApprovedNotice' : 'chat.executionConfirmed'
-          : collector ? 'approval.filter.rejected' : 'chat.executionCancelled'));
+        message.success(t(collector && decision === 'approved' ? 'aiOps.collectorApprovedNotice' : `approval.filter.${decision}`));
         onSettled?.(true);
       } else {
         message.error(result.message || t('common.error'));

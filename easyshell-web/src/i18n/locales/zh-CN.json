@@ -4115,17 +4115,17 @@
       "needConfirm": "需要您确认",
       "taskId": "任务ID:",
       "confirmExecute": "确认执行",
-      "cancelExecute": "取消执行",
+      "cancelExecute": "拒绝执行",
       "expired": "确认已过期，不会派发；请重新提交操作。",
       "approved": "已确认执行",
-      "rejected": "已取消执行"
+      "rejected": "已拒绝执行"
     }
   },
   "chat": {
     "ungroupedHosts": "未分组主机",
     "loadMessagesFailed": "加载消息失败",
     "executionConfirmed": "已确认执行",
-    "executionCancelled": "已取消执行",
+    "executionCancelled": "已拒绝执行",
     "needConfirmation": "需要你确认后才会执行",
     "attachments": {
       "add": "添加附件",

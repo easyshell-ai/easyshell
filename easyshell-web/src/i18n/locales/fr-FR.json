@@ -1286,7 +1286,7 @@
     "failedRuns": "Échec des courses",
     "shellHistory": "Historique de la coquille",
     "noShellHistory": "Pas d'historique de coquille",
-    "dispatched": "Expédié",
+    "dispatched": "Tâche envoyée",
     "done": "Fait",
     "failed": "Échec",
     "noPendingApprovals": "Pas d ' homologation en attente",
@@ -4030,9 +4030,9 @@
     },
     "approval": {
       "needConfirm": "Confirmation requise",
-      "taskId": "ID de la tâche & #160;:",
-      "confirmExecute": "Confirmer l'exécution",
-      "cancelExecute": "Annuler Exécuter",
+      "taskId": "ID de la tâche :",
+      "confirmExecute": "Autoriser l’exécution",
+      "cancelExecute": "Refuser",
       "expired": "Cette confirmation a expiré et n'expédiera pas; soumettre à nouveau l'opération.",
       "approved": "Exécution confirmée",
       "rejected": "Exécution annulée"

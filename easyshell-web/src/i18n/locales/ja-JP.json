@@ -1109,7 +1109,7 @@
     "shellExecution": "シェルの実行",
     "shellHistoryFailed": "シェルレコードをロードできない",
     "shellCommands": "コマンドを実行する",
-    "pendingApprovalsTitle": "保留承認",
+    "pendingApprovalsTitle": "承認待ち",
     "approved": "承認済み",
     "noApproved": "承認された記録無し",
     "togglePanel": "ワークスペースパネルを開く",
@@ -1286,7 +1286,7 @@
     "failedRuns": "失敗した実行",
     "shellHistory": "シェルの歴史",
     "noShellHistory": "シェル履歴なし",
-    "dispatched": "ディスパッチ",
+    "dispatched": "タスク送信済み",
     "done": "ログイン",
     "failed": "失敗",
     "noPendingApprovals": "出願の承認なし",
@@ -1323,7 +1323,7 @@
     "openSessions": "会話を開く",
     "frozenIntent": "凍結した実行意図をレビューする",
     "confirmationTargets": "ターゲット/生成",
-    "confirmationExpiry": "確認期限が切れる",
+    "confirmationExpiry": "承認期限",
     "platformOperation": {
       "pendingAria": "確認待ちのプラットフォーム操作",
       "title": "プラットフォームの動作確認",
@@ -4029,20 +4029,20 @@
       "result": "結果:"
     },
     "approval": {
-      "needConfirm": "確認 必須",
+      "needConfirm": "確認が必要です",
       "taskId": "タスクID:",
-      "confirmExecute": "実行を確認する",
-      "cancelExecute": "キャンセル 実行",
-      "expired": "この確認が期限切れとなり、発送は行いません。再度ご提出ください。",
-      "approved": "実行確認",
-      "rejected": "キャンセルの実行"
+      "confirmExecute": "実行を許可",
+      "cancelExecute": "拒否",
+      "expired": "承認期限が切れたため、タスクは送信されません。もう一度申請してください。",
+      "approved": "実行を許可しました",
+      "rejected": "実行を拒否しました"
     }
   },
   "chat": {
     "ungroupedHosts": "グループ化されていないホスト",
     "loadMessagesFailed": "メッセージを読み込む失敗",
-    "executionConfirmed": "実行確認",
-    "executionCancelled": "キャンセルの実行",
+    "executionConfirmed": "実行を許可しました",
+    "executionCancelled": "実行を拒否しました",
     "needConfirmation": "実行前に確認が必要です",
     "attachments": {
       "add": "添付ファイルを追加する",

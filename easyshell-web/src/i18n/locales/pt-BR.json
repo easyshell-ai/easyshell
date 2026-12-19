@@ -1286,7 +1286,7 @@
     "failedRuns": "Execuçãos falhadas",
     "shellHistory": "História da shell",
     "noShellHistory": "Sem histórico de shell",
-    "dispatched": "Expedido",
+    "dispatched": "Tarefa enviada",
     "done": "Feito",
     "failed": "Falhou",
     "noPendingApprovals": "Sem aprovações pendentes",
@@ -4031,8 +4031,8 @@
     "approval": {
       "needConfirm": "Confirmação Necessária",
       "taskId": "ID da tarefa:",
-      "confirmExecute": "Confirmar a Execução",
-      "cancelExecute": "Cancelar Executar",
+      "confirmExecute": "Autorizar execução",
+      "cancelExecute": "Rejeitar",
       "expired": "Esta confirmação expirou e não será enviada; envie a operação novamente.",
       "approved": "Execução confirmada",
       "rejected": "Execução cancelada"

@@ -1,11 +1,23 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { ApprovalCard, ToolCallView } from './components';
+import { ApprovalCard, ApprovalInlineRow, ToolCallView } from './components';
 
 const taskApiMocks = vi.hoisted(() => ({ getTaskDetail: vi.fn() }));
 vi.mock('../../../api/task', () => ({ getTaskDetail: taskApiMocks.getTaskDetail }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); taskApiMocks.getTaskDetail.mockReset(); });
+it('keeps approval separate from the outcome of a dispatched task', () => {
+  const approved = { taskId: 'review', description: 'Disk', status: 'approved' as const, source: 'ai_chat' };
+  const view = render(<ApprovalInlineRow approval={{ ...approved, taskState: 'SUCCESS' }} />);
+  expect(screen.getByText('approval.filter.approved')).toBeTruthy();
+  expect(screen.queryByText('workspace.shellStatus.success')).toBeNull();
+  for (const [taskState, key] of [['DISPATCHED', 'workspace.dispatched'], ['FAILED', 'workspace.shellStatus.failed'],
+    ['UNRECOGNIZED', 'workspace.shellStatus.unknown']]) {
+    view.rerender(<ApprovalInlineRow approval={{ ...approved, dispatchedTaskId: 'exec', taskState }} />);
+    expect(screen.getByText(key)).toBeTruthy();
+    expect(screen.getByText('approval.filter.approved')).toBeTruthy();
+  }
+});
 it('does not equate a result string with success', () => {
   render(<ToolCallView toolName="tool" toolArgs="{}" toolResult="error: failed" />);
   expect(screen.getByText('components.toolCall.received')).toBeTruthy();

@@ -1264,7 +1264,7 @@
     "viewSessionProcess": "處決追蹤",
     "resizeSidebar": "調整側邊欄大小",
     "resizeInfo": "調整資訊面板大小",
-    "toolExecutions": "工具處決",
+    "toolExecutions": "工具執行",
     "toolRunning": "執行中",
     "sessionInfo": "會話資訊",
     "idle": "閒置",
@@ -1323,7 +1323,7 @@
     "openSessions": "開啟對話",
     "frozenIntent": "審查凍結的處決意圖",
     "confirmationTargets": "目標/生成",
-    "confirmationExpiry": "確認期滿",
+    "confirmationExpiry": "確認期限",
     "platformOperation": {
       "pendingAria": "平臺業務有待確認",
       "title": "確認平臺執行",
@@ -4032,17 +4032,17 @@
       "needConfirm": "需要確認",
       "taskId": "任務編號 :",
       "confirmExecute": "確認執行",
-      "cancelExecute": "取消執行",
+      "cancelExecute": "拒絕執行",
       "expired": "此確認已過期, 不會傳送; 重新提交操作 。",
       "approved": "執行確認",
-      "rejected": "執行已取消"
+      "rejected": "已拒絕執行"
     }
   },
   "chat": {
     "ungroupedHosts": "未分組的主機",
     "loadMessagesFailed": "裝入信件失敗",
     "executionConfirmed": "執行確認",
-    "executionCancelled": "執行已取消",
+    "executionCancelled": "已拒絕執行",
     "needConfirmation": "執行前需要你的確認",
     "attachments": {
       "add": "新增附件",

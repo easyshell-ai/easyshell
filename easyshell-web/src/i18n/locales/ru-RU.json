@@ -1264,7 +1264,7 @@
     "viewSessionProcess": "След казни",
     "resizeSidebar": "Размер боковой панели",
     "resizeInfo": "Resize info панель",
-    "toolExecutions": "Инструменты казни",
+    "toolExecutions": "Вызовы инструментов",
     "toolRunning": "Выполняется",
     "sessionInfo": "Сеансовая информация",
     "idle": "безделье",
@@ -1286,7 +1286,7 @@
     "failedRuns": "Неудачные пробежки",
     "shellHistory": "История Shell",
     "noShellHistory": "Никакой истории о раковинах",
-    "dispatched": "диспетчерский",
+    "dispatched": "Задача отправлена",
     "done": "Сделано",
     "failed": "Ошибка",
     "noPendingApprovals": "Никаких незавершенных утверждений",
@@ -4031,18 +4031,18 @@
     "approval": {
       "needConfirm": "Требуется подтверждение",
       "taskId": "Идентификатор задачи:",
-      "confirmExecute": "Подтвердить выполнение",
-      "cancelExecute": "Отменить исполнение",
+      "confirmExecute": "Разрешить выполнение",
+      "cancelExecute": "Отклонить",
       "expired": "Это подтверждение истекло и не будет отправлено; представить операцию снова.",
-      "approved": "Казнь подтвердилась",
-      "rejected": "Казнь отменена"
+      "approved": "Выполнение разрешено",
+      "rejected": "Запрос отклонён"
     }
   },
   "chat": {
     "ungroupedHosts": "Негруппированные хосты",
     "loadMessagesFailed": "Не удалось загрузить сообщения",
-    "executionConfirmed": "Казнь подтвердилась",
-    "executionCancelled": "Казнь отменена",
+    "executionConfirmed": "Выполнение разрешено",
+    "executionCancelled": "Запрос отклонён",
     "needConfirmation": "Ваше подтверждение требуется до исполнения",
     "attachments": {
       "add": "Добавить вложения",

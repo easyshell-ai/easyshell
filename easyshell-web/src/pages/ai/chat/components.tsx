@@ -237,9 +237,11 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
   const collector = isCollectorApproval(approval);
-  const approvalOnly = collector || (!approval.source && !approval.dispatchedTaskId);
-  const label = approval.status === 'approved' ? t(approvalOnly ? 'approval.filter.approved' : 'components.approval.approved')
-    : approval.status === 'rejected' ? t('components.approval.rejected')
+  const execution = !collector && approval.status === 'approved' && approval.dispatchedTaskId
+    ? shellExecutionStatus({ approvalStatus: approval.status, dispatchedTaskId: approval.dispatchedTaskId,
+      executionStatus: approval.taskState || 'DISPATCHED' }) : null;
+  const label = approval.status === 'approved' ? t('approval.filter.approved')
+    : approval.status === 'rejected' ? t('approval.filter.rejected')
       : approval.status === 'expired' ? t('components.approval.expired')
         : t('components.approval.needConfirm');
   const tone = approval.status === 'approved' ? 'green'
@@ -268,8 +270,8 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
         <span className="workspace-disclosure-summary">
           {maskChatSecrets(approval.description || approval.taskId)}
         </span>
-        {!approvalOnly && approval.taskState && approval.status !== 'pending' && (
-          <span className="tool-call-status" data-approval-task-state={approval.taskState}>{formatShellStatus(approval.taskState, t)}</span>
+        {execution && (
+          <span className="tool-call-status" data-approval-task-state={execution}>{formatShellStatus(execution, t)}</span>
         )}
       </button>
       {open && (
@@ -285,16 +287,6 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
               <a href={`/task?taskId=${encodeURIComponent(approval.dispatchedTaskId)}`} data-dispatched-task-id={approval.dispatchedTaskId}>
                 <code>{approval.dispatchedTaskId}</code>
               </a>
-            )}
-            {!approvalOnly && approval.taskState && (
-              <Tag
-                color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
-                  : approval.taskState === 'FAILED' ? 'red' : 'default'}
-                style={{ margin: 0, fontSize: 12 }}
-                data-approval-task-state={approval.taskState}
-              >
-                {formatShellStatus(approval.taskState, t)}
-              </Tag>
             )}
             {approval.expiresAt && (
               <span>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</span>
@@ -614,7 +606,7 @@ export const ApprovalCard: React.FC<{
           {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
         </span>
         {showConfirmationStatus && (
-          <Tag style={{ margin: 0 }}>{approval.confirmationStatus}</Tag>
+          <Tag style={{ margin: 0 }}>{t(`approval.filter.${confirmationStatus}`)}</Tag>
         )}
         {approval.dispatchedTaskId && (
           <Tag color="blue" style={{ margin: 0 }} data-dispatched-task-id={approval.dispatchedTaskId}>
@@ -628,7 +620,7 @@ export const ApprovalCard: React.FC<{
             style={{ margin: 0 }}
             data-approval-task-state={approval.taskState}
           >
-            {approval.taskState}
+            {formatShellStatus(approval.taskState, t)}
           </Tag>
         )}
       </div>

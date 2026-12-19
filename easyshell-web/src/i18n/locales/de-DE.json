@@ -1286,7 +1286,7 @@
     "failedRuns": "Fehlgeschlagene Läufe",
     "shellHistory": "Shell-Verlauf",
     "noShellHistory": "Kein Shell-Verlauf",
-    "dispatched": "Ausgeführt",
+    "dispatched": "Auftrag gesendet",
     "done": "Erledigt",
     "failed": "Fehlgeschlagen",
     "noPendingApprovals": "Keine ausstehenden Genehmigungen",
@@ -4031,8 +4031,8 @@
     "approval": {
       "needConfirm": "Erforderliche Bestätigung",
       "taskId": "Aufgaben-ID:",
-      "confirmExecute": "Bestätigen Execute",
-      "cancelExecute": "Ausführung abbrechen",
+      "confirmExecute": "Ausführung zulassen",
+      "cancelExecute": "Ablehnen",
       "expired": "Diese Bestätigung ist abgelaufen und wird nicht versandt; die Operation erneut einreichen.",
       "approved": "Ausführung bestätigt",
       "rejected": "Ausführung annulliert"

@@ -17,6 +17,5 @@ const statusKeys: Record<string, string> = {
 };
 
 export function formatShellStatus(status: string, t: (key: string) => string): string {
-  const key = statusKeys[status];
-  return key ? t(key) : status;
+  return t(Object.hasOwn(statusKeys, status) ? statusKeys[status] : statusKeys.UNKNOWN);
 }

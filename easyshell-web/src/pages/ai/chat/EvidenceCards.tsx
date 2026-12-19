@@ -650,7 +650,7 @@ export default function EvidenceCards({ sessionId, messageId, runId, latest, act
   const forms = data?.cards.filter(item => item?.kind === 'FORM');
   const failure = enabled && error && readFailure(cause);
   return <div className="chat-evidence" ref={row} inert={access === 'checking'}>
-    {owner && actor && forms?.map(({ value }) =>
+    {access !== 'checking' && owner && actor && forms?.map(({ value }) =>
       <BusinessDraftCard key={`${actor.epoch}:${owner}:${value.id}`} draft={value} actor={actor}
         sameOwner={sameOwner} onInteract={onExpand} />)}
     {(!forms?.length || !!sources?.length) && <>
