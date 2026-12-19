@@ -56,10 +56,10 @@ public class BusinessFormTools {
                 "objective", "Describe the user's monitoring or investigation goal, without commands",
                 "scope", "Describe what to investigate, without commands",
                 "host", "Exact host name, IP or ID only if explicitly named by the user",
-                "targetSelector", "Use ONLINE instead of host to propose all authorized online hosts, limited to any current "
-                        + "selection. The list is frozen for review; more than 50 matches require manual selection. "
-                        + "For TCP reachability, HTTP or ping use NETWORK instead of host or ONLINE. "
-                        + "This opens the network editor for the user to enter and authorize exact endpoints.",
+                "targetSelector", "NETWORK for port availability, HTTP or ping, including on online hosts. "
+                        + "The user reviews and authorizes exact endpoints. ONLINE is for host metrics only: "
+                        + "freeze authorized online hosts within the current selection for review; "
+                        + "more than 50 matches require manual selection. Omit host with either selector.",
                 "model", "Exact model only if explicitly requested by the user");
 
         public static Form of(Step step, String description, String... fields) {
