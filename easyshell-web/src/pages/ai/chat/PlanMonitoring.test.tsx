@@ -21,7 +21,7 @@ it('distinguishes no active instances, first sample pending, partial evidence an
   expect(screen.getByText(copy.awaiting)).toBeTruthy();
   view.rerender(<PlanMonitoring monitoring={{ activeRules: 3, sampledRules: 2 }} />);
   expect(screen.getByText(copy.partial)).toBeTruthy();
-  expect(view.container.textContent).toContain('Active rule instances: 3 · With periodic samples: 2');
+  expect(view.container.textContent).toContain('Rule instances: 3 · With periodic samples: 2');
   view.rerender(<PlanMonitoring monitoring={{ activeRules: 3, sampledRules: 3 }} />);
   expect(screen.getByText(copy.received)).toBeTruthy();
   expect(view.container.querySelector('button, a')).toBeNull();

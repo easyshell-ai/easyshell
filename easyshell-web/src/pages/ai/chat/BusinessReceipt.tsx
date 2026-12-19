@@ -28,7 +28,7 @@ function pending({ status }: Pick<DraftReply, 'status'>) {
 }
 
 /** A live watch uses only successful domain reads as its clock. Other reads have a finite retry budget. */
-function replyReader(draftId: string, epoch: number, publish: (reply?: DraftReply) => void) {
+function replyReader(draftId: string, epoch: number, acceptanceOnly: boolean, publish: (reply?: DraftReply) => void) {
   let last: Receipt | undefined;
   let attempts = 0;
   let mode: 'retry' | 'watch' | 'done' = 'retry';
@@ -53,7 +53,7 @@ function replyReader(draftId: string, epoch: number, publish: (reply?: DraftRepl
     try {
       const result = await getBusinessDraftReply(draftId, controller.signal);
       if (!current()) return;
-      const reply: DraftReply = last?.cancelled ? { status: result.status, content: result.content } : result;
+      const reply: DraftReply = acceptanceOnly ? { status: result.status, content: result.content } : result;
       publish(reply);
       if (reply.watching && last?.live) {
         mode = 'watch';
@@ -87,11 +87,11 @@ function replyReader(draftId: string, epoch: number, publish: (reply?: DraftRepl
   return { observe, pause };
 }
 
-function PrivateReplies({ draftId, epoch, visible, label, receipt }: {
-  draftId: string; epoch: number; visible: boolean; label: string; receipt: Receipt;
+function PrivateReplies({ draftId, epoch, visible, label, receipt, acceptanceOnly = false }: {
+  draftId: string; epoch: number; visible: boolean; label: string; receipt: Receipt; acceptanceOnly?: boolean;
 }) {
   const [reply, setReply] = useState<DraftReply>();
-  const [reader] = useState(() => replyReader(draftId, epoch, setReply));
+  const [reader] = useState(() => replyReader(draftId, epoch, acceptanceOnly, setReply));
   useEffect(() => {
     if (visible) return reader.pause;
   }, [reader, visible]);
@@ -113,7 +113,7 @@ function useReceiptVisibility() {
   const visible = useSyncExternalStore(watchVisibility, pageVisible) && inView;
   useEffect(() => {
     if (!root.current || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
+    const observer = new IntersectionObserver(entries => setInView(entries.at(-1)?.isIntersecting === true));
     observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
@@ -130,7 +130,7 @@ export function CancelledReceipt({ draftId, actor, refresh }: Pick<Props, 'draft
       <span role="status">{copy.discarded}</span>
       <button type="button" onClick={refresh}><ReloadOutlined aria-hidden /> {t('common.refresh')}</button>
     </div>
-    <PrivateReplies receipt={receipt} draftId={draftId} epoch={actor.epoch} visible={visible} label={copy.privateReply} />
+    <PrivateReplies acceptanceOnly receipt={receipt} draftId={draftId} epoch={actor.epoch} visible={visible} label={copy.privateReply} />
   </div>;
 }
 
@@ -148,7 +148,7 @@ function useReceipt({ id, draftId, type, actor: { epoch, userId }, identity, vis
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<Result | undefined>(() => {
     const stopped = guards.stopped(identity);
-    return stopped && { revision: 0, failure: stopped === 'sampleLimit' ? undefined : stopped };
+    return stopped && { revision: 0, failure: stopped };
   });
   const [reading, setReading] = useState(false);
 
@@ -219,6 +219,8 @@ function BoundReceipt(props: BoundProps) {
   const links = result?.links;
   const session = links?.session;
   const setup = !scan && !loading && data?.session;
+  const replies = data && !loading && <PrivateReplies key={result?.revision} receipt={data} draftId={draftId}
+    epoch={epoch} visible={visible} label={copy.privateReply} acceptanceOnly={!scan} />;
   const discover = useContext(SetupDiscovery);
   const discovered = useRef(false);
   useEffect(() => {
@@ -230,8 +232,9 @@ function BoundReceipt(props: BoundProps) {
   return <div className="business-receipt" ref={root}>
     <div role="status" aria-atomic="true">
       <strong>#{id}</strong>
-      {data && !scan && <> · {copy.planCreated} · {t(data.enabled ? 'common.enabled' : 'aiOps.paused')}</>}
-      {data?.status && <> · {!scan && `${copy.originalSetup}: `}{t(data.status)}</>}
+      {data && !scan && <> · {copy.planCreated}{!data.enabled && ` · ${t('aiOps.paused')}`}</>}
+      {data?.status && (scan || data.setupIssue) && <> · {!scan && `${copy.originalSetup}: `}{t(data.status)}</>}
+      {data?.enabled && !session && !data.setupIssue && <span className="chat-evidence-meta">{copy.noSetup}</span>}
       {!data && (result?.failure === 'temporary' ? <div className="chat-evidence-warning">
         <WarningOutlined aria-hidden /> {copy.receiptTemporary}
         {links && <div>{copy.lastVerified} <time dateTime={links.verifiedAt.toISOString()}>
@@ -242,23 +245,24 @@ function BoundReceipt(props: BoundProps) {
           : result?.failure === 'missing' ? copy.receiptMissing : copy.receiptFailed}
       </div>)}
     </div>
-    {data && !scan && <PlanMonitoring monitoring={data.monitoring} />}
+    {!scan && replies}
     {scan && data?.live && !data.uncertain && <span className="chat-evidence-meta">{investigations[locale].independent}</span>}
     <div className="business-draft-actions">
+      {!scan && session && <a className="business-setup-link" href={opsSetupChatPath(session, id)}>
+        {data?.enabled && !data.setupIssue ? copy.continueInChat : t('aiOps.initializationSession')}<RightOutlined aria-hidden />
+      </a>}
       {links && <a href={scan ? scanEvidencePath(id) : opsPlanPath(id)}>
         {scan ? investigations[locale].view : t('aiOps.openPlan')}<RightOutlined aria-hidden />
       </a>}
-      {session && <a href={scan ? securityScanChatPath(session) : opsSetupChatPath(session, id)}
-        aria-describedby={data ? hintId : undefined}>
-        {scan ? t(data?.waiting ? 'security.invest.detail.handleWaitingCta' : 'security.invest.detail.openChat')
-          : t(data?.waiting ? 'aiOps.continueSetup' : 'aiOps.initializationSession')}<RightOutlined aria-hidden />
+      {scan && session && <a href={securityScanChatPath(session)} aria-describedby={data ? hintId : undefined}>
+        {t(data?.waiting ? 'security.invest.detail.handleWaitingCta' : 'security.invest.detail.openChat')}<RightOutlined aria-hidden />
       </a>}
-      <button type="button" aria-busy={busy} aria-disabled={busy} onClick={() => { if (!busy) refresh(); }}>
-        <ReloadOutlined aria-hidden /> {t(busy ? 'common.loading' : 'common.refresh')}
-      </button>
+      {(scan || result?.failure) && <button type="button" aria-busy={busy} aria-disabled={busy} onClick={() => { if (!busy) refresh(); }}>
+        <ReloadOutlined aria-hidden /> {t(busy ? 'common.loading' : scan ? 'common.refresh' : 'common.retry')}
+      </button>}
     </div>
-    {data?.session && <span className="chat-evidence-meta" id={hintId}>{copy.sessionHint}</span>}
-    {data && !loading && <PrivateReplies key={result?.revision} receipt={data} draftId={draftId} epoch={epoch}
-      visible={visible} label={copy.privateReply} />}
+    {data && !scan && <PlanMonitoring monitoring={data.monitoring} />}
+    {scan && data?.session && <span className="chat-evidence-meta" id={hintId}>{copy.sessionHint}</span>}
+    {scan && replies}
   </div>;
 }

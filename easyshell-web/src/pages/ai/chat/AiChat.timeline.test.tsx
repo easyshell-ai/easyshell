@@ -513,8 +513,9 @@ async function openSubmittedReceipt(type: 'OPS_PLAN' | 'SECURITY_SCAN') {
     <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
   </VerifiedSessionContext.Provider>); });
   const card = () => document.querySelector<HTMLElement>('.business-receipt')!;
-  const refresh = async () => {
-    await act(async () => { fireEvent.click(within(card()).getByRole('button', { name: 'common.refresh' })); });
+  const retry = async () => {
+    const name = type === 'OPS_PLAN' ? 'common.retry' : 'common.refresh';
+    await act(async () => { fireEvent.click(within(card()).getByRole('button', { name })); });
   };
   const cycle = async (pause: 'hide' | 'offline') => {
     const admissionReads = calls(sessionPath);
@@ -536,16 +537,17 @@ async function openSubmittedReceipt(type: 'OPS_PLAN' | 'SECURITY_SCAN') {
     expect(card()).toBeTruthy();
   };
   expect(within(card()).getAllByRole('link')).toHaveLength(2);
+  if (type === 'OPS_PLAN') expect(within(card()).queryByRole('button')).toBeNull();
   expect(screen.getByText('Private receipt reply')).toBeTruthy();
   return {
-    cycle, refresh, card, post,
+    cycle, retry, card, post,
     respond: (version: number | null, linked?: string) => { reads[domain] = version == null ? null : snapshot(version, linked); },
     checks: () => calls(domain), replies: () => calls(`${draftPath}/reply`),
   };
 }
 
 it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('rejects older %s snapshots after hide and offline admission withdrawal', async type => {
-  const { cycle, refresh, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
+  const { cycle, retry, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
   for (const pause of ['hide', 'offline'] as const) {
     const before = checks();
     const privateReads = replies();
@@ -558,12 +560,12 @@ it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('rejects older %s snapshots afte
     expect(replies()).toBe(privateReads);
     if (type === 'OPS_PLAN') {
       respond(5, 'different-setup');
-      await refresh();
+      await retry();
       expect(within(card()).queryByRole('link')).toBeNull();
       expect(replies()).toBe(privateReads);
     }
     respond(4);
-    await refresh();
+    await retry();
     expect(within(card()).getAllByRole('link')).toHaveLength(2);
     expect(screen.getByText('Private receipt reply')).toBeTruthy();
   }
@@ -571,7 +573,7 @@ it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('rejects older %s snapshots afte
 });
 
 it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('keeps %s retry exhaustion across admission remounts', async type => {
-  const { cycle, refresh, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
+  const { cycle, retry, card, respond, checks, replies, post } = await openSubmittedReceipt(type);
   const before = checks();
   respond(null);
   await act(() => vi.advanceTimersByTimeAsync(5000));
@@ -587,12 +589,12 @@ it.each(['OPS_PLAN', 'SECURITY_SCAN'] as const)('keeps %s retry exhaustion acros
   await cycle('hide');
   expect(checks()).toBe(before + 6);
   expect(within(card()).queryByRole('link')).toBeNull();
-  await refresh();
+  await retry();
   expect(checks()).toBe(before + 7);
   expect(screen.getByText(draftCopy['en-US'].receiptFailed)).toBeTruthy();
   expect(replies()).toBe(1);
   respond(5);
-  await refresh();
+  await retry();
   expect(screen.getByText('Private receipt reply')).toBeTruthy();
   expect(post).not.toHaveBeenCalled();
 });

@@ -9,13 +9,13 @@
     "noTcp": "No independent TCP probe is authorized. Testing connectivity from EasyShell Server requires an explicit host:port in network targets.",
     "tcpOnly": "Only the listed TCP endpoints (host:port) are proposed for TCP connectivity checks. A URL or host alone does not grant access.",
     "current": "Current plan monitoring",
-    "active": "Active rule instances",
+    "active": "Rule instances",
     "sampled": "With periodic samples",
-    "unknown": "Rule and sample status unavailable. Refresh to check again.",
-    "none": "No active rule instances. Open the plan to review setup and rules.",
-    "awaiting": "No periodic samples yet. Refresh after the next check.",
-    "partial": "Some instances have no periodic sample yet. Review their status in the plan.",
-    "received": "All active instances have periodic samples. Open the plan to review results."
+    "unknown": "Rule and sample counts unavailable",
+    "none": "No rules in effect",
+    "awaiting": "No periodic samples yet",
+    "partial": "Some instances have no periodic samples yet",
+    "received": "All instances have periodic samples"
   },
   "zh-CN": {
     "scope": "拟授权范围",
@@ -27,13 +27,13 @@
     "noTcp": "未授权独立 TCP 探测。要从 EasyShell Server 测试连通性，需在网络目标中明确填写「主机:端口」。",
     "tcpOnly": "仅拟授权对标为 TCP 的「主机:端口」进行 TCP 连通性探测。单独填写网址或主机名不授予此权限。",
     "current": "当前计划监控",
-    "active": "生效规则实例数",
-    "sampled": "其中已有周期样本的实例数",
-    "unknown": "暂时无法核实规则和采样状态，请刷新重试。",
-    "none": "当前没有生效的规则实例。请打开计划核对配置和规则。",
-    "awaiting": "尚无周期样本，请在下一次检查后刷新。",
-    "partial": "部分实例尚无周期样本，请在计划中查看其状态。",
-    "received": "所有生效实例均已有周期样本，可打开计划查看结果。"
+    "active": "规则实例",
+    "sampled": "其中已有周期样本",
+    "unknown": "暂时无法核实规则和采样数量",
+    "none": "暂无生效规则",
+    "awaiting": "尚无周期样本",
+    "partial": "部分实例尚无周期样本",
+    "received": "所有实例均已有周期样本"
   },
   "zh-TW": {
     "scope": "預計授權範圍",
@@ -45,13 +45,13 @@
     "noTcp": "尚未授權獨立 TCP 探測。若要從 EasyShell Server 測試連線，請在網路目標中明確填寫「主機:連接埠」。",
     "tcpOnly": "僅預計授權對標示為 TCP 的「主機:連接埠」進行 TCP 連線測試。只填寫網址或主機名稱不會授予此權限。",
     "current": "目前計畫監控",
-    "active": "生效規則實例數",
-    "sampled": "其中已有週期樣本的實例數",
-    "unknown": "暫時無法確認規則與取樣狀態，請重新整理。",
-    "none": "目前沒有生效的規則實例。請開啟計畫查看設定與規則。",
-    "awaiting": "尚無週期樣本，請在下次檢查後重新整理。",
-    "partial": "部分實例尚無週期樣本，請在計畫中查看狀態。",
-    "received": "所有生效實例都已有週期樣本，可開啟計畫查看結果。"
+    "active": "規則實例",
+    "sampled": "其中已有週期樣本",
+    "unknown": "暫時無法確認規則與取樣數量",
+    "none": "目前沒有生效的規則",
+    "awaiting": "尚無週期樣本",
+    "partial": "部分實例尚無週期樣本",
+    "received": "所有實例均已有週期樣本"
   },
   "ja-JP": {
     "scope": "承認予定の範囲",
@@ -63,13 +63,13 @@
     "noTcp": "独立した TCP 接続確認は許可されていません。EasyShell Server から接続を確認するには、ネットワーク対象に「ホスト:ポート」を明記してください。",
     "tcpOnly": "TCP 接続確認の許可対象は TCP と表示された「ホスト:ポート」のみです。URL やホスト名だけでは許可されません。",
     "current": "現在のプランの監視状況",
-    "active": "有効なルールインスタンス数",
+    "active": "ルールインスタンス数",
     "sampled": "うち定期サンプル取得済み",
-    "unknown": "ルールとサンプルの状況を確認できません。更新してください。",
-    "none": "有効なルールインスタンスはありません。プランを開いて設定とルールを確認してください。",
-    "awaiting": "定期サンプルはまだありません。次回のチェック後に更新してください。",
-    "partial": "一部のインスタンスに定期サンプルがありません。プランで状況を確認してください。",
-    "received": "有効な全インスタンスで定期サンプルを取得済みです。プランで結果を確認できます。"
+    "unknown": "ルール数とサンプル数を確認できません",
+    "none": "有効なルールはありません",
+    "awaiting": "定期サンプルはまだありません",
+    "partial": "一部のインスタンスに定期サンプルがありません",
+    "received": "全インスタンスで定期サンプルを取得済みです"
   },
   "ko-KR": {
     "scope": "승인할 범위",
@@ -81,13 +81,13 @@
     "noTcp": "별도 TCP 검사 권한이 없습니다. EasyShell Server에서 연결을 확인하려면 네트워크 대상에 호스트:포트를 명시하세요.",
     "tcpOnly": "TCP로 표시된 호스트:포트만 TCP 연결 검사 승인 대상입니다. URL이나 호스트 이름만으로는 권한이 부여되지 않습니다.",
     "current": "현재 계획 모니터링",
-    "active": "활성 규칙 인스턴스 수",
+    "active": "규칙 인스턴스 수",
     "sampled": "그중 정기 샘플이 있는 인스턴스 수",
-    "unknown": "규칙과 샘플 상태를 확인할 수 없습니다. 새로 고침하세요.",
-    "none": "활성 규칙 인스턴스가 없습니다. 계획에서 설정과 규칙을 확인하세요.",
-    "awaiting": "아직 정기 샘플이 없습니다. 다음 검사 후 새로 고침하세요.",
-    "partial": "일부 인스턴스에 아직 정기 샘플이 없습니다. 계획에서 상태를 확인하세요.",
-    "received": "모든 활성 인스턴스에 정기 샘플이 있습니다. 계획에서 결과를 확인하세요."
+    "unknown": "규칙 및 샘플 수를 확인할 수 없습니다",
+    "none": "적용 중인 규칙이 없습니다",
+    "awaiting": "아직 정기 샘플이 없습니다",
+    "partial": "일부 인스턴스에 아직 정기 샘플이 없습니다",
+    "received": "모든 인스턴스에 정기 샘플이 있습니다"
   },
   "de-DE": {
     "scope": "Vorgesehener Umfang",
@@ -99,13 +99,13 @@
     "noTcp": "Keine separate TCP-Prüfung autorisiert. Eine Verbindung vom EasyShell Server erfordert ein explizites Netzwerkziel im Format Host:Port.",
     "tcpOnly": "Zur TCP-Verbindungsprüfung sind nur die mit TCP markierten Ziele (Host:Port) vorgesehen. Eine URL oder ein Hostname allein erteilt keine Berechtigung.",
     "current": "Aktuelle Planüberwachung",
-    "active": "Aktive Regelinstanzen",
+    "active": "Regelinstanzen",
     "sampled": "Davon mit regelmäßigen Messwerten",
-    "unknown": "Status von Regeln und Messwerten unbekannt. Bitte aktualisieren.",
-    "none": "Keine aktiven Regelinstanzen. Einrichtung und Regeln im Plan prüfen.",
-    "awaiting": "Noch keine regelmäßigen Messwerte. Nach der nächsten Prüfung aktualisieren.",
-    "partial": "Für einige Instanzen fehlen noch regelmäßige Messwerte. Status im Plan prüfen.",
-    "received": "Alle aktiven Instanzen haben regelmäßige Messwerte. Ergebnisse im Plan ansehen."
+    "unknown": "Anzahl der Regeln und Messwerte nicht verfügbar",
+    "none": "Keine aktiven Regeln",
+    "awaiting": "Noch keine regelmäßigen Messwerte",
+    "partial": "Für einige Instanzen fehlen noch regelmäßige Messwerte",
+    "received": "Alle Instanzen haben regelmäßige Messwerte"
   },
   "fr-FR": {
     "scope": "Périmètre proposé",
@@ -117,13 +117,13 @@
     "noTcp": "Aucune sonde TCP indépendante n’est autorisée. Pour tester la connexion depuis EasyShell Server, indiquez une cible réseau au format hôte:port.",
     "tcpOnly": "Seules les cibles marquées TCP (hôte:port) sont proposées pour le test de connexion TCP. Une URL ou un nom d’hôte seul ne donne pas cette autorisation.",
     "current": "Surveillance actuelle du plan",
-    "active": "Instances de règles actives",
+    "active": "Instances de règles",
     "sampled": "Dont avec mesures périodiques",
-    "unknown": "État des règles et des mesures indisponible. Actualisez pour réessayer.",
-    "none": "Aucune instance de règle active. Vérifiez la configuration et les règles dans le plan.",
-    "awaiting": "Aucune mesure périodique pour le moment. Actualisez après le prochain contrôle.",
-    "partial": "Certaines instances n’ont pas encore de mesure périodique. Vérifiez leur état dans le plan.",
-    "received": "Toutes les instances actives ont des mesures périodiques. Consultez les résultats dans le plan."
+    "unknown": "Nombre de règles et de mesures indisponible",
+    "none": "Aucune règle active",
+    "awaiting": "Aucune mesure périodique pour le moment",
+    "partial": "Certaines instances n’ont pas encore de mesure périodique",
+    "received": "Toutes les instances ont des mesures périodiques"
   },
   "es-ES": {
     "scope": "Alcance propuesto",
@@ -135,13 +135,13 @@
     "noTcp": "No se ha autorizado una sonda TCP independiente. Para probar la conexión desde EasyShell Server, indica un destino de red con el formato host:puerto.",
     "tcpOnly": "Solo se proponen los destinos marcados como TCP (host:puerto) para probar la conexión TCP. Una URL o un host por sí solos no conceden permiso.",
     "current": "Monitorización actual del plan",
-    "active": "Instancias de reglas activas",
+    "active": "Instancias de reglas",
     "sampled": "Con muestras periódicas",
-    "unknown": "Estado de reglas y muestras no disponible. Actualiza para volver a comprobarlo.",
-    "none": "No hay instancias de reglas activas. Revisa la configuración y las reglas en el plan.",
-    "awaiting": "Aún no hay muestras periódicas. Actualiza después de la próxima comprobación.",
-    "partial": "Algunas instancias aún no tienen muestras periódicas. Revisa su estado en el plan.",
-    "received": "Todas las instancias activas tienen muestras periódicas. Consulta los resultados en el plan."
+    "unknown": "Recuento de reglas y muestras no disponible",
+    "none": "No hay reglas activas",
+    "awaiting": "Aún no hay muestras periódicas",
+    "partial": "Algunas instancias aún no tienen muestras periódicas",
+    "received": "Todas las instancias tienen muestras periódicas"
   },
   "pt-BR": {
     "scope": "Escopo proposto",
@@ -153,13 +153,13 @@
     "noTcp": "Nenhuma verificação TCP independente foi autorizada. Para testar a conexão a partir do EasyShell Server, informe um destino de rede no formato host:porta.",
     "tcpOnly": "Apenas os destinos marcados como TCP (host:porta) são propostos para o teste de conexão TCP. Uma URL ou um host por si só não concede permissão.",
     "current": "Monitoramento atual do plano",
-    "active": "Instâncias de regras ativas",
+    "active": "Instâncias de regras",
     "sampled": "Com amostras periódicas",
-    "unknown": "Status das regras e amostras indisponível. Atualize para verificar novamente.",
-    "none": "Não há instâncias de regras ativas. Confira a configuração e as regras no plano.",
-    "awaiting": "Ainda não há amostras periódicas. Atualize após a próxima verificação.",
-    "partial": "Algumas instâncias ainda não têm amostras periódicas. Confira o status delas no plano.",
-    "received": "Todas as instâncias ativas têm amostras periódicas. Consulte os resultados no plano."
+    "unknown": "Contagem de regras e amostras indisponível",
+    "none": "Não há regras ativas",
+    "awaiting": "Ainda não há amostras periódicas",
+    "partial": "Algumas instâncias ainda não têm amostras periódicas",
+    "received": "Todas as instâncias têm amostras periódicas"
   },
   "ru-RU": {
     "scope": "Предлагаемая область проверки",
@@ -171,12 +171,12 @@
     "noTcp": "Разрешения на отдельную проверку TCP нет. Для проверки соединения с EasyShell Server укажите сетевую цель в формате узел:порт.",
     "tcpOnly": "Для проверки подключения предложены только цели с пометкой TCP (узел:порт). URL или имя узла сами по себе не дают такого разрешения.",
     "current": "Текущий мониторинг плана",
-    "active": "Активных экземпляров правил",
+    "active": "Экземпляров правил",
     "sampled": "Из них с периодическими замерами",
-    "unknown": "Статус правил и замеров недоступен. Обновите данные для повторной проверки.",
-    "none": "Нет активных экземпляров правил. Откройте план и проверьте настройки и правила.",
-    "awaiting": "Периодических замеров пока нет. Обновите данные после следующей проверки.",
-    "partial": "У некоторых экземпляров ещё нет периодических замеров. Проверьте их статус в плане.",
-    "received": "У всех активных экземпляров есть периодические замеры. Результаты можно посмотреть в плане."
+    "unknown": "Количество правил и замеров недоступно",
+    "none": "Нет активных правил",
+    "awaiting": "Периодических замеров пока нет",
+    "partial": "У некоторых экземпляров ещё нет периодических замеров",
+    "received": "У всех экземпляров есть периодические замеры"
   }
 }

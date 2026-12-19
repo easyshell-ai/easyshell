@@ -50,6 +50,14 @@
   text-decoration: none;
 }
 .business-draft-actions a:hover { text-decoration: underline; }
+.business-draft-actions .business-setup-link {
+  padding: 8px 14px;
+  background: var(--es-color-primary-bg);
+  border: 1px solid currentColor;
+  border-radius: var(--es-border-radius);
+  font-weight: 600;
+}
+.business-draft-actions .business-setup-link:hover { background: var(--es-color-primary-bg-hover); }
 .business-draft-actions a .anticon { font-size: 0.7rem; flex: none; }
 .business-draft-actions a:focus-visible {
   outline: 2px solid var(--es-color-primary-text);

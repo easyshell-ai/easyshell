@@ -24,21 +24,25 @@ test('a submitted plan recovers inline, discovers its setup and withdraws links 
       : route.fulfill({ status: 503, json: { code: 503 } }));
     await page.route(`${chat}/drafts/${draft.id}`, route => route.fulfill({ json: { code: 200, data: draft } }));
     await page.route(`${chat}/drafts/${draft.id}/reply`, route => route.fulfill({
-      json: { code: 200, data: { status: 'COMPLETED', content: 'Owner only' } },
+      json: { code: 200, data: { status: 'COMPLETED', content: 'Owner only',
+        updates: [{ id: 1, kind: 'COMPLETED', status: 'COMPLETED', content: 'Redundant update' }] } },
     }));
     await page.route(`${chat}/sessions`, route => route.fulfill({
       json: { code: 200, data: discovered ? [setup, original] : [original] },
     }));
     await page.route(`${ai}/ops/plans/submission/${draft.id}`, async route => {
       const read = ++receiptReads;
-      if (read === 2) return route.abort('failed');
-      if (read === 3) await recovery;
-      if (read > 3) return route.fulfill({ status: 403, json: { code: 403, errorCode: 'ACCESS_DENIED' } });
+      if (read === 1) return route.fulfill({ json: { code: 200, data: {
+        id: 45, actorId: 1, version: 1, submittedVersion: 1, enabled: true, monitoring: { activeRules: 0, sampledRules: 0 },
+      } } });
+      if (read === 3) return route.abort('failed');
+      if (read === 4) await recovery;
+      if (read > 4) return route.fulfill({ status: 403, json: { code: 403, errorCode: 'ACCESS_DENIED' } });
       discovered = true;
       return route.fulfill({ json: { code: 200, data: {
         id: 45, actorId: 1, version: 1, submittedVersion: 1, enabled: true,
         initializationSessionId: setup.id, configuration: { sessionId: setup.id, status: 'COMPLETED' },
-        monitoring: { activeRules: 1, sampledRules: read === 1 ? 0 : 1 },
+        monitoring: { activeRules: 2, sampledRules: read === 2 ? 0 : 1 },
       } } });
     });
 
@@ -50,8 +54,13 @@ test('a submitted plan recovers inline, discovers its setup and withdraws links 
     await retry.press('Enter');
     const receipt = message.locator('.business-receipt');
     await expect(receipt).toContainText('Owner only');
+    await expect(receipt).not.toContainText('Redundant update');
+    await expect(receipt.getByRole('button')).toHaveCount(0);
     await expect(receipt.locator('a')).toHaveCount(2);
-    await expect(receipt.locator(`a[href="/ai/chat?session=${setup.id}"]`)).toBeVisible();
+    const entry = receipt.locator(`a[href="/ai/chat?session=${setup.id}"]`);
+    await expect(entry).toBeVisible();
+    await expect(receipt.locator('a').first()).toHaveAttribute('href', `/ai/chat?session=${setup.id}`);
+    await expect(receipt.getByRole('button')).toHaveCount(0);
     await expect(page.locator('.workspace-session-title', { hasText: setup.title })).toHaveCount(1);
     await expect(page.locator('.workspace-session-select[aria-current="page"]')).toContainText(original.title);
     await expect(receipt.locator('.chat-evidence-warning')).toBeVisible({ timeout: 15_000 });
@@ -59,11 +68,11 @@ test('a submitted plan recovers inline, discovers its setup and withdraws links 
     await expect(receipt.locator('a')).toHaveCount(2);
     finishRecovery();
     await expect(receipt).toContainText('Owner only', { timeout: 10_000 });
-    expect(receiptReads).toBe(3);
-    await receipt.getByRole('button').click();
-    await expect(receipt.locator('a')).toHaveCount(0);
-    await expect(receipt).not.toContainText('Owner only');
     expect(receiptReads).toBe(4);
+    await expect(receipt.getByRole('button')).toHaveCount(0);
+    await expect(receipt.locator('a')).toHaveCount(0, { timeout: 15_000 });
+    await expect(receipt).not.toContainText('Owner only');
+    expect(receiptReads).toBe(5);
     expect(page.url()).toBe(fixture.origin + chatUrl);
     expect(writes).toEqual([]);
     expect(fixture.unexpected).toEqual([]);

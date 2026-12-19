@@ -188,7 +188,8 @@ it('serializes debounced snapshots, flushes the latest version before submit and
   expect(submit).toHaveBeenCalledExactlyOnceWith({ id: plan.id, version: 3 });
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.getByRole('link', { name: 'aiOps.openPlan' }).getAttribute('href')).toBe('/ai/ops/plans/45');
-  expect(screen.getByRole('link', { name: 'aiOps.continueSetup' }).getAttribute('href')).toBe('/ai/chat?session=ops_config_45');
+  expect(screen.getByRole('link', { name: copy.continueInChat }).getAttribute('href')).toBe('/ai/chat?session=ops_config_45');
+  expect(screen.queryByRole('button', { name: 'common.refresh' })).toBeNull();
   expect(read.mock.calls.slice(-2).map(([url]) => url)).toEqual([planPath, planReply]);
   expect(screen.getByText('Plan accepted.')).toBeTruthy();
 });
@@ -196,22 +197,22 @@ it('serializes debounced snapshots, flushes the latest version before submit and
 it('only links the original setup, including opaque session IDs, and never falls back to a newer plan session', async () => {
   const discover = vi.fn();
   const bound = { ...plan, businessId: 45 };
-  const data = { id: 45, enabled: true, actorId: 7, version: 4, submittedVersion: 1,
+  const data = { id: 45, enabled: true, actorId: 7, version: 4, submittedVersion: 1, monitoring: { activeRules: 1, sampledRules: 0 },
     configuration: { sessionId: 'initial-45', status: 'UNKNOWN' } };
   const read = vi.spyOn(request, 'get').mockResolvedValueOnce(evidence(bound)).mockResolvedValueOnce(ok(bound))
     .mockResolvedValueOnce(ok(data)).mockResolvedValueOnce(noReply)
     .mockResolvedValueOnce(ok({ ...data, submittedVersion: null, configuration: { sessionId: 'ops_config_later', status: 'WAITING' } }))
     .mockResolvedValueOnce(noReply)
     .mockResolvedValueOnce(ok({ ...data, initializationSessionId: 'ops_config_later' }));
-  render(<SetupDiscovery.Provider value={discover}>{verified()}</SetupDiscovery.Provider>);
-  expect((await screen.findByRole('link', { name: 'aiOps.initializationSession' })).getAttribute('href'))
+  vi.useFakeTimers();
+  await act(async () => { render(<SetupDiscovery.Provider value={discover}>{verified()}</SetupDiscovery.Provider>); });
+  expect(screen.getByRole('link', { name: 'aiOps.initializationSession' }).getAttribute('href'))
     .toBe('/ai/chat?session=initial-45');
   expect(screen.getByRole('status').textContent).toContain('aiOps.status.UNKNOWN');
-  fireEvent.click(screen.getByText('common.refresh'));
-  await waitFor(() => expect(screen.getAllByRole('link')).toHaveLength(1));
+  await advance(5000);
   expect(screen.getByRole('link').getAttribute('href')).toBe('/ai/ops/plans/45');
-  fireEvent.click(screen.getByText('common.refresh'));
-  await screen.findByText(copy.receiptFailed);
+  await advance(10000);
+  expect(screen.getByText(copy.receiptFailed)).toBeTruthy();
   expect(screen.queryByRole('link')).toBeNull();
   expect(read.mock.calls.slice(2).map(([url]) => url)).toEqual([planPath, planReply, planPath, planReply, planPath]);
   expect(discover).toHaveBeenCalledExactlyOnceWith('initial-45', getSessionEpoch());
@@ -589,28 +590,38 @@ it('does not attach another actor’s record or a similarly named plan to a rece
     .mockResolvedValueOnce(ok({ id: 46, enabled: true, actorId: 7, name: plan.fields.name }));
   render(verified());
   await screen.findByText(copy.receiptFailed);
-  fireEvent.click(screen.getByText('common.refresh'));
+  fireEvent.click(screen.getByText('common.retry'));
   await screen.findByText(copy.receiptFailed);
   expect(screen.queryByRole('link')).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(read.mock.calls.slice(2).map(([url]) => url)).toEqual([planPath, planPath]);
 });
 
-function acceptedPlan(live = false) {
-  const bound = { ...plan, businessId: 45 };
-  const receipt = { id: 45, enabled: live, actorId: 7, version: 1, submittedVersion: 1,
-    configuration: live ? { status: 'RUNNING', runId: 'initial' } : undefined };
+function acceptedReceipt(draft = plan) {
+  const bound = { ...draft, businessId: 45 };
+  const receipt = { id: 45, enabled: false, actorId: 7, version: 1, submittedVersion: 1 };
+  const scanRecord = { id: 45, scanType: 'MANUAL', actorUserId: 7, status: 'RUNNING', version: 1, aiRunId: 'initial' };
   const reply = vi.fn<() => Promise<unknown>>().mockResolvedValue(noReply);
   const read = vi.spyOn(request, 'get').mockResolvedValueOnce(evidence(bound)).mockResolvedValueOnce(ok(bound))
     .mockImplementation(async path => {
       if (path === planPath) return ok(receipt);
-      if (path === planReply) return reply();
+      if (path === scanPath) return ok(scanRecord);
+      if (path === planReply || path === scanReply) return reply();
       return evidence();
     });
-  return { read, reply, receipt };
+  return { read, reply, receipt, scanRecord };
 }
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+async function revisit() {
+  const hidden = vi.spyOn(document, 'hidden', 'get');
+  for (const away of [true, false]) {
+    hidden.mockReturnValue(away);
+    fireEvent(document, new Event('visibilitychange'));
+    await advance(0);
+  }
+}
 
 const accepted = { status: 'COMPLETED', content: 'Plan accepted.' };
 const question = { id: 2, kind: 'WAITING_QUESTION', status: 'COMPLETED', content: 'First question' };
@@ -656,7 +667,7 @@ it.each(receiptCases)('keeps only previously verified links and time through tra
     const links = () => screen.getAllByRole('link').map(link => link.getAttribute('href'));
     const initial = links();
     expect(initial).toHaveLength(2);
-    expect(initial[1]).toBe(`/ai/chat?session=${session}`);
+    expect(initial[draft.type === 'OPS_PLAN' ? 0 : 1]).toBe(`/ai/chat?session=${session}`);
     expect(screen.getByText(accepted.content)).toBeTruthy();
     expect(read.mock.calls[0]).toEqual([path, expect.objectContaining({ reject4xxEnvelope: true, signal: expect.any(AbortSignal) })]);
     await advance(5000);
@@ -702,7 +713,7 @@ it.each(receiptCases)('bounds cold retries on $path and manually recovers withou
   expect(screen.queryByRole('link')).toBeNull();
   expect(document.querySelector('time')).toBeNull();
   read.mockResolvedValueOnce(ok(domain)).mockResolvedValueOnce(noReply);
-  fireEvent.click(screen.getByText('common.refresh'));
+  fireEvent.click(screen.getByText(draft.type === 'OPS_PLAN' ? 'common.retry' : 'common.refresh'));
   await advance(0);
   expect(screen.getAllByRole('link')).toHaveLength(2);
   expect(post).not.toHaveBeenCalled();
@@ -752,7 +763,8 @@ it.each(receiptCases)('clears links on denial or deletion and retains the versio
   expect(screen.getByText(copy.receiptDenied)).toBeTruthy();
   expect(read).toHaveBeenCalledTimes(4);
   expect(screen.queryByRole('link')).toBeNull();
-  fireEvent.click(screen.getByText('common.refresh'));
+  const retry = draft.type === 'OPS_PLAN' ? 'common.retry' : 'common.refresh';
+  fireEvent.click(screen.getByText(retry));
   await advance(0);
   expect(screen.getByText(copy.receiptTemporary)).toBeTruthy();
   expect(document.querySelector('time')).toBeNull();
@@ -760,7 +772,7 @@ it.each(receiptCases)('clears links on denial or deletion and retains the versio
   await advance(120000);
   expect(screen.getByText(copy.receiptFailed)).toBeTruthy();
   expect(screen.queryByRole('link')).toBeNull();
-  fireEvent.click(screen.getByText('common.refresh'));
+  fireEvent.click(screen.getByText(retry));
   await advance(0);
   expect(screen.getByText(accepted.content)).toBeTruthy();
   await advance(120000);
@@ -816,16 +828,104 @@ it('discovers a delayed setup only after validation and independently follows pa
   await act(async () => { render(receipt(plan, discover)); });
   expect(screen.getByText(monitoring.unknown)).toBeTruthy();
   expect(discover).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('common.refresh'));
-  await advance(0);
+  expect(screen.getByText(copy.noSetup)).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+  await advance(2000);
   expect(screen.getByText(monitoring.partial)).toBeTruthy();
   expect(screen.getByRole('status').textContent).toContain(copy.planCreated);
-  expect(screen.getByRole('status').textContent).toContain(copy.originalSetup);
+  expect(screen.getByRole('link', { name: copy.continueInChat }).getAttribute('href')).toBe('/ai/chat?session=original-45');
+  expect(screen.queryByText(copy.noSetup)).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
   await advance(120000);
   expect(screen.getByText(monitoring.received)).toBeTruthy();
   expect(screen.getByText(accepted.content)).toBeTruthy();
   expect(discover).toHaveBeenCalledExactlyOnceWith('original-45', getSessionEpoch());
   expect(read.mock.calls.map(([url]) => url)).toEqual([planPath, planReply, planPath, planReply, planPath]);
+});
+
+it.each(['RUNNING', 'WAITING', 'COMPLETED'])('hands off a %s setup without claiming monitoring or repeating private updates', async status => {
+  const domain = { ...setup, configuration: { ...setup.configuration, status }, monitoring: { activeRules: 0, sampledRules: 0 } };
+  const read = vi.spyOn(request, 'get').mockImplementation(async path => path === planPath ? ok(domain)
+    : ok({ ...accepted, watching: true, updates: [question, approval, { ...question, id: 4, kind: 'COMPLETED' }] }));
+  vi.useFakeTimers();
+  await act(async () => { render(receipt()); });
+  await advance(10000);
+  expect(screen.getByRole('status').textContent).toBe(`#45 · ${copy.planCreated}`);
+  expect(screen.getByText(accepted.content)).toBeTruthy();
+  expect(screen.getAllByText(copy.privateReply)).toHaveLength(1);
+  expect(screen.queryByText(question.content)).toBeNull();
+  expect(screen.queryByText(copy.sessionHint)).toBeNull();
+  expect(screen.getByText(monitoring.none)).toBeTruthy();
+  expect(document.body.textContent).toContain('Rule instances: 0 · With periodic samples: 0');
+  expect(screen.getByRole('link', { name: copy.continueInChat })).toBe(screen.getAllByRole('link')[0]);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(read.mock.calls.filter(([url]) => url === planReply)).toHaveLength(1);
+});
+
+it('fences a slow acceptance when the original setup changes state and honors a subsequent withdrawal', async () => {
+  const slow = deferred();
+  const read = vi.spyOn(request, 'get').mockResolvedValueOnce(ok(setup)).mockReturnValueOnce(slow.promise)
+    .mockResolvedValueOnce(ok({ ...setup, configuration: { ...setup.configuration, status: 'RUNNING' } }))
+    .mockResolvedValueOnce(ok({ ...accepted, updates: [question] }))
+    .mockResolvedValueOnce(ok({ ...setup, configuration: { ...setup.configuration, status: 'COMPLETED' } }))
+    .mockResolvedValueOnce(ok({ status: 'WITHDRAWN' }));
+  vi.useFakeTimers();
+  await act(async () => { render(receipt()); });
+  await advance(5000);
+  expect(read.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  await slow.finish(ok({ ...accepted, content: 'Superseded reply' }));
+  expect(screen.getByText(accepted.content)).toBeTruthy();
+  expect(screen.queryByText('Superseded reply')).toBeNull();
+  expect(screen.queryByText(question.content)).toBeNull();
+  await advance(5000);
+  expect(screen.queryByText(copy.privateReply)).toBeNull();
+  expect(screen.getByRole('link', { name: copy.continueInChat })).toBeTruthy();
+});
+
+it.each([null, { status: 'QUEUED' }])('bounds automatic lookup without a setup session (%j) and rechecks on re-entry', async configuration => {
+  let available = false;
+  const pending = { ...setup, initializationSessionId: null, configuration, monitoring: { activeRules: 0, sampledRules: 0 } };
+  const read = vi.spyOn(request, 'get').mockImplementation(async path => path === planPath ? ok(available ? setup : pending) : noReply);
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const show = (...states: boolean[]) => act(async () => { intersect(states.map(isIntersecting => ({ isIntersecting }))); });
+  vi.useFakeTimers();
+  const discover = vi.fn();
+  render(receipt(plan, discover));
+  await advance(120000);
+  expect(read).not.toHaveBeenCalled();
+  await show(false, true);
+  await advance(120000);
+  expect(read.mock.calls.filter(([url]) => url === planPath)).toHaveLength(6);
+  expect(screen.getByRole('link').getAttribute('href')).toBe('/ai/ops/plans/45');
+  expect(screen.getByText(copy.noSetup)).toBeTruthy();
+  expect(screen.queryByRole('button')).toBeNull();
+  await show(false);
+  available = true;
+  await advance(120000);
+  expect(discover).not.toHaveBeenCalled();
+  await show(true);
+  expect(screen.getByRole('link', { name: copy.continueInChat }).getAttribute('href')).toBe('/ai/chat?session=original-45');
+  expect(discover).toHaveBeenCalledExactlyOnceWith('original-45', getSessionEpoch());
+});
+
+it.each([true, false])('keeps a paused plan distinct from a resumable setup (session: %s)', async linked => {
+  const paused = { ...setup, enabled: false, ...(linked ? {} : { initializationSessionId: null, configuration: null }) };
+  const read = vi.spyOn(request, 'get').mockResolvedValueOnce(ok(paused)).mockResolvedValue(noReply);
+  vi.useFakeTimers();
+  await act(async () => { render(receipt()); });
+  await advance(120000);
+  expect(screen.getByRole('status').textContent).toContain('aiOps.paused');
+  expect(screen.queryByText(copy.noSetup)).toBeNull();
+  expect(screen.queryByText(copy.continueInChat)).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getAllByRole('link')).toHaveLength(linked ? 2 : 1);
+  if (linked) expect(screen.getByRole('link', { name: 'aiOps.initializationSession' }).getAttribute('href')).toBe('/ai/chat?session=original-45');
+  expect(read.mock.calls.map(([url]) => url)).toEqual([planPath, planReply]);
 });
 
 it('bounds monitoring checks after setup even with an unresolved private reply', async () => {
@@ -839,6 +939,11 @@ it('bounds monitoring checks after setup even with an unresolved private reply',
   expect(read.mock.calls.filter(([url]) => url === planReply)).toHaveLength(1);
   await slow.finish(ok(accepted));
   expect(screen.getByText(accepted.content)).toBeTruthy();
+  read.mockResolvedValueOnce({ code: 403 });
+  await revisit();
+  expect(screen.getByText(copy.receiptDenied)).toBeTruthy();
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.queryByText(accepted.content)).toBeNull();
 });
 
 it.each(['account', 'epoch', 'draft', 'type', 'id', 'unmount'])('aborts and fences a late receipt on %s change', async change => {
@@ -869,10 +974,10 @@ it.each(['account', 'epoch', 'draft', 'type', 'id', 'unmount'])('aborts and fenc
 it('restores the latest private window after effect replay and clears all rows when the receipt is withdrawn', async () => {
   const updates = Array.from({ length: 21 }, (_, i) => ({ ...question, id: i + 1, content: `Update ${i + 1}` }));
   let withdrawn = false;
-  vi.spyOn(request, 'get').mockImplementation(async path => path === planPath
-    ? ok({ id: 45, enabled: false, actorId: 7, version: 1, submittedVersion: 1 })
+  vi.spyOn(request, 'get').mockImplementation(async path => path === scanPath
+    ? ok(investigation)
     : ok({ ...accepted, status: withdrawn ? 'WITHDRAWN' : 'COMPLETED', updates }));
-  render(<StrictMode><BusinessReceipt id={45} type="OPS_PLAN" draftId={plan.id}
+  render(<StrictMode><BusinessReceipt id={45} type="SECURITY_SCAN" draftId={scan.id}
     actor={{ userId: 7, epoch: getSessionEpoch() }} /></StrictMode>);
   await screen.findByText(accepted.content);
   expect(screen.getAllByText(copy.privateReply).map(node => node.nextElementSibling?.textContent))
@@ -883,7 +988,8 @@ it('restores the latest private window after effect replay and clears all rows w
 });
 
 it('displays completed updates in server order while keeping acceptance visible through pending reads', async () => {
-  const { reply } = acceptedPlan();
+  const { reply, scanRecord } = acceptedReceipt(scan);
+  scanRecord.status = 'COMPLETED';
   const post = vi.spyOn(request, 'post');
   const put = vi.spyOn(request, 'put');
   const slow = deferred();
@@ -911,7 +1017,8 @@ it('displays completed updates in server order while keeping acceptance visible 
 });
 
 it('ignores malformed, duplicate, withdrawn and non-completed updates independently from the original reply', async () => {
-  const { reply } = acceptedPlan();
+  const { reply, scanRecord } = acceptedReceipt(scan);
+  scanRecord.status = 'COMPLETED';
   reply.mockResolvedValueOnce(ok({ ...accepted, watching: 'true', updates: [null, question,
     { ...question, content: 'duplicate' }, { ...question, id: 0 }, { ...question, id: 3, kind: 'UNRECOGNIZED' },
     { ...question, id: 4, status: 'WITHDRAWN' }, { ...question, id: 5, status: 'FAILED' },
@@ -927,7 +1034,7 @@ it('ignores malformed, duplicate, withdrawn and non-completed updates independen
 });
 
 it('rechecks new waits and a terminal transition even after a settled reply, then bounds unfinished updates', async () => {
-  const { reply, receipt } = acceptedPlan(true);
+  const { reply, scanRecord } = acceptedReceipt(scan);
   const stale = deferred();
   reply.mockResolvedValueOnce(ok(accepted)).mockReturnValueOnce(stale.promise)
     .mockResolvedValueOnce(ok({ ...accepted, updates: [question] }))
@@ -936,15 +1043,16 @@ it('rechecks new waits and a terminal transition even after a settled reply, the
   await act(async () => { render(verified()); });
   await advance(15000);
   expect(reply).toHaveBeenCalledOnce();
-  receipt.configuration = { status: 'WAITING', runId: 'first' };
+  scanRecord.status = 'WAITING';
+  scanRecord.aiRunId = 'first';
   await advance(5000);
   expect(reply).toHaveBeenCalledTimes(2);
   expect(screen.getByText(accepted.content)).toBeTruthy();
-  receipt.configuration = { status: 'WAITING', runId: 'second' };
+  scanRecord.aiRunId = 'second';
   await advance(5000);
   await stale.finish(ok({ status: 'WITHDRAWN' }));
   expect(screen.getByText(question.content)).toBeTruthy();
-  receipt.configuration = { status: 'COMPLETED', runId: 'second' };
+  scanRecord.status = 'COMPLETED';
   await advance(5000);
   expect(reply).toHaveBeenCalledTimes(4);
   await advance(120000);
@@ -983,26 +1091,26 @@ it('uses visible domain checks to watch an investigation and catches the final r
 });
 
 it('keeps live receipt checks independent from a slow reply and fences a superseded request on refresh', async () => {
-  const { read, reply } = acceptedPlan(true);
+  const { read, reply } = acceptedReceipt(scan);
   const slow = deferred();
   reply.mockReturnValueOnce(slow.promise).mockResolvedValue(ok({ status: 'PENDING' }));
   vi.useFakeTimers();
   await act(async () => { render(verified()); });
   const signal = read.mock.calls.at(-1)?.[1]?.signal;
   await advance(10000);
-  expect(read.mock.calls.slice(2).map(([url]) => url)).toEqual([planPath, planReply, planPath, planPath]);
-  expect(screen.getByRole('status').textContent).toContain('aiOps.status.RUNNING');
+  expect(read.mock.calls.slice(2).map(([url]) => url)).toEqual([scanPath, scanReply, scanPath, scanPath]);
+  expect(screen.getByRole('status').textContent).toContain('security.invest.status.RUNNING');
   fireEvent.click(screen.getByText('common.refresh'));
   expect(signal?.aborted).toBe(true);
   await slow.finish(ok({ status: 'COMPLETED', content: 'Superseded reply' }));
   await advance(120000);
   expect(screen.queryByText('Superseded reply')).toBeNull();
   expect(reply).toHaveBeenCalledTimes(7);
-  expect(read.mock.calls.at(-1)?.[0]).toBe(planPath);
+  expect(read.mock.calls.at(-1)?.[0]).toBe(scanPath);
 });
 
 it('keeps the domain result usable while waiting, renders only final text and removes it on withdrawal', async () => {
-  const { reply } = acceptedPlan();
+  const { reply, receipt } = acceptedReceipt();
   const content = '<a href="https://invalid.test">text</a>\n[details](https://invalid.test) **bold**';
   reply.mockResolvedValueOnce(ok({ status: 'PENDING', content: 'early' }))
     .mockResolvedValueOnce(ok({ status: 'RUNNING', content: 'early' }))
@@ -1022,10 +1130,11 @@ it('keeps the domain result usable while waiting, renders only final text and re
   expect(heading.nextElementSibling?.textContent).toBe(content);
   expect(heading.nextElementSibling?.childElementCount).toBe(0);
   expect(screen.getAllByRole('link')).toEqual([domain]);
-  fireEvent.click(screen.getByText('common.refresh'));
-  expect(screen.queryByText(copy.privateReply)).toBeNull();
+  receipt.version++;
+  await revisit();
   await advance(120000);
   expect(reply).toHaveBeenCalledTimes(4);
+  expect(screen.queryByText(copy.privateReply)).toBeNull();
   expect(document.body.textContent).not.toContain('invalid.test');
   expect(screen.getByRole('link')).toBe(domain);
 });
@@ -1036,7 +1145,7 @@ it.each([
   ok({ status: 'OTHER', content: 'private' }), { code: 403, data: { status: 'COMPLETED', content: 'private' } },
   new Error('private'),
 ])('does not retry or affect the receipt for an unavailable reply %j', async result => {
-  const { reply } = acceptedPlan();
+  const { reply } = acceptedReceipt();
   if (result instanceof Error) reply.mockRejectedValueOnce(result);
   else reply.mockResolvedValueOnce(result);
   vi.useFakeTimers();
@@ -1048,8 +1157,8 @@ it.each([
   expect(screen.getByRole('status').textContent).toContain('aiOps.paused');
 });
 
-it('bounds checks across hidden tabs and allows a fresh check with the existing refresh button', async () => {
-  const { reply, read } = acceptedPlan();
+it('bounds checks across hidden tabs and allows a fresh check on a new plan version', async () => {
+  const { reply, read, receipt } = acceptedReceipt();
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   const slow = deferred();
   reply.mockReturnValueOnce(slow.promise).mockResolvedValue(ok({ status: 'RUNNING' }));
@@ -1077,13 +1186,14 @@ it('bounds checks across hidden tabs and allows a fresh check with the existing 
   await show('visible');
   expect(reply).toHaveBeenCalledTimes(6);
   reply.mockResolvedValueOnce(ok({ status: 'COMPLETED', content: 'New reply' }));
-  fireEvent.click(screen.getByText('common.refresh'));
-  await advance(0);
+  receipt.version++;
+  await show('hidden');
+  await show('visible');
   expect(screen.getByText('New reply')).toBeTruthy();
 });
 
 it.each(['account', 'epoch', 'unmount'])('discards a late private reply on %s change', async change => {
-  const { reply, read } = acceptedPlan();
+  const { reply, read } = acceptedReceipt();
   const slow = deferred();
   reply.mockReturnValueOnce(slow.promise);
   const view = render(verified());

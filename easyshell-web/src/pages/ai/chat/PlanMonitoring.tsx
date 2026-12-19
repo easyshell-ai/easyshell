@@ -12,9 +12,9 @@ export function PlanMonitoring({ monitoring }: Props) {
   const next = !counts ? copy.unknown : counts.activeRules === 0 ? copy.none
     : counts.sampledRules === 0 ? copy.awaiting : counts.sampledRules < counts.activeRules ? copy.partial : copy.received;
 
-  return <span aria-live="polite" aria-atomic="true">
-    <strong>{copy.current}</strong>
-    {counts && <> · {copy.active}: {counts.activeRules} · {copy.sampled}: {counts.sampledRules}</>}
-    <span className="chat-evidence-meta">{next}</span>
+  return <span className="chat-evidence-meta" aria-live="polite" aria-atomic="true">
+    <span className="es-sr-only">{copy.current}</span>
+    {counts && <>{copy.active}: {counts.activeRules} · {copy.sampled}: {counts.sampledRules}</>}
+    <span className={counts ? 'es-sr-only' : undefined}>{next}</span>
   </span>;
 }

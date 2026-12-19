@@ -11,6 +11,8 @@ export type Receipt = {
   enabled?: boolean;
   version?: number | null;
   submittedVersion?: number;
+  setupPending?: boolean;
+  setupIssue?: boolean;
   monitoring?: OpsPlan['monitoring'];
   live: boolean;
   waiting: boolean;
@@ -59,7 +61,9 @@ function planReceipt(data: OpsPlan, userId: number): Receipt {
     || (configuration?.runId != null && typeof configuration.runId !== 'string')) throw new Error('Plan receipt mismatch');
   return {
     enabled, version, submittedVersion, session, monitoring, runId: configuration?.runId,
-    status: state && `aiOps.status.${state}`, live: enabled && setupStates.has(state ?? ''), waiting: state === 'WAITING',
+    setupPending: enabled && !session && data.autoConfigure !== false && (!state || setupStates.has(state)),
+    setupIssue: !!state && state !== 'COMPLETED' && setupOutcomes.has(state),
+    status: state && `aiOps.status.${state}`, live: enabled && !!session && setupStates.has(state ?? ''), waiting: state === 'WAITING',
   };
 }
 

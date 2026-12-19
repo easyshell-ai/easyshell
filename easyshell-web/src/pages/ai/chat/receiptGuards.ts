@@ -11,14 +11,15 @@ function receiptGuard() {
   let submittedVersion: number | undefined;
   let setupId: string | undefined;
   let failures = 0;
+  let lookups = 0;
   let samples = 0;
-  let stopped: ReadFailure | 'sampleLimit' | undefined;
+  let stopped: ReadFailure | undefined;
 
   return {
     get newest() { return newest; },
     get stopped() { return stopped; },
     refresh() {
-      failures = samples = 0;
+      failures = lookups = samples = 0;
       stopped = undefined;
     },
     accept(next: Receipt) {
@@ -32,11 +33,11 @@ function receiptGuard() {
       }
       newest = next.version ?? null;
       failures = 0;
+      // Exhausting a successful poll series ends its timer, not verification on re-entry.
+      if (next.setupPending) return retryDelays[lookups++];
       if (next.live) return 5000;
-      if (next.monitoring && next.monitoring.activeRules > next.monitoring.sampledRules) {
-        const delay = sampleDelays[samples++];
-        if (delay == null) stopped = 'sampleLimit';
-        return delay;
+      if (next.enabled && next.monitoring && next.monitoring.activeRules > next.monitoring.sampledRules) {
+        return sampleDelays[samples++];
       }
     },
     fail(reason: ReadFailure) {
