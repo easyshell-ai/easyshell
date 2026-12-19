@@ -64,7 +64,10 @@ class DraftTargets {
 
     Snapshot initial(AiToolContext context, String type, Map<String, String> hints) {
         boolean plan = BusinessDrafts.PLAN.equals(type);
-        boolean online = hints.containsKey("targetSelector");
+        String selector = hints.get("targetSelector");
+        // A host grant is never a network endpoint grant, even in a resource chat.
+        if ("NETWORK".equals(selector)) return Snapshot.EMPTY;
+        boolean online = "ONLINE".equals(selector);
         if (ResourceScopes.isBound(context.scope())) {
             var proofs = ResourceScopes.parentProofs(context.scope());
             if (!proofs.isEmpty() && !proofs.equals(resources.requireExactReadScopesInCurrentTransaction(proofs))) throw conflict();

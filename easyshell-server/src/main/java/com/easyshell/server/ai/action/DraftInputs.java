@@ -73,7 +73,7 @@ class DraftInputs {
 
     static boolean validSuggestions(String type, Map<String, String> hints) {
         return SUGGESTIONS.containsAll(hints.keySet()) && (!hints.containsKey("targetSelector")
-                || PLAN.equals(type) && "ONLINE".equals(hints.get("targetSelector")) && !hints.containsKey("host"));
+                || PLAN.equals(type) && Set.of("ONLINE", "NETWORK").contains(hints.get("targetSelector")) && !hints.containsKey("host"));
     }
 
     DraftFields suggest(String type, Map<String, String> hints, List<String> hosts) {
@@ -100,7 +100,8 @@ class DraftInputs {
         }
         var fields = new DraftFields(PLAN.equals(type) ? hints.get("name") : null, hints.get("objective"),
                 SCAN.equals(type) ? hints.get("scope") : null, model, provider, null, null,
-                hosts.isEmpty() ? null : "agent", hosts, null, null, null, null, null);
+                hosts.isEmpty() ? null : "agent", hosts, null, null, null,
+                "NETWORK".equals(hints.get("targetSelector")) ? List.of() : null, null);
         validate(type, fields);
         return fields;
     }

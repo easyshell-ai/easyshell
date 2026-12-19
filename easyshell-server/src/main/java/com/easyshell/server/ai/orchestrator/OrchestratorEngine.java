@@ -626,6 +626,10 @@ public class OrchestratorEngine {
                 if (isOperationsSession(context)) {
                     system.add(context.links().configuration() ? BuiltinPrompt.CONFIGURATION : BuiltinPrompt.INCIDENT,
                             operations.instructions(context));
+                    if (context.links().configuration() && request.getResume() != null) {
+                        addReference(messages, "current configuration scope at resume",
+                                sensitiveDataFilter.filter(operations.configurationResume(context)));
+                    }
                 } else if (context.links().scan() != null) {
                     system.add(context.executionMode() == ChatExecutionMode.PLAN
                             ? BuiltinPrompt.INVESTIGATION_PLAN : BuiltinPrompt.INVESTIGATION);

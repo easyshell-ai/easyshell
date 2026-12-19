@@ -554,10 +554,28 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         .map(ToolResponseMessage.class::cast).reduce((previous, latest) -> latest);
                 if (response.isEmpty()) {
                     if (ruleId.isDone()) return Flux.just(done);
+                    if (!custom) return Flux.just(toolCall("initial-read", "describeOpsPlan", Map.of()));
                     return Flux.just(bindGroup(prompt, "ops.rules"));
                 }
                 var tool = response.orElseThrow().getResponses().get(0);
                 return switch (tool.name()) {
+                    case "describeOpsPlan" -> {
+                        assertThat(json.readTree(tool.responseData()).required("hosts").has(host)).isTrue();
+                        yield Flux.just(toolCall("disk-threshold", "askUser", Map.of("question", "Root usage threshold?",
+                                "options", List.of("75%", "85%"))));
+                    }
+                    case "askUser" -> {
+                        assertThat(json.readTree(tool.responseData()).at("/answer/values/0").asText()).isEqualTo("75%");
+                        assertThat(prompt.getInstructions()).anySatisfy(message -> {
+                            assertThat(message.getMetadata()).containsEntry("easyshellReference", "current configuration scope at resume");
+                            assertThat(message.getText()).contains(host, "\"hostWritesAllowed\":true");
+                        });
+                        yield Flux.just(toolCall("fresh-rules", "listOpsRules", Map.of()));
+                    }
+                    case "listOpsRules" -> {
+                        assertThat(tool.responseData()).isEqualTo("[]");
+                        yield Flux.just(bindGroup(prompt, "ops.rules"));
+                    }
                     case "manageTools" -> {
                         assertBound(prompt, tool, "createOpsRule", "tryOpsRule", "readOpsRuleSample", "setOpsRuleEnabled");
                         yield Flux.just(toolCall("create-collector", "createOpsRule", Map.of("rule", definition)));
@@ -587,6 +605,15 @@ class AiOpsNetworkLifecycleIntegrationTest {
                     "targetType", "cluster", "targetIds", List.of(String.valueOf(clusterId)), "enabled", true));
             String planPath = OPS + "/plans/" + plan.required("id").asLong();
             assertThat(request(token, planPath + "/hosts", null)).isEqualTo(json.valueToTree(List.of(host)));
+            if (!custom) {
+                String questions = "/api/v1/ai/chat/questions";
+                String session = plan.required("initializationSessionId").asText();
+                var pending = await().atMost(TIMEOUT).until(() -> request(token, questions + "?sessionId=" + session, null),
+                        rows -> rows.size() == 1).required(0);
+                assertThat(frames).isEmpty();
+                request(token, questions + "/" + pending.required("id").asText() + "/answer", Map.of(
+                        "action", "ANSWER", "values", List.of("75%"), "expectedVersion", pending.required("version").asLong()));
+            }
             var trial = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             assertThat(trial).isNotNull();
             assertThat(trial.path("script").asText()).isEqualTo(custom

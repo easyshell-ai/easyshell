@@ -69,6 +69,10 @@ public record AiOpsToolCatalog(AiOpsIncidentContext incidents, AiOpsSessionTools
         });
     }
 
+    public String configurationResume(AiToolContext context) {
+        return nativeTools.configurationResume(context);
+    }
+
     public String instructions(AiToolContext context) {
         if (context.links().configuration()) return nativeTools.operationsInstructions(context);
         String policy = BuiltinPrompt.INCIDENT.content();

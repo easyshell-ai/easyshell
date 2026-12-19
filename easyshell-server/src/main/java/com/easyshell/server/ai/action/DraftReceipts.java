@@ -29,7 +29,8 @@ public final class DraftReceipts {
     public static void plan(JdbcTemplate jdbc, long actor, String draftId, long version, String digest,
                             long id, long submittedVersion, PlanInput input, String configuration) {
         String json = planJson(id, submittedVersion, input, configuration);
-        append(jdbc, actor, draftId, version, PLAN, id, digest, json, configuration != null);
+        // The configuration conversation owns all subsequent questions and progress.
+        append(jdbc, actor, draftId, version, PLAN, id, digest, json, false);
         // The create transaction already owns the completed submission. Seal the exact redacted projection once.
         var record = accepted(jdbc, draftId, actor);
         if (record == null || !json.equals(record.acceptance().json()) || jdbc.update("""

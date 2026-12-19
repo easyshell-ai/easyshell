@@ -298,7 +298,7 @@ public record ContinuationPayload(
     static final String REPORT_MESSAGE_ID = "reportMessageId";
     static final String REPORT_SESSION_ID = "reportSessionId";
     public static final String MATERIAL_UNAVAILABLE = "{\"status\":\"MATERIAL_UNAVAILABLE\","
-            + "\"message\":\"The call already finished. Its material cannot be verified now. Do not repeat actions.\"}";
+            + "\"message\":\"Historical output withheld, not a current failure. Use fresh authorized reads if needed. Never replay effects.\"}";
     static final String NOT_EXECUTED = "{\"status\":\"NOT_EXECUTED\",\"reason\":\"WAITING_FOR_USER\"}";
 
     public static UserMessage report(String sourceSession, long messageId, String envelope) {

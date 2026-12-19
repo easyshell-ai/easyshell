@@ -101,6 +101,7 @@ class DraftReceiptsTest {
                 .matches("[0-9a-f]{64}").isNotEqualTo(DIGEST);
         assertThat(json()).contains("Check CPU", "\"configurationSessionId\":\"task\"", "\"planId\":41")
                 .doesNotContain(draft, key, DIGEST, "HIGH", "private", "prompt", "suggestion");
+        assertThat(jdbc.queryForObject("SELECT watch_at IS NULL FROM ai_chat_draft_receipt", Boolean.class)).isTrue();
         assertThat(DraftReceipts.verified(jdbc, draft, 702)).isNull();
         jdbc.update("UPDATE ai_ops_plan_submission SET submitted_version=2");
         assertThat(DraftReceipts.verified(jdbc, draft, 701)).isNull();

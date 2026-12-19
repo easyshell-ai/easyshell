@@ -56,6 +56,16 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
                 ? BuiltinPrompt.CONFIGURATION.content() : "";
     }
 
+    /** Rebuild a bounded reference from the current grant, never from suspended tool output. */
+    String configurationResume(AiToolContext context) {
+        var scope = sessions.require(context, false);
+        if (!scope.configuration()) throw outside();
+        var plan = scope.plan();
+        return store.json(Map.of("planId", plan.id(), "planVersion", plan.version(),
+                "hosts", scope.hosts(), "networkTargets", scope.networkTargets(),
+                "hostWritesAllowed", scope.mayWrite(), "networkWritesAllowed", scope.mayWriteNetwork()));
+    }
+
     @Override
     public ToolCallback[] operationsCallbacks(AiToolContext context) {
         return callbacks(context).orElseGet(() -> new ToolCallback[0]);

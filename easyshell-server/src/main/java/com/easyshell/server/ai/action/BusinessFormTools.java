@@ -57,7 +57,9 @@ public class BusinessFormTools {
                 "scope", "Describe what to investigate, without commands",
                 "host", "Exact host name, IP or ID only if explicitly named by the user",
                 "targetSelector", "Use ONLINE instead of host to propose all authorized online hosts, limited to any current "
-                        + "selection. The list is frozen for review; more than 50 matches require manual selection.",
+                        + "selection. The list is frozen for review; more than 50 matches require manual selection. "
+                        + "For TCP reachability, HTTP or ping use NETWORK instead of host or ONLINE. "
+                        + "This opens the network editor for the user to enter and authorize exact endpoints.",
                 "model", "Exact model only if explicitly requested by the user");
 
         public static Form of(Step step, String description, String... fields) {
@@ -65,7 +67,7 @@ public class BusinessFormTools {
             var properties = schema.putObject("properties");
             for (String field : fields) {
                 var property = properties.putObject(field).put("type", "string").put("description", Objects.requireNonNull(HINTS.get(field)));
-                if (field.equals("targetSelector")) property.putArray("enum").add("ONLINE");
+                if (field.equals("targetSelector")) property.putArray("enum").add("ONLINE").add("NETWORK");
             }
             var definition = ToolDefinition.builder().name(step.toolName).description(description)
                     .inputSchema(schema.toString()).build();

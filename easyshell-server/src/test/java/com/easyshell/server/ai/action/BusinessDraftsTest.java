@@ -317,6 +317,20 @@ class BusinessDraftsTest {
     }
 
     @Test
+    void networkEditorNeverConvertsBoundHostsIntoDestinations() {
+        var scope = new ResourceScope("resource", ResourceType.HOST, "h2", 7, ACTOR, null,
+                List.of(new ResourceScope.HostTarget("h2", 7)));
+        request.setToolContext(new AiToolContext(ACTOR, null, "chat", new AiToolContext.Resource(scope)));
+        var hints = Map.of("targetSelector", "NETWORK", "objective", "TCP service availability");
+        assertThatThrownBy(() -> prepare(SCAN, 1, hints)).hasMessage("CHAT_DRAFT_INVALID");
+        var card = drafts.get(ACTOR, publish(PLAN, hints));
+        assertThat(card.fields().targetType()).isNull();
+        assertThat(card.fields().targetIds()).isEmpty();
+        assertThat(card.fields().networkTargets()).isEmpty();
+        assertThat(card.businessId()).isNull();
+    }
+
+    @Test
     void selectorIsPlanOnlyAndNeitherCallerCanSupplyProvenance() {
         for (String type : List.of(SCAN, MANUAL)) {
             assertThatThrownBy(() -> prepare(type, 1, ONLINE)).hasMessage("CHAT_DRAFT_INVALID");

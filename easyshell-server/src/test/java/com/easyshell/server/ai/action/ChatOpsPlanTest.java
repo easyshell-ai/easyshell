@@ -62,7 +62,7 @@ class ChatOpsPlanTest {
         var turn = registered("Monitor");
         turn.freeze().dispatch().get("manageTools").call("{\"operation\":\"bind\",\"ids\":[\"prepareOpsPlan\"]}");
         var plan = ((BusinessFormTools.Preparation) turn.freeze().dispatch().get("prepareOpsPlan")).atStep(1);
-        assertThat(plan.getToolDefinition().inputSchema()).contains("\"targetSelector\"", "\"enum\":[\"ONLINE\"]")
+        assertThat(plan.getToolDefinition().inputSchema()).contains("\"targetSelector\"", "\"enum\":[\"ONLINE\",\"NETWORK\"]")
                 .doesNotContain("targetSource", "targetIds");
         assertThat(new FormalInvestigation().forms()).allSatisfy(form ->
                 assertThat(form.definition().inputSchema()).doesNotContain("targetSelector"));
@@ -73,6 +73,10 @@ class ChatOpsPlanTest {
             assertThat(plan.call("{\"targetSelector\":\"ONLINE\"," + extra + "}")).as(extra).contains("INVALID_ARGUMENTS");
         }
         verifyNoInteractions(drafts);
+        var network = ((BusinessFormTools.Preparation) turn.freeze().dispatch().get("prepareOpsPlan")).atStep(2);
+        assertThat(network.call("{\"targetSelector\":\"NETWORK\",\"host\":\"h1\"}")).contains("INVALID_ARGUMENTS");
+        assertThat(network.call("{\"targetSelector\":\"NETWORK\"}")).contains("PREPARED");
+        verify(drafts).prepare(request, "OPS_PLAN", 2, Map.of("targetSelector", "NETWORK"));
         assertThat(plan.call("{\"targetSelector\":\"ONLINE\"}")).contains("PREPARED");
         verify(drafts).prepare(request, "OPS_PLAN", 1, Map.of("targetSelector", "ONLINE"));
     }

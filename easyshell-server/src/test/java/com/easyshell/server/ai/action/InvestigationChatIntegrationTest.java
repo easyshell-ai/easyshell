@@ -1563,7 +1563,8 @@ class InvestigationChatIntegrationTest {
             assertThat(properties.properties().stream().map(Map.Entry::getKey).toList())
                     .containsExactlyInAnyOrderElementsOf(expected);
             if (PLAN.equals(name)) {
-                assertThat(properties.at("/targetSelector/enum")).containsExactly(json.getNodeFactory().textNode("ONLINE"));
+                assertThat(properties.at("/targetSelector/enum")).containsExactly(json.getNodeFactory().textNode("ONLINE"),
+                        json.getNodeFactory().textNode("NETWORK"));
             }
             assertThat(properties).allMatch(property -> "string".equals(property.path("type").asText()));
         }

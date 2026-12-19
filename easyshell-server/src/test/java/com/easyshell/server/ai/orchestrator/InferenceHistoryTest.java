@@ -148,6 +148,8 @@ class InferenceHistoryTest {
         assertThat(reset.get(prefix.size())).isSameAs(admitted);
         var receipt = reset.get(prefix.size() + 1);
         assertThat(receipt.getMetadata()).containsEntry(ContinuationPayload.REFERENCE, InferenceHistory.OUTCOMES);
+        assertThat(receipt.getText()).contains("fresh authorized read-only queries", "Never replay a batch")
+                .doesNotContain("Do not retry, repeat or dispatch these calls");
         assertThat(receipt.getText()).containsSubsequence("read", "MATERIAL_UNAVAILABLE", "ask", "ANSWERED", "later", "NOT_EXECUTED")
                 .doesNotContain("private");
         var retry = inference.prompt(THINKING, true, false).getInstructions();
