@@ -10,8 +10,8 @@ import java.util.List;
 @Component
 public class ChatOpsPlan implements BusinessFormTools.Source {
     private static final Form PLAN = Form.of(Step.OPS_PLAN,
-            "Prepare an editable AI Operations (AI 运维) plan for ongoing monitoring and alerts, "
-                    + "such as watching CPU or service availability. AI will configure rules only after user submission. "
+            "Show the editable AI Operations (AI 运维) plan now for ongoing monitoring or alerts. No prior confirmation needed. "
+                    + "This only displays a draft. Missing settings can be filled later. Only user submission starts configuration. "
                     + "For a one-time check or an existing plan use read tools instead.",
             "name", "objective", "host", "targetSelector", "model");
     private static final Form MANUAL = Form.of(Step.MANUAL_PLAN,

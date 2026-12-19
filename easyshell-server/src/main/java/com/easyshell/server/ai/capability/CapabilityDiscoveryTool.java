@@ -31,7 +31,8 @@ final class CapabilityDiscoveryTool implements ToolCallback {
     private static final ToolDefinition MANAGE = ToolDefinition.builder()
             .name("manageTools")
             .description("Bind or unbind known tool ids, groupIds or both in one change. No prior catalog call required. "
-                    + "Groups include all eligible members. Use exact tool ids for MCP. Discovery controls stay available. Changes apply next request.")
+                    + "Groups include all eligible members. Use exact tool ids for MCP. Discovery controls stay available. "
+                    + "NEXT_STEP means continue immediately with the newly offered tools in the same turn; do not wait for a user message.")
             .inputSchema("""
                     {"type":"object","properties":{"operation":{"type":"string","enum":["bind","unbind"]},
                      "ids":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},
