@@ -3,13 +3,11 @@ package com.easyshell.server.ai.ops;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
-import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.DispatchConfirmation;
-import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.vo.TaskDetailVO.Collector;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
 import com.easyshell.server.monitor.service.MonitorProbeEvidenceVerifier;
@@ -54,7 +52,30 @@ public class AiOpsCollectorApprovals {
     private final ObjectProvider<DispatchConfirmationService> approvalService;
     private final ObjectProvider<AiOpsRules> rules;
 
-    record ProbeGrant(long probeId, String agentId, long generation) {}
+    record ProbeGrant(long probeId, String agentId, long generation) {
+        TaskTargetSnapshot.Target target() { return new TaskTargetSnapshot.Target(agentId, generation); }
+    }
+
+    /** Signed in targets_json. A host generation alone does not identify a recurring grant. */
+    public record Scope(long planId, long planVersion, long ruleId, String fingerprint, List<ProbeGrant> probes) {
+        public Scope {
+            if (planId <= 0 || planVersion <= 0 || ruleId <= 0 || fingerprint == null || fingerprint.length() != 64
+                    || probes == null || probes.isEmpty()) throw new IllegalArgumentException("Invalid collector scope");
+            probes = List.copyOf(probes);
+            var agents = new HashSet<String>();
+            var ids = new HashSet<Long>();
+            for (var probe : probes) {
+                if (probe.probeId() <= 0 || !ids.add(probe.probeId()) || !agents.add(probe.target().agentId())) {
+                    throw new IllegalArgumentException("Invalid collector probe");
+                }
+            }
+        }
+
+        public List<TaskTargetSnapshot.Target> targets() {
+            return probes.stream().map(ProbeGrant::target).toList();
+        }
+    }
+
     record Consent(long ruleId, long planId, long planVersion, String taskId, String fingerprint,
                    List<ProbeGrant> probes, boolean completed) {}
 
@@ -91,7 +112,7 @@ public class AiOpsCollectorApprovals {
             clear(rule.id());
             return;
         }
-        if (actor != plan.actorId()) throw unavailable();
+        if (actor != plan.actorId() || rule.planId() != plan.id()) throw unavailable();
         List<ProbeGrant> probes = grants(plan, rule);
         if (probes.isEmpty()) throw new BusinessException(409, "AI_OPS_COLLECTOR_NO_TARGETS");
         var request = new TaskCreateRequest();
@@ -102,22 +123,13 @@ public class AiOpsCollectorApprovals {
         String name = rule.definition().name();
         int end = name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length())));
         request.setName("[AI Ops recurring collection / Every " + rule.definition().intervalSeconds() + "s] " + name.substring(0, end));
-        var service = approvalService.getObject();
-        Task task;
-        if (context == null) {
-            task = service.submit(request, actor, SOURCE, null);
-        } else {
-            var source = DispatchSource.chatSession(context.sessionId(), context.sourceIp());
-            task = context.scope() instanceof AiToolContext.Hosts
-                    ? service.submitSelected(request, actor, SOURCE, context.sourceIp(), ResourceScopes.selection(context))
-                    : service.submit(request, actor, SOURCE, context.sourceIp(), source,
-                        ResourceScopes.isBound(context.scope()) ? ResourceScopes.parentProof(context.scope()) : null);
-        }
+        var scope = new Scope(plan.id(), plan.version(), rule.id(), fingerprint(rule.definition()), probes);
+        var task = approvalService.getObject().submitCollector(request, actor, context, scope);
         clear(rule.id());
         store.jdbc.update("""
                 INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
                 VALUES (?,?,?,?,?,?)
-                """, rule.id(), plan.id(), plan.version(), task.getId(), fingerprint(rule), store.json(probes));
+                """, rule.id(), plan.id(), plan.version(), task.getId(), scope.fingerprint(), store.json(probes));
     }
 
     void clear(long ruleId) {
@@ -129,9 +141,52 @@ public class AiOpsCollectorApprovals {
     }
 
     private Consent readConsent(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        var probes = store.read(rs.getString("probes_json"), ProbeGrant[].class);
+        if (probes == null || Arrays.stream(probes).anyMatch(Objects::isNull)) throw new IllegalStateException("Invalid collector grants");
         return new Consent(rs.getLong("rule_id"), rs.getLong("plan_id"), rs.getLong("plan_version"),
                 rs.getString("pending_task_id"), rs.getString("rule_fingerprint"),
-                Arrays.asList(store.read(rs.getString("probes_json"), ProbeGrant[].class)), rs.getBoolean("completed"));
+                List.of(probes), rs.getBoolean("completed"));
+    }
+
+    /** One read for the collector subset of a confirmation batch. Admission rechecks live grants under lock. */
+    public Map<String, Collector> reviews(Map<String, DispatchConfirmation> pending) {
+        if (pending.isEmpty()) return Map.of();
+        var reviews = new HashMap<String, Collector>();
+        store.jdbc.query("""
+                SELECT a.*,p.actor_id,p.definition_json AS plan_definition,r.definition_json,
+                       t.id AS task_id,t.source,t.created_by,t.risk_level,t.script_type,t.script_content,
+                       t.timeout_seconds,t.provenance_json,t.approval_status
+                FROM ai_ops_collector_consent a
+                JOIN ai_ops_plan p ON p.id=a.plan_id AND p.version=a.plan_version AND p.enabled=TRUE AND p.deleted=FALSE
+                JOIN ai_ops_rule r ON r.id=a.rule_id AND r.plan_id=a.plan_id AND r.deleted=FALSE AND r.enabled=FALSE
+                JOIN task t ON t.id=a.pending_task_id AND t.status=6 AND t.started_at IS NULL AND t.finished_at IS NULL
+                WHERE a.completed=FALSE AND a.pending_task_id IN (
+                """ + AiOpsStore.placeholders(pending.size()) + ")", rs -> {
+            String id = rs.getString("pending_task_id");
+            var approval = pending.get(id);
+            if (approval == null || !id.equals(rs.getString("task_id")) || !SOURCE.equals(rs.getString("source"))
+                    || !"pending".equals(rs.getString("approval_status")) || !"pending".equals(approval.getStatus())
+                    || approval.getDispatchedTaskId() != null || approval.getConsumedAt() != null
+                    || approval.getDecidedBy() != null || approval.getDecidedAt() != null || approval.getApprovedCollectorRuleId() != null
+                    || !Objects.equals(approval.getSubmittedBy(), rs.getObject("created_by", Long.class))
+                    || !Objects.equals(approval.getRiskLevel(), rs.getString("risk_level"))
+                    || !Objects.equals(approval.getScriptType(), rs.getString("script_type"))
+                    || !Objects.equals(approval.getFinalScript(), rs.getString("script_content"))
+                    || !Objects.equals(approval.getTimeoutSeconds(), rs.getObject("timeout_seconds", Integer.class))
+                    || !Objects.equals(approval.getProvenanceJson(), rs.getString("provenance_json"))) return;
+            try {
+                var consent = readConsent(rs, 0);
+                var plan = store.read(rs.getString("plan_definition"), AiOpsModels.PlanInput.class);
+                var rule = store.read(rs.getString("definition_json"), RuleInput.class);
+                if (plan != null && Boolean.TRUE.equals(plan.enabled()) && rule != null && Boolean.FALSE.equals(rule.enabled())
+                        && matches(consent, rule, approval, rs.getLong("actor_id"))) {
+                    reviews.put(id, new Collector(rule.name(), rule.intervalSeconds()));
+                }
+            } catch (IllegalStateException | IllegalArgumentException malformed) {
+                // A corrupt definition or grant list makes only this review unavailable.
+            }
+        }, pending.keySet().toArray());
+        return reviews;
     }
 
     /** Called with the signed confirmation row locked. No dispatch occurs here. */
@@ -140,7 +195,7 @@ public class AiOpsCollectorApprovals {
                 this::readConsent, confirmation.getPendingTaskId()).orElseThrow(AiOpsCollectorApprovals::unavailable);
         var plan = store.plan(consent.planId(), true);
         var rule = store.rule(plan.id(), consent.ruleId(), true);
-        if (!plan.enabled() || plan.version() != consent.planVersion() || rule.enabled() || rule.deleted()
+        if (consent.completed() || !plan.enabled() || plan.version() != consent.planVersion() || rule.enabled() || rule.deleted()
                 || plan.actorId() != actor || !Objects.equals(consent, consent(rule.id()))
                 || !matches(consent, rule, confirmation, plan.actorId())
                 || !consent.probes().equals(grants(plan, rule))) throw unavailable();
@@ -174,6 +229,8 @@ public class AiOpsCollectorApprovals {
         }
         RuleRow row = store.rule(owner.planId(), owner.ruleId());
         if (!AiOpsCollectors.custom(row.definition())
+                || !Objects.equals(row.definition().intervalSeconds(), probe.getIntervalSeconds())
+                || !Objects.equals(row.definition().timeoutSeconds(), probe.getTimeoutSeconds())
                 || !Objects.equals(AiOpsCollectors.script(row.definition()), probe.getScriptContent())) return false;
         Consent consent = consent(row.id());
         if (consent == null || !consent.probes().contains(new ProbeGrant(probe.getId(),
@@ -196,10 +253,11 @@ public class AiOpsCollectorApprovals {
         if (!needsApproval(rule.definition())) return false;
         Consent consent = consent(rule.id());
         if (consent == null || !consent.probes().equals(grants(plan, rule))) return true;
-        if (approved(consent, rule, plan.actorId()) != null) return false;
-        var pending = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
-        return consent.planVersion() != plan.version() || pending == null || !"pending".equals(pending.getStatus())
-                || !pending.getExpiresAt().isAfter(LocalDateTime.now());
+        var decision = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
+        if (decision == null || !matches(consent, rule, decision, plan.actorId())) return true;
+        if (ownerApproved(decision, plan.actorId())) return false;
+        return consent.planVersion() != plan.version() || !"pending".equals(decision.getStatus())
+                || !decision.getExpiresAt().isAfter(LocalDateTime.now());
     }
 
     boolean needsApprovalBeforeTrial(PlanRow plan, RuleRow rule) {
@@ -320,15 +378,34 @@ public class AiOpsCollectorApprovals {
     }
 
     private boolean matches(Consent consent, RuleRow rule, DispatchConfirmation approval, long actor) {
+        return consent.ruleId() == rule.id() && consent.planId() == rule.planId()
+                && matches(consent, rule.definition(), approval, actor);
+    }
+
+    private boolean matches(Consent consent, RuleInput rule, DispatchConfirmation approval, long actor) {
         if (!SOURCE.equals(approval.getSource()) || !Objects.equals(approval.getSubmittedBy(), actor)
-                || !consent.fingerprint().equals(fingerprint(rule)) || !AiOpsCollectors.custom(rule.definition())
-                || !Objects.equals(approval.getFinalScript(), AiOpsCollectors.script(rule.definition()))
-                || !Objects.equals(approval.getTimeoutSeconds(), Math.max(5, rule.definition().timeoutSeconds()))
+                || !consent.taskId().equals(approval.getPendingTaskId()) || !"shell".equals(approval.getScriptType())
+                || rule.name() == null || rule.name().isBlank() || rule.name().length() > 128
+                || rule.intervalSeconds() == null || rule.intervalSeconds() < 5 || rule.intervalSeconds() > 86400
+                || rule.timeoutSeconds() == null || rule.timeoutSeconds() < 1 || rule.timeoutSeconds() > 120
+                || !consent.fingerprint().equals(fingerprint(rule)) || !AiOpsCollectors.custom(rule)
+                || rule.scriptContent() == null || rule.scriptContent().isBlank()
+                || !Objects.equals(approval.getFinalScript(), AiOpsCollectors.script(rule))
+                || !Objects.equals(approval.getTimeoutSeconds(), Math.max(5, rule.timeoutSeconds()))
                 || !signatures.valid(approval)) return false;
-        var frozen = store.read(approval.getTargetsJson(), TaskTargetSnapshot.Target[].class);
-        var bound = consent.probes().stream().map(probe ->
-                new TaskTargetSnapshot.Target(probe.agentId(), probe.generation())).toList();
-        return frozen.length == bound.size() && new HashSet<>(Arrays.asList(frozen)).equals(new HashSet<>(bound));
+        if ("approved".equals(approval.getStatus()) && !Objects.equals(approval.getApprovedCollectorRuleId(), consent.ruleId())) {
+            return false;
+        }
+        // Legacy target arrays prove a script and hosts, but never a rule or recurrence.
+        if (approval.getTargetsJson() == null || !approval.getTargetsJson().stripLeading().startsWith("{")) return false;
+        try {
+            var scope = store.read(approval.getTargetsJson(), Scope.class);
+            return scope != null && scope.planId() == consent.planId() && scope.planVersion() == consent.planVersion()
+                    && scope.ruleId() == consent.ruleId() && scope.fingerprint().equals(consent.fingerprint())
+                    && scope.probes().equals(consent.probes());
+        } catch (IllegalStateException malformed) {
+            return false;
+        }
     }
 
     List<ProbeGrant> grants(PlanRow plan, RuleRow rule) {
@@ -368,8 +445,7 @@ public class AiOpsCollectorApprovals {
         return agent.equals(probeAgent) && since != null && createdAt != null && !since.isAfter(createdAt);
     }
 
-    private String fingerprint(RuleRow rule) {
-        var d = rule.definition();
+    private String fingerprint(RuleInput d) {
         var frozen = new RuleInput(d.name(), d.collector(), d.comparator(), d.threshold(), d.intervalSeconds(),
                 d.timeoutSeconds(), false, null, d.agentId(), d.relatedRuleId(), d.scriptContent(), d.metricUnit());
         return MonitorProbeEvidenceVerifier.sha256(store.json(frozen));

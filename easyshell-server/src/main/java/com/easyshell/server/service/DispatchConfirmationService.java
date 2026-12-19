@@ -5,6 +5,8 @@ import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision;
 import com.easyshell.server.ai.ops.AiOpsCollectorApprovals;
 import com.easyshell.server.ai.ops.AiOpsAutoApproval;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ResourceScopes;
 
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
@@ -156,7 +158,28 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             throw invalid("Scheduled occurrence evidence invalid");
         long actor = scope.intent().actor();
         return submitIntent(locked.request(), actor, ScheduledExecutionBinding.SOURCE, null,
-                DispatchProvenance.global(actor), scope);
+                DispatchProvenance.global(actor), scope, null);
+    }
+
+    @Transactional
+    public Task submitCollector(TaskCreateRequest request, long actor, AiToolContext context,
+                                AiOpsCollectorApprovals.Scope collector) {
+        if (collector == null || actor <= 0 || (context != null && context.userId() != actor)) {
+            throw invalid("Collector scope required");
+        }
+        DispatchProvenance provenance;
+        if (context == null) {
+            provenance = DispatchProvenance.global(actor);
+        } else {
+            users.requireActive(actor);
+            if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+            provenance = context.scope() instanceof AiToolContext.Hosts
+                    ? provenanceService.captureSelected(ResourceScopes.selection(context), actor)
+                    : provenanceService.capture(DispatchSource.chatSession(context.sessionId(), context.sourceIp()), actor,
+                        ResourceScopes.isBound(context.scope()) ? ResourceScopes.parentProof(context.scope()) : null);
+        }
+        return submitIntent(request, actor, AiOpsCollectorApprovals.SOURCE, context == null ? null : context.sourceIp(),
+                provenance, null, collector);
     }
 
     @Transactional
@@ -181,11 +204,12 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     private Task submitIntent(TaskCreateRequest request, Long actor, String source, String ip, DispatchProvenance provenance) {
         if (ScheduledExecutionBinding.SOURCE.equals(source)) throw invalid("Scheduled occurrence required");
-        return submitIntent(request, actor, source, ip, provenance, null);
+        if (AiOpsCollectorApprovals.SOURCE.equals(source)) throw invalid("Collector scope required");
+        return submitIntent(request, actor, source, ip, provenance, null, null);
     }
 
     private Task submitIntent(TaskCreateRequest request, Long actor, String source, String ip, DispatchProvenance provenance,
-                              ScheduledExecutionBinding.Scope scope) {
+                              ScheduledExecutionBinding.Scope scope, AiOpsCollectorApprovals.Scope collector) {
         var user = users.requireActive(actor);
         String script = request.getScriptContent();
         String type = request.getScriptType() == null ? "shell" : request.getScriptType();
@@ -234,6 +258,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         if (scope != null && (!scope.snapshot().targets().equals(targets)
                 || !scope.intent().interpreter().equals(type) || scope.intent().timeoutSeconds() != timeout))
             throw new BusinessException(409, "Scheduled confirmation scope changed");
+        if (collector != null && !collector.targets().equals(targets)) throw invalid("Collector targets changed");
         Task pending = new Task();
         pending.setId("task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         pending.setName(request.getName()); pending.setScriptContent(script); pending.setScriptType(type);
@@ -249,7 +274,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         c.setSubmittedBy(actor); c.setSubmittedUsername(user.getUsername()); c.setSource(source);
         c.setScriptType(type); c.setFinalScript(script);
         // The existing HMAC covers this entire field. Equal scripts and hosts do not make slots interchangeable.
-        c.setTargetsJson(json(scope == null ? targets : scope));
+        c.setTargetsJson(json(collector != null ? collector : scope == null ? targets : scope));
         c.setScriptPreview(filter.filter(script)); c.setTimeoutSeconds(timeout);
         c.setRiskLevel(risk.getOverallRisk().name()); c.setStatus("pending");
         c.setCreatedAt(LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
@@ -481,13 +506,14 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     private Task confirmCollector(DispatchConfirmation confirmation, long actor, String username, ApprovalMode mode) {
         long ruleId = collectorApprovals.confirm(confirmation, actor);
+        String pendingTaskId = confirmation.getPendingTaskId();
+        Task task = tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing"));
+        requireMatchingTask(confirmation, task);
         confirmation.setApprovedCollectorRuleId(ruleId);
         confirmation.setStatus("approved");
         confirmation.setDecidedBy(actor);
         confirmation.setDecidedAt(LocalDateTime.now());
         confirmations.saveAndFlush(confirmation);
-        String pendingTaskId = confirmation.getPendingTaskId();
-        Task task = tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing"));
         task.setStatus(2);
         task.setApprovalStatus("approved");
         task.setFinishedAt(LocalDateTime.now());
@@ -606,7 +632,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     public TaskDetailVO.Confirmation summary(String pendingTaskId) {
         return confirmations.findByPendingTaskId(pendingTaskId)
                 .filter(c -> Objects.equals(pendingTaskId, c.getPendingTaskId()))
-                .map(c -> projectSummary(c, false)).orElse(null);
+                .map(c -> projectSummary(c, false, collectorReviews(List.of(c)).get(pendingTaskId))).orElse(null);
     }
 
     /** Display evidence only. A missing, ambiguous or unreadable row must not hide another task. */
@@ -624,12 +650,19 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                 String key = row.getPendingTaskId();
                 if (byTask.putIfAbsent(key, row) != null) ambiguous.add(key);
             }
+            Map<String, TaskDetailVO.Collector> collectors;
+            try {
+                collectors = collectorReviews(byTask.values());
+            } catch (BusinessException unavailable) {
+                if (unavailable.getCode() == 503) return Map.of();
+                throw unavailable;
+            }
             // A case-insensitive database may also return rows for other spellings.
             for (String id : batch) {
                 var row = byTask.get(id);
                 if (row == null || ambiguous.contains(id)) continue;
                 try {
-                    var view = projectSummary(row, true);
+                    var view = projectSummary(row, true, collectors.get(id));
                     if (view != null) result.put(id, view);
                 } catch (BusinessException invalid) {
                     // Fail the whole projection before a signer outage can mark a joined snapshot rollback-only.
@@ -641,11 +674,23 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         return Collections.unmodifiableMap(result);
     }
 
-    private TaskDetailVO.Confirmation projectSummary(DispatchConfirmation c, boolean skipMalformed) {
+    private Map<String, TaskDetailVO.Collector> collectorReviews(Collection<DispatchConfirmation> rows) {
+        var pending = new HashMap<String, DispatchConfirmation>();
+        for (var row : rows) {
+            if (AiOpsCollectorApprovals.SOURCE.equals(row.getSource()) && "pending".equals(row.getStatus())) {
+                pending.put(row.getPendingTaskId(), row);
+            }
+        }
+        return pending.isEmpty() || collectorApprovals == null ? Map.of() : collectorApprovals.reviews(pending);
+    }
+
+    private TaskDetailVO.Confirmation projectSummary(DispatchConfirmation c, boolean skipMalformed,
+                                                       TaskDetailVO.Collector collector) {
         String status = c.getConsumedAt() != null ? "confirmed" : c.getStatus();
         boolean expired = c.getExpiresAt() == null || !c.getExpiresAt().isAfter(LocalDateTime.now());
         boolean valid = signatures.valid(c);
         boolean confirmable = "pending".equals(status) && !expired && valid
+                && (!AiOpsCollectorApprovals.SOURCE.equals(c.getSource()) || collector != null)
                 && (!ScheduledExecutionBinding.SOURCE.equals(c.getSource()) || hasScheduledScope(c));
         if (!valid) status = "invalid";
         else if ("pending".equals(status) && expired) status = "expired";
@@ -661,7 +706,8 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
         return new TaskDetailVO.Confirmation(c.getId(), status, c.getDispatchedTaskId(), c.getExpiresAt(), confirmable,
                 valid ? c.getSubmittedBy() : null, signedTargets,
-                valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null);
+                valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null,
+                valid ? c.getSource() : null, confirmable ? collector : null);
     }
 
     private record Prepared(String id, Object transactionMarker) implements PreparedEvidence { }
@@ -737,6 +783,9 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         if (ScheduledExecutionBinding.SOURCE.equals(c.getSource()) && hasScheduledScope(c))
             return scheduledScope(c).snapshot().targets();
         try {
+            if (AiOpsCollectorApprovals.SOURCE.equals(c.getSource()) && c.getTargetsJson().stripLeading().startsWith("{")) {
+                return mapper.readValue(c.getTargetsJson(), AiOpsCollectorApprovals.Scope.class).targets();
+            }
             return mapper.readValue(c.getTargetsJson(), new TypeReference<List<TaskTargetSnapshot.Target>>() { });
         } catch (Exception e) { throw invalid("Confirmation targets invalid"); }
     }

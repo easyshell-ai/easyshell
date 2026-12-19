@@ -12,7 +12,6 @@ import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.model.dto.DispatchSource;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.ClusterAgent;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.model.entity.Task;
@@ -565,22 +564,26 @@ class AiOpsRuleReconcilerTest {
         when(risks.assessScript(script)).thenReturn(RiskAssessment.of(RiskLevel.MEDIUM, List.of()));
         var task = new Task();
         task.setId("collector-review");
-        when(service.submit(any(), eq(OWNER), eq(AiOpsCollectorApprovals.SOURCE), isNull())).thenReturn(task);
+        when(service.submitCollector(any(), eq(OWNER), isNull(), any())).thenReturn(task);
         tx.executeWithoutResult(s -> approvals.request(plan, rule, OWNER, null));
         var consent = approvals.consent(rule.id());
         var approval = new DispatchConfirmation();
         approval.setPendingTaskId(task.getId());
         approval.setSource(AiOpsCollectorApprovals.SOURCE);
+        approval.setScriptType("shell");
+        approval.setStatus("pending");
         approval.setSubmittedBy(OWNER);
         approval.setTimeoutSeconds(10);
         approval.setRiskLevel("MEDIUM");
         approval.setFinalScript(script);
-        approval.setTargetsJson(store.json(List.of(new TaskTargetSnapshot.Target("worker", 7))));
+        var scope = new AiOpsCollectorApprovals.Scope(plan.id(), plan.version(), rule.id(), consent.fingerprint(), consent.probes());
+        approval.setTargetsJson(store.json(scope));
         when(signatures.valid(approval)).thenReturn(true);
         when(confirmations.findByPendingTaskId(task.getId())).thenReturn(Optional.of(approval));
         tx.executeWithoutResult(s -> assertThat(approvals.confirm(approval, OWNER)).isEqualTo(rule.id()));
         approval.setDecidedAt(now());
         approval.setDecidedBy(OWNER);
+        approval.setApprovedCollectorRuleId(rule.id());
         approval.setStatus("approved");
         var collector = new MonitorProbe();
         collector.setId(probe);
@@ -588,8 +591,14 @@ class AiOpsRuleReconcilerTest {
         collector.setTargetAgentId("worker");
         collector.setTargetGeneration(7L);
         collector.setScriptContent(script);
+        collector.setIntervalSeconds(input.intervalSeconds());
+        collector.setTimeoutSeconds(input.timeoutSeconds());
         assertThat(approvals.permits(collector, RiskLevel.MEDIUM)).isTrue();
         assertThat(approvals.needsApprovalBeforeTrial(plan, rule)).isFalse();
+        approval.setTargetsJson(store.json(scope.targets()));
+        assertThat(approvals.permits(collector, RiskLevel.MEDIUM)).isFalse();
+        assertThat(approvals.needsApprovalBeforeTrial(plan, rule)).isTrue();
+        approval.setTargetsJson(store.json(scope));
         rejoin();
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> approvals.confirm(approval, OWNER)))
                 .hasMessage("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
@@ -598,7 +607,7 @@ class AiOpsRuleReconcilerTest {
         assertThat(approvals.currentAuthorization(plan, rule, script, consent.probes(), true, now()).permitsTrial()).isFalse();
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> approvals.request(plan, rule, OWNER, null)))
                 .hasMessage("AI_OPS_COLLECTOR_NO_TARGETS");
-        verify(service).submit(any(), eq(OWNER), eq(AiOpsCollectorApprovals.SOURCE), isNull());
+        verify(service).submitCollector(any(), eq(OWNER), isNull(), eq(scope));
         reconciler.sweep();
         assertThat(approvals.needsApprovalBeforeTrial(plan, rule)).isTrue();
         assertThat(approvals.grants(plan, rule)).singleElement().satisfies(grant -> {

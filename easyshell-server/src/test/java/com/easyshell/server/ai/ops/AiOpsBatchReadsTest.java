@@ -4,7 +4,6 @@ import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.monitor.service.MonitorProbeEvidenceVerifier;
@@ -406,8 +405,9 @@ class AiOpsBatchReadsTest {
         decision.setScriptPreview(script);
         decision.setRiskLevel("HIGH");
         decision.setTimeoutSeconds(10);
-        decision.setTargetsJson(store.json(probes.stream()
-                .map(p -> new TaskTargetSnapshot.Target(p.agentId(), p.generation())).toList()));
+        decision.setApprovedCollectorRuleId((long) id);
+        decision.setTargetsJson(store.json(new AiOpsCollectorApprovals.Scope(19, 1, id,
+                MonitorProbeEvidenceVerifier.sha256(store.json(frozen)), probes)));
         decision.setIntentHmac(signatures.sign(decision));
         return decision;
     }

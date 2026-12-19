@@ -16,14 +16,14 @@ import java.util.Set;
 @Component
 class SessionApprovalQuery {
     private static final String H2_SESSION = """
-            CASE WHEN provenance_json IS JSON OBJECT THEN (provenance_json FORMAT JSON)."sessionId" END
+            CASE WHEN t.provenance_json IS JSON OBJECT THEN (t.provenance_json FORMAT JSON)."sessionId" END
             """;
     private static final String QUERY = """
             SELECT id, name, source, risk_level, approval_status, created_at, created_by, provenance_json
-            FROM task
+            FROM task t
             WHERE (approval_status = 'pending'
                    OR (approval_status = 'expired' AND (created_at IS NULL OR created_at > ?)))
-              AND %s IN (%s)
+              AND %s
             ORDER BY created_at DESC, id DESC
             """;
 
@@ -36,13 +36,17 @@ class SessionApprovalQuery {
                 "H2".equals(connection.getMetaData().getDatabaseProductName())));
     }
 
+    String sessionPredicate(int count) {
+        // H2 compares JSON strings directly. Binary comparison on MySQL also preserves trailing spaces.
+        String parameter = h2 ? "CAST(? AS JSON)" : "CAST(? AS BINARY)";
+        return (h2 ? H2_SESSION : "t.approval_session") + " IN ("
+                + String.join(",", Collections.nCopies(count, parameter)) + ")";
+    }
+
     List<Task> candidates(Set<String> sessions, LocalDateTime cutoff) {
         if (sessions.isEmpty()) return List.of();
         if (sessions.size() > AiChatReadScope.MAX_SESSIONS) throw new BusinessException(400, "CHAT_SNAPSHOT_SCOPE_TOO_LARGE");
-        // H2 compares JSON strings directly. Binary comparison on MySQL also preserves trailing spaces.
-        String parameter = h2 ? "CAST(? AS JSON)" : "CAST(? AS BINARY)";
-        String sql = QUERY.formatted(h2 ? H2_SESSION : "approval_session",
-                String.join(",", Collections.nCopies(sessions.size(), parameter)));
+        String sql = QUERY.formatted(sessionPredicate(sessions.size()));
         var args = new ArrayList<Object>(sessions.size() + 1);
         args.add(cutoff);
         args.addAll(sessions);

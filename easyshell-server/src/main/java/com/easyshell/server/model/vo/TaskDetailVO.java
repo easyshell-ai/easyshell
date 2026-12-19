@@ -27,13 +27,23 @@ public class TaskDetailVO {
 
     private Confirmation confirmation;
 
+    public record Collector(String ruleName, int intervalSeconds) {}
+
     public record Confirmation(String id, String status, String dispatchedTaskId,
                                java.time.LocalDateTime expiresAt, boolean confirmable,
                                Long submittedBy,
                                List<com.easyshell.server.model.dto.TaskTargetSnapshot.Target> targets,
-                               Integer timeoutSeconds, String scriptPreview) {
+                               Integer timeoutSeconds, String scriptPreview, String source, Collector collector) {
         public Confirmation {
             targets = targets == null ? null : List.copyOf(targets);
+        }
+
+        public Confirmation(String id, String status, String dispatchedTaskId,
+                            java.time.LocalDateTime expiresAt, boolean confirmable, Long submittedBy,
+                            List<com.easyshell.server.model.dto.TaskTargetSnapshot.Target> targets,
+                            Integer timeoutSeconds, String scriptPreview) {
+            this(id, status, dispatchedTaskId, expiresAt, confirmable, submittedBy, targets, timeoutSeconds,
+                    scriptPreview, null, null);
         }
 
         public Confirmation(String id, String status, String dispatchedTaskId,
