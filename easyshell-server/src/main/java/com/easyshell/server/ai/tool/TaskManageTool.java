@@ -15,7 +15,6 @@ import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.security.LiteUserAccess;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.data.domain.Page;
@@ -23,7 +22,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
-@Slf4j
 @Component
 public class TaskManageTool {
 
@@ -70,30 +68,6 @@ public class TaskManageTool {
     private static final int DEFAULT_MAX_OUTPUT_LINES = 200;
     private static final int RECENT_TASK_LIMIT = 20;
     private static final int MAX_OUTPUT_CHARS_PER_JOB = 16_000;
-    private static final long[] POLL_INTERVALS_MS = {500L, 1_000L, 1_000L, 2_000L, 2_000L, 3_000L};
-    private static final long MIN_AUTO_WAIT_MS = 60_000L;
-    private static final long DEFAULT_AUTO_WAIT_MS = 615_000L;
-    private static final long MAX_AUTO_WAIT_MS = 900_000L;
-    private static final long WAIT_GRACE_MS = 15_000L;
-    private long configuredMaxWaitMs = -1L;
-    private long[] pollIntervalsMs = POLL_INTERVALS_MS;
-
-    void configurePollingForTest(long maxWaitMs, long... pollIntervalsMs) {
-        this.configuredMaxWaitMs = maxWaitMs;
-        this.pollIntervalsMs = pollIntervalsMs.length > 0 ? pollIntervalsMs : POLL_INTERVALS_MS;
-    }
-
-    long resolveWaitBudgetMs(Task task) {
-        if (configuredMaxWaitMs >= 0) {
-            return configuredMaxWaitMs;
-        }
-        Integer timeoutSec = task == null ? null : task.getTimeoutSeconds();
-        if (timeoutSec == null || timeoutSec <= 0) {
-            return DEFAULT_AUTO_WAIT_MS;
-        }
-        long desired = timeoutSec * 1_000L + WAIT_GRACE_MS;
-        return Math.max(MIN_AUTO_WAIT_MS, Math.min(MAX_AUTO_WAIT_MS, desired));
-    }
 
     @Tool(description = "查询最近的任务列表，包括任务名称、状态、创建时间等信息")
     public String listRecentTasks() {
@@ -132,37 +106,9 @@ public class TaskManageTool {
             if (currentUserId == null || currentUserId <= 0) {
                 return "错误：无法确定当前用户身份，已拒绝查询。";
             }
-            TaskDetailVO detail = taskReads.detail(currentUserId, taskId).orElseThrow();
+            TaskDetailVO detail = TaskDetailWait.read(() -> taskReads.detail(currentUserId, taskId).orElseThrow(),
+                    () -> taskReads.running(currentUserId, taskId));
             Task task = detail.getTask();
-
-            // Wait until in-flight tasks reach a terminal status (bounded by task timeout + grace)
-            // so the LLM does not burn repeated tool-call turns polling the same running task.
-            long waitBudgetMs = resolveWaitBudgetMs(task);
-            if (isInFlight(task) && waitBudgetMs > 0) {
-                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
-                int pollIndex = 0;
-                while (isInFlight(task)) {
-                    if (Thread.currentThread().isInterrupted()) {
-                        log.warn("Task detail wait cancelled for task {}", taskId);
-                        break;
-                    }
-                    long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                    if (remainingMs <= 0) break;
-                    long stepMs = pollIntervalsMs[Math.min(pollIndex++, pollIntervalsMs.length - 1)];
-                    long sleepMs = Math.min(stepMs, remainingMs);
-                    if (sleepMs > 0) {
-                        try {
-                            Thread.sleep(sleepMs);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            log.warn("Task detail wait interrupted for task {}", taskId);
-                            break;
-                        }
-                    }
-                    detail = taskReads.detail(currentUserId, taskId).orElseThrow();
-                    task = detail.getTask();
-                }
-            }
 
             StringBuilder sb = new StringBuilder();
             sb.append(String.format("任务: %s\nID: %s\n状态: %s\n创建时间: %s\n\n",
@@ -188,15 +134,11 @@ public class TaskManageTool {
                 sb.append("暂无执行结果\n");
             }
             return sb.toString();
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (Exception e) {
             return "查询任务详情失败";
         }
-    }
-
-    private static boolean isInFlight(Task task) {
-        // An approved placeholder has status 0 but already has a finish time.
-        Integer status = task.getStatus();
-        return task.getFinishedAt() == null && status != null && (status == 0 || status == 1);
     }
 
     @Tool(description = "创建并下发一个新的脚本执行任务到指定主机。脚本命中中/高风险时会创建待本人确认记录而不是立即执行；封禁命令直接拒绝。")

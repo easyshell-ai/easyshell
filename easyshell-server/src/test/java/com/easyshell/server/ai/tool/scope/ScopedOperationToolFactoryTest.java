@@ -272,6 +272,31 @@ class ScopedOperationToolFactoryTest {
         assertFalse(invoke(tool("getTaskStatus"), "{\"taskId\":\"task\"}").contains("output"));
     }
 
+    @Test void onlyDetailWaitsAndRevalidatesBeforeReleasingOutput() {
+        var running = readableTask("session");
+        running.getTask().setStatus(1);
+        var done = readableTask("session");
+        done.getJobs().get(0).setOutput("completed-output");
+        when(reads.detail(7L, "task")).thenReturn(Optional.of(running), Optional.of(running), Optional.of(done));
+        assertFalse(invoke(tool("getTaskOutput"), "{\"taskId\":\"task\"}").contains("completed-output"));
+        verify(reads, never()).running(anyLong(), anyString());
+        assertTrue(invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}").contains("completed-output"));
+        verify(reads).running(7L, "task");
+        verify(snapshots, times(3)).findComplete("task");
+    }
+
+    @Test void changedGenerationDuringWaitCannotReleaseOutput() {
+        var running = readableTask("session");
+        running.getTask().setStatus(1);
+        when(reads.running(7L, "task")).thenAnswer(call -> {
+            when(snapshots.findComplete("task")).thenReturn(Optional.empty());
+            return false;
+        });
+        assertThrows(RuntimeException.class, () -> invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}"));
+        verify(reads).running(7L, "task");
+        verify(reads).detail(7L, "task");
+    }
+
     @Test void otherSessionTaskOnSameHostIsRejected() {
         readableTask("other-session");
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskStatus"), "{\"taskId\":\"task\"}"));

@@ -3,6 +3,7 @@ package com.easyshell.server.ai.tool.scope;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.TaskDetailWait;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence;
 import com.easyshell.server.model.dto.DispatchProvenance;
@@ -181,20 +182,22 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
 
         @Tool(description = "Read task status for a task from this resource session and fixed host generations.")
         public String getTaskStatus(String taskId) {
-            return read(taskId, false);
+            return render(detail(taskId), false);
         }
 
         @Tool(description = "Read masked job output for a task from this resource session and fixed host generations.")
         public String getTaskOutput(String taskId) {
-            return read(taskId, true);
+            return render(detail(taskId), true);
         }
 
-        @Tool(description = "Read task status and masked job output only for this resource session and fixed host generations.")
+        @Tool(description = "Read task status and masked job output only for this resource session and fixed host generations. Waits for completion up to 15 minutes. No repeated polling needed.")
         public String getTaskDetail(String taskId) {
-            return read(taskId, true);
+            var detail = TaskDetailWait.read(() -> detail(taskId), () -> access.readBound(context,
+                    () -> taskReads.running(context.userId(), taskId)));
+            return render(detail, true);
         }
 
-        private String read(String taskId, boolean includeOutput) {
+        private TaskDetailVO detail(String taskId) {
             ServerToolInvocation.currentId();
             return access.readBound(context, () -> {
                 var snapshot = snapshots.findComplete(taskId).orElseThrow(ScopedOperationToolFactory::outsideTask);
@@ -216,20 +219,28 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                         || !ResourceScopes.parentProofs(context.scope()).equals(saved.resourceProofs())
                         || !context.userId().equals(saved.actorUserId())) throw outsideTask();
                 var jobs = detail.getJobs() == null ? List.<com.easyshell.server.model.entity.Job>of() : detail.getJobs();
-                var views = new ArrayList<Map<String, Object>>();
                 for (var job : jobs) {
                     if (!taskId.equals(job.getTaskId()) || job.getTargetGeneration() == null
                             || !job.getTargetGeneration().equals(targets.get(job.getAgentId()))) throw outsideTask();
-                    var view = new LinkedHashMap<String, Object>();
-                    view.put("jobId", job.getId()); view.put("hostId", job.getAgentId());
-                    view.put("status", job.getStatus()); view.put("exitCode", job.getExitCode());
-                    if (includeOutput) view.put("output", job.getOutput());
-                    views.add(view);
                 }
-                var result = new LinkedHashMap<String, Object>();
-                result.put("taskId", taskId); result.put("status", detail.getTask().getStatus()); result.put("jobs", views);
-                return output.encode(result);
+                return detail;
             });
+        }
+
+        private String render(TaskDetailVO detail, boolean includeOutput) {
+            var views = new ArrayList<Map<String, Object>>();
+            if (detail.getJobs() != null) for (var job : detail.getJobs()) {
+                var view = new LinkedHashMap<String, Object>();
+                view.put("jobId", job.getId()); view.put("hostId", job.getAgentId());
+                view.put("status", job.getStatus()); view.put("exitCode", job.getExitCode());
+                if (includeOutput) view.put("output", job.getOutput());
+                views.add(view);
+            }
+            var result = new LinkedHashMap<String, Object>();
+            result.put("taskId", detail.getTask().getId());
+            result.put("status", detail.getTask().getStatus());
+            result.put("jobs", views);
+            return output.encode(result);
         }
     }
 

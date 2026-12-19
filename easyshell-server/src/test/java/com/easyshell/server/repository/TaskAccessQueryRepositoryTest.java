@@ -70,6 +70,20 @@ class TaskAccessQueryRepositoryTest extends MigratedH2TestSupport {
     }
 
     @Test
+    void progressChecksUseOneVisibleRowAndRespectTheCompletionMarker() {
+        var stats = factory.unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
+        assertThat(reads.running(42, "actual")).isFalse();
+        assertThat(stats.getPrepareStatementCount()).isOne();
+        db.update("UPDATE task SET status=1,finished_at=NULL WHERE id='actual'");
+        assertThat(reads.running(42, "actual")).isTrue();
+        db.update("UPDATE task SET status=0,finished_at=NOW() WHERE id='actual'");
+        assertThat(reads.running(42, "actual")).isFalse();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> reads.running(42, "alice-pending"))
+                .isInstanceOf(java.util.NoSuchElementException.class);
+    }
+
+    @Test
     void eligibilityPrecedesFiltersPaginationAndJobs() {
         var page = reads.page(42, null, 0, 2);
         assertThat(page.getTotalElements()).isEqualTo(4);

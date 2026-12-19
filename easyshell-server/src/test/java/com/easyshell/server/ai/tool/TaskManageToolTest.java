@@ -191,7 +191,6 @@ class TaskManageToolTest {
         placeholder.setFinishedAt(java.time.LocalDateTime.now());
         when(reads.detail(42L, "approved")).thenReturn(detail(placeholder));
         var bound = tool.forUser(42L, "");
-        bound.configurePollingForTest(100, 1);
         assertThat(bound.getTaskDetail("approved")).contains("approved");
         verify(reads).detail(42L, "approved");
     }
@@ -204,7 +203,6 @@ class TaskManageToolTest {
         job.setOutput("early-output");
         when(reads.detail(42L, "in-flight")).thenReturn(detail(running, job)).thenReturn(Optional.empty());
         var bound = tool.forUser(42L, "");
-        bound.configurePollingForTest(1000, 1);
         assertThat(bound.getTaskDetail("in-flight")).doesNotContain("early-output", "in-flight");
         verify(reads, org.mockito.Mockito.times(2)).detail(42L, "in-flight");
     }
@@ -304,12 +302,13 @@ class TaskManageToolTest {
         when(reads.detail(42L, "task_poll")).thenReturn(detail(running)).thenReturn(detail(completed, doneJob));
 
         var bound = tool.forUser(42L, "10.0.0.1");
-        bound.configurePollingForTest(500L, 10L);
+        when(reads.running(42L, "task_poll")).thenReturn(true, false);
         String result = bound.getTaskDetail("task_poll");
 
         assertThat(result).contains("状态: 已完成");
         assertThat(result).contains("fresh completed output");
         verify(reads, org.mockito.Mockito.times(2)).detail(42L, "task_poll");
+        verify(reads, org.mockito.Mockito.times(2)).running(42L, "task_poll");
     }
 
     @Test
@@ -346,8 +345,17 @@ class TaskManageToolTest {
         Task quick = task("task_10", 42L);
         quick.setTimeoutSeconds(10);
 
-        assertThat(tool.resolveWaitBudgetMs(normal)).isEqualTo(615_000L);
-        assertThat(tool.resolveWaitBudgetMs(huge)).isEqualTo(900_000L);
-        assertThat(tool.resolveWaitBudgetMs(quick)).isEqualTo(60_000L);
+        assertThat(TaskDetailWait.budgetMs(normal)).isEqualTo(615_000L);
+        assertThat(TaskDetailWait.budgetMs(huge)).isEqualTo(900_000L);
+        assertThat(TaskDetailWait.budgetMs(quick)).isEqualTo(60_000L);
+    }
+
+    @Test void deadlineAndCancellationStopPolling() {
+        TaskDetailWait.await(() -> { throw new AssertionError("polled after deadline"); }, 0, null);
+        var run = new com.easyshell.server.ai.orchestrator.OrchestrationRun();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> TaskDetailWait.await(() -> {
+            run.cancel();
+            return true;
+        }, 60_000, run)).isInstanceOf(java.util.concurrent.CancellationException.class);
     }
 }

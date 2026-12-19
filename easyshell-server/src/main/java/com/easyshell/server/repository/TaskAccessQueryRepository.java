@@ -56,6 +56,19 @@ public class TaskAccessQueryRepository {
         return Optional.of(new TaskDetailVO(task, jobs.findByTaskId(task.getId()), null));
     }
 
+    /** Poll without fetching scripts or job output. Missing access must not release a prior snapshot. */
+    @Transactional(readOnly = true)
+    public boolean running(long actor, String taskId) {
+        var row = (Object[]) bind(em.createNativeQuery("SELECT t.id,t.status,t.finished_at" + VISIBLE
+                + "AND t.id = :task"), actor).setParameter("task", taskId).getSingleResultOrNull();
+        if (row == null || !taskId.equals(row[0])) throw new java.util.NoSuchElementException();
+        return inFlight((Number) row[1], row[2] != null);
+    }
+
+    public static boolean inFlight(Number status, boolean finished) {
+        return !finished && status != null && (status.intValue() == 0 || status.intValue() == 1);
+    }
+
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true)
     public List<String> provenanceRunIds(String taskId) {
