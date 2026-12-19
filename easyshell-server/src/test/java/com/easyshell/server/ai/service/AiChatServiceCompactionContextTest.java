@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.ops.OpsStartOrigin;
+
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.context.ChatContextCompactionService;
 import com.easyshell.server.ai.context.AiMessageContextRepository;
@@ -104,6 +106,29 @@ class AiChatServiceCompactionContextTest {
             assertThat(((AssistantMessage) messages.get(5)).getToolCalls()).extracting(AssistantMessage.ToolCall::id)
                     .containsExactly("pending");
             verify(attachments).inputsForMessages("s", List.of(3L, 5L), 1L);
+        }
+    }
+
+    @Test void implicitIncidentFollowUpResumesWithItsOwnPrefixButExplicitReviewStaysIsolated() {
+        try (var f = suspended("REVIEW", "ops:22")) {
+            var links = new ChatSessionLinks(new ChatSessionLinks.Operations(37, 1L, 1, 22L, "start",
+                    new OpsStartOrigin(OpsStartOrigin.Kind.INCIDENT, null, null)), null, false);
+            var payload = mock(ContinuationPayload.class);
+            when(payload.messages()).thenReturn(List.of(key(3), key(5)));
+            when(payload.turnState()).thenReturn(new ContinuationPayload.TurnState(true, null, null, false,
+                    null, true, false, null, false, null, links));
+            var row = f.continuations.find("c1");
+            var access = depend(AiSessionAccess.class);
+            var history = ResumeHistory.read(f.jdbc, access, row, links, null, payload);
+            assertThat(history.active()).extracting(AiChatMessage::getId).containsExactly(1L, 2L, 3L, 4L, 5L);
+            assertThat(history.scope()).isEqualTo(AiChatService.HistoryScope.GLOBAL);
+            when(payload.turnState()).thenReturn(new ContinuationPayload.TurnState(true, "ops:22", null, true,
+                    null, false, false, null, false, null, links));
+            assertThatThrownBy(() -> ResumeHistory.read(f.jdbc, access, row, links, null, payload))
+                    .isInstanceOf(BusinessException.class).hasMessage("CONTINUATION_HISTORY_UNAVAILABLE");
+            when(payload.messages()).thenReturn(List.of(key(5)));
+            assertThat(ResumeHistory.read(f.jdbc, access, row, links, null, payload).active())
+                    .extracting(AiChatMessage::getId).containsExactly(5L);
         }
     }
 
