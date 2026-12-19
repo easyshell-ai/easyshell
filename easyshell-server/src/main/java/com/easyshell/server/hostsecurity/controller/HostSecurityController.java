@@ -224,8 +224,10 @@ public class HostSecurityController {
     public R<HostSecurityScriptFetchVO> fetchScriptContent(
             @PathVariable Long id,
             @Valid @RequestBody HostSecurityScriptFetchRequest request,
+            org.springframework.validation.BindingResult validation,
             @CurrentUser ActiveUser actor) {
         access.requireFinding(id, actor);
+        if (validation.hasErrors()) throw BusinessException.coded(400, "WEB_FETCH_INVALID_URL");
         return R.ok(scriptService.fetchContent(id, request));
     }
 

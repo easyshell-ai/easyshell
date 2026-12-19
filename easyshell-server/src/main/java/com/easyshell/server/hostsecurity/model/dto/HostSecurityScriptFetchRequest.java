@@ -1,7 +1,7 @@
 package com.easyshell.server.hostsecurity.model.dto;
 
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import lombok.Data;
 
 /**
@@ -11,7 +11,11 @@ import lombok.Data;
 @Data
 public class HostSecurityScriptFetchRequest {
 
-    @NotBlank(message = "url is required")
-    @Size(max = 4096, message = "url is too long")
     private String url;
+
+    @JsonIgnore
+    @AssertTrue(message = "WEB_FETCH_INVALID_URL")
+    public boolean isValidUrl() {
+        return url != null && url.length() <= 4096 && !url.isBlank();
+    }
 }

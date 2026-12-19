@@ -12,17 +12,24 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import static cn.hutool.crypto.digest.DigestUtil.sha256Hex;
+
 /** Persist a single decision and its audience before any channel can be contacted. */
 @Component
 final class InspectionJournal {
+    private static final String JOBS_FAILED = "JOBS_FAILED";
+
     enum Decision { SEND, SKIP, UNKNOWN }
     record Verdict(String severity, String coverage, String recommendation, Decision decision) {}
+    private record Authorization(AiScheduledTask task, String failedExecutionId) {}
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -38,7 +45,8 @@ final class InspectionJournal {
             BeanPropertyRowMapper.newInstance(AiScheduledTask.class);
 
     AiScheduledTask analysisTask(AiInspectReport report, boolean expired) {
-        return authorized(report, expired, null, null);
+        var authorization = authorized(report, expired, null, null);
+        return authorization == null ? null : authorization.task();
     }
 
     boolean canDeliver(AiInspectReport report, Verdict verdict, Map<String, PushReceipt> receipts) {
@@ -46,9 +54,11 @@ final class InspectionJournal {
     }
 
     /** Recheck the execution principal and the exact frozen inputs, never redirect to edited settings. */
-    private AiScheduledTask authorized(AiInspectReport report, boolean expired, Verdict verdict, Map<String, PushReceipt> receipts) {
+    private Authorization authorized(AiInspectReport report, boolean expired, Verdict verdict, Map<String, PushReceipt> receipts) {
         var matches = jdbc.query("""
                 SELECT s.*,o.definition_snapshot_json,o.trigger_kind,o.requested_by,r.script_output,
+                       o.error AS occurrence_error,o.task_id AS occurrence_task,b.task_id AS bound_task,
+                       r.execution_task_id,t.id AS execution_id,
                        r.output_coverage,r.postprocess_config_json,r.postprocess_state,r.inspection_verdict,
                        r.notification_receipts,r.ai_analysis,r.analysis_deadline>CURRENT_TIMESTAMP(6) AS live
                 FROM ai_schedule_occurrence o
@@ -78,13 +88,23 @@ final class InspectionJournal {
             if (task == null || frozen == null || !ScheduledPostprocessConfig.snapshot(task).equals(report.getPostprocessConfigJson())) return null;
             try {
                 var intent = json.readValue(frozen, ScheduledScriptIntent.class);
-                return intent != null && intent.trigger() != null && ScheduleTrigger.matches(rs, intent.trigger())
-                        && intent.matches(task) ? task : null;
+                if (intent == null || intent.trigger() == null || !ScheduleTrigger.matches(rs, intent.trigger())
+                        || !intent.matches(task)) return null;
+                return new Authorization(task, failedExecutionId(rs, report));
             } catch (JsonProcessingException malformed) {
                 return null;
             }
         }, report.getId(), report.getCreatedBy(), report.getScheduledTaskId(), report.getExecutionTaskId(), report.getStatus());
         return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    // The SQL joins may be case-insensitive. Only an exact execution binding identifies a shared fault.
+    private static String failedExecutionId(ResultSet row, AiInspectReport report) throws SQLException {
+        if (!"failed".equals(report.getStatus()) || !JOBS_FAILED.equals(row.getString("occurrence_error"))) return null;
+        String execution = row.getString("execution_id");
+        return !execution.isBlank() && execution.equals(report.getExecutionTaskId())
+                && execution.equals(row.getString("execution_task_id")) && execution.equals(row.getString("bound_task"))
+                && execution.equals(row.getString("occurrence_task")) ? execution : null;
     }
 
     boolean commit(AiInspectReport report, Verdict verdict, List<String> channels, String phase, boolean expired) {
@@ -96,7 +116,8 @@ final class InspectionJournal {
             String deadline = expired ? "analysis_deadline<=CURRENT_TIMESTAMP(6)" : "analysis_deadline>CURRENT_TIMESTAMP(6)";
             if (jdbc.queryForList("SELECT id FROM ai_inspect_report WHERE id=? AND postprocess_state='processing_unknown' AND "
                     + deadline + " FOR UPDATE", Long.class, report.getId()).isEmpty()) return false;
-            if (analysisTask(report, expired) == null) {
+            var authorization = authorized(report, expired, null, null);
+            if (authorization == null) {
                 invalidate(report.getId(), expired);
                 return false;
             }
@@ -108,7 +129,7 @@ final class InspectionJournal {
                     """ + deadline, phase, encode(verdict), encode(pending), report.getAiAnalysis(), report.getId(),
                     report.getStatus(), report.getExecutionTaskId(), report.getCreatedBy(), report.getScheduledTaskId());
             if (updated != 1) return false;
-            if (verdict.decision() == Decision.UNKNOWN) issue(report);
+            if (verdict.decision() == Decision.UNKNOWN) issue(report, authorization.failedExecutionId());
             return true;
         }));
     }
@@ -120,15 +141,16 @@ final class InspectionJournal {
                 """, id, expired);
     }
 
-    private void issue(AiInspectReport report) {
+    private void issue(AiInspectReport report, String failedExecutionId) {
         String kind = "INSPECTION_DECISION_UNKNOWN";
         String schedule = report.getScheduledTaskId().toString();
+        String fault = failedExecutionId == null ? "report:" + report.getId() : JOBS_FAILED + ":" + sha256Hex(failedExecutionId);
+        String key = "inspection-decision:" + report.getCreatedBy() + ":" + schedule + ":" + fault;
         jdbc.update("""
                 INSERT INTO ai_chat_notification(id,user_id,request_id,kind,title,body,dedupe_key)
-                VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE request_id=?,state='UNREAD',read_at=NULL,
-                    created_at=CURRENT_TIMESTAMP(6)
+                VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
                 """, UUID.randomUUID().toString(), report.getCreatedBy(), report.getId().toString(), kind, kind,
-                schedule, "inspection-decision:" + schedule, report.getId().toString());
+                schedule, key);
     }
 
     void record(AiInspectReport report, Map<String, PushReceipt> outcomes, String finalState) {

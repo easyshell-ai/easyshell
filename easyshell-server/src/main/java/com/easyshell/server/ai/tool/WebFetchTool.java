@@ -28,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
@@ -45,6 +46,9 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
+
+import static com.easyshell.server.ai.tool.WebFetchResult.Code.*;
+import static com.easyshell.server.ai.tool.WebFetchResult.failure;
 
 /**
  * Fetches web pages for the AI tools. The outbound address policy is enforced by the DNS
@@ -104,17 +108,17 @@ public class WebFetchTool {
         return fetch(url).text();
     }
 
-    public WebToolOutcome fetch(String url) {
+    public WebFetchResult fetch(String url) {
         if (!configService.getBoolean("ai.web.enabled", true)) {
-            return WebToolOutcome.failure("网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置");
+            return failure(WEB_FETCH_DISABLED, "网络访问功能已关闭，请联系管理员启用 ai.web.enabled 配置");
         }
         if (url == null || url.isBlank()) {
-            return WebToolOutcome.failure("URL 不能为空");
+            return failure(WEB_FETCH_INVALID_URL, "URL 不能为空");
         }
 
         String target = url.trim();
         if (!target.startsWith("http://") && !target.startsWith("https://")) {
-            return WebToolOutcome.failure("URL 格式无效，必须以 http:// 或 https:// 开头");
+            return failure(WEB_FETCH_INVALID_URL, "URL 格式无效，必须以 http:// 或 https:// 开头");
         }
 
         int timeout = Math.max(1, configService.getInt("ai.web.fetch-timeout-ms", 10_000));
@@ -128,13 +132,13 @@ public class WebFetchTool {
             acquired = permits.tryAcquire(2, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return WebToolOutcome.failure("网页读取繁忙，请稍后再试");
+            return failure(WEB_FETCH_INTERRUPTED, "网页读取被中断");
         }
         if (!acquired) {
-            return WebToolOutcome.failure("网页读取繁忙，请稍后再试");
+            return failure(WEB_FETCH_BUSY, "网页读取繁忙，请稍后再试");
         }
 
-        Future<WebToolOutcome> future;
+        Future<WebFetchResult> future;
         try {
             future = fetchExecutor.submit(() -> {
                 try {
@@ -147,26 +151,26 @@ public class WebFetchTool {
             });
         } catch (RejectedExecutionException e) {
             permits.release();
-            return WebToolOutcome.failure("网页读取繁忙，请稍后再试");
+            return failure(WEB_FETCH_BUSY, "网页读取繁忙，请稍后再试");
         }
 
         try {
             return future.get(timeout, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
-            return WebToolOutcome.failure("网页读取超时");
+            return failure(WEB_FETCH_TIMEOUT, "网页读取超时");
         } catch (InterruptedException e) {
             future.cancel(true);
             Thread.currentThread().interrupt();
-            return WebToolOutcome.failure("网页读取被中断");
+            return failure(WEB_FETCH_INTERRUPTED, "网页读取被中断");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             log.warn("Web fetch worker failed: {}", cause.getMessage());
-            return WebToolOutcome.failure("获取网页内容失败：" + cause.getMessage());
+            return failure(WEB_FETCH_FAILED, "获取网页内容失败");
         }
     }
 
-    private WebToolOutcome fetchWithinBudget(String url, int timeout, int maxSize,
+    private WebFetchResult fetchWithinBudget(String url, int timeout, int maxSize,
                                              int maxRedirects, int maxChars) {
         PinnedDnsResolver resolver = new PinnedDnsResolver();
         try (CloseableHttpClient client = buildClient(timeout, resolver)) {
@@ -175,15 +179,11 @@ public class WebFetchTool {
                 URI current;
                 try {
                     current = validateTarget(currentUrl);
-                    // Resolve and pin before connecting; the client reuses this exact set.
-                    resolver.resolve(hostOf(current));
-                } catch (BlockedAddressException e) {
-                    return WebToolOutcome.failure("安全限制：禁止访问内网地址 " + e.getMessage());
-                } catch (UnknownHostException e) {
-                    return WebToolOutcome.failure("无法解析域名：" + e.getMessage());
                 } catch (IllegalArgumentException e) {
-                    return WebToolOutcome.failure(e.getMessage());
+                    return failure(WEB_FETCH_INVALID_URL, e.getMessage());
                 }
+                // Resolve and pin before connecting; the client reuses this exact set.
+                resolver.resolve(hostOf(current));
 
                 HttpGet request = new HttpGet(current);
                 request.setHeader(HttpHeaders.USER_AGENT, "EasyShell-AI/1.0");
@@ -193,39 +193,38 @@ public class WebFetchTool {
                     if (status >= 300 && status < 400) {
                         Header location = response.getFirstHeader(HttpHeaders.LOCATION);
                         if (location == null || hop == maxRedirects) {
-                            return WebToolOutcome.failure("安全限制：重定向次数过多或重定向目标无效");
+                            return failure(WEB_FETCH_REDIRECT_REJECTED, "安全限制：重定向次数过多或重定向目标无效");
                         }
                         URI next;
                         try {
                             next = current.resolve(location.getValue().trim());
                         } catch (Exception e) {
-                            return WebToolOutcome.failure("安全限制：重定向目标无效");
+                            return failure(WEB_FETCH_REDIRECT_REJECTED, "安全限制：重定向目标无效");
                         }
                         if (!isHttpScheme(next) || next.getUserInfo() != null
                                 || next.getHost() == null || next.getHost().isBlank()) {
-                            return WebToolOutcome.failure("安全限制：重定向到非 HTTP(S) 地址或缺少主机名");
+                            return failure(WEB_FETCH_REDIRECT_REJECTED, "安全限制：重定向到非 HTTP(S) 地址或缺少主机名");
                         }
                         currentUrl = next.toString();
                         continue;
                     }
                     if (status >= 400) {
-                        return WebToolOutcome.failure("网页请求失败：HTTP " + status);
+                        return failure(WEB_FETCH_HTTP_FAILED, "网页请求失败：HTTP " + status);
                     }
 
-                    HttpEntity entity = response.getEntity();
-                    String body = readBounded(entity, maxSize);
-                    String text = extractText(body, currentUrl, url, maxChars);
-                    return WebToolOutcome.success(text);
+                    return extractText(response.getEntity(), currentUrl, url, maxSize, maxChars);
                 }
             }
-            return WebToolOutcome.failure("安全限制：重定向次数过多");
+            return failure(WEB_FETCH_REDIRECT_REJECTED, "安全限制：重定向次数过多");
         } catch (BlockedAddressException e) {
-            return WebToolOutcome.failure("安全限制：禁止访问内网地址 " + e.getMessage());
+            return failure(WEB_FETCH_BLOCKED, "安全限制：禁止访问内网地址 " + e.getMessage());
         } catch (UnknownHostException e) {
-            return WebToolOutcome.failure("无法解析域名：" + e.getMessage());
+            return failure(WEB_FETCH_DNS_FAILED, "无法解析域名");
+        } catch (SocketTimeoutException e) {
+            return failure(WEB_FETCH_TIMEOUT, "网页读取超时");
         } catch (Exception e) {
             log.warn("Failed to fetch URL {}: {}", url, e.getMessage());
-            return WebToolOutcome.failure("获取网页内容失败：" + e.getMessage());
+            return failure(WEB_FETCH_FAILED, "获取网页内容失败");
         }
     }
 
@@ -301,28 +300,25 @@ public class WebFetchTool {
         return false;
     }
 
-    private String extractText(String body, String currentUrl, String originalUrl, int maxChars) {
-        Document doc = Jsoup.parse(body, currentUrl);
+    static WebFetchResult extractText(HttpEntity entity, String currentUrl, String originalUrl,
+                                      int maxBytes, int maxChars) throws IOException {
+        BoundedBody body = readBounded(entity, maxBytes);
+        Document doc = Jsoup.parse(body.text(), currentUrl);
         doc.select("script, style, nav, footer, header, noscript, aside, iframe, form, svg").remove();
 
-        String title = doc.title();
         String bodyText = doc.body() != null ? doc.body().text() : "";
-        if (bodyText.isBlank()) {
-            return String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】（页面无文本内容）", title, originalUrl);
-        }
-        if (bodyText.length() > maxChars) {
-            bodyText = bodyText.substring(0, maxChars) + "\n... [内容已截断，共 " + bodyText.length() + " 字符]";
-        }
-        return String.format("【网页标题】%s\n【来源 URL】%s\n【正文内容】\n%s", title, originalUrl, bodyText);
+        return WebFetchResult.success(originalUrl, doc.title(), bodyText, maxChars, body.truncated());
     }
 
-    private static String readBounded(HttpEntity entity, int maxBytes) throws IOException {
+    private record BoundedBody(String text, boolean truncated) {}
+
+    private static BoundedBody readBounded(HttpEntity entity, int maxBytes) throws IOException {
         if (entity == null) {
-            return "";
+            return new BoundedBody("", false);
         }
         try (InputStream input = entity.getContent()) {
             if (input == null) {
-                return "";
+                return new BoundedBody("", false);
             }
             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
             byte[] buffer = new byte[8192];
@@ -335,7 +331,9 @@ public class WebFetchTool {
                 output.write(buffer, 0, read);
                 remaining -= read;
             }
-            return output.toString(charsetFor(entity));
+            // Probe EOF at the exact limit; the extra byte is never retained or parsed.
+            boolean truncated = remaining == 0 && input.read() != -1;
+            return new BoundedBody(output.toString(charsetFor(entity)), truncated);
         }
     }
 

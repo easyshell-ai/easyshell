@@ -107,19 +107,24 @@ class HostSecurityScriptControllerTest {
     }
 
     @Test
-    @DisplayName("fetch rejects a blank URL and surfaces the backend outbound message")
+    @DisplayName("fetch rejects invalid URLs and exposes only structured failure codes")
     void fetchRejections() throws Exception {
+        for (String body : List.of("{}", "{\"url\":null}", "{\"url\":\"\"}", "{\"url\":\"  \"}",
+                "{\"url\":\"" + "x".repeat(4097) + "\"}")) {
+            mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errorCode").value("WEB_FETCH_INVALID_URL"));
+        }
+        verifyNoInteractions(scriptService);
         when(scriptService.fetchContent(eq(100L), any()))
-                .thenThrow(new BusinessException(400, "安全限制：禁止访问内网地址 127.0.0.1"));
+                .thenThrow(BusinessException.coded(400, "WEB_FETCH_BLOCKED"));
 
-        mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"\"}"))
-                .andExpect(status().isBadRequest());
         mvc.perform(post("/api/v1/security/findings/100/script-versions/fetch")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"http://127.0.0.1/secret\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("安全限制：禁止访问内网地址 127.0.0.1"));
+                .andExpect(jsonPath("$.errorCode").value("WEB_FETCH_BLOCKED"));
     }
 
     @Test

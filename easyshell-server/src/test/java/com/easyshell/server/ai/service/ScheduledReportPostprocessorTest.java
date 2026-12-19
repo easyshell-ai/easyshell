@@ -149,7 +149,7 @@ class ScheduledReportPostprocessorTest {
     }
 
     @Test
-    void expiredConditionalAnalysisAndMissingEvidenceShareOneOwnerIssueWithoutDelivery() {
+    void expiredAnalysisAndMissingEvidenceKeepSeparateOwnerIssuesWithoutDelivery() {
         pendingAnalysis("success", "on_alert");
         jdbc.update("UPDATE ai_inspect_report SET postprocess_state='processing_unknown',analysis_deadline=CURRENT_TIMESTAMP(6) WHERE id=1");
         journal.invalidate(1L, false);
@@ -157,23 +157,78 @@ class ScheduledReportPostprocessorTest {
         service.recover(1L);
         service.recover(1L);
         assertThat(state(1)).isEqualTo("decision_unknown");
-        var second = pending(2);
-        second.setScheduledTaskId(1L);
-        second.setOutputCoverage("MISSING");
-        var task = new AiScheduledTask();
-        task.setAiPrompt("review");
-        task.setNotifyStrategy("on_alert");
-        task.setNotifyChannels("telegram");
-        jdbc.update("UPDATE ai_inspect_report SET scheduled_task_id=1,output_coverage='MISSING' WHERE id=2");
-        jdbc.update("UPDATE ai_schedule_occurrence SET scheduled_task_id=1 WHERE report_id=2");
-        configure(second, task);
+        pendingMissingEvidence(2, "success", null);
+        service.process(2L);
         service.process(2L);
         assertThat(state(2)).isEqualTo("decision_unknown");
         assertThat(jdbc.queryForList("""
                 SELECT request_id FROM ai_chat_notification WHERE user_id=701 AND body='1'
                 AND kind='INSPECTION_DECISION_UNKNOWN' AND session_id IS NULL
-                """, String.class)).containsExactly("2");
-        verifyNoInteractions(models, notifier);
+                """, String.class)).containsExactlyInAnyOrder("1", "2");
+        verifyNoInteractions(calls, models, notifier, channels, audit);
+    }
+
+    @Test
+    void repeatedVerifiedFailureKeepsOneReadIssueButAnotherExecutionGetsItsOwn() {
+        pendingMissingEvidence(1, "failed", "JOBS_FAILED");
+        pendingMissingEvidence(2, "failed", "JOBS_FAILED");
+        // The binding is one-to-one. Seed the first receipt to exercise a duplicate at the unique key itself.
+        String key = "inspection-decision:701:1:JOBS_FAILED:" + cn.hutool.crypto.digest.DigestUtil.sha256Hex("task-1");
+        seedReadIssue(key);
+        for (long id : List.of(1L, 2L)) {
+            service.process(id);
+            service.process(id);
+            service.recover(id);
+            assertThat(state(id)).isEqualTo("decision_unknown");
+        }
+        assertThat(jdbc.queryForList("""
+                SELECT request_id FROM ai_chat_notification WHERE user_id=701 AND body='1'
+                  AND kind='INSPECTION_DECISION_UNKNOWN'
+                """, String.class)).containsExactlyInAnyOrder("1", "2");
+        assertThat(jdbc.queryForObject("""
+                SELECT request_id FROM ai_chat_notification WHERE id='existing' AND dedupe_key=? AND state='READ' AND read_at IS NOT NULL
+                """, String.class, key)).isEqualTo("1");
+        assertThat(jdbc.queryForObject("SELECT dedupe_key FROM ai_chat_notification WHERE request_id='2' AND state='UNREAD'",
+                String.class)).startsWith("inspection-decision:701:1:JOBS_FAILED:").isNotEqualTo(key);
+        verifyNoInteractions(calls, models, notifier, channels, audit);
+    }
+
+    @Test
+    void missingOrContradictoryFaultProofFallsBackToIndividualReports() {
+        pendingMissingEvidence(1, "failed", null);
+        pendingMissingEvidence(2, "failed", "JOBS_FAILED: task-1");
+        pendingMissingEvidence(3, "success", "JOBS_FAILED");
+        for (long id : List.of(1L, 2L, 3L)) service.process(id);
+        assertThat(jdbc.queryForList("""
+                SELECT dedupe_key FROM ai_chat_notification WHERE user_id=701 AND kind='INSPECTION_DECISION_UNKNOWN'
+                ORDER BY request_id
+                """, String.class)).containsExactly("inspection-decision:701:1:report:1", "inspection-decision:701:1:report:2",
+                "inspection-decision:701:1:report:3");
+        verifyNoInteractions(calls, models, notifier, channels, audit);
+    }
+
+    @Test
+    void newFaultDoesNotReclassifyOrReopenAnOlderScheduleOnlyIssue() {
+        pendingMissingEvidence(1, "failed", "JOBS_FAILED");
+        jdbc.update("""
+                UPDATE ai_inspect_report SET postprocess_state='decision_unknown',inspection_verdict='{}',notification_receipts='{}'
+                WHERE id=1
+                """);
+        seedReadIssue("inspection-decision:1");
+        pendingMissingEvidence(2, "failed", "JOBS_FAILED");
+        service.process(1L);
+        service.recover(1L);
+        service.process(2L);
+        assertThat(jdbc.queryForObject("""
+                SELECT inspection_verdict FROM ai_inspect_report WHERE id=1 AND postprocess_state='decision_unknown'
+                """, String.class)).isEqualTo("{}");
+        assertThat(jdbc.queryForObject("""
+                SELECT request_id FROM ai_chat_notification WHERE id='existing' AND dedupe_key='inspection-decision:1'
+                  AND state='READ' AND read_at IS NOT NULL
+                """, String.class)).isEqualTo("1");
+        assertThat(jdbc.queryForList("SELECT request_id FROM ai_chat_notification WHERE user_id=701 AND state='UNREAD'",
+                String.class)).containsExactly("2");
+        verifyNoInteractions(calls, models, notifier, channels, audit);
     }
 
     @Test
@@ -391,6 +446,28 @@ class ScheduledReportPostprocessorTest {
                 {"summary":"%s","severity":"%s","recommendation":"%s"}
                 """.formatted(summary, severity, recommendation);
         return new ChatResponse(List.of(new Generation(new AssistantMessage(json))));
+    }
+
+    private void seedReadIssue(String key) {
+        jdbc.update("""
+                INSERT INTO ai_chat_notification(id,user_id,request_id,kind,title,body,dedupe_key,state,read_at)
+                VALUES('existing',701,'1','INSPECTION_DECISION_UNKNOWN','INSPECTION_DECISION_UNKNOWN','1',?,'READ',CURRENT_TIMESTAMP(6))
+                """, key);
+    }
+
+    private void pendingMissingEvidence(long id, String status, String error) {
+        var report = pending(id);
+        report.setScheduledTaskId(1L);
+        report.setStatus(status);
+        report.setOutputCoverage("MISSING");
+        report.setScriptOutput("JOBS_FAILED: task-1");
+        jdbc.update("UPDATE ai_inspect_report SET scheduled_task_id=1,status=?,output_coverage='MISSING' WHERE id=?", status, id);
+        jdbc.update("UPDATE ai_schedule_occurrence SET scheduled_task_id=1,error=? WHERE report_id=?", error, id);
+        var schedule = new AiScheduledTask();
+        schedule.setAiPrompt("Review");
+        schedule.setNotifyStrategy("on_alert");
+        schedule.setNotifyChannels("telegram, Telegram ");
+        configure(report, schedule);
     }
 
     private AiInspectReport pendingAnalysis(String status, String strategy) {

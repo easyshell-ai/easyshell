@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.net.BindException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -123,10 +122,14 @@ class WebFetchToolTest {
                 host -> new InetAddress[] {InetAddress.getByName("127.0.0.1")},
                 allowLoopbackOnly());
 
-        WebToolOutcome outcome = tool.fetch("http://public.test:" + port + "/ok");
+        String source = "http://public.test:" + port + "/ok";
+        WebFetchResult outcome = tool.fetch(source);
 
         assertTrue(outcome.succeeded(), outcome.text());
-        assertTrue(outcome.text().contains("Body text"), outcome.text());
+        assertEquals("Body text", outcome.body());
+        assertEquals(source, outcome.sourceUrl());
+        assertFalse(outcome.truncated());
+        assertEquals("【网页标题】Hello\n【来源 URL】" + source + "\n【正文内容】\nBody text", outcome.text());
         assertFalse(outcome.text().contains("evil"), outcome.text());
     }
 
@@ -138,9 +141,10 @@ class WebFetchToolTest {
                         InetAddress.getByName("127.0.0.1")
                 });
 
-        WebToolOutcome outcome = tool.fetch("http://mixed.test:" + port + "/ok");
+        WebFetchResult outcome = tool.fetch("http://mixed.test:" + port + "/ok");
 
         assertFalse(outcome.succeeded());
+        assertEquals(WebFetchResult.Code.WEB_FETCH_BLOCKED, outcome.error().code());
         assertTrue(outcome.text().contains("内网地址"), outcome.text());
         assertEquals(0, protectedRequests.get());
     }
@@ -150,7 +154,7 @@ class WebFetchToolTest {
         WebFetchTool tool = new WebFetchTool(config(5_000, 1_048_576, 8_000),
                 host -> new InetAddress[] {InetAddress.getByName("fd00::1")});
 
-        WebToolOutcome outcome = tool.fetch("http://v6.internal.test/");
+        WebFetchResult outcome = tool.fetch("http://v6.internal.test/");
 
         assertFalse(outcome.succeeded());
         assertEquals(0, protectedRequests.get());
@@ -167,7 +171,7 @@ class WebFetchToolTest {
             throw new IllegalStateException("second resolution must not happen");
         }, allowLoopbackOnly());
 
-        WebToolOutcome outcome = tool.fetch("http://rebind.test:" + port + "/ok");
+        WebFetchResult outcome = tool.fetch("http://rebind.test:" + port + "/ok");
 
         assertTrue(outcome.succeeded(), outcome.text());
         assertEquals(1, resolutions.get());
@@ -184,7 +188,7 @@ class WebFetchToolTest {
             return new InetAddress[] {InetAddress.getByName("8.8.8.8")};
         });
 
-        WebToolOutcome outcome = tool.fetch("http://rebind-private.test:" + port + "/ok");
+        WebFetchResult outcome = tool.fetch("http://rebind-private.test:" + port + "/ok");
 
         assertFalse(outcome.succeeded());
         assertEquals(1, resolutions.get());
@@ -231,9 +235,10 @@ class WebFetchToolTest {
                     host -> new InetAddress[] {InetAddress.getByName(
                             "public.test".equals(host) ? "127.0.0.2" : host)}, policy);
 
-            WebToolOutcome outcome = tool.fetch("http://public.test:" + redirectPort + "/redirect");
+            WebFetchResult outcome = tool.fetch("http://public.test:" + redirectPort + "/redirect");
 
             assertFalse(outcome.succeeded());
+            assertEquals(WebFetchResult.Code.WEB_FETCH_BLOCKED, outcome.error().code());
             assertTrue(outcome.text().contains("内网地址"), outcome.text());
             assertEquals(0, protectedRequests.get());
         } finally {
@@ -247,9 +252,11 @@ class WebFetchToolTest {
                 host -> new InetAddress[] {InetAddress.getByName("127.0.0.1")},
                 allowLoopbackOnly());
 
-        WebToolOutcome outcome = tool.fetch("http://public.test:" + port + "/large");
+        WebFetchResult outcome = tool.fetch("http://public.test:" + port + "/large");
 
         assertTrue(outcome.succeeded(), outcome.text());
+        assertEquals("a".repeat(100), outcome.body());
+        assertTrue(outcome.truncated());
         assertTrue(outcome.text().length() < 500, "body must be bounded, was " + outcome.text().length());
     }
 
@@ -260,7 +267,7 @@ class WebFetchToolTest {
                 allowLoopbackOnly());
 
         long started = System.nanoTime();
-        WebToolOutcome outcome = tool.fetch("http://public.test:" + port + "/slow");
+        WebFetchResult outcome = tool.fetch("http://public.test:" + port + "/slow");
         long elapsedMs = (System.nanoTime() - started) / 1_000_000;
 
         assertFalse(outcome.succeeded());

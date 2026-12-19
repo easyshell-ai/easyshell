@@ -3,8 +3,8 @@ package com.easyshell.server.hostsecurity.service;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.WebFetchResult;
 import com.easyshell.server.ai.tool.WebFetchTool;
-import com.easyshell.server.ai.tool.WebToolOutcome;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScriptAttempt;
@@ -110,18 +110,15 @@ public class HostSecurityScriptService {
      */
     @Transactional(readOnly = true)
     public HostSecurityScriptFetchVO fetchContent(Long findingId, HostSecurityScriptFetchRequest request) {
-        if (request == null || request.getUrl() == null || request.getUrl().isBlank()) {
-            throw new BusinessException(400, "url is required");
+        if (request == null || !request.isValidUrl()) {
+            throw BusinessException.coded(400, "WEB_FETCH_INVALID_URL");
         }
-        findings.findById(findingId).orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
-        String sourceUrl = request.getUrl().trim();
-        WebToolOutcome outcome = webFetch.fetch(sourceUrl);
+        findings.findById(findingId).orElseThrow(() -> BusinessException.coded(404, "FINDING_NOT_FOUND"));
+        WebFetchResult outcome = webFetch.fetch(request.getUrl().trim());
         if (!outcome.succeeded()) {
-            throw new BusinessException(400, outcome.text());
+            throw BusinessException.coded(400, outcome.error().code().name());
         }
-        String fetched = outcome.text() == null ? "" : outcome.text();
-        return new HostSecurityScriptFetchVO(bodyOnly(fetched), sourceUrl,
-                fetched.contains("[内容已截断"));
+        return new HostSecurityScriptFetchVO(outcome.body(), outcome.sourceUrl(), outcome.truncated());
     }
 
     @Transactional
@@ -415,13 +412,6 @@ public class HostSecurityScriptService {
 
     private static long revision(HostSecurityFinding finding) {
         return finding.getVersion() == null ? 0L : finding.getVersion();
-    }
-
-    /** Drop the tool's title/source header; the source URL is returned as its own field. */
-    private static String bodyOnly(String fetched) {
-        String marker = "【正文内容】";
-        int index = fetched.indexOf(marker);
-        return index >= 0 ? fetched.substring(index + marker.length()).stripLeading() : fetched;
     }
 
     private static String clean(String value, int max) {
