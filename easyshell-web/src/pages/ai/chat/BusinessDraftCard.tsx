@@ -105,11 +105,23 @@ function VerifiedCard({ draft, actor, sameOwner }: CardProps) {
   const copy = translations[locale];
   const [closed, setClosed] = useState(false);
   const [expected, setExpected] = useState(draft);
+  const confirmed = useRef<HTMLDivElement>(null);
   // A domain response retires this editor immediately. Only the authoritative draft can link to a receipt.
   const { epoch, userId } = actor;
   const load = useCallback((signal: AbortSignal) => readAfterEdits(expected, { epoch, userId }, signal),
     [expected, epoch, userId]);
   const { data, loading, cause, reload } = useEvidenceRead(load, !closed);
+  const handoff = draft.type === 'OPS_PLAN' && draft.businessId == null && expected.businessId != null
+    && data?.businessId === expected.businessId && !loading;
+  useLayoutEffect(() => {
+    if (!handoff) return;
+    // A tall editor collapses above the viewport when another draft follows it.
+    let frame = requestAnimationFrame(() => {
+      // Let the history window restore its row anchor after measuring the collapsed editor.
+      frame = requestAnimationFrame(() => confirmed.current?.scrollIntoView?.({ block: 'center' }));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [handoff]);
   if (closed) return <ClosedDraft draft={expected} actor={actor} sameOwner={sameOwner}
     reopen={next => { setExpected(next); reload(); setClosed(false); }} />;
   if (loading) return <span role="status">{copy.checking}</span>;
@@ -122,8 +134,9 @@ function VerifiedCard({ draft, actor, sameOwner }: CardProps) {
       {(failure === 'temporary' || failure === 'invalid') && <Button size="small" onClick={reload}>{t('common.retry')}</Button>}
     </div>;
   }
-  return <CheckedDraft draft={data} actor={actor} sameOwner={sameOwner} recheck={next => { setExpected(next); reload(); }}
+  const card = <CheckedDraft draft={data} actor={actor} sameOwner={sameOwner} recheck={next => { setExpected(next); reload(); }}
     close={saved => { setExpected(saved); setClosed(true); }} />;
+  return handoff ? <div ref={confirmed}>{card}</div> : card;
 }
 
 export default function BusinessDraftCard({ draft, actor, sameOwner, onInteract }: CardProps & { onInteract?: () => void }) {
