@@ -9,7 +9,8 @@ test('task lifecycle: history first, explicit review and execute', async ({ page
   await page.route('**/api/v1/script/1/parameters', route => route.fulfill({ json: { code: 200, data: ['value'] } }));
   await page.goto('/task');
   await waitStable(page);
-  await expect(page.getByLabel('任务名称', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('search')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page).toHaveScreenshot('task-history.png');
   await page.goto('/task?compose=1&scriptId=1');
   await expect(page.getByText('Reviewed script · v1 · bash')).toBeVisible();
@@ -19,7 +20,7 @@ test('task lifecycle: history first, explicit review and execute', async ({ page
   await page.getByTitle(/prod-web-01/).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '下一步', exact: true }).click();
-  await page.getByLabel('任务名称', { exact: true }).fill('Reviewed execution');
+  await page.getByRole('dialog').getByLabel('任务名称', { exact: true }).fill('Reviewed execution');
   await page.getByLabel('value', { exact: true }).fill('private-value');
   await page.getByRole('button', { name: '核对请求', exact: true }).click();
   await expect(page.getByText('••••••')).toBeVisible();

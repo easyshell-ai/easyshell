@@ -117,6 +117,10 @@ test('AI workspace is the default entry and keeps manual resources accessible', 
 
 test('AI workspace has a readable desktop and mobile shell', async ({ page }, info) => {
   await bootstrap(page, info.project.name.startsWith('light') ? 'light' : 'dark');
+  await page.route('**/api/v1/cluster/chat-targets', route => route.fulfill({ json: { code: 200, data: [
+    { id: 1, name: '生产集群', membershipRevision: 1, agentIds: [] },
+    { id: 2, name: '预发集群', membershipRevision: 1, agentIds: [] },
+  ] } }));
   await page.goto('/ai/chat');
   await waitStable(page);
   await expect(page.getByRole('textbox', { name: '消息输入' })).toBeVisible();
