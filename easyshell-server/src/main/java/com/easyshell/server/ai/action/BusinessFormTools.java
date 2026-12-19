@@ -53,13 +53,13 @@ public class BusinessFormTools {
     public record Form(Step step, ToolDefinition definition, Set<String> fields) {
         private static final Map<String, String> HINTS = Map.of(
                 "name", "Short display name",
-                "objective", "Describe the user's monitoring or investigation goal, without commands",
+                "objective", "Only the user's goal and constraints. No commands, invented thresholds or extra notifications.",
                 "scope", "Describe what to investigate, without commands",
                 "host", "Exact host name, IP or ID only if explicitly named by the user",
-                "targetSelector", "NETWORK for port availability, HTTP or ping, including on online hosts. "
-                        + "The user reviews and authorizes exact endpoints. ONLINE is for host metrics only: "
-                        + "freeze authorized online hosts within the current selection for review; "
-                        + "more than 50 matches require manual selection. Omit host with either selector.",
+                "targetSelector", "Omit for the current host selection. ONLINE only for an explicit online-only host metric request; "
+                        + "this excludes offline hosts and over 50 matches require manual selection. "
+                        + "NETWORK for port availability, HTTP or ping, including on online hosts. "
+                        + "The user authorizes exact endpoints. Omit host with either selector.",
                 "model", "Exact model only if explicitly requested by the user");
 
         public static Form of(Step step, String description, String... fields) {
