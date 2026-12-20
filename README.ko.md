@@ -25,7 +25,10 @@
 AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝난 파일을 압축하자고 제안합니다. 수집한 근거와 제안 내용을 대조해 보세요. **Plan 모드에서 계획을 세우는 것만으로는 복구 작업을 실행할 권한이 생기지 않습니다.**
 
 <p align="center">
-  <img src="docs/images/v208/ai-chat.webp" alt="AI 채팅에서 api-03의 디스크 사용량을 조사하는 화면" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
+    <img src="docs/images/v208/light/ai-chat.webp" alt="AI 채팅에서 api-03의 디스크 사용량을 조사하는 화면" width="100%" />
+  </picture><br />
   <sub>AI 채팅을 이용한 디스크 사용량 조사 예시입니다. 모든 화면은 영어로 표시되며 설명을 위해 만든 가상의 영문 데이터를 사용합니다.</sub>
 </p>
 
@@ -37,7 +40,10 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 - **항상 허용**: 지속적인 권한 부여가 가능한 복구 방법에 한해 재검증을 통과한 뒤부터 적용됩니다. 같은 장애가 재발했을 때 호스트 식별 정보, 스크립트 버전, 모니터링 조건이 모두 승인 범위와 일치해야 자동으로 복구할 수 있습니다. 권한은 언제든지 철회할 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/v208/ai-ops.webp" alt="api-03을 비롯한 여러 호스트의 AI 운영 기록" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
+    <img src="docs/images/v208/light/ai-ops.webp" alt="api-03을 비롯한 여러 호스트의 AI 운영 기록" width="100%" />
+  </picture><br />
   <sub>운영 기록에서 장애 상태와 복구 결과를 따로 확인할 수 있습니다.</sub>
 </p>
 
@@ -62,7 +68,10 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 입력창의 `+` 메뉴에서 메시지별로 파일을 첨부하거나 지식 베이스, Skills, MCP 연결을 선택할 수 있습니다. MCP에서는 조건에 맞는 읽기 전용 도구만 호출할 수 있으며 설정된 승인 규칙이 적용됩니다.
 
 <p align="center">
-  <img src="docs/images/v208/knowledge.webp" alt="팀에서 공유하는 지식 베이스 목록" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
+    <img src="docs/images/v208/light/knowledge.webp" alt="팀에서 공유하는 지식 베이스 목록" width="92%" />
+  </picture>
 </p>
 
 ### 1. 호스트 보안과 조사 근거
@@ -74,7 +83,10 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 캔버스에서 스크립트, 조건 분기, AI 분석, 알림, 수동 승인 단계를 조합합니다. 게시된 워크플로는 버전으로 관리되며 단계별 실행 결과를 확인할 수 있습니다. [워크플로 가이드(영어)](https://docs.easyshell.ai/guides/workflow/)를 참고하세요.
 
 <p align="center">
-  <img src="docs/images/v208/workflows.webp" alt="디스크 용량 점검 워크플로 편집 화면" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
+    <img src="docs/images/v208/light/workflows.webp" alt="디스크 용량 점검 워크플로 편집 화면" width="92%" />
+  </picture>
 </p>
 
 ### 3. 멀티 호스트 터미널과 파일 관리
@@ -82,10 +94,16 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 브라우저에서 최대 10대의 호스트를 나란히 엽니다. 호스트마다 터미널과 파일 패널을 열 수 있으며, 파일 일괄 선택, 업로드·다운로드, 호스트 간 전송을 지원합니다.
 
 <p align="center">
-  <img src="docs/images/v208/terminal.webp" alt="브라우저에서 연 호스트 터미널" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
+    <img src="docs/images/v208/light/terminal.webp" alt="브라우저에서 연 호스트 터미널" width="92%" />
+  </picture>
 </p>
 <p align="center">
-  <img src="docs/images/v208/files.webp" alt="여러 호스트의 파일 관리 화면" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
+    <img src="docs/images/v208/light/files.webp" alt="여러 호스트의 파일 관리 화면" width="92%" />
+  </picture>
 </p>
 
 ### 4. 호스트 목록과 클러스터
@@ -93,7 +111,10 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 표 또는 카드에서 접속 상태와 CPU, 메모리, 디스크 사용 추이를 확인합니다. 클러스터와 상태로 필터링하고, CSV로 여러 호스트를 등록하거나 호스트 에이전트를 설치하고 업데이트할 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/v208/hosts.webp" alt="관리 대상 호스트와 리소스 사용 현황" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
+    <img src="docs/images/v208/light/hosts.webp" alt="관리 대상 호스트와 리소스 사용 현황" width="92%" />
+  </picture>
 </p>
 
 **규칙 엔진.** 운영 체제, 하드웨어 용량, 호스트 태그 또는 Shell 출력으로 클러스터 멤버를 자동 분류합니다. 적용 전에 추가·제외될 호스트를 미리 보고 갱신 기록에서 실제 변경 사항을 확인할 수 있습니다. [사용 가이드(영어)](https://docs.easyshell.ai/guides/rule-engine/)
@@ -103,7 +124,10 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 호스트 상태, 작업, 미해결 위험, 승인 대기 건수를 한눈에 확인합니다.
 
 <p align="center">
-  <img src="docs/images/v208/dashboard.webp" alt="호스트, 작업, 위험을 보여 주는 운영 대시보드" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
+    <img src="docs/images/v208/light/dashboard.webp" alt="호스트, 작업, 위험을 보여 주는 운영 대시보드" width="92%" />
+  </picture>
 </p>
 
 **Game View**로 전환하면 클러스터별 배치도에서 주의가 필요한 호스트를 찾을 수 있습니다.
@@ -150,7 +174,10 @@ cron 표현식으로 점검 작업을 예약하고 내장 스크립트 라이브
 스크립트를 배포하면 EasyShell이 모든 에이전트의 출력을 실시간으로 스트리밍합니다. 색상으로 구분된 로그, 타임스탬프, 호스트별 필터링으로 문제를 즉시 발견할 수 있습니다 — 배치 작업이 완료될 때까지 기다릴 필요가 없습니다.
 
 <p align="center">
-  <img src="docs/images/v208/tasks.webp" alt="작업 센터: 진행 상황, 실행 결과, 승인 대기" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
+    <img src="docs/images/v208/light/tasks.webp" alt="작업 센터: 진행 상황, 실행 결과, 승인 대기" width="92%" />
+  </picture>
 </p>
 
 감사 로그에서는 작업 실행, 승인, 위험 조치의 담당자, 대상 및 결과를 확인할 수 있습니다.

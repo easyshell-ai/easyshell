@@ -26,7 +26,10 @@
 AI 建议停用重复规则，轮转日志，再压缩已关闭的日志文件。你可以对照证据逐项核实方案。**Plan 模式用于规划，不代表你已授权执行修复。**
 
 <p align="center">
-  <img src="docs/images/v208/ai-chat.webp" alt="在 AI 对话里排查 api-03 的磁盘占用" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
+    <img src="docs/images/v208/light/ai-chat.webp" alt="在 AI 对话里排查 api-03 的磁盘占用" width="100%" />
+  </picture><br />
   <sub>AI 对话中的磁盘排查示例。本文截图均使用英文界面和模拟生成的英文示例数据。</sub>
 </p>
 
@@ -38,7 +41,10 @@ AI 建议停用重复规则，轮转日志，再压缩已关闭的日志文件�
 - **始终允许**：仅适用于符合条件的方案，且要等复测通过后，长期授权才生效。相同故障再次出现时，只有主机身份、脚本版本和监控条件都与授权一致，才可以自动修复。你可以随时撤销授权。
 
 <p align="center">
-  <img src="docs/images/v208/ai-ops.webp" alt="api-03 等主机的 AI 运维记录" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
+    <img src="docs/images/v208/light/ai-ops.webp" alt="api-03 等主机的 AI 运维记录" width="100%" />
+  </picture><br />
   <sub>运维记录分别列出故障状态和修复结果。</sub>
 </p>
 
@@ -83,7 +89,10 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 通过输入框的 `+` 菜单给单条消息附加文件，或选用知识库、Skills 和 MCP 连接。MCP 调用限于符合条件的只读工具，遵循已配置的审批规则。对话里可以跟踪子任务，把调查结论写进项目笔记。
 
 <p align="center">
-  <img src="docs/images/v208/knowledge.webp" alt="EasyShell 知识库" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
+    <img src="docs/images/v208/light/knowledge.webp" alt="EasyShell 知识库" width="92%" />
+  </picture>
 </p>
 
 ### 1. 主机安全、审批与审计
@@ -95,7 +104,10 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 把重复的运维步骤放到可视化画布上，组合脚本、条件分支、AI 分析、通知与人工审批。已发布的工作流有版本，每次运行都可以按步骤回看结果。详见[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)。
 
 <p align="center">
-  <img src="docs/images/v208/workflows.webp" alt="工作流编辑器中的磁盘容量检查流程" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
+    <img src="docs/images/v208/light/workflows.webp" alt="工作流编辑器中的磁盘容量检查流程" width="92%" />
+  </picture>
 </p>
 
 ### 3. 多主机终端与文件管理
@@ -103,11 +115,17 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 多主机终端和文件工作台最多并排打开十台主机。Web 终端支持多标签页和缓冲区搜索，无需安装本地 SSH 客户端。每台主机有独立的文件面板，支持批量选择、上传下载和跨主机传输。
 
 <p align="center">
-  <img src="docs/images/v208/terminal.webp" alt="浏览器中的终端工作台" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
+    <img src="docs/images/v208/light/terminal.webp" alt="浏览器中的终端工作台" width="92%" />
+  </picture>
 </p>
 
 <p align="center">
-  <img src="docs/images/v208/files.webp" alt="主机文件管理器" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
+    <img src="docs/images/v208/light/files.webp" alt="主机文件管理器" width="92%" />
+  </picture>
 </p>
 
 ### 4. 主机列表与集群
@@ -115,7 +133,10 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 在表格或卡片视图中查看受管主机。按主机名、IP、集群或在线状态筛选，并查看 CPU、内存、磁盘趋势和最近心跳。支持逐台添加、CSV 批量导入以及主机 Agent 的部署和升级。
 
 <p align="center">
-  <img src="docs/images/v208/hosts.webp" alt="受管主机列表" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
+    <img src="docs/images/v208/light/hosts.webp" alt="受管主机列表" width="92%" />
+  </picture>
 </p>
 
 按环境或服务分组，在集群页查看成员数量、在线状态和资源概况。
@@ -127,7 +148,10 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 在仪表板上看主机健康、任务执行、待处置风险和待审批事项。
 
 <p align="center">
-  <img src="docs/images/v208/dashboard.webp" alt="EasyShell 运维仪表板" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
+    <img src="docs/images/v208/light/dashboard.webp" alt="EasyShell 运维仪表板" width="92%" />
+  </picture>
 </p>
 
 另可切换到 **Game View**，按集群查看哪些主机需要关注。
@@ -190,7 +214,10 @@ AI 可以结合主机上下文调查问题，并起草排查计划。需要运�
 当你下发脚本时，EasyShell 会从每个 Agent 实时流式传输输出内容。彩色日志、时间戳和按主机筛选功能，让你能即时发现问题 —— 无需再等待批处理任务完成。
 
 <p align="center">
-  <img src="docs/images/v208/tasks.webp" alt="任务中心的执行记录" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
+    <img src="docs/images/v208/light/tasks.webp" alt="任务中心的执行记录" width="92%" />
+  </picture>
 </p>
 
 审计日志可查询任务下发、审批、风险处置等事件，查看操作人、目标和结果。

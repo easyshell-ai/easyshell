@@ -25,7 +25,10 @@
 AI 建議停用重複的規則、輪替日誌，再壓縮已關閉的舊檔。您可以對照調查結果，逐項檢視這份建議。**使用 Plan 模式規劃處理步驟，並不代表您已授權執行修復。**
 
 <p align="center">
-  <img src="docs/images/v208/ai-chat.webp" alt="在 AI 對話中調查 api-03 的磁碟使用量" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
+    <img src="docs/images/v208/light/ai-chat.webp" alt="在 AI 對話中調查 api-03 的磁碟使用量" width="100%" />
+  </picture><br />
   <sub>AI 對話中的磁碟用量調查。所有截圖皆使用英文介面與模擬產生的英文範例資料。</sub>
 </p>
 
@@ -37,7 +40,10 @@ AI 建議停用重複的規則、輪替日誌，再壓縮已關閉的舊檔。�
 - **一律允許**：只有符合條件的方案才能取得長期授權，而且要等複測通過後才生效。同一問題再次發生時，主機身分、腳本版本及監控條件都必須與授權內容相符，才能自動修復。您隨時可以撤銷授權。
 
 <p align="center">
-  <img src="docs/images/v208/ai-ops.webp" alt="api-03 等主機的 AI 維運紀錄" width="100%" /><br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
+    <img src="docs/images/v208/light/ai-ops.webp" alt="api-03 等主機的 AI 維運紀錄" width="100%" />
+  </picture><br />
   <sub>維運紀錄分別列出事件狀態與修復結果。</sub>
 </p>
 
@@ -62,7 +68,10 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 從輸入框的 `+` 選單附加檔案，或為單則訊息選取知識庫、Skills 和 MCP 連線。MCP 僅可呼叫符合條件的唯讀工具，並須遵守已設定的核准規則。
 
 <p align="center">
-  <img src="docs/images/v208/knowledge.webp" alt="團隊共用的知識庫清單" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
+    <img src="docs/images/v208/light/knowledge.webp" alt="團隊共用的知識庫清單" width="92%" />
+  </picture>
 </p>
 
 ### 1. 主機安全與風險證據
@@ -74,7 +83,10 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 在畫布上組合腳本、條件分支、AI 分析、通知與人工核准。已發布的工作流有版本，執行結果可依步驟查閱。詳見[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)（簡體中文）。
 
 <p align="center">
-  <img src="docs/images/v208/workflows.webp" alt="工作流編輯器中的磁碟容量檢查流程" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
+    <img src="docs/images/v208/light/workflows.webp" alt="工作流編輯器中的磁碟容量檢查流程" width="92%" />
+  </picture>
 </p>
 
 ### 3. 多主機終端機與檔案管理
@@ -82,10 +94,16 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 在瀏覽器並排開啟最多十台主機。每台主機都有獨立的終端機和檔案面板，支援批次選取、上傳下載與跨主機傳輸。
 
 <p align="center">
-  <img src="docs/images/v208/terminal.webp" alt="瀏覽器中的主機終端機" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
+    <img src="docs/images/v208/light/terminal.webp" alt="瀏覽器中的主機終端機" width="92%" />
+  </picture>
 </p>
 <p align="center">
-  <img src="docs/images/v208/files.webp" alt="多主機檔案工作台" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
+    <img src="docs/images/v208/light/files.webp" alt="多主機檔案工作台" width="92%" />
+  </picture>
 </p>
 
 ### 4. 主機清單與叢集
@@ -93,7 +111,10 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 在表格或卡片中查看主機的連線狀態、CPU、記憶體與磁碟趨勢。可依叢集和狀態篩選、使用 CSV 批次匯入，並管理主機 Agent 的部署與升級。
 
 <p align="center">
-  <img src="docs/images/v208/hosts.webp" alt="受管主機與資源使用概況" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
+    <img src="docs/images/v208/light/hosts.webp" alt="受管主機與資源使用概況" width="92%" />
+  </picture>
 </p>
 
 **規則引擎。** 依作業系統、硬體容量、主機標籤或 Shell 輸出更新叢集成員。先預覽成員增減，再從重新整理記錄確認實際變更。[查看使用指南（簡體中文）](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
@@ -103,7 +124,10 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 在儀表板上查看主機狀態、任務、尚未處理的風險與待核准事項。
 
 <p align="center">
-  <img src="docs/images/v208/dashboard.webp" alt="維運儀表板：主機狀態、任務與風險" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
+    <img src="docs/images/v208/light/dashboard.webp" alt="維運儀表板：主機狀態、任務與風險" width="92%" />
+  </picture>
 </p>
 
 也可以切換到 **Game View**，從配置圖找出各叢集中需要留意的主機。
@@ -150,7 +174,10 @@ AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授�
 當您下發腳本時，EasyShell 會從每個 Agent 即時串流輸出內容。彩色日誌、時間戳記和依主機篩選功能，讓您能立即發現問題 —— 無需再等待批次任務完成。
 
 <p align="center">
-  <img src="docs/images/v208/tasks.webp" alt="任務中心：執行進度、結果與待核准任務" width="92%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
+    <img src="docs/images/v208/light/tasks.webp" alt="任務中心：執行進度、結果與待核准任務" width="92%" />
+  </picture>
 </p>
 
 在稽核日誌查看任務下發、核准及風險處置的操作人、目標和結果。
