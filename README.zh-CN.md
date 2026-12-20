@@ -6,7 +6,7 @@
 
 **开源、自托管的 AI 服务器运维工作台。**
 
-问一句，带着证据做决定。
+> `api-03` 上的 `/var/log` 使用率为什么涨到了 92%？先查清原因，改动前问我。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![最新稳定版](https://img.shields.io/github/v/release/easyshell-ai/easyshell?label=release&color=2ea44f)](https://github.com/easyshell-ai/easyshell/releases/latest)
@@ -17,27 +17,42 @@
 
 ---
 
-[快速开始](#快速开始) · [功能截图](#核心功能) · [主机列表与集群](#4-主机列表与集群) · [中文文档](https://docs.easyshell.ai/zh-cn/)
+[快速开始](#快速开始) · [核心功能](#核心功能) · [主机列表与集群](#4-主机列表与集群) · [中文文档](https://docs.easyshell.ai/zh-cn/) · [工程博客](https://easyshell.ai/zh/blog)
 
-## 看一个排查场景
+## 在 AI 对话里查清原因
 
-一台生产数据库主机的磁盘占用比昨天高了。还在涨吗？发生了什么变化？交班前，有哪些事需要下一班继续确认？在 EasyShell，排查从这样一句问题开始。
+在对话里选中 `api-03`。这个例子中，日志卷已用 92 GiB，其中 `gateway/access.log` 就占了 60 GiB，已经六天没有轮转。再看 `logrotate -d` 的输出，`/etc/logrotate.d/gateway-old` 里有一条重复规则。
+
+AI 建议停用重复规则，轮转日志，再压缩已关闭的日志文件。你可以对照证据逐项核实方案。**Plan 模式用于规划，不代表你已授权执行修复。**
 
 <p align="center">
-  <img src="docs/images/ai-chat.png" alt="EasyShell AI 对话调查 db-prod-01 磁盘增长：工具调用、子 Agent、任务清单、人工审批与项目笔记" width="100%" />
+  <img src="docs/images/v208/ai-chat.webp" alt="在 AI 对话里排查 api-03 的磁盘占用" width="100%" /><br />
+  <sub>AI 对话中的磁盘排查示例。本文截图均使用英文界面和模拟生成的英文示例数据。</sub>
 </p>
 
-<p align="center"><sub>模拟环境中的 AI 对话：通过工具调用、子 Agent、任务清单、人工审批与项目笔记调查 db-prod-01 的磁盘增长。</sub></p>
+## 2.0.8 的 AI 运维：下次再告警，哪些操作可以自动执行？
 
-## 为什么选择 EasyShell？
+在对话里创建运维计划，选好主机和告警阈值。开启「AI 唤醒」后，告警可以触发 AI 调查。AI 会查看最新监控数据，查明原因后提出修复方案。你可以核对目标主机，展开脚本看它会处理哪些文件，或点击「询问方案」再决定。
 
-值班时，花时间的常常是把线索凑齐。指标在主机面板里，昨晚的巡检报告里有第一个异常，同事还记得上次用过一份脚本。EasyShell 把这些资料和工具放进一个开源、自托管的工作台，供管理多台 Linux 服务器的团队使用。
+- **允许一次**：只批准这次执行。脚本执行成功不等于故障恢复。EasyShell 会独立复测，重新采样并在运维记录里列出修复前后的使用率。复测通过后，方案可以留作经验，下次执行仍需授权。
+- **始终允许**：仅适用于符合条件的方案，且要等复测通过后，长期授权才生效。相同故障再次出现时，只有主机身份、脚本版本和监控条件都与授权一致，才可以自动修复。你可以随时撤销授权。
 
-**从对话开始，把这次用得上的资料带进来。** 选好要查的主机，就可以直接提问。[v2.0.5](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5) 的输入框 `+` 菜单可以给单条消息附加文件，或选用知识库、Skills 和 MCP 连接。团队可以复用工作台里共享的知识和扩展；MCP 调用限于符合条件的只读工具，并遵循已配置的审批规则。遇到多步骤排查，工具调用、任务清单和子任务进度也能在对话里看到。
+<p align="center">
+  <img src="docs/images/v208/ai-ops.webp" alt="api-03 等主机的 AI 运维记录" width="100%" /><br />
+  <sub>运维记录分别列出故障状态和修复结果。</sub>
+</p>
 
-**先看依据，再决定要不要改。** 在主机安全台账查看观测证据、AI 评估和处置历史；需要亲自核实时，可以并排打开多台主机的终端和文件面板。反复执行的操作可以做成带版本的工作流，按需加上人工审批。对话中按风险策略需要确认的操作，可以先查看方案，再决定是否执行。
+## 从对话到主机，谁负责什么？
 
-**让这次做过的事，下次用得上。** 好用的脚本可以存入脚本库，也可以从官方脚本市场选一份运维手册，另存为本地副本再修改。项目笔记、巡检报告、任务结果和审批记录留在工作台，下一班能看到查过什么、还有什么待确认。这就是 EasyShell 想做的事：**人通过对话发起排查，AI 用得上团队已有的工具和经验，做完的工作也有据可查。**
+**渐进式工具发现。** 模型根据排查进展查找并加载工具。从磁盘用量追问到日志轮转时，会话会保留已选工具，按需补充新工具。找到工具并不意味着获得执行权限。
+
+**Server 和 Agent 分工。** Server 在下发前检查执行模式、目标范围、权限和审批。主机上的 Go Agent 采集指标，执行下发的任务并回传输出。Server 保存执行记录，交班时能对照方案查清实际做了什么。
+
+## 2.0.7 性能基准：100 个 Linux 容器
+
+EasyShell 主控的四个服务共用 2 vCPU、2 GiB 内存。另有 100 个 Linux 容器，每个运行一个 Agent。18 次空闲采样中，100 个 Agent 均在线。主机列表请求延迟为 P50 783 毫秒、P95 1456 毫秒。一次只读查询 `df -h` 在 **100/100** 个目标上成功，整项任务耗时 **25.917 秒**。这项测试不计故障定位、修复或复测耗时。
+
+[查看测试方法、完整报告和原始数据](https://easyshell.ai/zh/benchmarks/easyshell-2-0-7-rca-100)
 
 ## 快速开始
 
@@ -55,7 +70,7 @@
 curl -fsSL https://easyshell.ai/install.sh | bash
 ```
 
-打开 `http://localhost:18880/setup`，按[安装指南](https://docs.easyshell.ai/zh-cn/getting-started/quick-start/)读取私有设置令牌、创建首个账号。**没有默认账号。** 接入一台测试主机、配置 AI 模型，然后在 AI 对话中选中主机，切换到 **Plan** 模式试试：
+在私密终端执行 `easyshell token` 读取一次性设置令牌。打开 `http://localhost:18880/setup`，按[安装指南](https://docs.easyshell.ai/zh-cn/getting-started/quick-start/)输入令牌、创建首个账号。**没有默认账号。** 接入一台测试主机、配置 AI 模型，然后在 AI 对话中选中主机，切换到 **Plan** 模式试试：
 
 > 查看所选主机最近一次磁盘使用率，标出超过 85% 的文件系统。不做任何变更。
 
@@ -65,32 +80,22 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 ### 知识库
 
+通过输入框的 `+` 菜单给单条消息附加文件，或选用知识库、Skills 和 MCP 连接。MCP 调用限于符合条件的只读工具，遵循已配置的审批规则。对话里可以跟踪子任务，把调查结论写进项目笔记。
+
 <p align="center">
-  <img src="docs/images/knowledge-library-zh.png" alt="EasyShell 知识库界面，展示团队共享知识库和故障排查手册中的演示条目" width="92%" />
+  <img src="docs/images/v208/knowledge.webp" alt="EasyShell 知识库" width="92%" />
 </p>
 
 ### 1. 主机安全、审批与审计
 
 主机安全台账保存风险级别、观测证据、AI 评估和处置历史。脚本下发按风险分级，低风险任务可以自动执行，适用的 AI 操作可显式配置自动确认。工作流支持单独的人工审批步骤。具体执行限制见 [SECURITY.md](./SECURITY.md)。
 
-<p align="center">
-  <img src="docs/images/security.png" alt="主机安全台账：风险级别、处置状态和最近发现时间" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/security-finding.png" alt="主机风险详情：目标主机、AI 评估和修复方案" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/security-finding-evidence.png" alt="主机风险详情：观测证据、验证结论和处置历史" width="92%" />
-</p>
-
 ### 2. 工作流引擎
 
 把重复的运维步骤放到可视化画布上，组合脚本、条件分支、AI 分析、通知与人工审批。已发布的工作流有版本，每次运行都可以按步骤回看结果。详见[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)。
 
 <p align="center">
-  <img src="docs/images/workflows.png" alt="EasyShell 工作流编辑器：零停机发布 DAG、审批闸门与健康检查分支" width="92%" />
+  <img src="docs/images/v208/workflows.webp" alt="工作流编辑器中的磁盘容量检查流程" width="92%" />
 </p>
 
 ### 3. 多主机终端与文件管理
@@ -98,11 +103,11 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 多主机终端和文件工作台最多并排打开十台主机。Web 终端支持多标签页和缓冲区搜索，无需安装本地 SSH 客户端。每台主机有独立的文件面板，支持批量选择、上传下载和跨主机传输。
 
 <p align="center">
-  <img src="docs/images/terminal-workspace.png" alt="多主机终端工作台：在同一页面并排打开两台主机的终端" width="92%" />
+  <img src="docs/images/v208/terminal.webp" alt="浏览器中的终端工作台" width="92%" />
 </p>
 
 <p align="center">
-  <img src="docs/images/file-workspace.png" alt="多主机文件工作台：并排查看文件并进行批量选择" width="92%" />
+  <img src="docs/images/v208/files.webp" alt="主机文件管理器" width="92%" />
 </p>
 
 ### 4. 主机列表与集群
@@ -110,32 +115,22 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 在表格或卡片视图中查看受管主机。按主机名、IP、集群或在线状态筛选，并查看 CPU、内存、磁盘趋势和最近心跳。支持逐台添加、CSV 批量导入以及主机 Agent 的部署和升级。
 
 <p align="center">
-  <img src="docs/images/host-management.png" alt="主机列表：搜索、集群筛选、在线状态及 CPU、内存和磁盘趋势" width="92%" />
+  <img src="docs/images/v208/hosts.webp" alt="受管主机列表" width="92%" />
 </p>
 
 按环境或服务分组，在集群页查看成员数量、在线状态和资源概况。
 
-<p align="center">
-  <img src="docs/images/clusters.png" alt="集群管理：生产、边缘和预发布集群的在线主机与资源概况" width="92%" />
-</p>
-
 **规则引擎。** 按操作系统、CPU、内存、磁盘容量、主机标签或 Shell 输出自动归类。条件组可嵌套，并分别选择「满足全部」或「满足任一」。发布前先预览谁会加入或移出；计划或手工刷新后，可在刷新记录里核实实际变更。[查看规则引擎用法](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
 
-<p align="center">
-  <img src="docs/images/rule-engine-preview-zh.png" alt="规则集群预览：嵌套条件、预计加入与移出、保留和待核实主机" width="92%" />
-</p>
+### 5. 运维仪表板
 
-### 5. 仪表板与 Game View
-
-在仪表板上看主机健康、任务执行、待处置风险和待审批事项。切换到 Game View，可以按集群查看哪些主机需要关注。
+在仪表板上看主机健康、任务执行、待处置风险和待审批事项。
 
 <p align="center">
-  <img src="docs/images/dashboard-overview.png" alt="运维仪表板：主机健康、任务活动、主机风险和集群概况" width="92%" />
+  <img src="docs/images/v208/dashboard.webp" alt="EasyShell 运维仪表板" width="92%" />
 </p>
 
-<p align="center">
-  <img src="docs/images/dashboard-game-view.png" alt="Game View：用布局展示主机、集群和告警状态" width="92%" />
-</p>
+另可切换到 **Game View**，按集群查看哪些主机需要关注。
 
 ### 6. 脚本库与 AI 脚本助手
 
@@ -143,26 +138,24 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 AI 脚本工作台是一个双栏编辑器，你只需用自然语言描述需求，AI 即可针对目标操作系统生成（或修改）Shell 脚本。支持实时流式输出，内置差异比对视图（Diff View）精准定位改动，并提供中文摘要解释修改内容。
 
-<p align="center">
-  <img src="docs/images/script-library.png" alt="脚本库：可复用的 Shell 脚本、版本和模板" width="92%" />
-</p>
+也可以从官方脚本市场选择一份运维手册，另存为本地副本后修改。
 
 **工作流程：**
 1. **描述** —— 用自然语言描述需求，选择目标操作系统
 2. **生成** —— AI 实时生成脚本草稿
 3. **审查** —— 内置差异比对视图高亮显示所有变更；摘要标签解释修改内容
-4. **应用** —— 一键保存至脚本库或立即下发执行
+4. **应用** —— 保存至脚本库，或在通过权限检查和必要的审批后下发执行
 
 ### 7. AI 任务编排
 
-> “检查所有主机的磁盘和内存，标记占用超过 80% 的项，并给出修复建议。” —— 已完成。
+> 检查所选主机的磁盘和内存，标记占用超过 80% 的项，并给出修复建议。
 
 AI 可以结合主机上下文调查问题，并起草排查计划。需要运行脚本时，请按当前模式和风险策略处理。
 
 **工作流程：**
 1. **指令** —— 在 AI 对话中描述高层级运维目标（如「检查所有主机磁盘使用率」）
 2. **规划** —— AI 将目标拆解为多步执行计划（探索 → 分析 → 报告）
-3. **执行** —— 脚本并行分发至目标主机，结果自动收集
+3. **执行** —— 在授权范围内并行下发脚本，自动收集各台主机的结果
 4. **报告** —— AI 生成包含风险评估和操作建议的结构化分析报告
 
 ### 8. AI 定时巡检
@@ -170,10 +163,6 @@ AI 可以结合主机上下文调查问题，并起草排查计划。需要运�
 > **定时任务 → 脚本执行 → AI 智能分析 → 智能告警** —— AI 分析输出结果并自主决策是否告警。
 
 通过 Cron 表达式安排巡检任务，并从内置脚本库中选择脚本。EasyShell 按计划将脚本分发至 Agent，收集输出内容（磁盘、内存、服务、日志），交由 AI 模型进行智能分析，**由 AI 判断是否需要告警** —— 只在真正需要关注时才推送通知。
-
-<p align="center">
-  <img src="docs/images/ai-inspection.png" alt="巡检报告列表：巡检范围、报告状态和通知结果" width="92%" />
-</p>
 
 **工作流程：**
 1. **配置** —— Cron 表达式 + 脚本（从脚本库选择或自定义）+ AI 分析提示词 + 通知规则
@@ -201,14 +190,10 @@ AI 可以结合主机上下文调查问题，并起草排查计划。需要运�
 当你下发脚本时，EasyShell 会从每个 Agent 实时流式传输输出内容。彩色日志、时间戳和按主机筛选功能，让你能即时发现问题 —— 无需再等待批处理任务完成。
 
 <p align="center">
-  <img src="docs/images/task-center.png" alt="任务中心：运行中、成功、失败、超时和等待审批的任务" width="92%" />
+  <img src="docs/images/v208/tasks.webp" alt="任务中心的执行记录" width="92%" />
 </p>
 
 审计日志可查询任务下发、审批、风险处置等事件，查看操作人、目标和结果。
-
-<p align="center">
-  <img src="docs/images/audit-log.png" alt="审计日志：操作人、动作、资源和结果" width="92%" />
-</p>
 
 ## 工作流细节
 
@@ -252,7 +237,7 @@ AI 可以结合主机上下文调查问题，并起草排查计划。需要运�
 `approval` 还有一个 `mode: "human-confirm"` 配置变体——更轻的「仅确认」闸门，复用同一张审批行、
 同一套挂起/恢复状态机，而不是另造第二套机制。
 
-#### 节点之间如何传参（这次的重点）
+#### 节点之间如何传参
 
 编辑器里不需要背路径。所有模板、参数、映射、条件字段右侧都有**变量选择器**，按「工作流入参 /
 上游节点 / 输出别名」分组，只列出当前节点真正能读到的祖先变量。选中即插入：
@@ -366,8 +351,6 @@ attempt、关联 Task，并对该节点做一次**试运行**（不重跑整条�
 
 #### 当前边界
 
-2.1 交付的是「开始/结束契约 + 十二类节点 + 变量选择器 + IF/ELSE 真实门控 + LLM/结构化输出 +
-问题分类器 + JS/Python 数据沙箱 + 运行试运行」。
 以下仍**未实现**，规划前请先看：cron / webhook 触发器、HTTP 请求节点、并行 fan-out/fan-in、
 子工作流、循环、artifact 存储、secret 注入、dry-run / replay、跨实例调度。单节点试运行已在运行
 详情页接入，但它只适用于已经存在的 run。
@@ -426,7 +409,7 @@ cd ~/easyshell
 | **运维操作** | 脚本库、批量执行、实时流式日志、集成文件管理器的 Web SSH 终端、**工作流引擎**（可视化 DAG 画布、节点传参、失败策略、人工审批、运行监控） |
 | **基础设施** | 主机管理、实时监控、集群分组、Agent 自动部署 |
 | **系统管理** | 用户管理、系统配置、AI 模型设置（OpenAI / Gemini / Copilot / 自定义）、风险控制 |
-| **平台特性** | 国际化（中/英）、深色/浅色主题、响应式设计、审计日志 |
+| **平台特性** | 多语言界面、深色/浅色主题、响应式设计、审计日志 |
 
 ---
 
@@ -436,7 +419,7 @@ cd ~/easyshell
 ┌──────────────┐       HTTP/WS        ┌──────────────────┐
 │  EasyShell   │◄─────────────────────►│   EasyShell      │
 │    Agent     │  register / heartbeat │     Server       │
-│  (Go 1.24)  │  script exec / logs   │ (Spring Boot 3.5)│
+│  (Go 1.26)   │  script exec / logs   │ (Spring Boot 4.2)│
 └──────────────┘                       └────────┬─────────┘
                                                 │
                                        ┌────────┴─────────┐
@@ -449,10 +432,10 @@ cd ~/easyshell
 
 | 组件 | 技术 |
 |-----------|-----------|
-| Server | Java 17, Spring Boot 3.5, Gradle, JPA/Hibernate, Spring AI, Spring Security |
-| Agent | Go 1.24, 单一二进制文件, 零运行时依赖 |
-| Web | React 19, TypeScript, Vite 7, Ant Design 6 |
-| Database | MySQL 8.0 |
+| Server | Java 17, Spring Boot 4.2, Gradle, JPA/Hibernate, Spring AI, Spring Security |
+| Agent | Go 1.26, 单一二进制文件, 零运行时依赖 |
+| Web | React 19, TypeScript, Vite 8, Ant Design 6 |
+| Database | MySQL 8.4 |
 | Cache | Redis 7 |
 
 ## 项目结构

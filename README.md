@@ -5,9 +5,10 @@
 <h1 align="center">EasyShell</h1>
 
 <p align="center">
-  <strong>The open-source, self-hosted AI workspace for server operations.</strong><br />
-  Start with a question. Decide with evidence.
+  <strong>An open-source, self-hosted AI workspace for Linux server operations.</strong>
 </p>
+
+> Why is `/var/log` at 92% on `api-03`? Check the evidence and ask before making changes.
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
@@ -21,40 +22,49 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#4-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a>
+  <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#4-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a> · <a href="https://easyshell.ai/blog">Engineering blog</a>
 </p>
+
+## Start the investigation in chat
+
+Select `api-03` in AI Chat. In this example, `gateway/access.log` alone accounts for 60 GiB of the 92 GiB in use. The log hasn't rotated in six days. The output of `logrotate -d` points to a duplicate rule in `/etc/logrotate.d/gateway-old`.
+
+The assistant proposes disabling the duplicate rule, rotating the log and compressing the closed file. Review the evidence and the proposed change together. **Plan mode does not authorize a repair.**
+
+<p align="center">
+  <img src="docs/images/v208/ai-chat.webp" alt="AI Chat investigating disk usage on api-03" width="100%" /><br />
+  <sub>Disk usage investigation in AI Chat. All screenshots use an English interface and synthetic sample data.</sub>
+</p>
+
+## AI Operations in 2.0.8: when the alert comes back
+
+Create an operations plan in chat and choose the host and alert threshold. When the alert fires with AI wake-ups enabled, the assistant checks fresh evidence before proposing a repair. Check the target host, expand the script or select **Ask about the proposal** before deciding.
+
+- **Allow once** approves this run only. EasyShell independently measures disk usage again and records the before and after readings. A successful script exit alone doesn't establish recovery. A verified repair can inform the next investigation, but the approval expires with this run.
+- **Always allow** is available for eligible repairs and takes effect only after a successful retest. If the same issue recurs, automatic repair requires a matching host identity, script version and monitoring conditions. You can revoke the authorization at any time.
+
+<p align="center">
+  <img src="docs/images/v208/ai-ops.webp" alt="AI Operations records for api-03 and other hosts" width="100%" /><br />
+  <sub>Operations records track incident status separately from repair outcome.</sub>
+</p>
+
+## How chat reaches a host
+
+**Progressive tool discovery.** The model finds and loads tools as the investigation develops. A follow-up about log rotation can reuse tools already selected in this session. Finding a tool gives the model a way to request an action, not permission to carry it out.
+
+**Server and Agent.** The Server checks the execution mode, target scope, permissions and required approvals before dispatch. The Go Agent on the host collects metrics, runs dispatched jobs and returns output. The Server keeps the execution record so the next person on call can compare the proposed fix with what actually happened.
 
 <a name="benchmark-100-managed-rca-containers"></a>
 
-## Performance benchmark: 100 Linux containers
+## Performance benchmark: 100 Linux containers on 2.0.7
 
 We ran one Agent in each of **100 Linux containers** and connected them to one
 EasyShell 2.0.7 controller with **2 vCPUs / 2 GiB of RAM**. All 100 were online
 in each of 18 idle checks, with host-list latency at **783 ms P50 / 1456 ms P95**.
 One read-only disk usage query (`df -h`) succeeded on **100/100 targets**,
-with whole-task completion in **25.917 s**.
+with whole-task completion in **25.917 s**. This measures a read-only task, not the time to diagnose, repair or retest an incident.
 
 [Read the full benchmark, methodology, and source data](https://easyshell.ai/benchmarks/easyshell-2-0-7-rca-100)
-
-## See it in action
-
-A production database host is using more disk than it did yesterday. Is it still growing? What changed, and what should the next person on call check? In EasyShell, the investigation starts with that question.
-
-<p align="center">
-  <img src="docs/images/ai-chat.png" alt="EasyShell AI chat using tools, a delegated subagent, session tasks, a human approval gate, and project notes to investigate disk growth on db-prod-01" width="100%" />
-</p>
-
-<p align="center"><sub>AI Chat in a synthetic demo environment: tool calls, a delegated subagent, session tasks, a human approval gate, and project notes for a disk-growth investigation.</sub></p>
-
-## Why EasyShell?
-
-When you're on call, the slow part is often getting the whole picture. The host dashboard has the metrics, last night's inspection has the first clue, and someone remembers a runbook that helped last time. EasyShell brings those pieces together in an open-source, self-hosted workspace for teams running Linux servers.
-
-**Start in chat with the context this question needs.** Select the relevant hosts and ask the assistant to look into the issue. With [v2.0.5](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5), the `+` menu lets you attach a file or select knowledge bases, Skills, and MCP connections for a single message. The team can reuse the knowledge and extensions it shares across the workspace; MCP calls are limited to eligible read-only tools and follow the configured approval rules. During longer investigations, you can follow tool calls, checklist progress, and delegated subtasks in the conversation.
-
-**Follow the evidence before deciding what changes.** Host Security keeps observations, AI assessments, and disposition history together. When you need a closer look, open terminals or browse files on multiple hosts side by side. When you need to repeat a procedure, make it a versioned workflow with explicit approval steps where needed. Proposed chat actions that require confirmation under your risk policy can wait for your review.
-
-**Give the next investigation a head start.** Keep a useful script in the library, or start from an official Script Market runbook and adapt a local copy. Project notes, inspection reports, task results, and approval records give the next person on call something to work from. That's the idea behind EasyShell: **chat is where people ask; the workspace holds the tools and records that make the answer useful.**
 
 ## Quick Start
 
@@ -74,13 +84,13 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 The installer prepares Docker when needed, pulls the verified 2.0 release, creates the private secrets volume, starts the stack, and prints the setup URL.
 
-Open the setup page and create the first account. Read the one-time setup token with:
+Read the one-time setup token in a private terminal:
 
 ```bash
 easyshell token
 ```
 
-Then open the setup page and enter your own username/password:
+Then open the setup page and enter the token, your chosen username and password:
 
 ```text
 http://localhost:18880/setup
@@ -94,43 +104,19 @@ There is no default account. If the CLI is not available yet, use `docker exec e
 
 ---
 
-<p align="center">
-  <img src="docs/images/easyshell-tour.gif" alt="EasyShell product tour: dashboard, Game View, AI chat, knowledge base, host security, hosts, terminal, files, workflows, inspections and audit" width="100%" />
-</p>
-
-<p align="center"><sub>Screenshots show a synthetic demo environment with documentation-range addresses.</sub></p>
-
-## What's new in 2.0
-
-- **Host security as a first-class workspace** — a risk register with evidence, disposition history, remediation plans, and references.
-- **Workflow engine** — versioned runbooks with conditions, AI analysis, human approval gates, and auditable runs.
-- **Multi-host terminal and file workspace** — up to ten hosts side by side, with per-host file browsers and transfer.
-- **AI chat as the operations workspace** — live host context, plans, scripts, and approvals in one conversation.
-- **Game View** — the fleet floorplan that turns health, cluster, and attention data into a spatial view.
-
 ## Product Tour
 
 ### Knowledge Base
 
+Use the `+` menu to attach a file or select knowledge bases, Skills and MCP connections for one message. MCP calls are restricted to eligible read-only tools and follow the configured approval rules. Track delegated tasks in chat and save findings in project notes.
+
 <p align="center">
-  <img src="docs/images/knowledge-library-en.png" alt="EasyShell Knowledge Base showing shared libraries and sample incident runbooks" width="92%" />
+  <img src="docs/images/v208/knowledge.webp" alt="EasyShell knowledge base" width="92%" />
 </p>
 
 ### 1. Host security and evidence
 
-Host security is not a scanner bolted onto a dashboard. It is a working risk register: every finding carries its host generation, evidence, severity rationale, disposition history, references, and a remediation path. AI can investigate, verify, and prepare a fix; humans decide what gets executed.
-
-<p align="center">
-  <img src="docs/images/security.png" alt="EasyShell host security risk register with severity, disposition and last-seen evidence" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/security-finding.png" alt="EasyShell risk detail with target host, AI severity rationale, observed issue and remediation plan" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/security-finding-evidence.png" alt="EasyShell risk evidence with command output, observations and disposition history" width="92%" />
-</p>
+The risk register brings together findings, severity rationale, references and proposed repairs.
 
 - Risk detail keeps the target host, generation, and online state attached to the finding.
 - The risk detail distinguishes observed facts from AI assessment.
@@ -142,7 +128,7 @@ Host security is not a scanner bolted onto a dashboard. It is a working risk reg
 Build a reusable runbook on the canvas with scripts, conditions, AI analysis, notifications, and human approval steps. Published workflows are versioned, and run history lets you review results by step.
 
 <p align="center">
-  <img src="docs/images/workflows.png" alt="EasyShell workflow editor showing a versioned zero-downtime release DAG with an approval gate and health-check branch" width="92%" />
+  <img src="docs/images/v208/workflows.webp" alt="Disk capacity review in the workflow editor" width="92%" />
 </p>
 
 ### 3. Multi-host terminal and files
@@ -150,11 +136,11 @@ Build a reusable runbook on the canvas with scripts, conditions, AI analysis, no
 Open up to ten hosts side by side. Use the terminal to work across hosts and track their output. The file workspace gives each host its own browser, with batch selection and cross-host transfer.
 
 <p align="center">
-  <img src="docs/images/terminal-workspace.png" alt="EasyShell multi-host terminal workspace with two live terminals side by side" width="92%" />
+  <img src="docs/images/v208/terminal.webp" alt="Browser terminal workspace" width="92%" />
 </p>
 
 <p align="center">
-  <img src="docs/images/file-workspace.png" alt="EasyShell multi-host file workspace with per-host file managers and multi-file selection" width="92%" />
+  <img src="docs/images/v208/files.webp" alt="Host file browser" width="92%" />
 </p>
 
 ### 4. Hosts and clusters
@@ -162,43 +148,29 @@ Open up to ten hosts side by side. Use the terminal to work across hosts and tra
 Browse the host list in table or card view. Search by hostname or IP, filter by cluster or status, and check CPU, memory, disk trends, and the last heartbeat. Onboard servers individually or import them in bulk from CSV.
 
 <p align="center">
-  <img src="docs/images/host-management.png" alt="EasyShell host list with search, cluster filters, host status, and CPU, memory, and disk trends" width="92%" />
+  <img src="docs/images/v208/hosts.webp" alt="Managed hosts in EasyShell" width="92%" />
 </p>
 
 Group hosts by environment or service. The cluster view shows member counts, online status, and a resource summary for each group.
 
-<p align="center">
-  <img src="docs/images/clusters.png" alt="EasyShell cluster overview with production, edge, and staging groups and their resource summaries" width="92%" />
-</p>
-
 **Rule engine.** Create a rule cluster to group hosts automatically by operating system, CPU, memory, disk capacity, host tags, or Shell output. Combine conditions into nested all/any groups, preview who would join or leave, and review what actually changed after a scheduled or manual refresh. [Read the rule engine guide](https://docs.easyshell.ai/guides/rule-engine/).
 
-<p align="center">
-  <img src="docs/images/rule-engine-preview-en.png" alt="Rule cluster impact preview with nested conditions and expected membership changes" width="92%" />
-</p>
+### 5. Operations dashboard
 
-### 5. Dashboard and Game View
-
-The operations dashboard puts fleet health, task throughput, unresolved risk, and pending approvals on one screen. **Game View** turns the same live data into a spatial floorplan, so you can see which team, cluster, or host needs attention at a glance.
+The operations dashboard puts fleet health, task throughput, unresolved risk and pending approvals on one screen.
 
 <p align="center">
-  <img src="docs/images/dashboard-overview.png" alt="EasyShell operations dashboard with fleet health, task activity, security posture and cluster coverage" width="92%" />
+  <img src="docs/images/v208/dashboard.webp" alt="EasyShell operations dashboard" width="92%" />
 </p>
 
-<p align="center">
-  <img src="docs/images/dashboard-game-view.png" alt="EasyShell Game View: live fleet floorplan with hosts, clusters and attention states" width="92%" />
-</p>
+Switch to **Game View** for a separate floorplan of the hosts and clusters that need attention.
 
 ### 6. Script library and task history
 
-Save scripts and templates for recurring work. Use the Task Center to check execution status and open the results for each target host.
+Save scripts and templates for recurring work, or adapt a local copy of a runbook from the Script Market. Use the Task Center to check execution status and open the results for each target host.
 
 <p align="center">
-  <img src="docs/images/script-library.png" alt="EasyShell script library with reusable scripts, templates, and version information" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/task-center.png" alt="EasyShell Task Center with running, failed, successful, and pending-approval tasks" width="92%" />
+  <img src="docs/images/v208/tasks.webp" alt="Task Center execution history" width="92%" />
 </p>
 
 - Script library with templates, versioning, and target selection.
@@ -208,14 +180,6 @@ Save scripts and templates for recurring work. Use the Task Center to check exec
 ### 7. Scheduled inspections and audit
 
 Scheduled AI inspections analyze host output and turn it into a report. Audit events record who did what, to which resource, from where, and whether it succeeded.
-
-<p align="center">
-  <img src="docs/images/ai-inspection.png" alt="EasyShell inspection reports with host scope, report status, and notification results" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/audit-log.png" alt="EasyShell audit log with user, action, resource, IP address, result and time" width="92%" />
-</p>
 
 ---
 
@@ -289,10 +253,10 @@ For production, terminate TLS in an operator-managed reverse proxy, expose only 
 
 | Component | Technology |
 |---|---|
-| Server | Java 17, Spring Boot 4.1, Spring AI, Spring Security, Flyway |
+| Server | Java 17, Spring Boot 4.2, Spring AI, Spring Security, Flyway |
 | Agent | Go 1.26, single binary, zero runtime dependencies |
 | Web | React 19, TypeScript, Vite 8, Ant Design 6 |
-| Data | MySQL 8.0, Redis 7 |
+| Data | MySQL 8.4, Redis 7 |
 
 ## Project Structure
 

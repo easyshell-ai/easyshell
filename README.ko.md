@@ -6,7 +6,7 @@
 
 **오픈소스 셀프 호스팅 AI 서버 운영 작업 공간.**
 
-질문으로 시작하고, 근거를 바탕으로 결정하세요.
+> `api-03`에서 `/var/log` 사용률이 왜 92%까지 올랐어? 근거를 보여 주고, 변경하기 전에 먼저 물어봐.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
@@ -16,13 +16,42 @@
 
 ---
 
-## 왜 EasyShell인가?
+[빠른 시작](#빠른-시작) · [핵심 기능](#핵심-기능) · [기술 블로그(영어)](https://easyshell.ai/blog)
 
-EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한 작업 공간입니다. AI 채팅으로 조사를 시작하고 호스트 상태, 점검 보고서, 재사용 가능한 스크립트를 바탕으로 다음 조치를 결정합니다. 작업 결과와 승인 기록은 후속 조사와 인수인계에 활용할 수 있습니다.
+## AI 채팅에서 원인 찾기
+
+채팅에서 `api-03`을 선택합니다. 이 예에서는 사용 중인 92 GiB 가운데 `gateway/access.log` 파일 하나가 60 GiB를 차지합니다. 마지막으로 로그를 순환한 지 6일이 지났습니다. `logrotate -d` 출력에서 `/etc/logrotate.d/gateway-old`에 중복 규칙이 있는 것을 확인할 수 있습니다.
+
+AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝난 파일을 압축하자고 제안합니다. 수집한 근거와 제안 내용을 대조해 보세요. **Plan 모드에서 계획을 세우는 것만으로는 복구 작업을 실행할 권한이 생기지 않습니다.**
 
 <p align="center">
-  <img src="docs/images/ai-chat.png" alt="도구 호출, 하위 에이전트, 작업 목록, 승인, 프로젝트 노트로 db-prod-01의 디스크 증가를 조사하는 EasyShell AI 채팅" width="100%" />
+  <img src="docs/images/v208/ai-chat.webp" alt="AI 채팅에서 api-03의 디스크 사용량을 조사하는 화면" width="100%" /><br />
+  <sub>AI 채팅을 이용한 디스크 사용량 조사 예시입니다. 모든 화면은 영어로 표시되며 설명을 위해 만든 가상의 영문 데이터를 사용합니다.</sub>
 </p>
+
+## 2.0.8의 AI 운영: 같은 경보가 다시 울리면
+
+채팅에서 운영 감시 계획을 만들고 호스트와 경보 임계값을 지정하세요. 경보가 울릴 때 AI가 작동하도록 설정하면 AI가 최신 모니터링 자료를 바탕으로 원인을 분석하고 복구 방법을 제안합니다. 승인하기 전에 대상 호스트를 확인하고 스크립트를 펼쳐 보거나 제안에 대해 질문할 수 있습니다.
+
+- **한 번만 허용**: 이번 실행만 승인합니다. 스크립트가 정상 종료돼도 문제가 해결됐다고 단정할 수 없습니다. EasyShell은 실행 결과와 별개로 디스크 사용률을 다시 측정해 복구 전후의 값을 기록합니다. 검증된 방법은 다음 조사에 참고할 수 있지만 다시 실행하려면 새로 승인을 받아야 합니다.
+- **항상 허용**: 지속적인 권한 부여가 가능한 복구 방법에 한해 재검증을 통과한 뒤부터 적용됩니다. 같은 장애가 재발했을 때 호스트 식별 정보, 스크립트 버전, 모니터링 조건이 모두 승인 범위와 일치해야 자동으로 복구할 수 있습니다. 권한은 언제든지 철회할 수 있습니다.
+
+<p align="center">
+  <img src="docs/images/v208/ai-ops.webp" alt="api-03을 비롯한 여러 호스트의 AI 운영 기록" width="100%" /><br />
+  <sub>운영 기록에서 장애 상태와 복구 결과를 따로 확인할 수 있습니다.</sub>
+</p>
+
+## 채팅 요청이 호스트에 전달되는 과정
+
+**점진적 도구 탐색.** 모델은 조사가 진행되는 동안 필요한 도구를 찾아 불러옵니다. 디스크 사용량에 이어 로그 순환에 대해 질문해도 같은 세션에서 이미 선택한 도구를 계속 쓸 수 있습니다. 도구를 불러와도 실행 권한은 별도로 확인합니다.
+
+**Server와 Agent의 역할.** Server는 실행 모드, 대상 범위, 권한, 승인 여부를 확인한 뒤 작업을 보냅니다. 각 호스트의 Go 기반 Agent는 지표를 수집하고 전달받은 작업을 실행해 출력을 돌려줍니다. 다음 근무자는 Server에 남은 실행 기록을 보고 실제로 어떤 변경이 있었는지 확인할 수 있습니다.
+
+## 2.0.7 성능 측정: Linux 컨테이너 100개
+
+컨테이너마다 Agent를 하나씩 실행하고 서비스 4개가 2 vCPU와 메모리 2 GiB를 공유하는 EasyShell 컨트롤러에 연결했습니다. 유휴 상태에서 18회 측정하는 동안 매번 100개 모두 온라인이었습니다. 호스트 목록 요청의 응답 시간은 P50 783밀리초, P95 1456밀리초였습니다. 읽기 전용 조회 `df -h`는 **100/100**개 대상에서 성공했고 전체 작업에 **25.917초**가 걸렸습니다. 장애 진단, 복구, 재검증 시간은 측정하지 않았습니다.
+
+[측정 방법, 전체 보고서 및 원본 데이터 보기(영어)](https://easyshell.ai/benchmarks/easyshell-2-0-7-rca-100)
 
 ---
 
@@ -30,30 +59,22 @@ EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한
 
 ### 지식 베이스
 
+입력창의 `+` 메뉴에서 메시지별로 파일을 첨부하거나 지식 베이스, Skills, MCP 연결을 선택할 수 있습니다. MCP에서는 조건에 맞는 읽기 전용 도구만 호출할 수 있으며 설정된 승인 규칙이 적용됩니다.
+
 <p align="center">
-  <img src="docs/images/knowledge-library-en.png" alt="공유 라이브러리와 장애 대응 절차 예시가 표시된 EasyShell 지식 베이스" width="92%" />
+  <img src="docs/images/v208/knowledge.webp" alt="팀에서 공유하는 지식 베이스 목록" width="92%" />
 </p>
 
 ### 1. 호스트 보안과 조사 근거
 
 위험 목록에는 심각도, 관측 근거, AI 평가, 조치 이력이 남습니다. 스크립트 실행 전 확인 여부는 위험 수준과 설정에 따르며, 워크플로에 수동 승인 단계를 추가할 수 있습니다. 자세한 내용은 [SECURITY.md](./SECURITY.md)를 참고하세요.
 
-<p align="center">
-  <img src="docs/images/security.png" alt="호스트 보안 위험 목록과 조치 상태" width="92%" />
-</p>
-<p align="center">
-  <img src="docs/images/security-finding.png" alt="위험 상세: 대상 호스트, AI 평가, 해결 계획" width="92%" />
-</p>
-<p align="center">
-  <img src="docs/images/security-finding-evidence.png" alt="관측 근거, 검증 결과, 조치 이력" width="92%" />
-</p>
-
 ### 2. 시각적 워크플로
 
 캔버스에서 스크립트, 조건 분기, AI 분석, 알림, 수동 승인 단계를 조합합니다. 게시된 워크플로는 버전으로 관리되며 단계별 실행 결과를 확인할 수 있습니다. [워크플로 가이드(영어)](https://docs.easyshell.ai/guides/workflow/)를 참고하세요.
 
 <p align="center">
-  <img src="docs/images/workflows.png" alt="승인 단계와 상태 점검 분기가 있는 배포 워크플로 편집기" width="92%" />
+  <img src="docs/images/v208/workflows.webp" alt="디스크 용량 점검 워크플로 편집 화면" width="92%" />
 </p>
 
 ### 3. 멀티 호스트 터미널과 파일 관리
@@ -61,10 +82,10 @@ EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한
 브라우저에서 최대 10대의 호스트를 나란히 엽니다. 호스트마다 터미널과 파일 패널을 열 수 있으며, 파일 일괄 선택, 업로드·다운로드, 호스트 간 전송을 지원합니다.
 
 <p align="center">
-  <img src="docs/images/terminal-workspace.png" alt="여러 호스트의 터미널을 나란히 표시하는 작업 공간" width="92%" />
+  <img src="docs/images/v208/terminal.webp" alt="브라우저에서 연 호스트 터미널" width="92%" />
 </p>
 <p align="center">
-  <img src="docs/images/file-workspace.png" alt="호스트별 파일 목록과 다중 선택" width="92%" />
+  <img src="docs/images/v208/files.webp" alt="여러 호스트의 파일 관리 화면" width="92%" />
 </p>
 
 ### 4. 호스트 목록과 클러스터
@@ -72,62 +93,36 @@ EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한
 표 또는 카드에서 접속 상태와 CPU, 메모리, 디스크 사용 추이를 확인합니다. 클러스터와 상태로 필터링하고, CSV로 여러 호스트를 등록하거나 호스트 에이전트를 설치하고 업데이트할 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/host-management.png" alt="필터와 리소스 추이가 표시된 호스트 목록" width="92%" />
-</p>
-<p align="center">
-  <img src="docs/images/clusters.png" alt="클러스터별 호스트 수, 접속 상태, 리소스 요약" width="92%" />
+  <img src="docs/images/v208/hosts.webp" alt="관리 대상 호스트와 리소스 사용 현황" width="92%" />
 </p>
 
 **규칙 엔진.** 운영 체제, 하드웨어 용량, 호스트 태그 또는 Shell 출력으로 클러스터 멤버를 자동 분류합니다. 적용 전에 추가·제외될 호스트를 미리 보고 갱신 기록에서 실제 변경 사항을 확인할 수 있습니다. [사용 가이드(영어)](https://docs.easyshell.ai/guides/rule-engine/)
 
-### 5. 대시보드와 Game View
+### 5. 운영 대시보드
 
-호스트 상태, 작업, 미해결 위험을 한눈에 확인합니다. Game View에서는 주의가 필요한 호스트를 클러스터별로 파악할 수 있습니다.
+호스트 상태, 작업, 미해결 위험, 승인 대기 건수를 한눈에 확인합니다.
 
 <p align="center">
-  <img src="docs/images/dashboard-overview.png" alt="호스트, 작업, 위험을 보여 주는 운영 대시보드" width="92%" />
+  <img src="docs/images/v208/dashboard.webp" alt="호스트, 작업, 위험을 보여 주는 운영 대시보드" width="92%" />
 </p>
-<p align="center">
-  <img src="docs/images/dashboard-game-view.png" alt="호스트와 클러스터의 배치를 보여 주는 Game View" width="92%" />
-</p>
+
+**Game View**로 전환하면 클러스터별 배치도에서 주의가 필요한 호스트를 찾을 수 있습니다.
 
 ### 6. AI 스크립트 어시스턴트
 
-> 원하는 내용을 설명하세요. AI가 스크립트를 작성합니다. 차이점을 검토하고 클릭 한 번으로 적용하세요.
-
-AI 스크립트 워크벤치는 일상 언어로 요구사항을 설명하면 AI가 대상 OS에 맞는 쉘 스크립트를 생성하거나 수정해 주는 분할 패널 에디터입니다. 실시간 스트리밍으로 스크립트가 작성되는 과정을 볼 수 있으며, 내장된 diff 뷰가 변경 사항을 정확히 하이라이트합니다. 요약 탭에서는 수정된 내용을 한국어로 설명해 줍니다.
-
-<p align="center">
-  <img src="docs/images/script-library.png" alt="재사용 가능한 스크립트와 템플릿 라이브러리" width="92%" />
-</p>
-
-**작동 방식:**
-1. **설명** — 일상 언어로 요구사항을 작성하고 대상 OS를 선택
-2. **생성** — AI가 운영 환경에 즉시 적용 가능한 스크립트를 실시간으로 생성
-3. **검토** — 내장 diff 뷰가 모든 변경 사항을 하이라이트하고 요약 탭이 수정 내용을 설명
-4. **적용** — 클릭 한 번으로 스크립트 라이브러리에 저장하거나 즉시 배포
+요구 사항을 설명하고 대상 운영 체제를 선택하면 AI가 셸 스크립트 초안이나 수정안을 작성합니다. 분할 편집기에서 작성 과정을 실시간으로 보고, 변경 내역과 요약을 검토한 뒤 라이브러리에 저장할 수 있습니다. 배포하려면 권한 확인과 필요한 승인을 거쳐야 합니다.
 
 ### 7. AI 작업 오케스트레이션
 
-> "모든 호스트의 디스크와 메모리를 점검하고, 80%가 넘는 항목을 표시한 뒤 해결 방법을 제안해 줘." — 완료.
+> 선택한 호스트의 디스크와 메모리 사용률을 점검하고, 80%를 넘는 항목을 표시한 뒤 해결 방법을 제안해 줘.
 
-AI 채팅 인터페이스를 통해 높은 수준의 운영 목표를 전달할 수 있습니다. AI는 이를 다단계 실행 계획(탐색 → 분석 → 보고)으로 분해하고, 대상 호스트에 스크립트를 배포하고, 결과를 수집하며, 위험 평가와 실행 가능한 권장 사항이 포함된 구조화된 분석을 단 한 번의 대화로 제공합니다.
-
-**작동 방식:**
-1. **지시** — AI 채팅에서 높은 수준의 목표를 설명 (예: "모든 호스트의 디스크 점검")
-2. **계획** — AI가 목표를 다단계 실행 계획으로 분해 (탐색 → 분석 → 보고)
-3. **실행** — 스크립트가 대상 호스트에 병렬로 배포되고 결과가 자동으로 수집
-4. **보고** — AI가 위험 평가와 실행 가능한 권장 사항을 포함한 구조화된 분석을 제공
+AI가 조사를 여러 단계로 나눕니다. 스크립트가 필요한 경우 EasyShell은 허용된 범위에서 여러 호스트에 동시에 배포할 수 있습니다. AI는 수집한 결과를 바탕으로 위험을 평가하고 조치 방법을 제안합니다.
 
 ### 8. AI 예약 점검
 
 > **Cron → 스크립트 → AI 분석 → 지능형 알림** — AI가 출력을 분석하고 팀에 알림을 보낼지 자율적으로 결정합니다.
 
 cron 표현식으로 점검 작업을 예약하고 내장 스크립트 라이브러리에서 스크립트를 선택하세요. EasyShell은 일정에 따라 에이전트에 스크립트를 배포하고, 출력 결과(디스크, 메모리, 서비스, 로그)를 수집하여 AI 모델로 전송해 지능형 분석을 수행하며, **AI가 결과의 심각도를 판단하여** 조치가 필요한 경우에만 알림을 푸시합니다.
-
-<p align="center">
-  <img src="docs/images/ai-inspection.png" alt="AI 예약 점검 — Cron 기반 작업으로 AI가 출력을 분석하고 지능형 알림을 결정" width="90%" />
-</p>
 
 **작동 방식:**
 1. **구성** — cron 표현식 + 스크립트(라이브러리에서 선택 또는 직접 작성) + AI 분석 프롬프트 + 알림 규칙
@@ -155,14 +150,10 @@ cron 표현식으로 점검 작업을 예약하고 내장 스크립트 라이브
 스크립트를 배포하면 EasyShell이 모든 에이전트의 출력을 실시간으로 스트리밍합니다. 색상으로 구분된 로그, 타임스탬프, 호스트별 필터링으로 문제를 즉시 발견할 수 있습니다 — 배치 작업이 완료될 때까지 기다릴 필요가 없습니다.
 
 <p align="center">
-  <img src="docs/images/task-center.png" alt="작업 센터: 진행 상황, 실행 결과, 승인 대기" width="92%" />
+  <img src="docs/images/v208/tasks.webp" alt="작업 센터: 진행 상황, 실행 결과, 승인 대기" width="92%" />
 </p>
 
 감사 로그에서는 작업 실행, 승인, 위험 조치의 담당자, 대상 및 결과를 확인할 수 있습니다.
-
-<p align="center">
-  <img src="docs/images/audit-log.png" alt="담당자, 작업, 대상, 결과를 보여 주는 감사 로그" width="92%" />
-</p>
 
 ---
 
@@ -174,7 +165,17 @@ Docker를 직접 설정하지 않고 RainYun 클라우드 앱 스토어에서 Ea
 
 [![RainYun에서 EasyShell 배포](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
 
-### Docker Compose로 자체 호스팅
+### Linux에 설치하기
+
+새 Linux 호스트에서 다음 명령을 실행하세요.
+
+```bash
+curl -fsSL https://easyshell.ai/install.sh | bash
+```
+
+설치가 끝나면 비공개 터미널에서 `easyshell token`으로 일회용 설정 토큰을 확인하고 `http://localhost:18880/setup`에서 첫 계정을 만드세요. 기본 계정은 없습니다.
+
+### Docker Compose로 직접 배포하기
 
 ```bash
 git clone https://github.com/easyshell-ai/easyshell.git
@@ -208,7 +209,7 @@ docker compose up -d
 | **운영** | 스크립트 라이브러리, 일괄 실행, 실시간 스트리밍 로그, 파일 관리자가 포함된 웹 SSH 터미널, **워크플로 엔진**(시각적 DAG 캔버스, 노드 간 파라미터 전달, 실패 정책, 사용자 승인, 실행 모니터링) |
 | **인프라** | 호스트 관리, 실시간 모니터링, 클러스터 그룹화, 에이전트 자동 배포 |
 | **관리** | 사용자 관리, 시스템 구성, AI 모델 설정(OpenAI / Gemini / Copilot / Custom), 위험 제어 |
-| **플랫폼** | 다국어 지원(EN / ZH), 다크/라이트 테마, 반응형 디자인, 감사 로깅 |
+| **플랫폼** | 다국어 지원, 다크/라이트 테마, 반응형 디자인, 감사 로깅 |
 
 ---
 
@@ -218,7 +219,7 @@ docker compose up -d
 ┌──────────────┐       HTTP/WS        ┌──────────────────┐
 │  EasyShell   │◄─────────────────────►│   EasyShell      │
 │    Agent     │  register / heartbeat │     Server       │
-│  (Go 1.24)  │  script exec / logs   │ (Spring Boot 3.5)│
+│  (Go 1.26)   │  script exec / logs   │ (Spring Boot 4.2)│
 └──────────────┘                       └────────┬─────────┘
                                                 │
                                        ┌────────┴─────────┐
@@ -231,10 +232,10 @@ docker compose up -d
 
 | 구성 요소 | 기술 |
 |-----------|-----------|
-| 서버 | Java 17, Spring Boot 3.5, Gradle, JPA/Hibernate, Spring AI, Spring Security |
-| 에이전트 | Go 1.24, 단일 바이너리, 런타임 의존성 없음 |
-| 웹 | React 19, TypeScript, Vite 7, Ant Design 6 |
-| 데이터베이스 | MySQL 8.0 |
+| 서버 | Java 17, Spring Boot 4.2, Gradle, JPA/Hibernate, Spring AI, Spring Security |
+| 에이전트 | Go 1.26, 단일 바이너리, 런타임 의존성 없음 |
+| 웹 | React 19, TypeScript, Vite 8, Ant Design 6 |
+| 데이터베이스 | MySQL 8.4 |
 | 캐시 | Redis 7 |
 
 ## 프로젝트 구조
