@@ -156,6 +156,13 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 另可切换到 **Game View**，按集群查看哪些主机需要关注。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
+    <img src="docs/images/v208/light/game-view.webp" alt="Game View 按集群展示 10 台主机，并标出 CPU 使用率偏高的 worker-03。" width="92%" />
+  </picture>
+</p>
+
 ### 6. 脚本库与 AI 脚本助手
 
 > 描述需求，让 AI 起草脚本，检查差异后再决定是否执行。

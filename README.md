@@ -189,6 +189,13 @@ The operations dashboard puts fleet health, task throughput, unresolved risk and
 
 Switch to **Game View** for a separate floorplan of the hosts and clusters that need attention.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
+    <img src="docs/images/v208/light/game-view.webp" alt="Game View groups ten hosts by cluster and highlights high CPU usage on worker-03." width="92%" />
+  </picture>
+</p>
+
 ### 6. Script library and task history
 
 Save scripts and templates for recurring work, or adapt a local copy of a runbook from the Script Market. Use the Task Center to check execution status and open the results for each target host.

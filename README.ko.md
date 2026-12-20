@@ -132,6 +132,13 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
 
 **Game View**로 전환하면 클러스터별 배치도에서 주의가 필요한 호스트를 찾을 수 있습니다.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
+    <img src="docs/images/v208/light/game-view.webp" alt="Game View에서 호스트 10대를 클러스터별로 표시하고 CPU 사용률이 높은 worker-03을 강조합니다." width="92%" />
+  </picture>
+</p>
+
 ### 6. AI 스크립트 어시스턴트
 
 요구 사항을 설명하고 대상 운영 체제를 선택하면 AI가 셸 스크립트 초안이나 수정안을 작성합니다. 분할 편집기에서 작성 과정을 실시간으로 보고, 변경 내역과 요약을 검토한 뒤 라이브러리에 저장할 수 있습니다. 배포하려면 권한 확인과 필요한 승인을 거쳐야 합니다.

@@ -132,6 +132,13 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 
 **Game View** に切り替えると、注意が必要なホストをクラスターごとの配置図で確認できます。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
+    <img src="docs/images/v208/light/game-view.webp" alt="Game View で 10 台のホストをクラスター別に表示。CPU 使用率が高い worker-03 が強調されています。" width="92%" />
+  </picture>
+</p>
+
 ### 6. AI スクリプトアシスタント
 
 要件を伝えて対象 OS を選ぶと、AI がシェルスクリプトの草案や修正案を作成します。左右に分かれたエディターで作成中の内容、差分、変更点の要約を確認し、ライブラリに保存できます。ホストに配布する際は権限の確認と必要な承認を経ます。

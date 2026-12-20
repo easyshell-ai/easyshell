@@ -132,6 +132,13 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 
 也可以切換到 **Game View**，從配置圖找出各叢集中需要留意的主機。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
+    <img src="docs/images/v208/light/game-view.webp" alt="Game View 按叢集顯示 10 台主機，並標示 CPU 使用率偏高的 worker-03。" width="92%" />
+  </picture>
+</p>
+
 ### 6. AI 腳本助手
 
 描述需求並選取作業系統，AI 就會在雙欄編輯器中即時起草或修改 Shell 腳本。檢視差異與摘要後，可將腳本存入腳本庫，或在通過權限檢查和必要的核准後派送執行。
