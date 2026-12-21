@@ -32,10 +32,7 @@ Select `api-03` in AI Chat. In this example, `gateway/access.log` alone accounts
 The assistant proposes disabling the duplicate rule, rotating the log and compressing the closed file. Review the evidence and the proposed change together. **Plan mode does not authorize a repair.**
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
-    <img src="docs/images/v208/light/ai-chat.webp" alt="AI Chat investigating disk usage on api-03" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-chat.webp" alt="AI Chat investigating disk usage on api-03" width="100%" /><br />
   <sub>Disk usage investigation in AI Chat. All screenshots use an English interface and synthetic sample data.</sub>
 </p>
 
@@ -47,10 +44,7 @@ Create an operations plan in chat and choose the host and alert threshold. When 
 - **Always allow** is available for eligible repairs and takes effect only after a successful retest. If the same issue recurs, automatic repair requires a matching host identity, script version and monitoring conditions. You can revoke the authorization at any time.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
-    <img src="docs/images/v208/light/ai-ops.webp" alt="AI Operations records for api-03 and other hosts" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-ops.webp" alt="AI Operations records for api-03 and other hosts" width="100%" /><br />
   <sub>Operations records track incident status separately from repair outcome.</sub>
 </p>
 
@@ -117,10 +111,7 @@ There is no default account. If the CLI is not available yet, use `docker exec e
 Use the `+` menu to attach a file or select knowledge bases, Skills and MCP connections for one message. MCP calls are restricted to eligible read-only tools and follow the configured approval rules. Track delegated tasks in chat and save findings in project notes.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
-    <img src="docs/images/v208/light/knowledge.webp" alt="EasyShell knowledge base" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/knowledge.webp" alt="EasyShell knowledge base" width="92%" />
 </p>
 
 ### 1. Host security and evidence
@@ -137,10 +128,7 @@ The risk register brings together findings, severity rationale, references and p
 Build a reusable runbook on the canvas with scripts, conditions, AI analysis, notifications, and human approval steps. Published workflows are versioned, and run history lets you review results by step.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
-    <img src="docs/images/v208/light/workflows.webp" alt="Disk capacity review in the workflow editor" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/workflows.webp" alt="Disk capacity review in the workflow editor" width="92%" />
 </p>
 
 ### 3. Multi-host terminal and files
@@ -148,17 +136,11 @@ Build a reusable runbook on the canvas with scripts, conditions, AI analysis, no
 Open up to ten hosts side by side. Use the terminal to work across hosts and track their output. The file workspace gives each host its own browser, with batch selection and cross-host transfer.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
-    <img src="docs/images/v208/light/terminal.webp" alt="Browser terminal workspace" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/terminal.webp" alt="Browser terminal workspace" width="92%" />
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
-    <img src="docs/images/v208/light/files.webp" alt="Host file browser" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/files.webp" alt="Host file browser" width="92%" />
 </p>
 
 ### 4. Hosts and clusters
@@ -166,10 +148,7 @@ Open up to ten hosts side by side. Use the terminal to work across hosts and tra
 Browse the host list in table or card view. Search by hostname or IP, filter by cluster or status, and check CPU, memory, disk trends, and the last heartbeat. Onboard servers individually or import them in bulk from CSV.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
-    <img src="docs/images/v208/light/hosts.webp" alt="Managed hosts in EasyShell" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/hosts.webp" alt="Managed hosts in EasyShell" width="92%" />
 </p>
 
 Group hosts by environment or service. The cluster view shows member counts, online status, and a resource summary for each group.
@@ -181,19 +160,13 @@ Group hosts by environment or service. The cluster view shows member counts, onl
 The operations dashboard puts fleet health, task throughput, unresolved risk and pending approvals on one screen.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
-    <img src="docs/images/v208/light/dashboard.webp" alt="EasyShell operations dashboard" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/dashboard.webp" alt="EasyShell operations dashboard" width="92%" />
 </p>
 
 Switch to **Game View** for a separate floorplan of the hosts and clusters that need attention.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
-    <img src="docs/images/v208/light/game-view.webp" alt="Game View groups ten hosts by cluster and highlights high CPU usage on worker-03." width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/game-view.webp" alt="Game View groups ten hosts by cluster and highlights high CPU usage on worker-03." width="92%" />
 </p>
 
 ### 6. Script library and task history
@@ -201,10 +174,7 @@ Switch to **Game View** for a separate floorplan of the hosts and clusters that 
 Save scripts and templates for recurring work, or adapt a local copy of a runbook from the Script Market. Use the Task Center to check execution status and open the results for each target host.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
-    <img src="docs/images/v208/light/tasks.webp" alt="Task Center execution history" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/tasks.webp" alt="Task Center execution history" width="92%" />
 </p>
 
 - Script library with templates, versioning, and target selection.

@@ -25,10 +25,7 @@
 AI の提案は、重複したルールを無効にし、ログをローテーションしてから、書き込みが終わったファイルを圧縮するというものです。調査結果と照らし合わせて内容を確認できます。**Plan モードで手順を立てても、修復の実行を許可したことにはなりません。**
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
-    <img src="docs/images/v208/light/ai-chat.webp" alt="AI チャットで api-03 のディスク使用量を調べる例" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-chat.webp" alt="AI チャットで api-03 のディスク使用量を調べる例" width="100%" /><br />
   <sub>AI チャットでの調査例。すべての画面は英語表示で、説明用に作成した架空の英語データを使用しています。</sub>
 </p>
 
@@ -40,10 +37,7 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 - **常に許可**：継続的な許可の対象となる修復案で、再検証に合格した場合にのみ有効になります。同じ障害が再発したときに、ホストの識別情報、スクリプトのバージョン、監視条件がすべて許可内容と一致すれば、自動で修復できます。許可はいつでも取り消せます。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
-    <img src="docs/images/v208/light/ai-ops.webp" alt="api-03 などのホストの運用記録" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-ops.webp" alt="api-03 などのホストの運用記録" width="100%" /><br />
   <sub>運用記録では、障害の状態と修復結果を別々に確認できます。</sub>
 </p>
 
@@ -68,10 +62,7 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 入力欄の `+` メニューからファイルを添付したり、メッセージごとにナレッジベース、Skills、MCP 接続を選んだりできます。MCP で呼び出せるのは条件を満たす読み取り専用ツールに限られ、設定済みの承認ルールが適用されます。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
-    <img src="docs/images/v208/light/knowledge.webp" alt="共有ナレッジベースの一覧" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/knowledge.webp" alt="共有ナレッジベースの一覧" width="92%" />
 </p>
 
 ### 1. ホストセキュリティと調査の根拠
@@ -83,10 +74,7 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 キャンバス上でスクリプト、条件分岐、AI 分析、通知、人による承認を組み合わせます。公開したワークフローはバージョン管理され、ステップごとに実行結果を確認できます。[ワークフローガイド（英語）](https://docs.easyshell.ai/guides/workflow/)も参照してください。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
-    <img src="docs/images/v208/light/workflows.webp" alt="ディスク容量を確認するワークフローの編集画面" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/workflows.webp" alt="ディスク容量を確認するワークフローの編集画面" width="92%" />
 </p>
 
 ### 3. 複数ホストのターミナルとファイル管理
@@ -94,16 +82,10 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 ブラウザーで最大 10 台までのホストを並べて開けます。ホストごとにターミナルとファイルを表示でき、ファイルの一括選択、アップロード、ダウンロード、ホスト間転送に対応します。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
-    <img src="docs/images/v208/light/terminal.webp" alt="ブラウザーで開いたホストのターミナル" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/terminal.webp" alt="ブラウザーで開いたホストのターミナル" width="92%" />
 </p>
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
-    <img src="docs/images/v208/light/files.webp" alt="ホスト別のファイル管理画面" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/files.webp" alt="ホスト別のファイル管理画面" width="92%" />
 </p>
 
 ### 4. ホスト一覧とクラスター
@@ -111,10 +93,7 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 ホストの接続状況と CPU、メモリー、ディスクの推移を、表やカードで確認できます。クラスターや状態で絞り込め、CSV による一括登録やホストエージェントの導入・更新にも対応します。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
-    <img src="docs/images/v208/light/hosts.webp" alt="管理対象のホストとリソース使用状況" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/hosts.webp" alt="管理対象のホストとリソース使用状況" width="92%" />
 </p>
 
 **ルールエンジン。** OS、ハードウェア容量、ホストタグ、Shell の出力でクラスターのメンバーを自動分類できます。追加・削除を事前に確認し、更新履歴で実際の変更を確認できます。[使い方（英語）](https://docs.easyshell.ai/guides/rule-engine/)。
@@ -124,19 +103,13 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
 ホストの稼働状況、タスク、未対応のリスク、承認待ちの件数を一覧で確認できます。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
-    <img src="docs/images/v208/light/dashboard.webp" alt="ホスト、タスク、リスクが一覧できる運用ダッシュボード" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/dashboard.webp" alt="ホスト、タスク、リスクが一覧できる運用ダッシュボード" width="92%" />
 </p>
 
 **Game View** に切り替えると、注意が必要なホストをクラスターごとの配置図で確認できます。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
-    <img src="docs/images/v208/light/game-view.webp" alt="Game View で 10 台のホストをクラスター別に表示。CPU 使用率が高い worker-03 が強調されています。" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/game-view.webp" alt="Game View で 10 台のホストをクラスター別に表示。CPU 使用率が高い worker-03 が強調されています。" width="92%" />
 </p>
 
 ### 6. AI スクリプトアシスタント
@@ -181,10 +154,7 @@ cron 式で点検タスクをスケジュールし、組み込みスクリプト
 スクリプトを配布すると、EasyShell はすべてのエージェントからの出力をリアルタイムでストリーミングします。カラーコード付きログ、タイムスタンプ、ホストごとのフィルタリングで問題を即座に発見できます — バッチジョブの完了を待つ必要はありません。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
-    <img src="docs/images/v208/light/tasks.webp" alt="タスクセンター：進捗、実行結果、承認待ち" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/tasks.webp" alt="タスクセンター：進捗、実行結果、承認待ち" width="92%" />
 </p>
 
 監査ログでは、タスクの実行や承認、リスク対応の担当者、対象、結果を確認できます。

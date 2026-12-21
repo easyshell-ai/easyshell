@@ -25,10 +25,7 @@
 Ассистент предлагает отключить дублирующее правило, выполнить ротацию и сжать файл, в который уже не идёт запись. Сопоставьте предложение с результатами диагностики. **Составление плана в режиме Plan не даёт разрешения на выполнение этих действий.**
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-chat.webp" />
-    <img src="docs/images/v208/light/ai-chat.webp" alt="Диагностика заполнения диска на api-03 в чате с ИИ" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-chat.webp" alt="Диагностика заполнения диска на api-03 в чате с ИИ" width="100%" /><br />
   <sub>Пример диагностики в чате. На всех снимках экрана интерфейс и специально подготовленные вымышленные данные показаны на английском языке.</sub>
 </p>
 
@@ -40,10 +37,7 @@
 - **Разрешать всегда** — для подходящих исправлений постоянное разрешение вступает в силу только после успешной повторной проверки. Если та же проблема возникнет снова, автоматическое исправление возможно лишь при совпадении идентификационных данных хоста, версии скрипта и условий мониторинга. Разрешение можно отозвать в любой момент.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/ai-ops.webp" />
-    <img src="docs/images/v208/light/ai-ops.webp" alt="Записи об инцидентах на api-03 и других хостах" width="100%" />
-  </picture><br />
+  <img src="docs/images/v208/light/ai-ops.webp" alt="Записи об инцидентах на api-03 и других хостах" width="100%" /><br />
   <sub>В журнале операций отдельно указаны состояние инцидента и результат исправления.</sub>
 </p>
 
@@ -68,10 +62,7 @@
 Через меню `+` можно прикрепить файл или выбрать базы знаний, навыки (Skills) и подключения MCP для отдельного сообщения. Через MCP доступны только разрешённые инструменты для чтения. К их вызовам применяются настроенные правила согласования.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/knowledge.webp" />
-    <img src="docs/images/v208/light/knowledge.webp" alt="Список общих баз знаний команды" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/knowledge.webp" alt="Список общих баз знаний команды" width="92%" />
 </p>
 
 ### 1. Безопасность хостов и результаты проверок
@@ -83,10 +74,7 @@
 Объединяйте скрипты, ветвления, ИИ-анализ, уведомления и ручное согласование в графическом редакторе. Опубликованные процессы имеют версии, а результаты запуска доступны для каждого шага. См. [руководство по рабочим процессам (на английском)](https://docs.easyshell.ai/guides/workflow/).
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/workflows.webp" />
-    <img src="docs/images/v208/light/workflows.webp" alt="Проверка дискового пространства в редакторе рабочих процессов" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/workflows.webp" alt="Проверка дискового пространства в редакторе рабочих процессов" width="92%" />
 </p>
 
 ### 3. Терминалы и файлы на нескольких хостах
@@ -94,16 +82,10 @@
 Открывайте в браузере до десяти хостов рядом. Для каждого доступен отдельный терминал и файловая панель с пакетным выделением, загрузкой, скачиванием и передачей файлов между хостами.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/terminal.webp" />
-    <img src="docs/images/v208/light/terminal.webp" alt="Терминал хоста в браузере" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/terminal.webp" alt="Терминал хоста в браузере" width="92%" />
 </p>
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/files.webp" />
-    <img src="docs/images/v208/light/files.webp" alt="Файловые панели нескольких хостов" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/files.webp" alt="Файловые панели нескольких хостов" width="92%" />
 </p>
 
 ### 4. Список хостов и кластеры
@@ -111,10 +93,7 @@
 Проверяйте состояние подключения и динамику использования CPU, памяти и дисков в таблице или на карточках. Фильтруйте по кластеру и статусу, импортируйте хосты из CSV и управляйте установкой и обновлением агентов.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/hosts.webp" />
-    <img src="docs/images/v208/light/hosts.webp" alt="Управляемые хосты и использование ресурсов" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/hosts.webp" alt="Управляемые хосты и использование ресурсов" width="92%" />
 </p>
 
 **Движок правил.** Автоматически определяйте состав кластера по ОС, аппаратным ресурсам, тегам хостов или выводу Shell. Перед сохранением проверьте, какие хосты будут добавлены или исключены, а после обновления сверяйте результат с журналом. [Руководство на английском](https://docs.easyshell.ai/guides/rule-engine/).
@@ -124,19 +103,13 @@
 Следите за состоянием хостов, ходом выполнения задач, открытыми рисками и запросами на согласование.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/dashboard.webp" />
-    <img src="docs/images/v208/light/dashboard.webp" alt="Панель мониторинга с состоянием хостов, задачами и рисками" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/dashboard.webp" alt="Панель мониторинга с состоянием хостов, задачами и рисками" width="92%" />
 </p>
 
 Переключитесь в режим **Game View**, чтобы увидеть на схеме, какие хосты в каждом кластере требуют внимания.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/game-view.webp" />
-    <img src="docs/images/v208/light/game-view.webp" alt="Game View показывает 10 хостов по кластерам и выделяет высокую загрузку процессора на worker-03." width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/game-view.webp" alt="Game View показывает 10 хостов по кластерам и выделяет высокую загрузку процессора на worker-03." width="92%" />
 </p>
 
 ### 6. Помощник по написанию скриптов
@@ -181,10 +154,7 @@
 При отправке скрипта EasyShell транслирует вывод от каждого агента в реальном времени. Цветовая маркировка, временные метки и фильтрация по хостам помогают мгновенно выявлять проблемы — больше не нужно ждать завершения пакетных заданий.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v208/tasks.webp" />
-    <img src="docs/images/v208/light/tasks.webp" alt="Центр задач: ход выполнения, результаты и ожидание согласования" width="92%" />
-  </picture>
+  <img src="docs/images/v208/light/tasks.webp" alt="Центр задач: ход выполнения, результаты и ожидание согласования" width="92%" />
 </p>
 
 В журнале аудита можно посмотреть, кто запустил задачу, согласовал действие или обработал риск, а также узнать цель и результат операции.
