@@ -193,11 +193,11 @@
 
 ## Быстрый старт
 
-### Развёртывание в один клик на RainYun
+### Предустановка EasyShell на RainYun
 
-Разверните EasyShell из магазина облачных приложений RainYun без самостоятельной настройки Docker. Кнопка ведёт по реферальной ссылке.
+При заказе сервера на RainYun выберите EasyShell в списке предустановленного ПО. Рекомендуемая минимальная конфигурация — **2 vCPU и 2 ГБ ОЗУ (2C2G)**. Кнопка ведёт по реферальной ссылке.
 
-[![Развернуть EasyShell на RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![Развернуть EasyShell на RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### Установка в Linux
 

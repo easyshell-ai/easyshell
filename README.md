@@ -74,11 +74,11 @@ with whole-task completion in **25.917 s**. This measures a read-only task, not 
 
 ## Quick Start
 
-### One-click cloud deployment on RainYun
+### EasyShell preinstalled on RainYun
 
-Deploy EasyShell from the RainYun Cloud Apps store without setting up Docker yourself. The button includes a referral link.
+When ordering a RainYun server, select EasyShell under “Operating system and preinstalled software.” We recommend at least **2 vCPUs and 2 GB of RAM (2C2G)**. The button uses a referral link.
 
-[![Deploy EasyShell on RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![Deploy EasyShell on RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### Self-host on Linux
 

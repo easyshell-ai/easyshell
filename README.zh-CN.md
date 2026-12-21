@@ -62,11 +62,11 @@ EasyShell 主控的四个服务共用 2 vCPU、2 GiB 内存。另有 100 个 Lin
 
 ## 快速开始
 
-### 雨云一键部署
+### 在雨云预装 EasyShell
 
-通过雨云云应用商店的模板部署 EasyShell，无需自行配置 Docker。下方按钮包含推广链接。
+购买雨云服务器时，可在「操作系统与预装软件」中勾选 EasyShell，最低推荐配置为 **2 核 2 GB（2C2G）**。下方按钮为推广链接。
 
-[![在雨云部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![在雨云部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### 在 Linux 上自托管
 

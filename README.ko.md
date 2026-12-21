@@ -193,11 +193,11 @@ cron 표현식으로 점검 작업을 예약하고 내장 스크립트 라이브
 
 ## 빠른 시작
 
-### RainYun 원클릭 배포
+### RainYun에서 EasyShell 사전 설치
 
-Docker를 직접 설정하지 않고 RainYun 클라우드 앱 스토어에서 EasyShell을 배포할 수 있습니다. 아래 버튼에는 추천 링크가 포함되어 있습니다.
+RainYun 서버를 주문할 때 사전 설치 소프트웨어로 EasyShell을 선택할 수 있습니다. 최소 권장 사양은 **vCPU 2개, 메모리 2GB(2C2G)**입니다. 아래 버튼은 추천 링크입니다.
 
-[![RainYun에서 EasyShell 배포](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![RainYun에서 EasyShell 배포](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### Linux에 설치하기
 

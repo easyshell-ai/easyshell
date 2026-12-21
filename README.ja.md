@@ -193,11 +193,11 @@ cron 式で点検タスクをスケジュールし、組み込みスクリプト
 
 ## クイックスタート
 
-### RainYun でワンクリックデプロイ
+### RainYun で EasyShell をプリインストール
 
-RainYun のクラウドアプリストアから、Docker を自分で設定せずに EasyShell をデプロイできます。下のボタンは紹介リンクです。
+RainYun でサーバーを注文する際に、プリインストールするソフトウェアとして EasyShell を選択できます。推奨する最小構成は **2 vCPU・メモリ 2 GB（2C2G）** です。下のボタンは紹介リンクです。
 
-[![RainYun で EasyShell をデプロイ](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![RainYun で EasyShell をデプロイ](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### Linux にインストールする
 

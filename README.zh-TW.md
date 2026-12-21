@@ -193,11 +193,11 @@ AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授�
 
 ## 快速開始
 
-### 雨雲一鍵部署
+### 在雨雲預裝 EasyShell
 
-透過雨雲雲端應用商店的範本部署 EasyShell，無需自行設定 Docker。下方按鈕包含推薦連結。
+購買雨雲伺服器時，可在「作業系統與預裝軟體」中勾選 EasyShell，建議至少選用 **2 核心、2 GB 記憶體（2C2G）**。下方按鈕為推薦連結。
 
-[![在雨雲部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+[![在雨雲部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://www.rainyun.com/MTg5Mjcw_)
 
 ### 在 Linux 上自行架設
 
