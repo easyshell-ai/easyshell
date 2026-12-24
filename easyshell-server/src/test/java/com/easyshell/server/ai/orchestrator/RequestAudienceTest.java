@@ -8,6 +8,8 @@ import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.extension.McpRemoteClient;
 import com.easyshell.server.ai.extension.SkillChatTool;
+import com.easyshell.server.ai.extension.SkillReferences;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.knowledge.external.ConnectorService;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.ops.AiOpsIncidentContext;
@@ -27,6 +29,7 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.workflow.code.CodeExecutionBackend;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,6 +65,7 @@ class RequestAudienceTest {
     private JdbcTemplate db;
     private ExtensionService extensions;
     private McpChatTools mcp;
+    private final SkillScriptTools scripts = mock(SkillScriptTools.class);
     private RequestAudience access;
 
     @BeforeEach
@@ -79,7 +83,7 @@ class RequestAudienceTest {
         ReflectionTestUtils.setField(extensions, "mcpAutoApproval", new McpAutoApprovalPreference(db, users, null));
         mcp = new McpChatTools(extensions, null, null);
         access = new RequestAudience(db, new AiSessionAccess(sessions, users), resources,
-                new AiOpsToolCatalog(incidents, ops, null, null), reviews, hosts, connectors, extensions, mcp, new RequestAttemptStore(db));
+                new AiOpsToolCatalog(incidents, ops, null, null), reviews, hosts, connectors, extensions, mcp, scripts, new RequestAttemptStore(db));
     }
 
     private Audience current() {
@@ -159,6 +163,55 @@ class RequestAudienceTest {
         db.update("UPDATE ai_knowledge_base SET enabled=FALSE WHERE id='kb_a'");
         denied(snapshot);
         verifyNoMoreInteractions(remote);
+    }
+
+    @Test
+    void manualSkillOfferDependsOnlyOnTheSelectedRevisionAndNotAutomaticDiscovery() {
+        db.update("INSERT INTO ai_extension(id,kind,name,enabled,approval_mode,created_by) VALUES('manual','SKILL','doc',TRUE,'EACH_CALL',7)");
+        db.update("""
+                INSERT INTO ai_extension_revision(extension_id,revision,content_digest,definition_json,created_by)
+                VALUES('manual',1,'digest','{}',7)
+                """);
+        var context = new AiToolContext(7L, "ip", "s", new AiToolContext.Global());
+        var registry = new CapabilityRegistry(BUILD, CapabilityRegistry.ScopeKind.RETRIEVAL);
+        registry.register(Origin.DOCUMENT_SKILL, SkillChatTool.selected(extensions, context,
+                SkillReferences.Selection.bind(extensions, context, "manual", null), new SkillReferences()));
+        var offered = definitions(registry);
+        assertThat(offered).hasSize(1);
+        var selected = snapshot(new Audience(false, ChatSessionLinks.NONE, List.of(), List.of(), null, null,
+                null, "manual", null, 1L), BUILD, offered);
+        read(selected);
+        denied(snapshot(current(), BUILD, offered));
+        db.update("UPDATE ai_extension SET enabled=FALSE WHERE id='manual'");
+        denied(selected);
+        verifyNoInteractions(scripts);
+    }
+
+    @Test
+    void scriptOfferRequiresTheSameAutomaticCatalogAndCurrentRuntimeContract() {
+        db.update("INSERT INTO ai_extension(id,kind,name,enabled,approval_mode,created_by) VALUES('skill','SKILL','doc',TRUE,'AUTO',7)");
+        db.update("""
+                INSERT INTO ai_extension_revision(extension_id,revision,content_digest,definition_json,created_by)
+                VALUES('skill',1,'digest','{}',7)
+                """);
+        var context = new AiToolContext(7L, "ip", "s", new AiToolContext.Global());
+        var catalog = extensions.publishedSkills(7L, "s");
+        var worker = mock(CodeExecutionBackend.class);
+        when(worker.isAvailable()).thenReturn(true);
+        var script = new SkillScriptTools(extensions, null, null, worker).callback(context, catalog);
+        when(scripts.callback(context, catalog)).thenReturn(script);
+        var registry = new CapabilityRegistry(BUILD, CapabilityRegistry.ScopeKind.GLOBAL, true);
+        registry.register(Origin.SKILL_SCRIPT, script);
+        var offered = definitions(registry);
+        assertThat(offered).hasSize(1);
+        var snapshot = snapshot(current(), BUILD, offered);
+        read(snapshot);
+        denied(snapshot(current(), PLAN, offered));
+        denied(snapshot(new Audience(false, ChatSessionLinks.NONE, List.of(), List.of(), null, null,
+                null, "skill", null, 1L), BUILD, offered));
+        db.update("UPDATE ai_extension SET approval_mode='EACH_CALL' WHERE id='skill'");
+        denied(snapshot);
+        verify(worker, only()).isAvailable();
     }
 
     @Test

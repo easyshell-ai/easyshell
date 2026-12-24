@@ -2,8 +2,11 @@ package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.action.BusinessFormTools.Preparation;
 import com.easyshell.server.ai.capability.CapabilityRegistry;
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.extension.McpChatTools;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
@@ -99,6 +102,14 @@ final class ToolDispatchLoop {
             if (host.cancelled()) break;
             ToolCallback callback = toolMap.get(call.name());
             String invocationId = host.newInvocationId();
+            if (SkillScriptTools.NAME.equals(call.name()) || callback instanceof SkillScriptTools.Run) {
+                if (!(callback instanceof SkillScriptTools.Run) || !SkillScriptTools.NAME.equals(call.name())
+                        || !call.name().equals(callback.getToolDefinition().name()) || !allowSuspension || questions == null
+                        || context == null || context.executionMode() != ChatExecutionMode.BUILD
+                        || !(context.scope() instanceof AiToolContext.Global) || !ChatSessionLinks.NONE.equals(context.links())
+                        || host.runId() == null || host.runId().isBlank() || invocationId == null || invocationId.isBlank()
+                        || call.id() == null || call.id().isBlank()) callback = null;
+            }
             if (callback == null || callback instanceof CapabilityRegistry.Denial) {
                 String error = callback == null ? host.unknownResponse(call.name()) : callback.call(call.arguments());
                 host.onUnknown(call, invocationId, error);
@@ -113,6 +124,25 @@ final class ToolDispatchLoop {
                 continue;
             }
             host.beforeCall(call, invocationId);
+            if (callback instanceof SkillScriptTools.Run script) {
+                if (host.cancelled()) break;
+                long started = System.currentTimeMillis();
+                String pendingId;
+                try {
+                    pendingId = script.requestApproval(call.arguments(), host.runId(), call.id(), invocationId);
+                } catch (BusinessException rejected) {
+                    if (host.cancelled()) break;
+                    String error = "{\"status\":\"REJECTED\",\"executed\":false,\"retryable\":false}";
+                    host.afterFailure(call, invocationId, error, System.currentTimeMillis() - started);
+                    responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                    continue;
+                }
+                // An uncertain commit cannot safely advance to the next effect.
+                if (pendingId == null || pendingId.isBlank()) throw new IllegalStateException("Missing Skill approval");
+                if (host.cancelled()) break;
+                return new Batch(responses, new Suspension("QUESTION", pendingId, call, invocationId,
+                        List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))), preparations);
+            }
             if (callback instanceof Preparation offer) {
                 // Count assembled positions, including any unbound or rejected siblings.
                 var preparation = offer.atStep(index + 1);

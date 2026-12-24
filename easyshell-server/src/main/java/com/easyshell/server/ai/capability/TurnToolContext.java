@@ -5,6 +5,8 @@ import com.easyshell.server.ai.capability.CapabilityRegistry.Entry;
 import com.easyshell.server.ai.capability.CapabilityRegistry.Identity;
 import com.easyshell.server.ai.capability.SessionToolBindings.Selection;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
+import com.easyshell.server.ai.extension.SkillChatTool;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.security.ChatAdmissionRejection;
 
 import java.util.ArrayList;
@@ -13,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 /** Single subscription, single dispatcher. Discovery only stages entries for the next freeze. */
@@ -66,7 +69,9 @@ public final class TurnToolContext {
     /** Called in the transaction that creates the child. Expand only against its own authorized catalog. */
     public static void initializeChild(CapabilityRegistry registry, SessionToolBindings store, String sessionId,
                                        Integer maxTools, List<String> toolIds, List<String> groupIds) {
-        new TurnToolContext(registry, true, null, Objects.requireNonNull(store), sessionId,
+        var child = registry.copy();
+        child.removeOrigins(Origin.SKILL_SCRIPT);
+        new TurnToolContext(child, true, null, Objects.requireNonNull(store), sessionId,
                 maxTools, toolIds, groupIds).freeze();
     }
 
@@ -92,6 +97,7 @@ public final class TurnToolContext {
             registry.register(Origin.DISCOVERY, new CapabilityDiscoveryTool(this, false), new CapabilityDiscoveryTool(this, true));
         }
         for (var entry : registry.entries()) {
+            if (entry.origin() == Origin.SKILL_SCRIPT && this.store == null) continue;
             if (entry.origin() == Origin.BUSINESS_FORM && (!managed || saved != null
                     && !(entry.callback() instanceof Preparation))) continue;
             eligible.put(entry.name(), entry);
@@ -110,6 +116,8 @@ public final class TurnToolContext {
         // Spring callback enumeration order is not a stable part of the model contract.
         initial.forEach(this::selectInitial);
         if (this.store == null) {
+            eligible.values().stream().filter(entry -> entry.callback() instanceof SkillChatTool skill && skill.selected())
+                    .forEach(entry -> bindings.put(entry.name(), entry.identity()));
             eligible.values().stream().filter(entry -> entry.origin() == Origin.MCP)
                     .forEach(entry -> bindings.put(entry.name(), entry.identity()));
             if (saved != null) rebind(saved.staged()).forEach(entry -> bindings.put(entry.name(), entry.identity()));
@@ -192,6 +200,7 @@ public final class TurnToolContext {
     public ToolSnapshot replay() {
         var selected = new LinkedHashMap<Entry, String>();
         rebind(batch).stream().filter(entry -> entry.origin() != Origin.BUSINESS_FORM)
+                .filter(entry -> entry.origin() != Origin.SKILL_SCRIPT || entry.identity().equals(bindings.get(entry.name())))
                 .forEach(entry -> selected.put(entry, "rebound"));
         return new ToolSnapshot(selected, null);
     }
@@ -223,16 +232,30 @@ public final class TurnToolContext {
         eligible.values().removeIf(entry -> entry.origin() == Origin.BUSINESS_FORM);
     }
 
+    public void withdrawSkillScript() {
+        eligible.remove(SkillScriptTools.NAME);
+    }
+
     /** Revocation may subtract from a frozen batch, including on retry. Never rank replacements here. */
     public ToolSnapshot narrow(ToolSnapshot snapshot, boolean retrievalOnly, boolean skillsAvailable) {
+        return narrow(snapshot, retrievalOnly, skillsAvailable, () -> false);
+    }
+
+    public ToolSnapshot narrow(ToolSnapshot snapshot, boolean retrievalOnly, boolean skillsAvailable,
+                               BooleanSupplier scriptAuthorized) {
         // These registries already exclude general-purpose callbacks at registration.
         if (metricOnly || reviewOnly) return snapshot;
         // All form callbacks share the proof of this one original primary. Recheck once per offer.
         boolean lostProof = !retrievalOnly && snapshot.callbacks().stream().filter(Preparation.class::isInstance)
                 .map(Preparation.class::cast).findFirst().filter(form -> !form.current()).isPresent();
-        if (!retrievalOnly && !lostProof && (skillsAvailable || !eligible.containsKey("loadDocumentSkill"))) return snapshot;
+        boolean lostScript = eligible.containsKey(SkillScriptTools.NAME)
+                && (retrievalOnly || !skillsAvailable || !scriptAuthorized.getAsBoolean());
+        if (!retrievalOnly && !lostProof && !lostScript && (skillsAvailable || !eligible.containsKey("loadDocumentSkill"))) {
+            return snapshot;
+        }
         boolean removed = eligible.values().removeIf(entry ->
                 lostProof && entry.origin() == Origin.BUSINESS_FORM
+                        || lostScript && entry.origin() == Origin.SKILL_SCRIPT
                         || !skillsAvailable && entry.origin() == Origin.DOCUMENT_SKILL
                         || retrievalOnly && !CapabilityRegistry.retrievalRead(entry.origin(), entry.callback()));
         if (!removed) return snapshot;

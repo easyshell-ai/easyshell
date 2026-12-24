@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.context.ChatKeyLocks;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.model.dto.AiChatRequest.CancelQuestion;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
@@ -153,10 +154,10 @@ public class AiChatContinuationService {
         Fingerprint stable = fingerprint == null ? new Fingerprint(null, null, "") : fingerprint;
         CreatedSuspension suspension = transaction.execute(status -> {
             // Serialize publication with admission even when no active continuation exists yet.
-            if (sessionAccess != null) {
+            if (sessionAccess != null || SkillScriptTools.NAME.equals(pendingToolName)) {
                 lockSession(sessionId);
                 ChatAskSuspensions.lockQuestion(jdbc, sessionId, userId, suspendedRunId,
-                        waitKind, waitRef, pendingToolName, expiresAt);
+                        waitKind, waitRef, pendingToolName, expiresAt, loopKind, pendingToolCallId, payload);
             }
             var binding = risk ? lockShellApprovalDecision(sessionId, userId, suspendedRunId,
                     payload.pendingInvocationId(), pendingToolName, waitRef) : new WaitBinding(expiresAt, null);
@@ -525,8 +526,9 @@ public class AiChatContinuationService {
     boolean bindSuccessor(Row claim, String runId, InvestigationHandoff investigation) {
         if (investigation != null) investigation.lockOwner(jdbc, claim);
         if (retired(claim) || !lockResumableOrigin(claim)) return false;
-        boolean ask = "askUser".equals(claim.pendingToolName());
-        if (ask && !ChatAskSuspensions.lockDecision(jdbc, json, claim)) return false;
+        boolean skill = SkillScriptTools.NAME.equals(claim.pendingToolName());
+        boolean ask = skill || "askUser".equals(claim.pendingToolName());
+        if (ask && !ChatAskSuspensions.lockDecision(jdbc, json, claim, skill ? payload(claim) : null)) return false;
         if (ask || investigation != null) {
             var locked = lockedByWaitRef(claim.waitRef());
             if (investigation != null) investigation.requireLockedOrigin(jdbc, claim, locked, runId);

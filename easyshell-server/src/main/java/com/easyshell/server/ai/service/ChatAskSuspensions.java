@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
@@ -13,7 +14,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 
-/** Shared persistence rules for publishing, deciding and recovering a durable ASK. */
+/** Shared persistence rules for publishing, deciding and recovering durable questions. */
 public final class ChatAskSuspensions {
     private ChatAskSuspensions() {}
 
@@ -25,6 +26,12 @@ public final class ChatAskSuspensions {
                 OR (c.loop_kind='MAIN' AND c.parent_continuation_id IS NULL AND c.parent_link_required=FALSE))
             AND c.wait_kind='QUESTION' AND c.pending_tool_name='askUser'
             """;
+    static final String QUESTION_BINDING = "((" + ASK_BINDING + """
+            ) OR (q.request_type='SKILL_APPROVAL' AND c.wait_ref=q.id AND c.session_id=q.session_id
+                AND c.suspended_run_id=q.run_id AND c.user_id=q.requested_by AND c.expires_at=q.expires_at
+                AND c.loop_kind='MAIN' AND c.wait_kind='QUESTION' AND c.pending_tool_name='runSkillScript'
+                AND c.payload_version=%d AND q.request_version=1))
+            """.formatted(ContinuationPayload.CURRENT_VERSION);
     private static final String ASK_UNANSWERED = """
             q.state='PENDING' AND q.answer_json IS NULL AND q.resolved_at IS NULL AND q.resolved_by IS NULL
             AND c.state='WAITING' AND c.successor_run_id IS NULL AND c.answer_json IS NULL
@@ -33,8 +40,8 @@ public final class ChatAskSuspensions {
     static final String ASK_LINKED = """
             c.parent_link_required=FALSE AND c.parent_continuation_id IS NULL
             """;
-    static final String ASK_WAITING = ASK_BINDING + " AND " + ASK_UNANSWERED + " AND " + ASK_LINKED;
-    static final String ASK_COMMITTED = ASK_BINDING + " AND ((" + ASK_UNANSWERED + """
+    static final String ASK_WAITING = QUESTION_BINDING + " AND " + ASK_UNANSWERED + " AND " + ASK_LINKED;
+    static final String ASK_COMMITTED = QUESTION_BINDING + " AND ((" + ASK_UNANSWERED + """
             ) OR (q.state IN ('ANSWERED','SKIPPED','REJECTED') AND q.resolved_by=c.user_id
                 AND c.answer_json IS NOT NULL AND (
                     (c.state IN ('READY','RESUMING') AND c.successor_run_id IS NULL AND c.payload_json IS NOT NULL)
@@ -63,30 +70,41 @@ public final class ChatAskSuspensions {
 
     /** Lock in session -> question -> continuation order. Check expiry only after acquiring the lock. */
     static void lockQuestion(JdbcTemplate jdbc, String sessionId, Long userId, String runId,
-                             String waitKind, String waitRef, String toolName, LocalDateTime expiresAt) {
-        if (!"QUESTION".equals(waitKind) || !"askUser".equals(toolName)) return;
+                             String waitKind, String waitRef, String toolName, LocalDateTime expiresAt,
+                             String loop, String call, ContinuationPayload payload) {
+        boolean skill = SkillScriptTools.NAME.equals(toolName);
+        if (!"QUESTION".equals(waitKind) || !skill && !"askUser".equals(toolName)) return;
         var matched = jdbc.query("""
-                SELECT id,session_id,run_id,requested_by,request_type,state,expires_at FROM ai_chat_question
+                SELECT id,session_id,run_id,requested_by,request_type,state,expires_at,schema_json,question_text
+                FROM ai_chat_question
                 WHERE id=? AND request_version=1 AND answer_json IS NULL
                   AND resolved_at IS NULL AND resolved_by IS NULL FOR UPDATE
                 """, (rs, n) -> Objects.equals(waitRef, rs.getString("id"))
                 && Objects.equals(sessionId, rs.getString("session_id"))
                 && Objects.equals(Objects.toString(runId, ""), Objects.toString(rs.getString("run_id"), ""))
                 && Objects.equals(userId, rs.getObject("requested_by", Long.class))
-                && "ASK".equals(rs.getString("request_type")) && "PENDING".equals(rs.getString("state"))
-                && Objects.equals(expiresAt, rs.getObject("expires_at", LocalDateTime.class)), waitRef);
+                && "PENDING".equals(rs.getString("state"))
+                && Objects.equals(expiresAt, rs.getObject("expires_at", LocalDateTime.class))
+                && (skill ? AiChatQuestionService.SKILL_APPROVAL.equals(rs.getString("request_type"))
+                    && SkillApproval.matches(rs.getString("schema_json"), rs.getString("question_text"),
+                            waitRef, sessionId, userId, runId, loop, call, expiresAt, payload)
+                    : "ASK".equals(rs.getString("request_type"))), waitRef);
         if (!matched.equals(List.of(true)) || expiresAt == null || !expiresAt.isAfter(StorageTime.now())) {
             throw new BusinessException(409, "QUESTION_RUN_ENDED");
         }
     }
 
     /** The provider consumes the claimed envelope. Verify it against the committed decision under the origin lock. */
-    static boolean lockDecision(JdbcTemplate jdbc, ObjectMapper json, AiChatContinuationService.Row claim) {
+    static boolean lockDecision(JdbcTemplate jdbc, ObjectMapper json, AiChatContinuationService.Row claim,
+                                ContinuationPayload skillPayload) {
+        boolean skill = SkillScriptTools.NAME.equals(claim.pendingToolName());
+        String type = skill ? AiChatQuestionService.SKILL_APPROVAL : "ASK";
         if (!"QUESTION".equals(claim.waitKind()) || claim.userId() <= 0 || claim.waitRef().isBlank()
                 || !("MAIN".equals(claim.loopKind()) || "SUBAGENT".equals(claim.loopKind()))
                 || claim.answerJson() == null) return false;
         var matches = jdbc.query("""
                 SELECT q.id,q.session_id,q.run_id,q.request_type,q.requested_by,q.expires_at,q.state,q.answer_json,
+                       q.schema_json,q.question_text,
                        i.continuation_id,i.session_id AS input_session,i.run_id AS input_run,i.execution_user_id,
                        i.requested_by AS input_actor,i.input_kind,i.source_ref,i.delivery,i.decision
                 FROM ai_chat_question q LEFT JOIN ai_chat_input i ON i.continuation_id=?
@@ -94,18 +112,27 @@ public final class ChatAskSuspensions {
                 """, (rs, n) -> {
             String state = rs.getString("state");
             Long requester = rs.getObject("requested_by", Long.class);
-            if (!claim.waitRef().equals(rs.getString("id")) || !"ASK".equals(rs.getString("request_type"))
+            if (!claim.waitRef().equals(rs.getString("id")) || !type.equals(rs.getString("request_type"))
                     || !claim.sessionId().equals(rs.getString("session_id"))
                     || !claim.suspendedRunId().equals(Objects.toString(rs.getString("run_id"), ""))
                     || !claim.expiresAt().equals(rs.getObject("expires_at", LocalDateTime.class))
-                    || requester != null && !claim.userId().equals(requester)
-                    || !matchesDecision(json, claim.waitRef(), state, rs.getString("answer_json"), claim.answerJson())) {
+                    || requester != null && !claim.userId().equals(requester)) {
+                return false;
+            }
+            if (skill) {
+                String schema = rs.getString("schema_json");
+                if (requester == null || !"MAIN".equals(claim.loopKind())
+                        || !SkillApproval.matchesDecision(claim, state, rs.getString("answer_json"), schema)
+                        || skillPayload != null && !SkillApproval.matches(schema, rs.getString("question_text"),
+                                claim.waitRef(), claim.sessionId(), claim.userId(), claim.suspendedRunId(),
+                                claim.loopKind(), claim.pendingToolCallId(), claim.expiresAt(), skillPayload)) return false;
+            } else if (!matchesDecision(json, claim.waitRef(), state, rs.getString("answer_json"), claim.answerJson())) {
                 return false;
             }
             // Before input tracking, ASK had neither a requester nor a decision reference.
             if (rs.getString("continuation_id") == null) return requester == null;
             return claim.id().equals(rs.getString("continuation_id")) && "DECISION".equals(rs.getString("delivery"))
-                    && "ASK".equals(rs.getString("input_kind")) && state.equals(rs.getString("decision"))
+                    && type.equals(rs.getString("input_kind")) && state.equals(rs.getString("decision"))
                     && claim.waitRef().equals(rs.getString("source_ref"))
                     && claim.sessionId().equals(rs.getString("input_session"))
                     && claim.suspendedRunId().equals(Objects.toString(rs.getString("input_run"), ""))
@@ -147,7 +174,8 @@ public final class ChatAskSuspensions {
             return Interruption.NO_QUESTION;
         }
         String type = !repeated && wait.pendingToolName().startsWith("mcpLookup_")
-                ? AiChatQuestionService.MCP_APPROVAL : "ASK";
+                ? AiChatQuestionService.MCP_APPROVAL : !repeated && SkillScriptTools.NAME.equals(wait.pendingToolName())
+                ? AiChatQuestionService.SKILL_APPROVAL : "ASK";
         var matches = jdbc.query("""
                 SELECT id,session_id,run_id,request_type,requested_by,request_version,expires_at,
                        state,answer_json,resolved_at,resolved_by

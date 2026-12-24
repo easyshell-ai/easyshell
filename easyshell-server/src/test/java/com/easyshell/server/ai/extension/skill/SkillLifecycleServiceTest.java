@@ -117,17 +117,17 @@ class SkillLifecycleServiceTest {
         registry.setSkillPublished(ADMIN, id, 1, true);
         registry.setSkillDiscovery(ADMIN, id, 1, true);
         session("mine", READER, null);
-        assertThat(registry.useSkill(READER, id, "mine", SCRIPT)).isEqualTo(CODE);
+        assertThat(registry.useSkill(READER, id, "mine", 1, SCRIPT)).isEqualTo(CODE);
         assertThat(registry.loadDiscoveredSkill(READER, "mine", id, 1, SCRIPT)).isEqualTo(CODE);
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, "scripts/Check.py"));
-        assertCode(403, () -> registry.useSkill(ADMIN, id, "mine", SCRIPT));
+        assertCode(403, () -> registry.useSkill(ADMIN, id, "mine", 1, SCRIPT));
 
         files.put(SCRIPT, "New source\n");
         var updated = atomic(() -> registry.updateManualSkill(ADMIN, id, 1, input));
         assertThat(updated.revision()).isEqualTo(2);
         assertThat(updated.enabled()).isFalse();
         assertThat(updated.approvalMode()).isEqualTo("EACH_CALL");
-        assertCode(404, () -> registry.useSkill(READER, id, "mine", SCRIPT));
+        assertCode(404, () -> registry.useSkill(READER, id, "mine", 2, SCRIPT));
         assertThat(registry.skillSnapshot(ADMIN, id, 1)).isEqualTo(first);
         var legacy = atomic(() -> registry.updateManualSkill(ADMIN, id, 2, manual("New body", "2")));
         assertThat(json.readTree(legacy.definitionJson()).path("files")).isEqualTo(json.valueToTree(files));
@@ -230,7 +230,7 @@ class SkillLifecycleServiceTest {
         registry.setSkillPublished(ADMIN, id, 1, true);
         registry.setSkillDiscovery(ADMIN, id, 1, false);
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, null));
-        assertThat(registry.useSkill(READER, id, "mine", REF)).isEqualTo("Stored reference");
+        assertThat(registry.useSkill(READER, id, "mine", 1, REF)).isEqualTo("Stored reference");
         registry.setSkillDiscovery(ADMIN, id, 1, true);
         jdbc.update("UPDATE ai_chat_session SET archived_at=CURRENT_TIMESTAMP WHERE id='mine'");
         assertCode(403, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, REF));

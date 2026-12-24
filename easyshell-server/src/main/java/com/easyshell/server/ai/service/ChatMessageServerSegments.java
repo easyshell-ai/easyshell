@@ -4,6 +4,7 @@ import com.easyshell.server.ai.action.BusinessFormTools;
 import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.ai.channel.NotificationDeliveries;
 import com.easyshell.server.ai.channel.PushOutcome;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.ToolOutcome;
@@ -62,6 +63,7 @@ public final class ChatMessageServerSegments {
                 || BusinessFormTools.isForm(name)
                 || "pinExperience".equals(name) || "reuseOpsRepair".equals(name)
                 || "listProjectKnowledge".equals(name) || "loadDocumentSkill".equals(name)
+                || SkillScriptTools.NAME.equals(name)
                 || "notebook".equals(name) || "sessionTodos".equals(name) || "utilities".equals(name)
                 || "findFiles".equals(name) || "readFile".equals(name)
                 || "listOpsRepairExperience".equals(name) || "getOpsRepairStatus".equals(name);

@@ -3,6 +3,7 @@ package com.easyshell.server.ai.orchestrator;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,6 +107,27 @@ class InferenceHistoryTest {
         assertThat(history.toString()).doesNotContain("fresh result");
         verify(callback).resume(eq("wait"), eq("pending"), any());
         verify(callback, never()).call(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyTheExactBoundScriptResultSurvivesReusedCallIdsAndNeverEntersAnotherWait(boolean thinking) {
+        var call = call("same", SkillScriptTools.NAME);
+        var stale = results(new ToolResponse(call.id(), call.name(),
+                "{\"status\":\"SUCCEEDED\",\"untrustedScriptOutput\":\"stale\"}"));
+        var live = results(new ToolResponse(call.id(), call.name(),
+                "{\"status\":\"SUCCEEDED\",\"untrustedScriptOutput\":\"live\"}"));
+        var history = new ArrayList<Message>(List.of(new UserMessage("request"), envelope(call), stale,
+                envelope(call), live));
+        var binding = InferenceHistory.resumedScript(live.getResults().get(0), () -> true);
+        var inference = new InferenceHistory(history, binding);
+        inference.onResume(() -> null);
+        var messages = inference.prompt(thinking ? THINKING : STANDARD, false, false).getInstructions();
+        assertThat(messages.toString()).contains("live", "MATERIAL_UNAVAILABLE").doesNotContain("stale", "private");
+        assertThat(ContinuationPayload.forSuspension(history).toString()).doesNotContain("live", "stale", "private");
+        var oversized = results(new ToolResponse(call.id(), call.name(),
+                "{\"status\":\"SUCCEEDED\",\"untrustedScriptOutput\":\"" + "€".repeat(3000) + "\"}"));
+        assertThat(InferenceHistory.resumedScript(oversized.getResults().get(0), () -> true)).isNull();
     }
 
     @ParameterizedTest

@@ -30,7 +30,7 @@ public class ChatNotificationService {
     private static final String TERMINAL_QUESTION_NOTICE = """
             n.kind='QUESTION_PENDING' AND n.state='UNREAD' AND EXISTS (
                 SELECT 1 FROM ai_chat_question q WHERE q.id=n.request_id AND q.session_id=n.session_id
-                  AND (q.requested_by=n.user_id OR (q.requested_by IS NULL AND q.request_type<>'MCP_APPROVAL'))
+                  AND (q.requested_by=n.user_id OR (q.requested_by IS NULL AND q.request_type='ASK'))
                   AND q.state IN ('ANSWERED','REJECTED','SKIPPED','CANCELLED','EXPIRED'))
             """;
 

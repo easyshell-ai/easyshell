@@ -59,7 +59,7 @@ public final class PlanToolPolicy {
                 "listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats", "getTaskStatus", "getTaskOutput"),
         SITE("searchSiteRecords", "readSiteRecord"),
         LOCAL_KNOWLEDGE("searchKnowledge", "readKnowledgeBlock"),
-        EXTERNAL_KNOWLEDGE(), MCP(), DOCUMENT_SKILL(), DISCOVERY("toolCatalog", "manageTools"),
+        EXTERNAL_KNOWLEDGE(), MCP(), DOCUMENT_SKILL(), SKILL_SCRIPT(), DISCOVERY("toolCatalog", "manageTools"),
         FILES("findFiles", "readFile"), UTILITIES("utilities"),
         NOTEBOOK("notebook"), TODOS("sessionTodos"),
         PROJECT_KNOWLEDGE("listProjectKnowledge", "saveProjectNote", "saveProjectPlan", "saveProjectTodo", "updateProjectTodo"),
@@ -79,7 +79,7 @@ public final class PlanToolPolicy {
 
     /** Origins whose effects must never be reachable from PLAN, even when explicitly registered. */
     private static final Set<Origin> BUILD_ONLY_ORIGINS = Set.of(
-            Origin.CLUSTER_MUTATIONS, Origin.SECURITY_WRITE, Origin.BUSINESS_FORM);
+            Origin.CLUSTER_MUTATIONS, Origin.SECURITY_WRITE, Origin.BUSINESS_FORM, Origin.SKILL_SCRIPT);
 
     public static boolean isRead(Origin origin, String name) {
         return origin != null && origin.allowed.contains(name) && (READ_ORIGINS.contains(origin)

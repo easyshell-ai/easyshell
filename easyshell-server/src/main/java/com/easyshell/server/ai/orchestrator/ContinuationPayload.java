@@ -3,6 +3,7 @@ package com.easyshell.server.ai.orchestrator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.easyshell.server.ai.capability.TurnToolContext;
 import com.easyshell.server.ai.extension.SkillReferences;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.resource.ResourceScope;
@@ -376,9 +377,10 @@ public record ContinuationPayload(
         }
         if (message instanceof AssistantMessage assistant) {
             List<ToolCallPayload> calls = assistant.getToolCalls() == null ? List.of()
-                    : assistant.getToolCalls().stream()
-                    .map(call -> new ToolCallPayload(call.id(), call.type(), call.name(), call.arguments()))
-                    .toList();
+                    : assistant.getToolCalls().stream().map(ContinuationPayload::call).toList();
+            if (calls.stream().anyMatch(call -> SkillScriptTools.NAME.equals(call.name()))) {
+                return new MessagePayload("assistant", "", calls, List.of(), null);
+            }
             // Only our own replay messages contain provider reasoning. This is continuation state,
             // cleared on resume, not part of the conversation transcript or event stream.
             var reasoning = assistant.getReasoning();
@@ -398,7 +400,10 @@ public record ContinuationPayload(
     }
 
     public static ToolCallPayload call(AssistantMessage.ToolCall call) {
-        return new ToolCallPayload(call.id(), call.type(), call.name(), call.arguments());
+        // Only the private, human-reviewable question owns the input. Retain a commitment for publication.
+        String arguments = SkillScriptTools.NAME.equals(call.name())
+                ? "{\"sha256\":\"" + RequestEvidence.digest(call.arguments()) + "\"}" : call.arguments();
+        return new ToolCallPayload(call.id(), call.type(), call.name(), arguments);
     }
 
     public static ToolResponsePayload response(ToolResponseMessage.ToolResponse response) {

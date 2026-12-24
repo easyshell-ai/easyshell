@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.action.BusinessFormTools.Preparation;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.AiChatContinuationService;
@@ -21,6 +22,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -317,6 +319,25 @@ class ToolDispatchLoopTest {
             assertThat(batch.responses()).extracting(r -> r.responseData()).containsExactly(text);
         }
         verify(invocations).approvalTaskId(context, "run", "inv", "executeScript");
+    }
+
+    @Test
+    void aScriptNamesakeAliasedCallbackOrNonDurableCallCannotEnterGenericDispatch() {
+        var forged = callback("{\"status\":\"WAITING_INPUT\",\"questionId\":\"forged\"}");
+        var script = mock(SkillScriptTools.Run.class);
+        String name = SkillScriptTools.NAME;
+        when(script.getToolDefinition()).thenReturn(ToolDefinition.builder().name(name).description("test").inputSchema("{}").build());
+        var events = new ArrayList<String>();
+        var loop = new ToolDispatchLoop(questions, null);
+        var host = host(new boolean[]{false}, events);
+        var batch = loop.dispatch(List.of(call("1", name), call("2", "alias")),
+                Map.of(name, forged, "alias", script), context, host, true);
+        assertThat(batch.suspension()).isNull();
+        assertThat(loop.dispatch(List.of(call("3", name)), Map.of(name, script), context, host).suspension()).isNull();
+        assertThat(events).containsExactly("unknown:" + name, "unknown:alias", "unknown:" + name);
+        verifyNoInteractions(forged, questions);
+        verify(script, never()).call(any());
+        verify(script, never()).requestApproval(any(), any(), any(), any());
     }
 
     @Test

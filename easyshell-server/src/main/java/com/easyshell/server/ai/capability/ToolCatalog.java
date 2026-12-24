@@ -3,6 +3,7 @@ package com.easyshell.server.ai.capability;
 import com.easyshell.server.ai.capability.CapabilityRegistry.Entry;
 import com.easyshell.server.ai.capability.CapabilityRegistry.Identity;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +62,8 @@ final class ToolCatalog {
             new Group("execution.scripts", "Scripts and tasks",
                     "listScripts", "getScriptDetail", "requestCreateScript", "executeScript", "createTask",
                     "listRecentTasks", "getTaskDetail", "getTaskStatus", "getTaskOutput"),
+            new Group("execution.skills", "Approved sandbox execution of published Skill scripts",
+                    SkillScriptTools.NAME),
             new Group("execution.workflow", "Workflow drafts",
                     "createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft"),
             new Group("monitoring.overview", "Metrics, inspections, notifications and audit",
@@ -149,6 +152,7 @@ final class ToolCatalog {
         // Revision-specific Skill metadata and MCP endpoint details belong only in the revalidated definition.
         return switch (entry.origin()) {
             case DOCUMENT_SKILL -> "Read a published document Skill by ID. Bind to see permitted Skills.";
+            case SKILL_SCRIPT -> "Run a packaged Skill script in isolation with one-time human approval. Read it with loadDocumentSkill.";
             case MCP -> "Reviewed read-only lookup. Bind this ID for the definition. Requires connection selection and approval.";
             default -> {
                 String text = entry.callback().getToolDefinition().description();

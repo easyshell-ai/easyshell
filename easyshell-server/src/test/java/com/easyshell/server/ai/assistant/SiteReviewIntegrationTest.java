@@ -16,6 +16,7 @@ import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -70,6 +71,11 @@ class SiteReviewIntegrationTest {
     static void database(DynamicPropertyRegistry registry) {
         String url = TemplateH2Database.newUrl();
         registry.add("spring.datasource.url", () -> url);
+        if (System.getenv("ES_SKILL_TEST_ENDPOINT") != null && System.getenv("ES_SKILL_TEST_KEY_FILE") != null) {
+            registry.add("easyshell.workflow.code-worker.enabled", () -> true);
+            registry.add("easyshell.workflow.code-worker.endpoint", () -> System.getenv("ES_SKILL_TEST_ENDPOINT"));
+            registry.add("easyshell.workflow.code-worker.api-key-file", () -> System.getenv("ES_SKILL_TEST_KEY_FILE"));
+        }
     }
 
     @TestBean DispatchConfirmationHmac dispatchConfirmationHmac;
@@ -89,6 +95,73 @@ class SiteReviewIntegrationTest {
     @Autowired JwtUtils jwt;
     @LocalServerPort int port;
     private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ES_SKILL_TEST_ENDPOINT", matches = ".+")
+    @EnabledIfEnvironmentVariable(named = "ES_SKILL_TEST_KEY_FILE", matches = ".+")
+    void reviewedPackageResumesThroughHttpAndReturnsRealSandboxResultToTheModel() throws Exception {
+        var user = actor("skill-sandbox");
+        var token = jwt.generateAccessToken(user.getId(), user.getUsername(), 0L);
+        String root = "/api/v1/ai/extensions/skills";
+        String path = "scripts/report.js";
+        String template = "assets/prefix.txt";
+        String source = "function main(input) { return {report: input.files['assets/prefix.txt'] + (input.count * 7)}; }";
+        var skill = api(token, root, Map.of("name", "capacity-report", "description", "Format a capacity report",
+                "content", "Use the prefix template.", "files", Map.of(path, source, template, "units-")));
+        String id = skill.required("id").asText();
+        assertThat(skill.required("enabled").asBoolean()).isFalse();
+        var activate = Map.of("expectedRevision", 1, "enabled", true);
+        request(token, "PUT", root + "/" + id + "/publication", activate, 200);
+        request(token, "PUT", root + "/" + id + "/discovery", activate, 200);
+        var prompts = new ConcurrentLinkedQueue<Prompt>();
+        var model = mock(ChatModel.class);
+        when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "fixture"));
+        when(models.getChatModel(any())).thenReturn(model);
+        when(models.getContextWindowSize(any())).thenReturn(32_000);
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            prompts.add(invocation.getArgument(0));
+            var answer = switch (prompts.size()) {
+                case 1 -> toolCall("bind-package", "manageTools",
+                        Map.of("operation", "bind", "ids", List.of("loadDocumentSkill", "runSkillScript")));
+                case 2 -> toolCall("read-package", "loadDocumentSkill", Map.of("skillId", id, "path", template));
+                case 3 -> toolCall("run-package", "runSkillScript", Map.of("skillId", id, "revision", 1,
+                        "path", path, "input", Map.of("count", 13), "resources", List.of(template)));
+                default -> new AssistantMessage("Report generated.");
+            };
+            return Flux.just(ModelReply.completed(answer));
+        });
+        try {
+            var admitted = call(token, "/runs", Map.of("message", "Generate the capacity report.", "enableTools", true));
+            var waiting = completed(token, admitted);
+            assertThat(waiting.path("status").asText()).as("%s", waiting).isEqualTo("WAITING_INPUT");
+            assertThat(prompts).hasSize(3);
+            assertThat(List.copyOf(prompts).get(2).getInstructions().toString()).contains("units-");
+            var question = call(token, "/sessions/" + admitted.required("sessionId").asText() + "/snapshot", null)
+                    .required("questions").required(0);
+            assertThat(question.required("requestType").asText()).isEqualTo("SKILL_APPROVAL");
+            var review = question.required("skillExecution");
+            assertThat(review.required("path").asText()).isEqualTo(path);
+            assertThat(json.readTree(review.required("inputJson").asText()))
+                    .isEqualTo(json.valueToTree(Map.of("count", 13, "files", Map.of(template, "units-"))));
+            var decision = call(token, "/questions/" + question.required("id").asText() + "/answer",
+                    Map.of("action", "ANSWER", "values", List.of("APPROVE_SKILL"),
+                            "expectedVersion", question.required("version").asLong()));
+            assertThat(decision.at("/question/state").asText()).isEqualTo("ANSWERED");
+            var successor = await().atMost(Duration.ofSeconds(50)).until(() -> call(token,
+                    "/sessions/" + admitted.required("sessionId").asText() + "/recovery", null).path("run"),
+                    run -> !run.path("runId").equals(admitted.path("runId")) && run.path("finalized").asBoolean());
+            assertThat(successor.path("status").asText()).isEqualTo("COMPLETED");
+            assertThat(prompts).hasSize(4);
+            assertThat(List.copyOf(prompts).get(3).getInstructions().stream()
+                    .filter(ToolResponseMessage.class::isInstance).map(ToolResponseMessage.class::cast)
+                    .flatMap(msg -> msg.getResponses().stream()).filter(result -> "run-package".equals(result.id()))
+                    .map(ToolResponseMessage.ToolResponse::responseData)).singleElement().asString().contains("units-91");
+            assertThat(waiting.toString() + successor).doesNotContain("units-", "input.count", "assets/prefix.txt");
+        } finally {
+            extensions.setSkillPublished(user.getId(), id, 1, false);
+            extensions.uninstallSkill(user.getId(), id, 1);
+        }
+    }
 
     @Test
     void publishedSkillCanBeSummarizedButCannotTriggerAnActionOrSurviveWithdrawal() throws Exception {

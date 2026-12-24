@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.context;
 
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.orchestrator.ChatResourceSelection;
 import com.easyshell.server.ai.service.ChatMessageServerSegments;
@@ -115,7 +116,8 @@ public class ModelHistory {
 
     private static boolean materialTool(String name) {
         return ChatMessageServerSegments.evidenceTool(name)
-                || "listProjectKnowledge".equals(name) || "loadDocumentSkill".equals(name);
+                || "listProjectKnowledge".equals(name) || "loadDocumentSkill".equals(name)
+                || SkillScriptTools.NAME.equals(name);
     }
 
     /** A legacy checkpoint has only range endpoints, so it cannot prove which branch it summarized. */

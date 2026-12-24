@@ -25,6 +25,7 @@ import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.knowledge.KnowledgeSearchService;
 import com.easyshell.server.ai.knowledge.KnowledgeSource;
 import com.easyshell.server.ai.knowledge.SessionMaterials;
@@ -2098,12 +2099,185 @@ class ProgressivePrimaryLoopTest {
         return new ExtensionService.Extension(SKILL, "SKILL", "catalog", null, true, "AUTO", revision, "{}");
     }
 
+    @Test void manualPackageIsAnEphemeralReaderForOnlyTheSelectedRevision() {
+        var store = enableSessionBindings();
+        var extensions = mock(ExtensionService.class);
+        var scripts = mock(SkillScriptTools.class);
+        ReflectionTestUtils.setField(engine, "extensions", extensions);
+        ReflectionTestUtils.setField(engine, "skillScriptTools", scripts);
+        when(extensions.ownsSkillSession(3L, "chat_primary")).thenReturn(true);
+        when(extensions.managedSkill(3L, SKILL)).thenReturn(
+                new ExtensionService.Extension(SKILL, "SKILL", "manual", null, true, "EACH_CALL", 3, "{}"));
+        when(extensions.useSkill(3L, SKILL, "chat_primary", 3, null)).thenReturn("Available references: scripts/hello.sh");
+        when(extensions.useSkill(3L, SKILL, "chat_primary", 3, "scripts/hello.sh")).thenReturn("echo private-script");
+        var request = turn("@skill:" + SKILL + " explain this package");
+        var read = new AssistantMessage.ToolCall("read", "function", "loadDocumentSkill", "{\"path\":\"scripts/hello.sh\"}");
+        var events = run(request, Flux.just(output("", read, bind("forged", "runSkillScript", "executeScript"))),
+                Flux.defer(() -> {
+                    when(extensions.managedSkill(3L, SKILL)).thenReturn(published(4));
+                    return Flux.empty();
+                }), Flux.just(output("changed")));
+        assertThat(request.readOnlyTurn()).isTrue();
+        assertThat(store.current("chat_primary")).isNull();
+        assertThat(provided(0)).contains("loadDocumentSkill").doesNotContain("runSkillScript", "executeScript");
+        assertThat(results(1).get("read")).isEqualTo("echo private-script");
+        assertThat(results(1).get("forged")).contains("UNAVAILABLE");
+        assertThat(provided(2)).isEqualTo(READS);
+        assertThat(prompts.get(2).getInstructions().toString()).doesNotContain("private-script", "scripts/hello.sh");
+        assertThat(events).extracting(AgentEvent::getToolResult).doesNotContain("echo private-script");
+        verify(extensions, never()).publishedSkills(any(), any());
+        verifyNoInteractions(scripts, questions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"review", "plan", "relay", "queued", "missing-proof"})
+    void nonHumanOrRestrictedTurnsCannotDiscoverScriptsEvenWithAnAutomaticCatalog(String scenario) {
+        enableSessionBindings();
+        var extensions = mock(ExtensionService.class);
+        var scripts = mock(SkillScriptTools.class);
+        var human = mock(HumanTurnProof.class);
+        ReflectionTestUtils.setField(engine, "extensions", extensions);
+        ReflectionTestUtils.setField(engine, "skillScriptTools", scripts);
+        ReflectionTestUtils.setField(engine, "humanTurns", human);
+        when(extensions.ownsSkillSession(3L, "chat_primary")).thenReturn(true);
+        when(extensions.publishedSkills(3L, "chat_primary")).thenReturn(List.of(new ExtensionService.PublishedSkill(SKILL, 7)));
+        var request = turn("Use a package");
+        switch (scenario) {
+            case "review" -> request.setReviewOnly(true);
+            case "plan" -> request.setExecutionMode(ChatExecutionMode.PLAN);
+            case "relay" -> {
+                request.setRelayChat(true);
+                request.setSiteInteractive(false);
+                request.setInteractiveChat(false);
+            }
+            case "queued" -> request.setInteractiveChat(false);
+            case "missing-proof" -> when(human.require(request)).thenThrow(new BusinessException(403, "DIRECT_CHAT_TURN_REQUIRED"));
+        }
+        if (request.isReviewOnly()) when(assistant.reviewAnswer(any(), any())).thenReturn(new GuardedAnswer.Text("done"));
+        run(request, binding(SkillScriptTools.NAME), Flux.just(output("done")));
+        assertThat(provided(1)).doesNotContain(SkillScriptTools.NAME);
+        assertThat(results(1).get("bind")).contains("UNAVAILABLE");
+        verifyNoInteractions(scripts, questions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approved", "non-thinking", "unbound", "drift", "withdrawn", "wrong-successor",
+            "revoked-result", "revoked-proof", "unbind-in-batch", "declined"})
+    void skillApprovalReplaysOnlyTheFrozenInvocationIntoItsActualSuccessor(String scenario) throws Exception {
+        var store = enableSessionBindings();
+        var extensions = mock(ExtensionService.class);
+        var scripts = mock(SkillScriptTools.class);
+        var script = mock(SkillScriptTools.Run.class);
+        var human = mock(HumanTurnProof.class);
+        ReflectionTestUtils.setField(engine, "extensions", extensions);
+        ReflectionTestUtils.setField(engine, "skillScriptTools", scripts);
+        ReflectionTestUtils.setField(engine, "humanTurns", human);
+        String name = SkillScriptTools.NAME;
+        var catalog = List.of(new ExtensionService.PublishedSkill(SKILL, 7));
+        when(extensions.ownsSkillSession(3L, "chat_primary")).thenReturn(true);
+        when(extensions.publishedSkills(3L, "chat_primary")).thenReturn(catalog);
+        when(scripts.callback(any(), eq(catalog))).thenReturn(script);
+        var definition = tool(name).getToolDefinition();
+        when(script.getToolDefinition()).thenReturn(definition);
+        when(script.catalogRevision()).thenReturn("pinned-catalog");
+        var request = turn("Use a package");
+        when(human.require(request)).thenReturn(new HumanTurnProof.Proof(3L, "chat_primary", "turn", "run",
+                "bound-submission", 1L, request.getUserMessage()));
+        var arguments = "{\"skillId\":\"" + SKILL + "\",\"revision\":7,\"path\":\"scripts/do.py\","
+                + "\"input\":{\"a\":\"private-invocation\"}}";
+        var call = new AssistantMessage.ToolCall("pending", "function", name, arguments);
+        var sibling = new AssistantMessage.ToolCall("later", "function", name, arguments);
+        if ("revoked-proof".equals(scenario) || "unbind-in-batch".equals(scenario)) {
+            var unbind = new AssistantMessage.ToolCall("remove", "function", "manageTools",
+                    "{\"operation\":\"unbind\",\"ids\":[\"runSkillScript\"]}");
+            var attempt = Flux.defer(() -> {
+                if ("unbind-in-batch".equals(scenario)) return Flux.just(output("", unbind, call));
+                when(human.require(request)).thenThrow(new BusinessException(403, "DIRECT_CHAT_TURN_REQUIRED"));
+                return Flux.just(output("", call));
+            });
+            run(request, binding(name), attempt, Flux.just(output("done")));
+            assertThat(provided(1)).contains(name);
+            assertThat(provided(2)).doesNotContain(name);
+            assertThat(prompts.get(2).getInstructions().toString()).contains("NOT_EXECUTED")
+                    .doesNotContain("private-invocation");
+            verify(script, never()).requestApproval(any(), any(), any(), any());
+            verifyNoInteractions(questions);
+            return;
+        }
+        var expires = LocalDateTime.now().plusMinutes(5);
+        when(script.requestApproval(eq(arguments), eq("run"), eq("pending"), anyString())).thenReturn("skill-question");
+        when(questions.pendingQuestion(any(), eq("skill-question"))).thenReturn(
+                new AiChatQuestionService.Pending("skill-question", "chat_primary", "run", expires));
+        when(continuations.createWaitingWithFingerprint(eq("chat_primary"), eq(3L), eq("run"), eq("MAIN"),
+                eq("QUESTION"), eq("skill-question"), eq("pending"), eq(name), any(), any(), eq(expires))).thenReturn("wait");
+        var events = run(request, binding(name), Flux.just(output("", call, sibling)));
+        assertThat(provided(0)).doesNotContain(name);
+        assertThat(provided(1)).contains(name);
+        var payload = ArgumentCaptor.forClass(ContinuationPayload.class);
+        verify(continuations).createWaitingWithFingerprint(any(), any(), any(), any(), any(), any(),
+                any(), any(), payload.capture(), any(), any());
+        var json = new ObjectMapper();
+        String serialized = json.writeValueAsString(payload.getValue());
+        assertThat(serialized).doesNotContain("private-invocation").contains(RequestEvidence.digest(arguments));
+        var frozen = json.readValue(serialized, ContinuationPayload.class);
+        String invocation = frozen.pendingInvocationId();
+        assertThat(invocation).isNotBlank();
+        verify(script).requestApproval(arguments, "run", "pending", invocation);
+        verify(script, never()).requestApproval(any(), any(), eq("later"), any());
+        verify(questions).notifySuspendedAsk("wait");
+        assertThat(events).filteredOn(event -> name.equals(event.getToolName()))
+                .allSatisfy(event -> assertThat(event.getCallId()).isEqualTo(invocation))
+                .extracting(AgentEvent::getType).containsExactly(AgentEvent.Type.TOOL_CALL, AgentEvent.Type.AWAITING_INPUT);
+        var selection = store.current("chat_primary");
+        if ("unbound".equals(scenario)) store.replace("chat_primary", selection.revision(), List.of());
+        if ("drift".equals(scenario)) when(script.catalogRevision()).thenReturn("new-catalog");
+        if ("withdrawn".equals(scenario)) when(extensions.publishedSkills(3L, "chat_primary")).thenReturn(List.of());
+        if ("non-thinking".equals(scenario)) when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("other").build());
+        var answer = "{\"status\":\"ANSWERED\",\"questionId\":\"skill-question\"}";
+        when(continuations.find("wait")).thenReturn(new AiChatContinuationService.Row("wait", "chat_primary", 3L,
+                "run", "MAIN", "QUESTION", "skill-question", "pending", name, AiChatContinuationService.RESUMED,
+                3, 2, null, "fp", "auth", "runtime", answer, null, null, expires,
+                "wrong-successor".equals(scenario) ? "another" : "successor"));
+        var successor = turn("Use a package");
+        successor.setResume(new ContinuationResume("wait", "QUESTION", "pending", name, answer, 2, 2,
+                frozen.turnToolCalls(), Map.of(), frozen.turnState(), List.of(new UserMessage("Use a package"),
+                frozen.messages().get(frozen.messages().size() - 1).restoreAssistant()), null, invocation));
+        boolean declined = "declined".equals(scenario);
+        when(script.resume(eq("wait"), eq("pending"), eq(invocation), eq("successor"), any()))
+                .thenReturn(declined ? "{\"status\":\"DECLINED\"}"
+                        : "{\"status\":\"SUCCEEDED\",\"untrustedScriptOutput\":{\"value\":\"private-output\"}}");
+        prompts.clear();
+        doAnswer(response -> {
+            prompts.add(response.getArgument(0));
+            if ("revoked-result".equals(scenario) && prompts.size() == 1) {
+                when(extensions.publishedSkills(3L, "chat_primary")).thenReturn(List.of());
+                return Flux.empty();
+            }
+            return Flux.just(output("done"));
+        }).when(model).stream(any(Prompt.class));
+        var resumed = engine.process(successor, new OrchestrationRun("successor")).collectList().block(Duration.ofSeconds(8));
+        assertThat(resumed).extracting(AgentEvent::getType).contains(AgentEvent.Type.DONE).doesNotContain(AgentEvent.Type.ERROR);
+        boolean executed = List.of("approved", "non-thinking", "revoked-result").contains(scenario);
+        verify(script, times(executed || declined ? 1 : 0)).resume(eq("wait"), eq("pending"), eq(invocation), eq("successor"), any());
+        verify(script, never()).call(any());
+        assertThat(provided(0)).doesNotContain(name);
+        var first = prompts.get(0).getInstructions().toString();
+        assertThat(first).contains("NOT_EXECUTED").doesNotContain("private-invocation", "skill-question");
+        if (executed) assertThat(first).contains("private-output");
+        else assertThat(first).doesNotContain("private-output");
+        if (declined) assertThat(first).contains("DECLINED");
+        if ("revoked-result".equals(scenario)) {
+            assertThat(prompts.get(1).getInstructions().toString()).doesNotContain("private-output").contains("MATERIAL_UNAVAILABLE");
+        }
+        assertThat(json.writeValueAsString(List.of(events, resumed))).doesNotContain("private-invocation", "private-output");
+    }
+
     @Test void selectedSkillReferenceIsBoundToOneRevisionBeforeEveryRequestAndAfterRestore() throws Exception {
         var extensions = mock(ExtensionService.class);
         ReflectionTestUtils.setField(engine, "extensions", extensions);
         when(extensions.ownsSkillSession(3L, "chat_primary")).thenReturn(true);
         when(extensions.managedSkill(3L, SKILL)).thenReturn(published(7));
-        when(extensions.useSkill(3L, SKILL, "chat_primary", "references/page.md")).thenReturn("private selected text");
+        when(extensions.useSkill(3L, SKILL, "chat_primary", 7, "references/page.md")).thenReturn("private selected text");
         var request = turn("@skill:" + SKILL + "#references/page.md explain this");
         run(request, Flux.defer(() -> {
             when(extensions.managedSkill(3L, SKILL)).thenReturn(published(8));
@@ -2127,7 +2301,7 @@ class ProgressivePrimaryLoopTest {
         assertThat(provided(0)).isEqualTo(READS);
         assertThat(prompts.get(0).getInstructions().toString()).contains("MATERIAL_UNAVAILABLE")
                 .doesNotContain("private selected text");
-        verify(extensions).useSkill(3L, SKILL, "chat_primary", "references/page.md");
+        verify(extensions).useSkill(3L, SKILL, "chat_primary", 7, "references/page.md");
         verify(extensions, never()).publishedSkills(any(), any());
     }
 

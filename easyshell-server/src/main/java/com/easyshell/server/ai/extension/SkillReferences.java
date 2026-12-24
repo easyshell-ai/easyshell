@@ -2,6 +2,7 @@ package com.easyshell.server.ai.extension;
 
 import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.ai.chat.messages.Message;
@@ -21,15 +22,29 @@ import java.util.concurrent.CancellationException;
 public final class SkillReferences {
     public static final String SOURCE = "Selected document skill";
     private static final String UNAVAILABLE = "{\"status\":\"MATERIAL_UNAVAILABLE\"}";
+    private static final SensitiveDataFilter FILTER = new SensitiveDataFilter();
+
+    static String material(String text) {
+        return FILTER.textEvidence(text).text();
+    }
 
     /** Only this identity, never the document body, may survive suspension. */
     public record Selection(Long actor, String session, String id, String path, long revision) {
         public static Selection bind(ExtensionService extensions, AiToolContext context, String id, String path) {
             var item = extensions.managedSkill(context.userId(), id);
-            if (item == null || !item.enabled() || !id.equals(item.id())) {
+            if (item == null || !item.enabled() || !id.equals(item.id()) || item.revision() <= 0) {
                 throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
             }
             return new Selection(context.userId(), context.sessionId(), id, path, item.revision());
+        }
+
+        String read(ExtensionService extensions, AiToolContext context, String file, boolean pathsOnly) {
+            if (path != null && !path.equals(file) || !Objects.equals(actor, context.userId())
+                    || !Objects.equals(session, context.sessionId())) {
+                throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
+            }
+            return pathsOnly ? extensions.skillPaths(actor, session, new ExtensionService.PublishedSkill(id, revision), false)
+                    : extensions.useSkill(actor, id, session, revision, file);
         }
 
         public boolean current(ExtensionService extensions, AiToolContext context) {
@@ -72,6 +87,10 @@ public final class SkillReferences {
         return selectedMessage == message;
     }
 
+    public boolean hasSelection(Selection selection) {
+        return selectedMessage != null && selected.equals(selection);
+    }
+
     void automatic(AiToolContext context, List<ExtensionService.PublishedSkill> catalog) {
         this.automaticContext = context;
         this.catalog = catalog;
@@ -97,7 +116,7 @@ public final class SkillReferences {
     private boolean catalogCurrent(ExtensionService extensions, AiToolContext context) {
         try {
             // A changed catalog cannot supply a successor revision or shift a frozen page.
-            return extensions != null && automaticContext.equals(context)
+            return catalog != null && extensions != null && automaticContext.equals(context)
                     && extensions.publishedSkills(context.userId(), context.sessionId()).equals(catalog);
         } catch (CancellationException cancelled) {
             throw cancelled;
@@ -111,8 +130,12 @@ public final class SkillReferences {
     /** A description from a catalog page may have been copied into a later call. */
     public CatalogState revalidate(ExtensionService extensions, AiToolContext context, boolean allowSelected,
                                    boolean allowAutomatic, List<Message> history) {
-        var state = catalog == null ? CatalogState.ABSENT
-                : allowAutomatic && catalogCurrent(extensions, context) ? CatalogState.CURRENT : CatalogState.WITHDRAWN;
+        CatalogState state = CatalogState.ABSENT;
+        if (selectedMessage != null) {
+            state = allowSelected && selected.current(extensions, context) ? CatalogState.CURRENT : CatalogState.WITHDRAWN;
+        } else if (catalog != null) {
+            state = allowAutomatic && catalogCurrent(extensions, context) ? CatalogState.CURRENT : CatalogState.WITHDRAWN;
+        }
         if (state != CatalogState.CURRENT) {
             catalog = null;
             loaded.clear();
@@ -120,7 +143,7 @@ public final class SkillReferences {
         for (int index = 0; index < history.size(); index++) {
             var message = history.get(index);
             if (message instanceof UserMessage user && SOURCE.equals(user.getMetadata().get(ContinuationPayload.REFERENCE))) {
-                if (user == selectedMessage && allowSelected && selected.current(extensions, context)) continue;
+                if (user == selectedMessage && state == CatalogState.CURRENT) continue;
                 if (user == selectedMessage) selectedMessage = null;
                 history.set(index, UserMessage.builder().text(UNAVAILABLE).metadata(user.getMetadata()).build());
             } else if (message instanceof ToolResponseMessage tools && tools.getResponses().stream()

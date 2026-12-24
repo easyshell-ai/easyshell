@@ -1,9 +1,14 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.capability.CapabilityRegistry;
+import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload.MessagePayload;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload.ToolCallPayload;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload.ToolResponsePayload;
+import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.service.ShellInvocationService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -25,6 +30,12 @@ public final class SuspendedToolBatch {
                 || payload.turnToolCalls() == null || payload.messages() == null || payload.messages().isEmpty()) return false;
         var calls = payload.turnToolCalls();
         int pending = payload.completedResponses().size();
+        if (SkillScriptTools.NAME.equals(name) && (!scriptTurn(payload.turnState()) || !payload.enableTools()
+                || !"BUILD".equals(payload.executionMode()) || payload.subAgent() != null || payload.plan() != null
+                || payload.selectedMcpId() != null || payload.selectedKnowledgeBaseId() != null
+                || !ContinuationPayload.scope(new AiToolContext.Global()).equals(payload.scope()))) {
+            return false;
+        }
         if (payload.payloadVersion() == 1) {
             // Older waits can lack the application invocation ID, never the provider identity.
             if (!Objects.equals(id, payload.pendingToolCallId()) || !identities(calls)
@@ -63,6 +74,9 @@ public final class SuspendedToolBatch {
     static int requireReplay(ContinuationResume resume, List<Message> messages) {
         var calls = resume.turnToolCalls();
         var completed = resume.completedResponses();
+        if (SkillScriptTools.NAME.equals(resume.pendingToolName()) && (!scriptTurn(resume.turnState())
+                || resume.subAgent() != null || resume.continuationId() == null || resume.continuationId().isBlank()
+                || resume.pendingInvocationId() == null || resume.pendingInvocationId().isBlank())) throw invalid();
         if (!waitTool(resume.waitKind(), resume.pendingToolName()) || calls == null || !identities(calls)
                 || completed == null || !pending(calls, completed.size(), resume.pendingToolCallId(), resume.pendingToolName())
                 || messages == null || messages.isEmpty() || !complete(messages.size() - 1,
@@ -102,7 +116,23 @@ public final class SuspendedToolBatch {
 
     private static boolean waitTool(String kind, String name) {
         return "RISK_CONFIRMATION".equals(kind) && ShellInvocationService.isShellTool(name)
-                || "QUESTION".equals(kind) && ("askUser".equals(name) || name != null && name.startsWith("mcpLookup_"));
+                || "QUESTION".equals(kind) && ("askUser".equals(name) || SkillScriptTools.NAME.equals(name)
+                || name != null && name.startsWith("mcpLookup_"));
+    }
+
+    private static boolean scriptTurn(ContinuationPayload.TurnState state) {
+        if (state == null || !state.siteInteractive() || !state.interactiveChat() || state.interactiveHostInventory()
+                || state.relayChat() || state.reviewOnly() || state.retrievalOnly() || state.incidentRef() != null
+                || state.connectorId() != null || state.selectedSkill() != null || !ChatSessionLinks.NONE.equals(state.links())
+                || state.tools() == null) return false;
+        var scripts = state.tools().batch().stream().filter(identity -> identity.origin() == Origin.SKILL_SCRIPT
+                || SkillScriptTools.NAME.equals(identity.capabilityKey())).toList();
+        if (scripts.size() != 1) return false;
+        var identity = scripts.get(0);
+        return identity.origin() == Origin.SKILL_SCRIPT && SkillScriptTools.NAME.equals(identity.capabilityKey())
+                && identity.effect() == CapabilityRegistry.Effect.DISPATCH && identity.scopeKind() == CapabilityRegistry.ScopeKind.SOURCE
+                && identity.contractVersion() == 1 && identity.revision() != null && !identity.revision().isBlank()
+                && identity.definitionDigest() != null && !identity.definitionDigest().isBlank();
     }
 
     private static boolean identities(List<ToolCallPayload> calls) {

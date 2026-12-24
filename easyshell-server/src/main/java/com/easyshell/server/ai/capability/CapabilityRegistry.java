@@ -5,6 +5,7 @@ import com.easyshell.server.ai.context.PlanToolPolicy;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.extension.SkillChatTool;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -138,6 +139,8 @@ public final class CapabilityRegistry {
     public boolean reviewOnly() { return scope == ScopeKind.REVIEW || reviewedSelection != null; }
 
     public void registerSource(Origin origin, String sourceId, ToolCallback... callbacks) {
+        if (origin == Origin.SKILL_SCRIPT && (sourceId != null || mode != ChatExecutionMode.BUILD
+                || !interactive || scope != ScopeKind.GLOBAL)) return;
         if (origin == Origin.BUSINESS_FORM && (sourceId != null || scope != ScopeKind.GLOBAL && scope != ScopeKind.BOUND)) return;
         boolean describe = interactive || scope == ScopeKind.RETRIEVAL && origin == Origin.EXTERNAL_KNOWLEDGE;
         for (var callback : PlanToolPolicy.register(describe ? ChatExecutionMode.BUILD : mode, origin, callbacks)) {
@@ -152,6 +155,10 @@ public final class CapabilityRegistry {
             if (interactive && !ToolCatalog.known(definition.name()) && origin != Origin.MCP) continue;
             String source = callback instanceof McpChatTools.Lookup lookup ? lookup.connectionId() : sourceId;
             if (callback instanceof SkillChatTool skill) source = skill.catalogRevision();
+            if (callback instanceof SkillScriptTools.Run script) {
+                source = script.catalogRevision();
+                if (source == null || source.isBlank()) continue;
+            }
             if (origin == Origin.MCP && (source == null || source.isBlank() || sourceId != null && !sourceId.equals(source))) continue;
             if (mode == ChatExecutionMode.PLAN && PlanToolPolicy.minimumMode(origin, definition.name()) == ChatExecutionMode.BUILD) {
                 callback = new RequiresBuild(definition);
@@ -220,7 +227,7 @@ public final class CapabilityRegistry {
             case SITE -> name.equals("searchSiteRecords") || name.equals("readSiteRecord");
             case LOCAL_KNOWLEDGE, EXTERNAL_KNOWLEDGE -> name.equals("searchKnowledge") || name.equals("readKnowledgeBlock");
             case DISCOVERY -> Set.of("toolCatalog", "manageTools").contains(name) && callback instanceof CapabilityDiscoveryTool;
-            case DOCUMENT_SKILL -> name.equals("loadDocumentSkill") && callback instanceof SkillChatTool;
+            case DOCUMENT_SKILL -> name.equals("loadDocumentSkill") && callback instanceof SkillChatTool skill && skill.selected();
             default -> false;
         };
     }
@@ -238,12 +245,12 @@ public final class CapabilityRegistry {
             // MCP callback names already commit to endpoint, revision and the reviewed tool digest.
             String revision = switch (origin) {
                 case MCP -> name;
-                case DOCUMENT_SKILL -> sourceId == null ? digest(bytes) : sourceId;
+                case DOCUMENT_SKILL, SKILL_SCRIPT -> sourceId == null ? digest(bytes) : sourceId;
                 default -> sourceId == null ? "" : digest(sourceId.getBytes(StandardCharsets.UTF_8));
             };
             var kind = switch (origin) {
                 case SITE -> ScopeKind.SITE;
-                case LOCAL_KNOWLEDGE, EXTERNAL_KNOWLEDGE, KNOWLEDGE, MCP, DOCUMENT_SKILL -> ScopeKind.SOURCE;
+                case LOCAL_KNOWLEDGE, EXTERNAL_KNOWLEDGE, KNOWLEDGE, MCP, DOCUMENT_SKILL, SKILL_SCRIPT -> ScopeKind.SOURCE;
                 case DISCOVERY, USER_QUESTION, BUSINESS_FORM -> ScopeKind.TURN;
                 default -> scope;
             };
@@ -257,6 +264,9 @@ public final class CapabilityRegistry {
     }
 
     private static boolean reservedOrigin(String name, Origin origin, ToolCallback callback) {
+        if (SkillScriptTools.NAME.equals(name) || origin == Origin.SKILL_SCRIPT || callback instanceof SkillScriptTools.Run) {
+            return origin == Origin.SKILL_SCRIPT && SkillScriptTools.NAME.equals(name) && callback instanceof SkillScriptTools.Run;
+        }
         if (name.startsWith("mcpLookup_") || origin == Origin.MCP) {
             return origin == Origin.MCP && name.startsWith("mcpLookup_") && callback instanceof McpChatTools.Lookup;
         }
@@ -297,7 +307,7 @@ public final class CapabilityRegistry {
             case PRIVATE_EXPERIENCE, NOTEBOOK, TODOS -> Effect.NOTE;
             case PROJECT_KNOWLEDGE, SESSION_TODO -> PlanToolPolicy.isRead(origin, name) ? Effect.READ : Effect.NOTE;
             case BUSINESS_FORM -> Effect.PREPARE;
-            case SOFTWARE, SHELL, TRUSTED_DELEGATION -> Effect.DISPATCH;
+            case SOFTWARE, SHELL, TRUSTED_DELEGATION, SKILL_SCRIPT -> Effect.DISPATCH;
             case SITE, KNOWLEDGE, LOCAL_KNOWLEDGE, DOCUMENT_SKILL -> Effect.READ;
             case WORKFLOW -> switch (name) {
                 case "readWorkflow", "validateWorkflowDefinition" -> Effect.READ;

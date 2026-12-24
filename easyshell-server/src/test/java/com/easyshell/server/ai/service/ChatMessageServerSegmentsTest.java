@@ -75,7 +75,7 @@ class ChatMessageServerSegmentsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"pinExperience", "reuseOpsRepair", "listOpsRepairExperience", "getOpsRepairStatus",
-            "findCapabilities", "toolCatalog", "manageTools", "loadDocumentSkill", "listProjectKnowledge", "getTaskResult",
+            "findCapabilities", "toolCatalog", "manageTools", "loadDocumentSkill", "runSkillScript", "listProjectKnowledge", "getTaskResult",
             "notebook", "sessionTodos", "utilities", "findFiles", "readFile", "delegateTask", "sendNotification"})
     void liveEventsSealedSegmentsAndFallbackReplayKeepIdentityWithoutPayload(String tool) throws Exception {
         var run = new OrchestrationRun();

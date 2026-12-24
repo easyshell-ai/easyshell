@@ -741,10 +741,6 @@ public class ExtensionService {
         return content;
     }
 
-    public String useSkill(Long actor, String id, String sessionId) {
-        return useSkill(actor, id, sessionId, null);
-    }
-
     /** Pin only public identifiers and revisions. Bodies and descriptions stay out of provider definitions. */
     public record PublishedSkill(String id, long revision) {}
 
@@ -753,14 +749,14 @@ public class ExtensionService {
         return jdbc.query("""
                 SELECT e.id,e.revision FROM ai_extension e JOIN ai_extension_revision r
                   ON r.extension_id=e.id AND r.revision=e.revision
-                """ + autoSkillFilter() + " ORDER BY e.name,e.id",
+                """ + skillFilter(true) + " ORDER BY e.name,e.id",
                 (rs, row) -> new PublishedSkill(rs.getString(1), rs.getLong(2)), sessionId, actor);
     }
 
     public List<SkillMetadata> skillPage(Long actor, String sessionId, int offset, int limit) {
         if (offset < 0 || limit < 1 || limit > 20) throw new BusinessException(400, "SKILL_PAGE_INVALID");
         requireSkillSession(actor, sessionId);
-        return query(VISIBLE + autoSkillFilter() + " ORDER BY e.name,e.id LIMIT ? OFFSET ?", sessionId, actor, limit, offset)
+        return query(VISIBLE + skillFilter(true) + " ORDER BY e.name,e.id LIMIT ? OFFSET ?", sessionId, actor, limit, offset)
                 .stream().map(item -> {
                     String description = read(item.definitionJson()).path("description").asText("");
                     String shortDescription = description.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
@@ -770,42 +766,39 @@ public class ExtensionService {
 
     /** Load only the currently published, opted-in revision, after rechecking the session. */
     public String loadDiscoveredSkill(Long actor, String sessionId, String id, long revision, String path) {
+        return skillMaterial(actor, sessionId, id, revision, path, true, false);
+    }
+
+    public String useSkill(Long actor, String id, String sessionId, long revision, String path) {
+        return skillMaterial(actor, sessionId, id, revision, path, false, false);
+    }
+
+    String skillPaths(Long actor, String sessionId, PublishedSkill pinned, boolean automatic) {
+        return skillMaterial(actor, sessionId, pinned.id(), pinned.revision(), null, automatic, true);
+    }
+
+    /** Keep the complete text until filtering and pagination at the chat boundary. */
+    private String skillMaterial(Long actor, String sessionId, String id, long revision, String path,
+                                 boolean automatic, boolean pathsOnly) {
         requireSkillSession(actor, sessionId);
-        Extension item = query(VISIBLE + autoSkillFilter() + " AND e.id=? AND e.revision=?",
+        Extension item = query(VISIBLE + skillFilter(automatic) + " AND e.id=? AND e.revision=?",
                 sessionId, actor, id, revision).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(404, "SKILL_NOT_AVAILABLE"));
         JsonNode definition = read(item.definitionJson());
         String content = (path == null ? definition.path("content") : definition.path("files").path(path)).textValue();
         if (content == null) throw new BusinessException(404, "SKILL_FILE_NOT_FOUND");
-        audit(actor, "AI_SKILL_LOAD", id, "revision=" + revision + " session=" + sessionId + " automatic=true"
+        audit(actor, "AI_SKILL_LOAD", id, "revision=" + revision + " session=" + sessionId + " automatic=" + automatic
                 + (path == null ? "" : " reference=true"));
-        if (path != null) return clip(content, 16_000);
+        if (path != null) return content;
         var files = new ArrayList<String>();
         definition.path("files").fieldNames().forEachRemaining(files::add);
-        return clip(content, 14_000) + (files.isEmpty() ? "" : "\n\nAvailable references: " + clip(String.join(", ", files), 2_000));
+        if (pathsOnly) return encode(files);
+        return content + (files.isEmpty() ? "" : "\n\nAvailable references: " + clip(String.join(", ", files), 2_000));
     }
 
-    private static String autoSkillFilter() {
-        return " WHERE e.kind='SKILL' AND e.enabled=TRUE AND e.approval_mode='AUTO' "
-                + SKILL_SESSION_FILTER;
-    }
-
-    public String useSkill(Long actor, String id, String sessionId, String path) {
-        requireSkillSession(actor, sessionId);
-        Extension item = visible(actor, id, "SKILL");
-        if (!item.enabled()) throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
-        JsonNode definition = read(item.definitionJson());
-        if (path != null) {
-            String content = definition.path("files").path(path).textValue();
-            if (content == null) throw new BusinessException(404, "SKILL_FILE_NOT_FOUND");
-            audit(actor, "AI_SKILL_LOAD", id, "revision=" + item.revision() + " session=" + sessionId + " reference=true");
-            return clip(content, 16_000);
-        }
-        audit(actor, "AI_SKILL_LOAD", id, "revision=" + item.revision() + " session=" + sessionId);
-        var files = new java.util.ArrayList<String>();
-        definition.path("files").fieldNames().forEachRemaining(files::add);
-        String content = clip(definition.path("content").asText(), 14_000);
-        return files.isEmpty() ? content : content + "\n\nAvailable references: " + clip(String.join(", ", files), 2_000);
+    private static String skillFilter(boolean automatic) {
+        return " WHERE e.kind='SKILL' AND e.enabled=TRUE "
+                + (automatic ? "AND e.approval_mode='AUTO' " : "") + SKILL_SESSION_FILTER;
     }
 
     public boolean ownsSkillSession(Long actor, String sessionId) {
@@ -878,7 +871,7 @@ public class ExtensionService {
         catch (Exception failure) { throw new BusinessException(500, "EXTENSION_DEFINITION_INVALID"); }
     }
 
-    static String digest(String value) {
+    public static String digest(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
         catch (NoSuchAlgorithmException failure) { throw new IllegalStateException(failure); }
     }

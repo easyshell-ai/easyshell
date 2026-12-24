@@ -18,6 +18,7 @@ import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.SkillChatTool;
 import com.easyshell.server.ai.extension.SkillReferences;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.ops.AiOpsToolCatalog;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
@@ -25,6 +26,7 @@ import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.service.ChatSteerService;
+import com.easyshell.server.ai.service.HumanTurnProof;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -133,6 +135,10 @@ public class OrchestratorEngine {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ExtensionService extensions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SkillScriptTools skillScriptTools;
+    @org.springframework.beans.factory.annotation.Autowired
+    private HumanTurnProof humanTurns;
     private final SessionTodoTool sessionTodoTool;
     private final WorkflowDraftTool workflowDraftTool;
     private final AiIterationMessageRepository aiIterationMessageRepository;
@@ -541,7 +547,7 @@ public class OrchestratorEngine {
                 return;
             }
         }
-        String guidance = extensions.useSkill(context.userId(), selected.id(), context.sessionId(), selected.path());
+        String guidance = SkillChatTool.selected(extensions, context, selected, request.getSkillReferences()).selectedMaterial();
         var message = reference(SkillReferences.SOURCE, guidance);
         request.getSkillReferences().selected(selected, message);
         addReference(messages, message);
@@ -794,9 +800,15 @@ public class OrchestratorEngine {
             if (sessionFileTools != null) catalog.register(Origin.FILES, sessionFileTools.callbacks(context));
             catalog.selectInitialTools(context.links());
         }
-        if (humanPrimary && !request.readOnlyTurn() && request.getSelectedMcpId() == null
-                && (allowsChatSkills(context) || catalog.interactive() && skillCatalogScope(context))) {
-            registerDocumentSkills(catalog, request);
+        if (humanPrimary && !request.isReviewOnly() && !request.getRun().isDelegated() && request.getSubAgent() == null) {
+            var selected = request.getSelectedSkill();
+            if (selected != null && request.getSkillReferences().hasSelection(selected)) {
+                catalog.register(Origin.DOCUMENT_SKILL,
+                        SkillChatTool.selected(extensions, context, selected, request.getSkillReferences()));
+            } else if (!request.readOnlyTurn() && request.getSelectedMcpId() == null
+                    && (allowsChatSkills(context) || catalog.interactive() && skillCatalogScope(context))) {
+                registerDocumentSkills(catalog, request);
+            }
         }
         if (request.isEnableTools() && !request.readOnlyTurn() && !catalog.metricOnly()) {
             String selected = request.getSelectedMcpId();
@@ -863,9 +875,54 @@ public class OrchestratorEngine {
         var context = request.getToolContext();
         if (extensions != null && extensions.ownsSkillSession(context.userId(), context.sessionId())) {
             var skills = extensions.publishedSkills(context.userId(), context.sessionId());
-            if (!skills.isEmpty()) catalog.register(Origin.DOCUMENT_SKILL,
-                    new SkillChatTool(extensions, context, skills, request.getSkillReferences()));
+            if (skills.isEmpty()) return;
+            catalog.register(Origin.DOCUMENT_SKILL, new SkillChatTool(extensions, context, skills, request.getSkillReferences()));
+            if (!catalog.interactive() || !scriptPrimary(request)) return;
+            var resume = request.getResume();
+            if (resume == null ? !directSubmission(request) : !SkillScriptTools.NAME.equals(resume.pendingToolName())) return;
+            var script = skillScriptTools.callback(context, skills);
+            if (script != null) catalog.register(Origin.SKILL_SCRIPT, script);
         }
+    }
+
+    private boolean scriptPrimary(OrchestratorRequest request) {
+        var context = request.getToolContext();
+        var run = request.getRun();
+        return skillScriptTools != null && questionService != null && continuations != null && sessionToolBindings != null
+                && request.isEnableTools() && request.isSiteInteractive() && request.isInteractiveChat()
+                && !request.isInteractiveHostInventory() && !request.isRelayChat() && !request.readOnlyTurn()
+                && !request.isOperationsStartup() && request.getSubAgent() == null && request.getIncidentRef() == null
+                && request.getSelectedMcpId() == null && !ChatResourceSelection.parse(request.getUserMessage()).selected()
+                && request.getExecutionMode() == ChatExecutionMode.BUILD && context.executionMode() == ChatExecutionMode.BUILD
+                && context.scope() instanceof AiToolContext.Global && ChatSessionLinks.NONE.equals(context.links())
+                && context.userId().equals(request.getUserId()) && context.sessionId().equals(request.getSessionId())
+                && run != null && run.runId() != null && !run.runId().isBlank() && run.matchesInteractiveToolContext(context)
+                && !run.isDelegated() && !run.isCancelled() && !run.isFailed() && !run.isWaitingInput();
+    }
+
+    private boolean directSubmission(OrchestratorRequest request) {
+        if (humanTurns == null) return false;
+        try {
+            var proof = humanTurns.require(request);
+            return proof != null && proof.actor() == request.getUserId() && request.getSessionId().equals(proof.sessionId())
+                    && request.getRun().runId().equals(proof.runId());
+        } catch (BusinessException unavailable) {
+            return false;
+        }
+    }
+
+    /** A frozen offer cannot restore a revoked session binding, including an unbind earlier in the batch. */
+    private boolean scriptBound(OrchestratorRequest request, SkillScriptTools.Run script,
+                                List<CapabilityRegistry.Identity> batch) {
+        if (!scriptPrimary(request)) return false;
+        var registry = new CapabilityRegistry(ChatExecutionMode.BUILD, ScopeKind.GLOBAL, true);
+        registry.register(Origin.SKILL_SCRIPT, script);
+        var entries = registry.entries();
+        if (entries.size() != 1) return false;
+        var identity = entries.get(0).identity();
+        if (!batch.contains(identity)) return false;
+        var selection = sessionToolBindings.current(request.getSessionId());
+        return selection != null && selection.tools().contains(identity);
     }
 
     /** Extension callbacks belong only to the top-level chat loop. */
@@ -934,6 +991,8 @@ public class OrchestratorEngine {
                 originalBatch = tools.freeze().dispatch();
             }
             resumedLookup = replaySuspendedTurn(resume, originalBatch, messages, request, sink, allowInteraction);
+            // The successor can consume only the approved invocation, never request another from inherited input.
+            tools.withdrawSkillScript();
             if (request.getRun().isWaitingInput() || request.getRun().isFailed()) return;
         }
 
@@ -952,6 +1011,7 @@ public class OrchestratorEngine {
             sink.next(AgentEvent.iterationStart(iteration));
             if (primary) pendingSteers.addAll(injectPendingSteers(request, iteration, messages, sink));
             if (pendingSteers.stream().anyMatch(ChatSteerService.SteerItem::report)) tools.withdrawForms();
+            if (!pendingSteers.isEmpty()) tools.withdrawSkillScript();
 
             if (pendingSteers.stream().anyMatch(item -> !item.report())) {
                 pendingSteers.stream().filter(item -> !item.report()).forEach(item -> request.getRun().admitSteer(item.messageId()));
@@ -1151,7 +1211,9 @@ public class OrchestratorEngine {
                 private ToolOutcome outcome;
 
                 @Override public boolean permits(AssistantMessage.ToolCall call, ToolCallback callback) {
-                    return mutations.permits(offered, call, callback);
+                    return mutations.permits(offered, call, callback)
+                            && (!(callback instanceof SkillScriptTools.Run script)
+                            || scriptBound(request, script, offered.identities()) && directSubmission(request));
                 }
                 @Override public String runId() { return request.getRun().runId(); }
                 @Override public boolean cancelled() { return request.getRun().isCancelled(); }
@@ -1342,6 +1404,12 @@ public class OrchestratorEngine {
                         && "askUser".equals(call.name()))) return null;
         // Admission commits the successor before subscription. Only AiChatQuestionService resolves this
         // wait with a schema-validated answer; completed tools and earlier questions are never candidates.
+        var row = admittedSuccessor(request, resume);
+        return row == null ? null : InferenceHistory.humanAnswer(row.pendingToolCallId(), row.waitRef(),
+                row.answerJson(), sensitiveDataFilter);
+    }
+
+    private AiChatContinuationService.Row admittedSuccessor(OrchestratorRequest request, ContinuationResume resume) {
         var row = continuations.find(resume.continuationId());
         String successor = request.getRun().runId();
         if (row == null || !AiChatContinuationService.RESUMED.equals(row.state())
@@ -1351,8 +1419,8 @@ public class OrchestratorEngine {
                 || !Objects.equals(row.loopKind(), resume.subAgent() == null ? "MAIN" : "SUBAGENT")
                 || !resume.waitKind().equals(row.waitKind()) || !resume.pendingToolName().equals(row.pendingToolName())
                 || !resume.pendingToolCallId().equals(row.pendingToolCallId())
-                || !resume.pendingAnswer().equals(row.answerJson())) return null;
-        return InferenceHistory.humanAnswer(row.pendingToolCallId(), row.waitRef(), row.answerJson(), sensitiveDataFilter);
+                || resume.pendingAnswer() == null || !resume.pendingAnswer().equals(row.answerJson())) return null;
+        return row;
     }
 
     InferenceHistory.ResumedLookup replaySuspendedTurn(ContinuationResume resume, Map<String, ToolCallback> toolMap,
@@ -1362,6 +1430,7 @@ public class OrchestratorEngine {
         var context = request.getToolContext();
         String connection = request.getSelectedMcpId();
         boolean resumedLookup = false;
+        SkillScriptTools.Run resumedScript = null;
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
         for (int index = 0; index < resume.turnToolCalls().size(); index++) {
             var call = resume.turnToolCalls().get(index);
@@ -1369,6 +1438,21 @@ public class OrchestratorEngine {
             if (index == pending) {
                 if (!allowInteraction) {
                     result = ContinuationPayload.NOT_EXECUTED;
+                } else if (SkillScriptTools.NAME.equals(call.name())) {
+                    result = ContinuationPayload.NOT_EXECUTED;
+                    if (toolMap.get(call.name()) instanceof SkillScriptTools.Run script && request.getResume() == resume
+                            && scriptBound(request, script, resume.turnState().tools().batch())
+                            && admittedSuccessor(request, resume) != null && !sink.isCancelled()) {
+                        var run = request.getRun();
+                        try {
+                            result = run.call(() -> script.resume(resume.continuationId(), call.id(),
+                                    resume.pendingInvocationId(), run.runId(), () -> run.isCancelled() || sink.isCancelled()));
+                            resumedScript = script;
+                        } catch (RuntimeException unavailable) {
+                            result = "{\"status\":\"OUTCOME_UNKNOWN\"}";
+                        }
+                    }
+                    emitResumedResult(call.name(), result, request, sink, resume);
                 } else if ("QUESTION".equals(resume.waitKind()) && call.name().startsWith("mcpLookup_")) {
                     result = ContinuationPayload.NOT_EXECUTED;
                     if (toolMap.get(call.name()) instanceof com.easyshell.server.ai.extension.McpChatTools.Lookup lookup
@@ -1388,7 +1472,8 @@ public class OrchestratorEngine {
                     emitResumedResult(call.name(), result, request, sink, resume);
                 }
             } else if (index < pending) {
-                result = !allowInteraction || resume.turnState() != null && !toolMap.containsKey(call.name())
+                result = !allowInteraction || SkillScriptTools.NAME.equals(call.name())
+                        || resume.turnState() != null && !toolMap.containsKey(call.name())
                         || generation(request.getToolContext()) && toolMap.get(call.name()) instanceof CapabilityRegistry.Denial
                         ? ContinuationPayload.MATERIAL_UNAVAILABLE : resume.completedResponses().get(call.id());
             } else {
@@ -1399,6 +1484,12 @@ public class OrchestratorEngine {
         }
         var batch = ToolResponseMessage.builder().responses(responses).build();
         messages.add(batch);
+        if (resumedScript != null) {
+            var script = resumedScript;
+            return InferenceHistory.resumedScript(batch.getResults().get(pending),
+                    () -> request.getSkillReferences().hasBindings() && context.equals(request.getToolContext())
+                            && scriptBound(request, script, resume.turnState().tools().batch()));
+        }
         if (!resumedLookup) return null;
         return InferenceHistory.resumedLookup(batch.getResults().get(pending), () -> {
             // The callback name commits to the endpoint, revision and digest. Read only local grant metadata.
@@ -1499,7 +1590,8 @@ public class OrchestratorEngine {
     private void publishToolWait(AiToolContext context, String runId, String loopKind,
                                  ToolDispatchLoop.Suspension suspension, java.util.function.Supplier<String> publish) {
         var call = suspension.pendingCall();
-        boolean ask = "QUESTION".equals(suspension.waitKind()) && "askUser".equals(call.name());
+        boolean ask = "QUESTION".equals(suspension.waitKind())
+                && ("askUser".equals(call.name()) || SkillScriptTools.NAME.equals(call.name()));
         String id;
         try {
             id = publish.get();
@@ -1948,7 +2040,10 @@ public class OrchestratorEngine {
         boolean automaticAllowed = skillScope && !request.readOnlyTurn() && request.getSelectedMcpId() == null;
         var catalog = request.getSkillReferences().revalidate(extensions, request.getToolContext(),
                 skillsAllowed, automaticAllowed, messages);
-        return new CheckedTools(tools.narrow(snapshot, request.readOnlyTurn(), catalog == SkillReferences.CatalogState.CURRENT),
+        return new CheckedTools(tools.narrow(snapshot, request.readOnlyTurn(), catalog == SkillReferences.CatalogState.CURRENT,
+                () -> scriptPrimary(request) && directSubmission(request)
+                        && (!(snapshot.dispatch().get(SkillScriptTools.NAME) instanceof SkillScriptTools.Run script)
+                        || scriptBound(request, script, snapshot.identities()))),
                 catalog == SkillReferences.CatalogState.WITHDRAWN);
     }
 

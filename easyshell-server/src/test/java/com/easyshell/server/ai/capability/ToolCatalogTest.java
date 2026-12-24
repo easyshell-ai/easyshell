@@ -8,6 +8,7 @@ import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.extension.SkillChatTool;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 class ToolCatalogTest {
@@ -43,6 +45,44 @@ class ToolCatalogTest {
         var result = new ArrayList<String>();
         for (var item : items) result.add(item.required("id").textValue());
         return result;
+    }
+
+    @Test void onlyTrustedGlobalBuildScriptsWithDurableBindingsSurviveAndWithdrawalRemovesDiscovery() {
+        String name = SkillScriptTools.NAME;
+        var script = mock(SkillScriptTools.Run.class);
+        var forged = tool(name);
+        var definition = forged.getToolDefinition();
+        when(script.getToolDefinition()).thenReturn(definition);
+        when(script.catalogRevision()).thenReturn("frozen-catalog");
+        for (var scope : ScopeKind.values()) {
+            for (var mode : ChatExecutionMode.values()) {
+                var registry = new CapabilityRegistry(mode, scope, true);
+                for (var origin : Origin.values()) registry.register(origin, forged);
+                registry.register(Origin.SHELL, script);
+                registry.registerSource(Origin.SKILL_SCRIPT, "substitute", script);
+                assertThat(registry.entries()).isEmpty();
+                registry.register(Origin.SKILL_SCRIPT, script);
+                if (scope != ScopeKind.GLOBAL || mode != ChatExecutionMode.BUILD) {
+                    assertThat(registry.entries()).isEmpty();
+                    continue;
+                }
+                var identity = registry.entries().get(0).identity();
+                assertThat(identity.revision()).isEqualTo("frozen-catalog");
+                assertThat(identity.effect()).isEqualTo(CapabilityRegistry.Effect.DISPATCH);
+                assertThat(new TurnToolContext(registry, false, null).names()).doesNotContain(name);
+                var store = mock(SessionToolBindings.class);
+                assertThatThrownBy(() -> TurnToolContext.initializeChild(registry, store, "child", null,
+                        List.of(name), List.of())).isInstanceOf(com.easyshell.server.ai.security.ChatAdmissionRejection.class);
+                verifyNoInteractions(store);
+                when(store.open(eq("primary"), anyList())).thenReturn(new Selection(3, List.of(identity)));
+                var tools = new TurnToolContext(registry, true, null, store, "primary");
+                var snapshot = tools.freeze();
+                assertThat(snapshot.names()).contains(name);
+                assertThat(tools.narrow(snapshot, false, false).names()).doesNotContain(name);
+                assertThat(tools.manage("bind", List.of(name))).containsEntry("status", "UNAVAILABLE");
+                verify(store, never()).replace(any(), anyLong(), any());
+            }
+        }
     }
 
     @ParameterizedTest @EnumSource(ChatExecutionMode.class)

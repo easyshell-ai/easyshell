@@ -8,6 +8,7 @@ import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.extension.SkillChatTool;
 import com.easyshell.server.ai.extension.SkillReferences;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.ai.knowledge.external.ConnectorService;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.ops.AiOpsToolCatalog;
@@ -47,6 +48,7 @@ class RequestAudience {
     private final ConnectorService connectors;
     private final ExtensionService extensions;
     private final McpChatTools mcp;
+    private final SkillScriptTools scripts;
     private final RequestAttemptStore attempts;
 
     // Resource qualification requires a fresh READ COMMITTED view and takes ordered ledger locks.
@@ -169,14 +171,17 @@ class RequestAudience {
         var audience = snapshot.audience();
         boolean checkMcp = audience.mcp() != null;
         boolean checkSkills = false;
+        boolean checkScripts = false;
         for (var tool : snapshot.tools()) {
             var id = tool.identity();
             require((id.origin() == Origin.MCP) == (tool.connectionId() != null)
                     && (id.origin() == Origin.MCP) == id.capabilityKey().startsWith("mcpLookup_")
-                    && (id.origin() == Origin.DOCUMENT_SKILL) == id.capabilityKey().equals("loadDocumentSkill"));
+                    && (id.origin() == Origin.DOCUMENT_SKILL) == id.capabilityKey().equals("loadDocumentSkill")
+                    && (id.origin() == Origin.SKILL_SCRIPT) == SkillScriptTools.NAME.equals(id.capabilityKey()));
             switch (id.origin()) {
                 case MCP -> checkMcp = true;
                 case DOCUMENT_SKILL -> checkSkills = true;
+                case SKILL_SCRIPT -> checkScripts = true;
                 case EXTERNAL_KNOWLEDGE -> require(audience.connector() != null
                         && RequestEvidence.digest(audience.connector()).equals(id.revision()));
                 case KNOWLEDGE, LOCAL_KNOWLEDGE -> require(id.revision().isEmpty()
@@ -184,7 +189,7 @@ class RequestAudience {
                 default -> { }
             }
         }
-        if (!checkMcp && !checkSkills) return;
+        if (!checkMcp && !checkSkills && !checkScripts) return;
         require(context.scope() instanceof AiToolContext.Global && ChatSessionLinks.NONE.equals(context.links()));
         // Rebuild only local contracts, including PLAN denials. No lookup, approval or skill load runs here.
         var catalog = new CapabilityRegistry(context.executionMode(), CapabilityRegistry.ScopeKind.GLOBAL, true);
@@ -194,15 +199,26 @@ class RequestAudience {
                     && Arrays.stream(grants).allMatch(grant -> audience.mcp().equals(grant.connectionId()))));
             catalog.registerSource(Origin.MCP, audience.mcp(), grants);
         }
-        if (checkSkills) {
+        if (checkSkills && audience.skill() != null) {
+            var selected = new SkillReferences.Selection(context.userId(), context.sessionId(), audience.skill(),
+                    audience.skillPath(), audience.skillRevision());
+            catalog.register(Origin.DOCUMENT_SKILL, SkillChatTool.selected(extensions, context, selected, new SkillReferences()));
+        } else if (checkSkills || checkScripts) {
+            require(audience.skill() == null && audience.connector() == null && audience.mcp() == null
+                    && audience.knowledge() == null);
             var skills = extensions.publishedSkills(context.userId(), context.sessionId());
             require(!skills.isEmpty());
-            catalog.register(Origin.DOCUMENT_SKILL, new SkillChatTool(extensions, context, skills));
+            if (checkSkills) catalog.register(Origin.DOCUMENT_SKILL, new SkillChatTool(extensions, context, skills));
+            if (checkScripts) {
+                var script = scripts.callback(context, skills);
+                require(script != null);
+                catalog.register(Origin.SKILL_SCRIPT, script);
+            }
         }
         var current = catalog.entries().stream().collect(Collectors.toMap(CapabilityRegistry.Entry::identity, entry -> entry));
         for (var tool : snapshot.tools()) {
             var origin = tool.identity().origin();
-            if (origin == Origin.MCP || origin == Origin.DOCUMENT_SKILL) {
+            if (origin == Origin.MCP || origin == Origin.DOCUMENT_SKILL || origin == Origin.SKILL_SCRIPT) {
                 var entry = current.get(tool.identity());
                 require(entry != null && Objects.equals(entry.connectionId(), tool.connectionId()));
             }

@@ -1,7 +1,10 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.common.time.StorageTime;
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.extension.ExtensionService;
+import com.easyshell.server.ai.extension.skill.SkillScriptTools;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -33,17 +36,19 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
-import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_BINDING;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_COMMITTED;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_LINKED;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_WAITING;
+import static com.easyshell.server.ai.service.ChatAskSuspensions.QUESTION_BINDING;
 
 /** Persistent, recoverable structured questions; answers are atomic and only active users can decide. */
 @Service
 public class AiChatQuestionService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiChatQuestionService.class);
     public static final String MCP_APPROVAL = "MCP_APPROVAL";
+    public static final String SKILL_APPROVAL = "SKILL_APPROVAL";
     private static final String APPROVE_LOOKUP = "Approve this one lookup";
     private static final int MCP_BATCH = 25;
     private String mcpCursor = "";
@@ -95,7 +100,10 @@ public class AiChatQuestionService {
                                List<String> options, boolean multiple, boolean allowText, boolean allowSkip,
                                String state, long version, String createdAt, String expiresAt,
                                List<String> answerValues, String answerText, Long resolvedBy, String requestType,
-                               boolean automaticallyApproved) {}
+                               boolean automaticallyApproved, SkillExecution skillExecution) {}
+    public record SkillExecution(String skillId, String name, long revision, String path, String language,
+                                 String digest, String inputJson) {}
+    public record SkillClaim(SkillExecution execution, List<String> resources, BooleanSupplier withdrawn) {}
     public record AnswerRequest(String action, List<String> values, String text, long expectedVersion) {}
     public record AnswerResult(QuestionView question, String resumedRunId, boolean suspended) {}
     public record Pending(String questionId, String sessionId, String runId,
@@ -109,6 +117,84 @@ public class AiChatQuestionService {
         return answer != null && answer.path("values").isArray() && answer.path("values").size() == 1
                 && APPROVE_LOOKUP.equals(answer.path("values").path(0).textValue())
                 && "".equals(answer.path("text").textValue());
+    }
+
+    private static boolean skillRun(AiToolContext context, String runId) {
+        var run = OrchestrationRun.current();
+        return context.executionMode() == ChatExecutionMode.BUILD && context.scope() instanceof AiToolContext.Global
+                && ChatSessionLinks.NONE.equals(context.links()) && runId != null && !runId.isBlank()
+                && (run == null || !run.isCancelled() && !run.isFailed() && !run.isDelegated()
+                    && runId.equals(run.runId()) && run.matchesInteractiveToolContext(context));
+    }
+
+    public String requestSkillApproval(AiToolContext context, String runId, String callId, String invocationId,
+                                       String argumentsDigest, String catalogRevision, SkillExecution review,
+                                       List<String> resources) {
+        if (continuations == null || !skillRun(context, runId) || callId == null || callId.isBlank()
+                || callId.length() > 128 || invocationId == null || !invocationId.matches("[A-Za-z0-9_.:-]{1,128}")) {
+            throw new BusinessException(409, "SKILL_APPROVAL_UNAVAILABLE");
+        }
+        access.requireReadable(context.sessionId(), context.userId());
+        String id = UUID.randomUUID().toString();
+        var run = OrchestrationRun.current();
+        if (run != null) run.quiescence().whenComplete((ignored, failure) -> cancelUnpublishedAsk(id));
+        transaction.executeWithoutResult(tx -> {
+            if (!SkillApproval.lockAttempt(jdbc, context, runId, null) || !skillRun(context, runId)) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
+            var now = StorageTime.now().truncatedTo(ChronoUnit.MICROS);
+            var expiry = now.plus(continuations.defaultQuestionTtl());
+            var approval = new SkillApproval(id, context.sessionId(), context.userId(), runId, callId,
+                    invocationId, argumentsDigest, catalogRevision, expiry.toString(), review, resources);
+            jdbc.update("""
+                    INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,
+                        state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)
+                    """, id, context.sessionId(), runId, SKILL_APPROVAL, review.path(), approval.schema().toString(),
+                    now, expiry, context.userId());
+            audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
+                    "AI_CHAT_QUESTION_SKILL_APPROVAL", "ai_chat_question", id, "session=" + context.sessionId(),
+                    context.sourceIp(), "success");
+        });
+        return id;
+    }
+
+    /** Commit consumption before resolving the source and dispatching. A lost acknowledgement cannot resend. */
+    public SkillClaim claimSkillApproval(AiToolContext context, String continuationId, String callId,
+                                         String invocationId, String successor, String catalogRevision) {
+        if (continuations == null || continuationId == null || callId == null || invocationId == null
+                || !skillRun(context, successor)) return null;
+        return transaction.execute(tx -> {
+            var wait = continuations.find(continuationId);
+            if (wait == null || !continuationId.equals(wait.id()) || !context.userId().equals(wait.userId())
+                    || !context.sessionId().equals(wait.sessionId()) || !"RESUMED".equals(wait.state())
+                    || !successor.equals(wait.successorRunId()) || successor.equals(wait.suspendedRunId())
+                    || !callId.equals(wait.pendingToolCallId()) || !SkillScriptTools.NAME.equals(wait.pendingToolName())
+                    || wait.payloadVersion() != ContinuationPayload.CURRENT_VERSION || wait.payloadJson() != null
+                    || wait.parentLinkRequired() || wait.parentContinuationId() != null
+                    || !SkillApproval.lockAttempt(jdbc, context, successor, wait.suspendedRunId())
+                    || !ChatAskSuspensions.lockDecision(jdbc, json, wait, null)
+                    || !wait.equals(continuations.lockedByWaitRef(wait.waitRef()))) return null;
+            var row = locked(wait.waitRef());
+            var approval = SkillApproval.unclaimed(row.schemaJson(), row.question(), row.id(), context.sessionId(),
+                    context.userId(), wait.suspendedRunId(), callId, invocationId, row.expiresAt());
+            if (approval == null || !catalogRevision.equals(approval.catalogRevision())) return null;
+            if ("REJECTED".equals(row.state())) return new SkillClaim(null, List.of(), () -> true);
+            var user = users.requireActive(context.userId());
+            access.requireReadable(context.sessionId(), context.userId());
+            var now = StorageTime.now();
+            if (!skillRun(context, successor) || !row.expiresAt().isAfter(now)
+                    || jdbc.update("""
+                        UPDATE ai_chat_question SET schema_json=? WHERE id=? AND state='ANSWERED'
+                          AND request_version=1 AND expires_at>? AND schema_json=?
+                        """, approval.schema().put("claimedBy", successor).toString(), row.id(), now, row.schemaJson()) != 1) {
+                return null;
+            }
+            audit.logSync(context.userId(), user.getUsername(), "AI_SKILL_SCRIPT_CLAIMED", "ai_chat_question",
+                    row.id(), "revision=" + approval.review().revision() + " digest=" + approval.review().digest(),
+                    context.sourceIp(), "success");
+            return new SkillClaim(approval.review(), approval.resources(),
+                    approval.withdrawalGuard(jdbc, successor, row.expiresAt()));
+        });
     }
 
     /** A local intent only. The question and frozen invocation commit together before either is visible. */
@@ -241,7 +327,7 @@ public class AiChatQuestionService {
         try {
             transaction.executeWithoutResult(tx -> jdbc.update("""
                     UPDATE ai_chat_question SET state='CANCELLED',resolved_at=?
-                    WHERE id=? AND request_type='ASK' AND state='PENDING'
+                    WHERE id=? AND request_type IN ('ASK','SKILL_APPROVAL') AND state='PENDING'
                       AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation WHERE wait_ref=?)
                     """, StorageTime.now(), id, id));
         } catch (RuntimeException failure) {
@@ -275,15 +361,15 @@ public class AiChatQuestionService {
         return pendingQuestion(context, questionId, true);
     }
 
-    private Pending pendingQuestion(AiToolContext context, String questionId, boolean allowMcp) {
+    private Pending pendingQuestion(AiToolContext context, String questionId, boolean allowApprovals) {
         if (continuations == null || questionId == null || questionId.isBlank()) return null;
         List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question "
                         + "WHERE id=? AND state='PENDING' AND session_id=? "
                         + "AND ((request_type='ASK' AND (requested_by IS NULL OR requested_by=?)) "
-                        + "OR (request_type='MCP_APPROVAL' AND ? AND requested_by=?))",
+                        + "OR (request_type IN ('MCP_APPROVAL','SKILL_APPROVAL') AND ? AND requested_by=?))",
                 (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
                         rs.getObject(4, LocalDateTime.class)), questionId, context.sessionId(), context.userId(),
-                allowMcp, context.userId());
+                allowApprovals, context.userId());
         if (rows.isEmpty()) return null;
         Pending pending = rows.get(0);
         if (!pending.expiresAt().isAfter(StorageTime.now())) return null;
@@ -351,7 +437,10 @@ public class AiChatQuestionService {
             }
             access.requireReadable(row.sessionId(), userId);
             boolean mcp = MCP_APPROVAL.equals(row.requestType());
-            if (mcp && !Objects.equals(row.requestedBy(), userId)) throw new BusinessException(404, "QUESTION_NOT_FOUND");
+            boolean skill = SKILL_APPROVAL.equals(row.requestType());
+            if ((mcp || skill) && !Objects.equals(row.requestedBy(), userId)) {
+                throw new BusinessException(404, "QUESTION_NOT_FOUND");
+            }
             if (row.requestedBy() != null && !row.requestedBy().equals(userId)) {
                 throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
             }
@@ -377,14 +466,19 @@ public class AiChatQuestionService {
                     throw new BusinessException(409, "QUESTION_RUN_ENDED");
                 }
                 // Use a current locking read, not the pre-lock snapshot taken by pendingRow.
-                if (durableAsk && jdbc.queryForList("""
+                if ((durableAsk || skill) && jdbc.queryForList("""
                         SELECT c.id FROM ai_chat_question q JOIN ai_chat_continuation c ON c.wait_ref=q.id
                         WHERE q.id=? AND c.id=? AND
                         """ + ASK_WAITING + " FOR UPDATE", String.class, questionId, continuation.id()).isEmpty()) {
                     throw new BusinessException(409, "QUESTION_RUN_ENDED");
                 }
+                if (skill && (automatic || scanTurn != null || !questionId.equals(row.id())
+                        || !SkillScriptTools.NAME.equals(continuation.pendingToolName())
+                        || !SkillApproval.matches(row.schemaJson(), row.question(), row.id(), row.sessionId(), userId,
+                            row.runId(), continuation.loopKind(), continuation.pendingToolCallId(), row.expiresAt(),
+                            continuations.payload(continuation)))) throw new BusinessException(409, "QUESTION_RUN_ENDED");
                 continuations.requireDecisionAttempt(scanTurn, continuation, userId);
-            } else if (durableAsk || scanTurn != null || mcp
+            } else if (durableAsk || scanTurn != null || mcp || skill
                     || runs != null && row.runId() != null && !runs.isActive(row.runId())) {
                 throw new BusinessException(409, "QUESTION_RUN_ENDED");
             }
@@ -397,6 +491,11 @@ public class AiChatQuestionService {
                     : request.action().toUpperCase(Locale.ROOT);
             String state;
             ObjectNode answer = json.createObjectNode();
+            if (skill && ((request.text() != null && !request.text().isEmpty())
+                    || !("ANSWER".equals(request.action()) && List.of(SkillApproval.OPTION).equals(request.values())
+                    || "REJECT".equals(request.action()) && (request.values() == null || request.values().isEmpty())))) {
+                throw new BusinessException(400, "SKILL_APPROVAL_DECISION_INVALID");
+            }
             if (mcp && (request.action() == null || request.action().isBlank()
                     || (request.text() != null && !request.text().isEmpty())
                     || !("ANSWER".equals(action) && List.of(APPROVE_LOOKUP).equals(request.values())
@@ -422,17 +521,19 @@ public class AiChatQuestionService {
             } else {
                 throw new BusinessException(400, "QUESTION_ACTION_INVALID");
             }
-            String answerJson = state.equals("ANSWERED") ? answer.toString() : null;
+            String answerJson = !state.equals("ANSWERED") ? null
+                    : skill ? SkillApproval.answer(row.schemaJson(), continuation.id()) : answer.toString();
             int updated = jdbc.update("UPDATE ai_chat_question SET state=?,answer_json=?,resolved_at=NOW(6),"
                             + "resolved_by=? WHERE id=? AND state='PENDING' AND request_version=?",
                     state, answerJson, userId, questionId, row.version());
             if (updated != 1) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (continuation != null) {
-                String forModel = result(state, questionId, mcp ? null : answerJson);
+                String forModel = result(state, questionId, mcp || skill ? null : answerJson);
                 if (continuations.markReady(questionId, forModel) == null)
                     throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             }
-            var kind = automatic ? ChatInputs.Kind.MCP_AUTO : mcp ? ChatInputs.Kind.MCP_APPROVAL : ChatInputs.Kind.ASK;
+            var kind = skill ? ChatInputs.Kind.SKILL_APPROVAL : automatic ? ChatInputs.Kind.MCP_AUTO
+                    : mcp ? ChatInputs.Kind.MCP_APPROVAL : ChatInputs.Kind.ASK;
             ChatInputs.decision(jdbc, row.sessionId(), userId, row.runId(), continuation == null ? null : continuation.id(),
                     new ChatInputs.Origin(kind, automatic ? null : userId, questionId), state);
             String username = users.requireActive(userId).getUsername();
@@ -550,7 +651,7 @@ public class AiChatQuestionService {
         return reads.query("""
                 SELECT q.* FROM ai_chat_question q
                 WHERE q.session_id IN (:sessions) AND q.state='PENDING' AND q.expires_at>:cutoff
-                  AND (q.request_type<>'ASK' OR q.run_id IS NULL OR EXISTS (
+                  AND (q.request_type NOT IN ('ASK','SKILL_APPROVAL') OR (q.request_type='ASK' AND q.run_id IS NULL) OR EXISTS (
                     SELECT 1 FROM ai_chat_continuation c WHERE c.user_id=:actor AND
                 """ + ASK_WAITING + """
                   ))
@@ -565,10 +666,10 @@ public class AiChatQuestionService {
         var page = reads.query("""
                 SELECT q.* FROM ai_chat_question q
                 WHERE q.session_id IN (:sessions) AND (q.state<>'PENDING' OR q.expires_at<=:cutoff)
-                  AND (q.request_type<>'MCP_APPROVAL' OR q.requested_by=:actor)
-                  AND (q.request_type<>'ASK' OR q.run_id IS NULL OR EXISTS (
+                  AND (q.request_type NOT IN ('MCP_APPROVAL','SKILL_APPROVAL') OR q.requested_by=:actor)
+                  AND (q.request_type NOT IN ('ASK','SKILL_APPROVAL') OR (q.request_type='ASK' AND q.run_id IS NULL) OR EXISTS (
                     SELECT 1 FROM ai_chat_continuation c WHERE
-                """ + ASK_BINDING + " AND " + ASK_LINKED + ")) " + earlier
+                """ + QUESTION_BINDING + " AND " + ASK_LINKED + ")) " + earlier
                 + "ORDER BY q.created_at DESC, q.id DESC LIMIT 200", params, (rs, n) -> {
             var row = row(rs);
             // Only overdue pending rows can reach history. The timer still owns their durable transition.
@@ -658,12 +759,15 @@ public class AiChatQuestionService {
                         && answer.path("mcpAutoConsent").isTextual();
             } catch (Exception ignored) { /* corrupt answer is shown as missing */ }
         }
+        // The reviewed input can contain package assets. Keep it out of decision receipts and history.
+        var skill = "PENDING".equals(state) && SKILL_APPROVAL.equals(row.requestType())
+                ? SkillApproval.read(row.schemaJson()) : null;
         return new QuestionView(row.id(), row.sessionId(), row.runId(), row.question(), options,
                 schema.path("multiple").asBoolean(false), schema.path("allowText").asBoolean(true),
                 schema.path("allowSkip").asBoolean(false), state, row.version(),
                 ChatTimestamps.toOffsetIso(row.createdAt()), ChatTimestamps.toOffsetIso(row.expiresAt()),
                 answerValues, answerText, row.resolvedBy(),
-                row.requestType(), automaticallyApproved);
+                row.requestType(), automaticallyApproved, skill == null ? null : skill.review());
     }
 
     private JsonNode schema(Row row) {
