@@ -318,7 +318,9 @@ jobs:
 
       - name: Set reproducible build timestamp
         id: build-timestamp
-        run: echo "source-date-epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "source-date-epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+          echo "created=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
@@ -339,6 +341,12 @@ jobs:
           push: false
           outputs: type=oci,dest=${{ runner.temp }}/image-${{ matrix.component }}/image.tar
           labels: |
+            org.opencontainers.image.title=EasyShell ${{ matrix.component }}
+            org.opencontainers.image.description=EasyShell ${{ matrix.component }} for self-hosted AI operations across Linux servers
+            org.opencontainers.image.created=${{ steps.build-timestamp.outputs.created }}
+            org.opencontainers.image.url=https://easyshell.ai
+            org.opencontainers.image.documentation=https://docs.easyshell.ai
+            org.opencontainers.image.licenses=MIT
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
