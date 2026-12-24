@@ -1,0 +1,128 @@
+name: Promote verified EasyShell 2.0.9 manifests
+on:
+  push:
+    branches: [ops/promote-latest-2.0.9]
+    paths: [.github/workflows/promote-209.yml]
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  promote:
+    if: github.repository == 'easyshell-ai/easyshell' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: stable-release
+    concurrency:
+      group: stable-release-publication
+      cancel-in-progress: false
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify the released digest set and promote only the six known aliases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib, json, subprocess, tarfile
+          def cmd(*args):
+              return subprocess.check_output(args)
+          def require(ok, context):
+              if not ok:
+                  raise SystemExit(context)
+          repo = 'easyshell-ai/easyshell'
+          sha = '4e2e10d1cff54899de702e4a39d98fcefba30de2'
+          run = '51520468409'
+          version = '2.0.9'
+          artifact = 'easyshell-deploy.tar.gz'
+          def api(path):
+              return json.loads(cmd('gh', 'api', 'repos/'+repo+'/'+path))
+          def stable():
+              r = api('releases/latest')
+              require(r['id']==495769525 and r['tag_name']=='v'+version and not r['draft'] and not r['prerelease'], 'Latest changed')
+              require(api('commits/v'+version)['sha']==sha, 'Tag changed')
+          stable()
+          event = api('actions/runs/'+run)
+          require(event['head_sha']==sha and event['conclusion']=='success' and event['event']=='push' and event['head_branch']=='v'+version, 'Release gate failed')
+          cmd('gh','release','download','v'+version,'-R',repo,'-p',artifact)
+          with open(artifact,'rb') as f:
+              require(hashlib.sha256(f.read()).hexdigest()=='8e42cfc5347b78667f1723224a1b897fdc4a6855af636d4856d15b2a8dec3f7a','Bundle changed')
+          with tarfile.open(artifact) as tar:
+              proof=json.load(tar.extractfile('easyshell/verified-release-set.json'))
+          require(proof['source']==dict(gitCommit=sha,gitRef='refs/tags/v'+version,workflowRunId=run) and proof['version']==version, 'Wrong release set')
+          names=['server','web','code-sandbox']
+          previous={
+              'docker.io/laolupaojiao/': [
+                  'cc1e7ac27a26bd9cfdfc993431a7bddca4c0ff9c74298afb838d202ad2cd9e50',
+                  'ac9ca6f6053e49f500483e8d58d1018e8513d08e67014500050a8aeac64eacb3',
+                  '28bfce632fdaf3792b966fafb60d9213fd85ed50b750a020c8b69d8234adc5fb'],
+              'ghcr.io/easyshell-ai/easyshell/': [
+                  '53ac7b0c5396444efdde155947abf47f40f78dbeb618da2d43ccbbe50ab8a14d',
+                  '537ac2062df58ce83226dfac8642011cedf8271dcd7ddf0b6af37e6a41c3c6aa',
+                  'cae6893da7b9b34c91a426df32d6531c3816a1b089f9116c84d8edc2245bafc2']}
+          tools=('docker','buildx','imagetools')
+          def digest(ref):
+              return 'sha256:'+hashlib.sha256(cmd(*tools,'inspect','--raw',ref)).hexdigest()
+          targets={}
+          for prefix,old in previous.items():
+              for component,prior in zip(names,old,strict=True):
+                  ref=prefix+'easyshell-'+component
+                  approved=proof['images'][component]['digest']
+                  require(digest(ref+':'+version)==approved,ref+' fixed digest mismatch')
+                  actual=digest(ref+':latest')
+                  require(actual in ('sha256:'+prior,approved),ref+' latest changed')
+                  targets[ref]=actual,approved
+          stable()
+          for ref,(actual,approved) in targets.items():
+              if actual!=approved:
+                  require(digest(ref+':latest')==actual,ref+' concurrent update')
+                  cmd(*tools,'create','--prefer-index=false','--tag',ref+':latest',ref+'@'+approved)
+          for ref,(_,approved) in targets.items():
+              require(digest(ref+':'+version)==digest(ref+':latest')==approved,ref+' verification failed')
+              print(ref+':latest',approved)
+      - name: Fill empty Docker Hub summaries and overviews
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        shell: python
+        run: |
+          import json, os, urllib.request
+          def api(path,method='GET',data=None,token=None):
+              headers={'Content-Type':'application/json'}
+              if token:
+                  headers['Authorization']='Bearer '+token
+              req=urllib.request.Request('https://hub.docker.com/v2/'+path,data=json.dumps(data).encode() if data else None,headers=headers,method=method)
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  return json.loads(response.read() or b'{}')
+          token=api('auth/token','POST',dict(identifier=os.environ['HUB_USER'],secret=os.environ['HUB_TOKEN']))['access_token']
+          for component,summary,platforms in [
+              ('server','EasyShell server for self-hosted AI operations, Linux fleet management, scheduled inspections and audit.','Linux AMD64 and ARM64'),
+              ('web','EasyShell web console for AI operations, Linux host management, security evidence and workflows.','Linux AMD64 and ARM64'),
+              ('code-sandbox','EasyShell Lite sandbox for approved Python and JavaScript Skill scripts and workflow code.','Linux AMD64; ARM64 hosts require AMD64 emulation')]:
+              name='easyshell-'+component
+              path='repositories/laolupaojiao/'+name+'/'
+              body=f"""# EasyShell · {component}
+
+          {summary}
+
+          **Platforms:** {platforms}.
+
+          Install the [official Compose release](https://github.com/easyshell-ai/easyshell/releases/latest) to use the server, web console and Lite sandbox together. Pin the same release version for all three images when deploying manually.
+
+          [Installation and upgrades](https://docs.easyshell.ai/getting-started/quick-start/) · [Features](https://easyshell.ai/features) · [Source and MIT license](https://github.com/easyshell-ai/easyshell)"""
+              info=api(path,token=token)
+              if info['namespace']!='laolupaojiao' or info['name']!=name or info.get('description') or info.get('full_description'):
+                  raise SystemExit('Unexpected existing metadata for '+name)
+              api(path,'PATCH',dict(description=summary,full_description=body),token)
+              if api(path,token=token)['description']!=summary:
+                  raise SystemExit('Metadata verification failed for '+name)
+              print(name,'summary updated')
