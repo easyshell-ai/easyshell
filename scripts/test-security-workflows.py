@@ -155,8 +155,7 @@ class SecurityWorkflowTests(unittest.TestCase):
                 self.assertEqual(setup[1]["with"], options)
                 if component in ("server", "web"):
                     fonts = named_step(setup, "Install CJK fonts")
-                    self.assertEqual(fonts["run"], "sudo apt-get update && sudo apt-get install -y "
-                                     "--no-install-recommends fonts-noto-cjk fonts-wqy-zenhei")
+                    self.assertEqual(fonts["run"], "bash .github/scripts/install-cjk-fonts.sh")
                 for step in setup:
                     self.assertNotIn("if", step)
                     self.assertNotIn("continue-on-error", step)

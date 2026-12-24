@@ -77,7 +77,7 @@ jobs:
           java-version: '17'
 
       - name: Install CJK fonts
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
+        run: bash .github/scripts/install-cjk-fonts.sh
 
       - name: Verify server
         id: verify-server
@@ -127,7 +127,7 @@ jobs:
           cache-dependency-path: easyshell-web/package-lock.json
 
       - name: Install CJK fonts
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
+        run: bash .github/scripts/install-cjk-fonts.sh
 
       - name: Verify web
         id: verify-web
