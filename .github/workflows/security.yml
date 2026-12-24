@@ -114,8 +114,17 @@ jobs:
           version: v0.76.2
       - name: Scan server dependencies
         run: |
-          trivy fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
-            --exit-code 1 --ignorefile .trivyignore easyshell-server/build/libs/
+          set -euo pipefail
+          # The filesystem scanner skips packaged JARs. Require evidence from the embedded web server.
+          report="$RUNNER_TEMP/server-dependencies.json"
+          status=0
+          trivy rootfs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+            --exit-code 1 --ignorefile .trivyignore --list-all-pkgs \
+            --format json --output "$report" easyshell-server/build/libs/ || status=$?
+          jq -c '.Results[]?.Vulnerabilities[]? | {VulnerabilityID, Severity, PkgName, InstalledVersion, FixedVersion}' "$report"
+          jq -e '.Results[] | select(.Type == "jar") | .Packages[] |
+            select(.Name == "org.apache.tomcat.embed:tomcat-embed-core") | {Name, Version}' "$report"
+          exit "$status"
 
   compose-policy:
     name: Compose deployment policy
