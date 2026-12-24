@@ -1467,7 +1467,7 @@
       "loadFailed": "Não foi possível carregar os itens",
       "unavailableSelection": "Remova as seleções indisponíveis ou volte para um modo e escopo de chat compatíveis.",
       "mcpApprovalHint": "Escolha uma conexão com uma ferramenta somente leitura revisada. As regras de aprovação existentes continuam valendo.",
-      "skillHint": "Escolha um Skill documental publicado para orientar esta resposta.",
+      "skillHint": "Ao selecionar um Skill aqui, a IA só pode ler suas instruções e arquivos. Para executar scripts, use a descoberta automática em um chat Build global.",
       "knowledgeHint": "Limite a busca de conhecimento desta mensagem à biblioteca selecionada."
     }
   },
@@ -3133,7 +3133,7 @@
     "availabilityNote": "Este é o catálogo da plataforma. As ferramentas variam conforme o modo, escopo, permissões, configuração e classificação. Rascunhos de fluxos exigem um chat Build global.",
     "readinessUnknown": "Não foi possível carregar a configuração do modelo de chat.",
     "experienceAvailability": "Visualizar, salvar e pesquisar por palavras-chave dispensa embeddings. Recuperar resumos por significado exige embeddings.",
-    "skillAvailability": "Skills documentais publicados podem ser selecionados no chat Build global. A descoberta automática deve ser habilitada no Skill.",
+    "skillAvailability": "Skills selecionados manualmente são somente leitura. Em um chat Build global com ferramentas ativas, a IA pode solicitar a execução de scripts de Skills descobertos automaticamente em um ambiente isolado. Cada execução exige sua aprovação.",
     "mcpAvailability": "MCP requer um chat Build global com ferramentas habilitadas. A conexão e a ferramenta precisam estar revisadas e habilitadas. As consultas seguem as regras de aprovação do chat.",
     "scopeNote": "Os chats ligados aos recursos só expõem ferramentas dentro do seu âmbito de aplicação. O modo de planejamento pode inspecionar e preparar, mas não pode executar alterações.",
     "modules": {
@@ -6749,6 +6749,11 @@
     "noData": "Nenhum dado do processo a mostrar"
   },
   "questions": {
+    "skillSandbox": "Executar o script do Skill no ambiente isolado",
+    "skillInput": "Entrada desta execução",
+    "skillSource": "Ver o script desta revisão",
+    "skillOnce": "Permitir uma vez",
+    "skillApproved": "Uma execução aprovada",
     "title": "Sua resposta é necessária",
     "fromChild": "Um subagente precisa da sua resposta",
     "multiple": "Escolha múltipla",

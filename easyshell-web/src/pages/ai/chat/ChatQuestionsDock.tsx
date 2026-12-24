@@ -4,8 +4,9 @@ import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, Question
 import { useTranslation } from 'react-i18next';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import SkillApproval from './SkillApproval';
 
-interface PendingQuestionProps {
+export interface PendingQuestionProps {
   question: ChatQuestion;
   currentSessionId: string | null;
   busy: boolean;
@@ -14,7 +15,10 @@ interface PendingQuestionProps {
 
 export function PendingQuestionCard(props: PendingQuestionProps) {
   const { currentSessionId, question } = props;
-  return <QuestionForm key={JSON.stringify([currentSessionId, question.sessionId, question.id, question.version])} {...props} />;
+  const key = JSON.stringify([currentSessionId, question.sessionId, question.id, question.version]);
+  return question.requestType === 'SKILL_APPROVAL'
+    ? <SkillApproval key={key} {...props} />
+    : <QuestionForm key={key} {...props} />;
 }
 
 function QuestionForm({ question, currentSessionId, busy, onDecide }: PendingQuestionProps) {
@@ -82,8 +86,10 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
 }) {
   const { t } = useTranslation();
   const answered = question.state === 'ANSWERED';
+  const skill = question.requestType === 'SKILL_APPROVAL';
   const answer = answered
-    ? [...(question.answerValues || []).map(value => maskChatSecrets(value)), maskChatSecrets(question.answerText || '')].filter(Boolean).join(' · ')
+    ? skill ? t('questions.skillApproved')
+      : [...(question.answerValues || []).map(value => maskChatSecrets(value)), maskChatSecrets(question.answerText || '')].filter(Boolean).join(' · ')
     : question.state === 'SKIPPED' ? t('questions.skipped')
       : question.state === 'REJECTED' ? t('questions.rejected')
         : question.state === 'EXPIRED' ? t('questions.expired')
@@ -93,7 +99,7 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
   return <div className="workspace-question-history-card">
     <div className="workspace-question-history-q">
       <QuestionCircleOutlined />
-      <span>{maskChatSecrets(question.question)}</span>
+      <span>{skill && `${t('questions.skillSandbox')} · `}{maskChatSecrets(question.question)}</span>
       {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
     </div>
     <div className="workspace-question-history-a">

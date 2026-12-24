@@ -1467,7 +1467,7 @@
       "loadFailed": "Impossible de charger les éléments",
       "unavailableSelection": "Supprimez les sélections indisponibles ou revenez à un mode et un périmètre de chat compatibles.",
       "mcpApprovalHint": "Choisissez une connexion avec un outil en lecture seule vérifié. Les règles d’approbation existantes s’appliquent.",
-      "skillHint": "Choisissez un Skill documentaire publié pour guider cette réponse.",
+      "skillHint": "Ici, l’IA peut uniquement lire les instructions et les fichiers du Skill choisi. Pour exécuter un script, utilisez la détection automatique dans un chat Build global.",
       "knowledgeHint": "Limitez la recherche de connaissances de ce message à la bibliothèque sélectionnée."
     }
   },
@@ -3133,7 +3133,7 @@
     "availabilityNote": "Cette page présente les capacités de la plateforme. Les outils dépendent du mode, du périmètre, des droits, de la configuration et du type de tâche. Les brouillons de flux nécessitent un chat Build global.",
     "readinessUnknown": "Impossible de lire la configuration du modèle de conversation.",
     "experienceAvailability": "Consulter, enregistrer et rechercher par mots-clés ne nécessite pas d’embedding. Le rappel sémantique des résumés en nécessite un.",
-    "skillAvailability": "Les Skills documentaires publiés sont sélectionnables dans un chat Build global. La découverte automatique doit être activée pour le Skill.",
+    "skillAvailability": "Les Skills sélectionnés manuellement sont en lecture seule. Dans un chat Build global avec les outils activés, l’IA peut demander à exécuter les scripts des Skills détectés automatiquement dans un bac à sable. Votre accord est requis à chaque fois.",
     "mcpAvailability": "MCP exige un chat Build global avec les outils actifs. La connexion et l’outil doivent être approuvés et activés. Les recherches suivent les réglages d’approbation du chat.",
     "scopeNote": "Les conversations liées aux ressources n'exposent que des outils dans leur champ d'application. Le mode Plan peut inspecter et préparer, mais ne peut pas exécuter les changements.",
     "modules": {
@@ -6749,6 +6749,11 @@
     "noData": "Aucune donnée de processus à afficher"
   },
   "questions": {
+    "skillSandbox": "Exécuter le script du Skill dans le bac à sable",
+    "skillInput": "Entrée de cette exécution",
+    "skillSource": "Voir le script de cette révision",
+    "skillOnce": "Autoriser une fois",
+    "skillApproved": "Exécution unique autorisée",
     "title": "Votre réponse est nécessaire",
     "fromChild": "Un sous-agent a besoin de votre réponse",
     "multiple": "Choix multiple",

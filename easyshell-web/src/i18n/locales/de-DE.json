@@ -1467,7 +1467,7 @@
       "loadFailed": "Einträge konnten nicht geladen werden",
       "unavailableSelection": "Entferne nicht verfügbare Auswahlen oder wechsle zurück zu einem kompatiblen Chatmodus und Umfang.",
       "mcpApprovalHint": "Wähle eine Verbindung mit einem geprüften schreibgeschützten Tool. Die bestehenden Genehmigungsregeln gelten.",
-      "skillHint": "Wähle einen veröffentlichten Dokument-Skill als Leitfaden für diese Antwort.",
+      "skillHint": "Hier ausgewählte Skills geben nur Lesezugriff auf Anleitung und Dateien. Nutze für Skripte die automatische Erkennung im globalen Build-Chat.",
       "knowledgeHint": "Begrenze die Wissenssuche dieser Nachricht auf die ausgewählte Bibliothek."
     }
   },
@@ -3133,7 +3133,7 @@
     "availabilityNote": "Diese Übersicht zeigt Plattformfunktionen. Die verfügbaren Werkzeuge hängen von Modus, Ressourcenbereich, Berechtigungen, Konfiguration und Aufgabentyp ab. Workflow-Entwürfe erfordern einen globalen Build-Chat.",
     "readinessUnknown": "Die Chatmodell-Konfiguration konnte nicht geladen werden.",
     "experienceAvailability": "Anzeigen, Speichern und Stichwortsuche brauchen kein Embedding-Modell. Der semantische Abruf von Zusammenfassungen benötigt es.",
-    "skillAvailability": "Veröffentlichte Dokument-Skills sind in globalen Build-Chats auswählbar. Die automatische Erkennung muss für den Skill aktiviert sein.",
+    "skillAvailability": "Manuell ausgewählte Skills sind schreibgeschützt. Im globalen Build-Chat mit aktivierten Tools kann die KI Skripte automatisch erkannter Skills in der Sandbox ausführen. Jeder Lauf erfordert deine Zustimmung.",
     "mcpAvailability": "MCP benötigt einen globalen Build-Chat mit Werkzeugen. Verbindung und Werkzeug müssen freigegeben und aktiviert sein. Abfragen folgen den aktuellen Genehmigungseinstellungen.",
     "scopeNote": "Ressourcengebundene chats zeigen nur tools innerhalb ihres begrenzten umfangs. Der Planmodus kann prüfen und vorbereiten, kann aber keine Änderungen ausführen.",
     "modules": {
@@ -6749,6 +6749,11 @@
     "noData": "Keine Prozessdaten zu zeigen"
   },
   "questions": {
+    "skillSandbox": "Skill-Skript in der Sandbox ausführen",
+    "skillInput": "Eingabe für diesen Lauf",
+    "skillSource": "Skript dieser Revision anzeigen",
+    "skillOnce": "Einmal erlauben",
+    "skillApproved": "Einmalige Ausführung genehmigt",
     "title": "Ihre Antwort ist notwendig",
     "fromChild": "Ein Subagent braucht Ihre Antwort",
     "multiple": "Mehrfachauswahl",

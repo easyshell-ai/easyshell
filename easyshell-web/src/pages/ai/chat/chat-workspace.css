@@ -547,6 +547,35 @@
 .workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text-secondary); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
 .workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); color: var(--es-color-text); }
 .workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.workspace-skill-approval {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  overflow-wrap: anywhere;
+  font-size: .88rem;
+}
+.workspace-skill-approval small { color: var(--es-color-text-secondary); font: .76rem/1.5 var(--es-font-family-code); }
+.workspace-skill-approval summary { cursor: pointer; padding-block: 5px; color: var(--es-color-text); }
+.workspace-skill-approval summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.workspace-skill-approval pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 32dvh;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+  font: .82rem/1.6 var(--es-font-family-code, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.workspace-skill-approval .workspace-question-actions { justify-content: flex-end; }
+.workspace-skill-approval .ant-btn { max-width: 100%; min-height: 36px; height: auto; white-space: normal; }
+@media (max-width: 600px) {
+  .workspace-skill-approval .workspace-question-actions { justify-content: flex-start; padding-inline-end: 44px; }
+  .workspace-skill-approval summary { padding-block: 11px; }
+  .workspace-skill-approval .ant-btn { min-height: 44px; }
+}
 .workspace-timeline-card { margin: 0 0 18px; }
 .workspace-platform-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .workspace-platform-actions .ant-btn { max-width: 100%; height: auto; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }

@@ -1467,7 +1467,7 @@
       "loadFailed": "항목을 불러오지 못했습니다",
       "unavailableSelection": "사용할 수 없는 선택을 제거하거나 호환되는 채팅 모드와 범위로 전환하세요.",
       "mcpApprovalHint": "검토된 읽기 전용 도구가 있는 연결을 선택합니다. 기존 승인 규칙이 적용됩니다.",
-      "skillHint": "이 답변의 가이드로 게시된 문서 Skill을 선택합니다.",
+      "skillHint": "여기에서 선택한 Skill의 지침과 파일은 읽기 전용입니다. 스크립트를 실행하려면 전역 Build 채팅에서 자동 검색을 사용하세요.",
       "knowledgeHint": "이 메시지의 지식 검색을 선택한 라이브러리로 제한합니다."
     }
   },
@@ -3133,7 +3133,7 @@
     "availabilityNote": "플랫폼 기능 개요입니다. 사용 가능한 도구는 모드, 리소스 범위, 권한, 설정 및 작업 분류에 따라 달라집니다. 워크플로 초안은 전역 Build 채팅에서만 사용할 수 있습니다.",
     "readinessUnknown": "채팅 모델 설정을 불러올 수 없습니다.",
     "experienceAvailability": "보기, 저장, 키워드 검색에는 임베딩이 필요하지 않습니다. 요약을 의미로 찾으려면 임베딩이 필요합니다.",
-    "skillAvailability": "게시된 문서 Skill은 전역 Build 채팅에서 선택할 수 있습니다. 설정에서 활성화한 Skill은 자동으로 발견할 수 있습니다.",
+    "skillAvailability": "수동으로 선택한 Skill은 읽기 전용입니다. 도구를 활성화한 전역 Build 채팅에서 AI는 자동 검색된 Skill 스크립트의 샌드박스 실행을 요청할 수 있습니다. 실행할 때마다 승인이 필요합니다.",
     "mcpAvailability": "MCP를 사용하려면 도구를 켠 전역 Build 채팅이 필요합니다. 연결과 도구는 검토 후 활성화되어야 하며 채팅의 승인 설정을 따릅니다.",
     "scopeNote": "Resource-bound 채팅은 경계 범위 내에서만 노출되는 도구입니다. 계획 모드를 검사하고 준비 할 수 있지만 변경 사항을 실행할 수 없습니다.",
     "modules": {
@@ -6749,6 +6749,11 @@
     "noData": "공정 데이터가 표시되지 않음"
   },
   "questions": {
+    "skillSandbox": "샌드박스에서 Skill 스크립트 실행",
+    "skillInput": "이번 실행의 입력값",
+    "skillSource": "이 버전의 스크립트 보기",
+    "skillOnce": "이번만 허용",
+    "skillApproved": "이번 실행만 승인됨",
     "title": "답변이 필요합니다.",
     "fromChild": "subagent는 당신의 대답을 필요로 합니다",
     "multiple": "다수 선택",

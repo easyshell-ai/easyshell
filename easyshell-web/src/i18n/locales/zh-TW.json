@@ -1467,7 +1467,7 @@
       "loadFailed": "無法載入項目",
       "unavailableSelection": "請移除目前無法使用的資源，或切回支援這些資源的聊天模式和範圍。",
       "mcpApprovalHint": "選取具有已審核唯讀工具的連線，呼叫仍遵循現有核准規則。",
-      "skillHint": "選取已發布的文件 Skill，作為本次回覆的參考。",
+      "skillHint": "手動選取後，AI 僅會讀取 Skill 說明與附檔。若要執行指令碼，請在全域 Build 對話中使用已啟用自動探索的 Skill。",
       "knowledgeHint": "此訊息只會搜尋所選的知識庫。"
     }
   },
@@ -3130,7 +3130,7 @@
     "availabilityNote": "這是平台能力總覽。每輪工具取決於對話模式、資源範圍、權限、設定和任務分類。工作流程草稿只適用於全域 Build 對話。",
     "readinessUnknown": "暫時無法讀取對話模型設定。",
     "experienceAvailability": "查看、儲存和關鍵字搜尋不需要向量模型；只有摘要的語意召回需要 Embedding。",
-    "skillAvailability": "已發佈的文件 Skill 可在全域 Build 對話中選用。啟用自動探索的 Skill 也可自動發現。",
+    "skillAvailability": "手動選取已發布的 Skill 時僅可讀取檔案。在啟用工具的全域 Build 對話中，AI 可要求在沙箱執行自動探索的 Skill 指令碼，每次都須經你確認。",
     "mcpAvailability": "聊天使用 MCP 需採用全域 Build 模式並開啟工具。連線及工具須啟用並通過審核；查詢遵循目前的核准設定。",
     "title": "人工智慧能力",
     "intro": "瀏覽與AI聊天連線的平臺能力. 可用的工具因對話模式和資源範圍而異.",
@@ -6749,6 +6749,11 @@
     "noData": "沒有要顯示的程序資料"
   },
   "questions": {
+    "skillSandbox": "在沙箱中執行 Skill 指令碼",
+    "skillInput": "本次輸入",
+    "skillSource": "查看此版本的指令碼",
+    "skillOnce": "僅允許本次執行",
+    "skillApproved": "已核准本次執行",
     "title": "需要你的回答嗎?",
     "fromChild": "副特工需要你的回答",
     "multiple": "多重選擇",

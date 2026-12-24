@@ -1550,7 +1550,7 @@
       "loadFailed": "Could not load items",
       "unavailableSelection": "Remove unavailable selections or switch back to a compatible chat mode and scope.",
       "mcpApprovalHint": "Choose a connection with a reviewed read-only tool. Existing approval rules apply.",
-      "skillHint": "Choose a published document Skill to guide this reply.",
+      "skillHint": "Selecting a Skill here gives read-only access to its instructions and files. To run a script, use automatic discovery in a global Build chat.",
       "knowledgeHint": "Limit this message’s knowledge search to the selected library."
     }
   },
@@ -3216,7 +3216,7 @@
     "availabilityNote": "This is a platform overview. Tools for a turn depend on mode, resource scope, permissions, configuration, and task classification. Workflow drafts require a global Build chat.",
     "readinessUnknown": "Chat model configuration could not be loaded.",
     "experienceAvailability": "Viewing, saving, and keyword search do not need an embedding model. Semantic recall of summaries does.",
-    "skillAvailability": "Published document Skills can be selected in global Build chats. Automatic discovery is available for Skills that have it enabled.",
+    "skillAvailability": "Manually selected Skills are read-only. In a global Build chat with tools enabled, AI can request a sandbox run for an automatically discovered Skill. Each run needs your approval.",
     "mcpAvailability": "MCP in chat requires global Build mode with tools enabled. The connection and tool must be enabled and reviewed; lookups follow the current chat approval settings.",
     "scopeNote": "Resource-bound chats only expose tools within their bound scope. Plan mode can inspect and prepare, but cannot execute changes.",
     "modules": {
@@ -6832,6 +6832,11 @@
     "noData": "No process data to show"
   },
   "questions": {
+    "skillSandbox": "Run Skill script in the sandbox",
+    "skillInput": "Input for this run",
+    "skillSource": "View script at this revision",
+    "skillOnce": "Allow once",
+    "skillApproved": "Approved for one run",
     "title": "Your answer is needed",
     "fromChild": "A subagent needs your answer",
     "multiple": "Multiple choice",

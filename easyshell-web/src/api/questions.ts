@@ -1,12 +1,23 @@
 import request from './request';
 import type { ApiResponse } from '../types';
 
+export interface SkillExecution {
+  skillId: string;
+  name: string;
+  revision: number;
+  path: string;
+  language: string;
+  digest: string;
+  inputJson: string;
+}
+
 export interface ChatQuestion {
   id: string;
   sessionId: string;
   runId?: string | null;
   question: string;
   requestType?: string;
+  skillExecution?: SkillExecution | null;
   automaticallyApproved?: boolean;
   options: string[];
   multiple: boolean;

@@ -1550,7 +1550,7 @@
       "loadFailed": "无法加载项目",
       "unavailableSelection": "请移除当前不可用的资源，或切回支持这些资源的聊天模式和范围。",
       "mcpApprovalHint": "选择具有已审核只读工具的连接，调用仍遵循现有审批规则。",
-      "skillHint": "选择已发布的文档 Skill，作为本次回复的参考。",
+      "skillHint": "手动选择后，AI 仅阅读此 Skill 的说明和配套文件。要运行脚本，请在全局 Build 对话中使用已开启自动发现的 Skill。",
       "knowledgeHint": "本条消息的知识检索仅在所选知识库中进行。"
     }
   },
@@ -3216,7 +3216,7 @@
     "availabilityNote": "这是平台能力总览。每轮工具取决于对话模式、资源范围、权限、配置和任务分类。工作流草稿仅在全局 Build 对话中可用。",
     "readinessUnknown": "暂时无法读取聊天模型配置。",
     "experienceAvailability": "查看和保存经验、关键词检索无需向量模型；只有摘要语义召回需要 Embedding。",
-    "skillAvailability": "已发布的文档 Skill 可在全局 Build 对话中使用；可显式选择，也可对允许自动发现的 Skill 启用自动发现。",
+    "skillAvailability": "手动选择已发布的 Skill 时仅可读取文件。在启用工具的全局 Build 对话中，AI 可请求在沙箱里运行自动发现的 Skill 脚本，每次都需你确认。",
     "mcpAvailability": "聊天仅在全局 Build 且启用工具时使用 MCP。连接和工具均须启用并通过审核；查询按当前会话的审批设置执行。",
     "scopeNote": "资源绑定对话只提供绑定范围内的能力；Plan 模式仅查询与准备，不执行变更。",
     "modules": {
@@ -6832,6 +6832,11 @@
     "noData": "没有可展示的过程数据"
   },
   "questions": {
+    "skillSandbox": "在沙箱中运行 Skill 脚本",
+    "skillInput": "本次输入",
+    "skillSource": "查看此版本的脚本",
+    "skillOnce": "仅允许本次运行",
+    "skillApproved": "已批准本次运行",
     "title": "需要你的回答",
     "fromChild": "子 Agent 需要你的回答",
     "multiple": "多选",

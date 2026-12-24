@@ -1467,7 +1467,7 @@
       "loadFailed": "No se pudieron cargar los elementos",
       "unavailableSelection": "Elimina las selecciones no disponibles o vuelve a un modo y ámbito de chat compatibles.",
       "mcpApprovalHint": "Elige una conexión con una herramienta de solo lectura revisada. Se aplican las reglas de aprobación existentes.",
-      "skillHint": "Elige un Skill documental publicado para guiar esta respuesta.",
+      "skillHint": "Al seleccionar un Skill aquí, la IA solo lee sus instrucciones y archivos. Para ejecutar scripts, usa la detección automática en un chat Build global.",
       "knowledgeHint": "Limita la búsqueda de conocimiento de este mensaje a la biblioteca seleccionada."
     }
   },
@@ -3133,7 +3133,7 @@
     "availabilityNote": "Este es el catálogo de la plataforma. Las herramientas de cada turno dependen del modo, ámbito, permisos, configuración y clasificación. Los borradores de flujo requieren un chat Build global.",
     "readinessUnknown": "No se pudo cargar la configuración del modelo de chat.",
     "experienceAvailability": "Ver, guardar y buscar por palabras clave no requiere embeddings. Recuperar resúmenes por significado sí.",
-    "skillAvailability": "Los Skills documentales publicados se pueden elegir en chats Build globales. El descubrimiento automático debe estar activado para cada Skill.",
+    "skillAvailability": "Los Skills seleccionados manualmente son de solo lectura. En un chat Build global con herramientas activas, la IA puede solicitar ejecutar scripts de Skills detectados automáticamente en un entorno aislado. Cada ejecución requiere tu aprobación.",
     "mcpAvailability": "MCP requiere un chat Build global con herramientas activadas. La conexión y la herramienta deben estar habilitadas y revisadas. Se aplican las reglas de aprobación del chat.",
     "scopeNote": "Los chats basados en recursos sólo exponen herramientas dentro de su alcance consolidado. El modo de plan puede inspeccionar y preparar, pero no puede ejecutar cambios.",
     "modules": {
@@ -6749,6 +6749,11 @@
     "noData": "No hay datos de proceso para mostrar"
   },
   "questions": {
+    "skillSandbox": "Ejecutar el script del Skill en el entorno aislado",
+    "skillInput": "Entrada de esta ejecución",
+    "skillSource": "Ver el script de esta revisión",
+    "skillOnce": "Permitir una vez",
+    "skillApproved": "Ejecución única aprobada",
     "title": "Su respuesta es necesaria",
     "fromChild": "Un subagente necesita su respuesta",
     "multiple": "Múltiple elección",
