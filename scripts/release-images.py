@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 
 security_evidence = importlib.import_module("image-security-evidence")
@@ -238,7 +239,13 @@ def publish_bundle(directory):
     if not matches:
         gh("release", "create", tag, "--repo", CANONICAL_REPO, "--verify-tag", "--draft", "--title", f"EasyShell {tag}",
            "--notes", f"EasyShell {tag}. See SECURITY.md for the Lite trust model and deployment limits.")
-        matches = release_ids()
+        # A new draft can briefly be absent from the release list. Retry only the read.
+        for delay in (0, 1, 2, 4, 8):
+            if delay:
+                time.sleep(delay)
+            matches = release_ids()
+            if matches:
+                break
     if len(matches) != 1 or not matches[0].isdigit():
         raise ValueError(f"cannot identify a unique GitHub release for {tag}")
 

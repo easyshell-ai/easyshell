@@ -277,6 +277,7 @@ class BundleTest(unittest.TestCase):
         self.assets = {}
         self.operations = []
         self.exists = False
+        self.draft_reads = []
         self.draft = False
         self.bad_download = False
         self.upload_failure = None
@@ -291,6 +292,8 @@ class BundleTest(unittest.TestCase):
     def github(self, *args):
         if args[0] == "api":
             if "--paginate" in args:
+                if self.exists and self.draft_reads:
+                    return self.draft_reads.pop(0)
                 return b"1\n" if self.exists else b""
             if "DELETE" in args:
                 self.assertTrue(self.draft)
@@ -355,6 +358,23 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete expected asset set"):
             release.replace_bundle(self.directory)
         self.assertEqual(self.operations, ["view"])
+
+    @patch.object(release.time, "sleep")
+    def test_delayed_draft_visibility_never_repeats_creation(self, wait):
+        self.draft_reads = [b"", b""]
+        release.publish_bundle(self.directory)
+        self.assertEqual(self.operations.count("create"), 1)
+        self.assertEqual(self.operations[-1], "edit")
+        self.assertFalse(self.draft)
+        self.assertTrue(wait.called)
+
+    @patch.object(release.time, "sleep")
+    def test_ambiguous_draft_stops_before_upload_even_after_empty_read(self, wait):
+        self.draft_reads = [b"", b"1\n2\n"]
+        with self.assertRaisesRegex(ValueError, "unique GitHub release"):
+            release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["create"])
+        wait.assert_called_once()
 
     def test_failed_upload_stays_draft_and_retry_only_uploads_missing_assets(self):
         self.upload_failure = "install.sh"
