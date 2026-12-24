@@ -13,7 +13,9 @@ import static org.mockito.Mockito.*;
 class HostProvisionProtocolTest {
     static class Remote implements ProvisionSshConnection {
         boolean existing,residual,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
-        boolean takeoverMoved,unsupportedLayout,recursiveDelete,backupDeleteAttempt;
+        boolean takeoverMoved,recursiveDelete,backupDeleteAttempt;
+        String layout="clear";
+        int shapeExit;
         String backupRoot,backupUnit;
         int writes,uploads,links,verifyFailures,verifyAttempts;
         String failAt;
@@ -34,8 +36,8 @@ class HostProvisionProtocolTest {
                 verifyAttempts++;
                 if(verifyFailures>0){verifyFailures--;return new Reply(1,"");}
             }
-            if(cmd.contains("printf unsupported; else printf clear; fi"))return new Reply(0,unsupportedLayout?"unsupported":"clear");
-            if(cmd.contains("stat -c %u:%a /opt/easyshell/easyshell-agent") || cmd.contains("Description=EasyShell Agent"))return new Reply(existing?0:1,"");
+            if(cmd.equals(JschHostProvisionTransport.SERVICE_LAYOUT))return new Reply(0,layout);
+            if(cmd.contains("stat -c %u:%a /opt/easyshell/easyshell-agent") || cmd.contains("Description=EasyShell Agent"))return new Reply(existing?shapeExit:1,"");
             if(cmd.contains("test ! -e /opt/easyshell.pre-takeover-"))return new Reply(0,"");
             if(cmd.contains("systemctl stop easyshell-agent.service || true") && cmd.contains("for proc in /proc/")){stopped=true;return new Reply(0,"");}
             if(cmd.contains("mv -T -- /opt/easyshell ") && cmd.contains(".pre-takeover-")){
@@ -190,12 +192,30 @@ class HostProvisionProtocolTest {
         assertThat(attempt.mutated()).isFalse();
     }
 
-    @Test void takeoverRefusesUnsupportedLayoutBeforeMutation()throws Exception{
-        var remote=new Remote();remote.existing=true;remote.unsupportedLayout=true;
-        var context=context("TAKEOVER");
-        assertThatThrownBy(()->installer(remote).execute(context)).isInstanceOf(ProvisionFailure.class)
-                .hasMessage("TAKEOVER_UNSUPPORTED_INSTALLATION");
-        assertThat(context.mutated()).isFalse();assertThat(remote.writes).isZero();
+    @Test void reportsTheSameBlockerBeforeMutationOnEveryEntryPath() throws Exception {
+        var blockers = Map.of("init", "TAKEOVER_INIT_SCRIPT", "dropin", "TAKEOVER_SYSTEMD_DROP_IN",
+                "clear", "TAKEOVER_UNSUPPORTED_INSTALLATION");
+        for (String operation : List.of("INSPECT", "INSTALL", "TAKEOVER")) {
+            for (var entry : blockers.entrySet()) {
+                var remote = new Remote();
+                remote.existing = true;
+                remote.layout = entry.getKey();
+                remote.shapeExit = 1;
+                var attempt = context(operation);
+                var result = installer(remote).execute(attempt);
+                assertThat(result.status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
+                assertThat(result.code()).isEqualTo(entry.getValue());
+                assertThat(attempt.mutated() || remote.stopped || remote.takeoverMoved).isFalse();
+                assertThat(remote.uploads + remote.writes).isZero();
+                assertThat(lifecycle).isEmpty();
+            }
+        }
+        var remote = new Remote();
+        remote.existing = true;
+        remote.layout = "unexpected";
+        assertThatThrownBy(() -> installer(remote).execute(context("TAKEOVER")))
+                .isInstanceOf(ProvisionFailure.class).hasMessage("UNIT_INSPECTION_FAILED");
+        assertThat(remote.stopped).isFalse();
     }
     @Test void ubuntuAbsentUnitExitOneRequiresSuccessfulNotFoundCorroboration()throws Exception{
         var fresh=new Remote();fresh.unitExit=1;

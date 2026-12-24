@@ -9,6 +9,18 @@ Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ ma
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it.each(['TAKEOVER_SYSTEMD_DROP_IN', 'TAKEOVER_INIT_SCRIPT', 'TAKEOVER_UNSUPPORTED_INSTALLATION'])(
+  'offers another inspection instead of repeating a blocked takeover: %s', async attemptSummary => {
+    const record = { id: 12, provisionStatus: 'BLOCKED_EXISTING_INSTALLATION', targetRevision: 2, attemptSummary } as HostCredentialVO;
+    render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} />);
+    expect((screen.getByRole('button', { name: 'host.inspectTarget' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /common\.actions/ }));
+    await screen.findByText('host.archiveRecord');
+    expect(screen.queryByText('host.takeoverExisting')).toBeNull();
+    expect(screen.queryByText('host.deploy')).toBeNull();
+  },
+);
+
 it('discards a delayed managed review after a target revision change, including an ABA change', async () => {
   const record = { id: 12, ip: '10.0.0.9', provisionStatus: 'EXISTING_INSTALLATION', targetRevision: 2,
     managedInstallAvailable: true } as HostCredentialVO;

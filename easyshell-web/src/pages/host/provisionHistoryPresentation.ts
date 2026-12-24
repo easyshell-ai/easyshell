@@ -56,6 +56,12 @@ const completed = new Set([
 // HostUninstallService retries a failed platform cleanup up to this limit.
 const MAX_FINALIZE_ATTEMPTS = 5;
 
+export const takeoverBlockers: ReadonlyMap<string, string> = new Map([
+  ['TAKEOVER_UNSUPPORTED_INSTALLATION', 'host.provisionMessages.takeoverUnsupported'],
+  ['TAKEOVER_INIT_SCRIPT', 'host.provisionMessages.takeoverInitScript'],
+  ['TAKEOVER_SYSTEMD_DROP_IN', 'host.provisionMessages.takeoverDropIn'],
+]);
+
 const summaries: ReadonlyMap<string, string> = new Map([
   ['AGENT_ARTIFACT_MISSING', 'host.history.artifactMissing'],
   ['UNINSTALLED_CLEAN', 'host.provisionMessages.uninstalledClean'],
@@ -63,7 +69,7 @@ const summaries: ReadonlyMap<string, string> = new Map([
   ['UNINSTALLED_WITH_CONFIG_BACKUP', 'host.provisionMessages.uninstalledWithConfigBackup'],
   ['RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP', 'host.provisionMessages.residualPathRequiresManualCleanup'],
   ['TAKEOVER_INCOMPLETE', 'host.provisionMessages.takeoverIncomplete'],
-  ['TAKEOVER_UNSUPPORTED_INSTALLATION', 'host.provisionMessages.takeoverUnsupported'],
+  ...takeoverBlockers,
   ['SSH_HOST_KEY_CHANGED', 'host.provisionCodes.hostKeyChanged'],
   ['SSH_HOST_KEY_UNTRUSTED', 'host.provisionCodes.hostKeyUntrusted'],
   ['SSH_HOST_KEY_PIN_INVALID', 'host.provisionCodes.hostKeyPinInvalid'],

@@ -99,11 +99,6 @@ const PROVISION_MESSAGE_KEYS: Record<string, string> = {
   SERVER_URL_NOT_CONFIGURED: 'host.provisionMessages.serverUrlNotConfigured',
   TARGET_NOT_FOUND: 'host.provisionMessages.targetNotFound',
   TAKEOVER_NOT_ELIGIBLE: 'host.provisionMessages.takeoverNotEligible',
-  TAKEOVER_INCOMPLETE: 'host.provisionMessages.takeoverIncomplete',
-  TAKEOVER_UNSUPPORTED_INSTALLATION: 'host.provisionMessages.takeoverUnsupported',
-  RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP: 'host.provisionMessages.residualPathRequiresManualCleanup',
-  UNINSTALLED_CLEAN: 'host.provisionMessages.uninstalledClean',
-  UNINSTALLED_WITH_RETAINED_RESIDUALS: 'host.provisionMessages.uninstalledRetainedResiduals',
 };
 
 function provisionSummaryLabel(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string {
@@ -119,7 +114,7 @@ function provisionMessage(t: (key: string, options?: Record<string, unknown>) =>
   if (!raw) return null;
   const fullCode = businessErrorCode({ message: raw, errorCode }) ?? raw;
   const code = fullCode.replace(/^DEPLOY_NOT_ACCEPTED_/, '');
-  const key = PROVISION_MESSAGE_KEYS[code];
+  const key = PROVISION_MESSAGE_KEYS[code] ?? provisionSummaryKey(code);
   if (key) return t(key);
   return visibleError(t, raw, t('common.operationFailed'), code === raw ? undefined : code);
 }
@@ -1142,11 +1137,11 @@ const HostInventory: React.FC = () => {
         if (operation) return operation;
         const ps = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : undefined;
         if (!ps) return <Tag>{t('host.legacyUnverified')}</Tag>;
-        return (
-          <Tag color={ps.color} icon={ps.icon}>
-            {t(ps.text)}
-          </Tag>
-        );
+        const tag = <Tag color={ps.color} icon={ps.icon}>{t(ps.text)}</Tag>;
+        const reason = provisionSummaryKey(record.attemptSummary);
+        return reason && reason !== ps.text
+          ? <Tooltip title={t(reason)}><span tabIndex={0} aria-label={`${t(ps.text)}: ${t(reason)}`}>{tag}</span></Tooltip>
+          : tag;
       },
     },
     {

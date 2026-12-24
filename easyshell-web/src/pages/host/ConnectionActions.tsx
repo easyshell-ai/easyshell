@@ -6,6 +6,7 @@ import { EllipsisOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { HostCredentialVO, HostManagedConfirmation } from '../../types';
 import { isActiveProvision, canDeployProvision } from './provisionState';
+import { takeoverBlockers } from './provisionHistoryPresentation';
 import { executeManagedOperation, prepareManagedOperation, reconcileProvision, takeoverProvision } from '../../api/provision';
 import ProvisionHistory from './ProvisionHistory';
 
@@ -73,8 +74,9 @@ function TargetActions({
     }
     finally { if (current()) { lock.current = false; setBusy(false); } }
   };
-  const takeoverAvailable = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
-  const takeoverPrimary = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus);
+  const takeoverAvailable = available && !takeoverBlockers.has(record.attemptSummary ?? '')
+    && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
+  const takeoverPrimary = takeoverAvailable && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus);
   const deployAvailable = canDeployProvision(record);
   const takeoverConfirmed = Boolean(record.ip) && takeoverIp.trim().toLowerCase() === record.ip.toLowerCase();
   const openTakeover = () => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); };

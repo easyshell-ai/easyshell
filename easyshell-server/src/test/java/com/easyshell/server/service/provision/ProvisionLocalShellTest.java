@@ -13,6 +13,22 @@ class ProvisionLocalShellTest {
         Process p=new ProcessBuilder("/bin/sh","-c",script).directory(root.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
         if(!p.waitFor(5,TimeUnit.SECONDS)){p.destroyForcibly();throw new AssertionError("Shell fixture timed out");}return p.exitValue();
     }
+
+    @Test void detectsLocalAndLoadedOverridesWithoutReadingOrChangingThem() throws Exception {
+        String probe = "result=$(" + JschHostProvisionTransport.SERVICE_LAYOUT.replace("/etc/", "./etc/") + ") && ";
+        String clear = "systemctl() { printf 'DropInPaths=\\n'; }; ";
+        assertThat(shell(clear + probe + "test \"$result\" = clear")).isZero();
+        assertThat(shell("systemctl() { printf 'DropInPaths=/run/systemd/system/override.conf\\n'; }; "
+                + probe + "test \"$result\" = dropin")).isZero();
+        assertThat(shell("systemctl() { return 1; }; " + probe + "true")).isNotZero();
+        Path dir = Files.createDirectories(root.resolve("etc/systemd/system/easyshell-agent.service.d"));
+        Path override = Files.writeString(dir.resolve("20-controller-link.conf"), "[Unit]\nAfter=link.service\n");
+        assertThat(shell(clear + probe + "test \"$result\" = dropin")).isZero();
+        assertThat(Files.readString(override)).isEqualTo("[Unit]\nAfter=link.service\n");
+        Files.createSymbolicLink(Files.createDirectories(root.resolve("etc/init.d")).resolve("easyshell-agent"),
+                Path.of("missing"));
+        assertThat(shell(clear + probe + "test \"$result\" = init")).isZero();
+    }
     @Test void privateFirstByteNoClobberAndAllSecretAliasesRemoved()throws Exception{
         assertThat(shell("umask 077; mkdir -m 700 config && (set -C; : > config/.agent-new) && test \"$(stat -c %a config/.agent-new)\" = 600 && printf synthetic-secret > config/.agent-new && ln -T config/.agent-new config/agent.yaml && unlink config/.agent-new")).isZero();
         assertThat(Files.readString(root.resolve("config/agent.yaml"))).isEqualTo("synthetic-secret");
