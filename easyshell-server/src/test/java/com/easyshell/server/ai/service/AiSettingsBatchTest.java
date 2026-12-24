@@ -110,6 +110,34 @@ class AiSettingsBatchTest extends MigratedH2TestSupport {
         assertThat(slots.resolve("expert")).isEqualTo(updated);
     }
 
+    @Test void seededEmbeddingSettingsDoNotCreateAnOrphanOrSurfaceAnOldPhantomDefault() {
+        db.update("""
+                INSERT INTO system_config(config_key,config_value) VALUES
+                  ('ai.default.provider','openai'),('ai.memory.embedding-provider','openai'),
+                  ('ai.memory.embedding-model','text-embedding-3-small')
+                """);
+        assertThat(connections.migrateLegacyOnce(null)).isEmpty();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_provider_model", Integer.class)).isZero();
+        assertThat(settings.findByConfigKey(ProviderConnectionService.DEFAULT_EMBEDDING_KEY)).isEmpty();
+        db.update("INSERT INTO system_config(config_key,config_value) VALUES (?,?)",
+                ProviderConnectionService.DEFAULT_EMBEDDING_KEY, "conn_legacy_openai|text-embedding-3-small");
+        assertThat(connections.modelDefaults()).isEqualTo(new ProviderConnectionService.ModelDefault("", "", ""));
+        assertThat(connections.resolveEmbeddingRuntime(null, null)).isNull();
+    }
+
+    @Test void automaticSelectionMatchesRuntimeUntilAnOperatorPinsOrClearsAModel() {
+        catalog.insertConnection("conn_a", "Gateway", "custom", "OLLAMA", "NONE", "http://localhost", null, null);
+        for (String id : List.of("z", "a")) catalog.addModel("conn_a", id, id, "MANUAL", true, null, null, null, null);
+        assertThat(connections.modelDefaults()).isEqualTo(new ProviderConnectionService.ModelDefault("", "", "conn_a|a"));
+        assertThat(connections.chatCatalog().automatic()).isTrue();
+        assertThat(connections.chatCatalog().systemDefault().modelId()).isEqualTo(connections.resolveRuntime("default", null).modelId());
+        assertThat(settings.findByConfigKey(ProviderConnectionService.DEFAULT_CHAT_KEY)).isEmpty();
+        assertThat(connections.setModelDefaults("conn_a|z", null).automaticChat()).isEmpty();
+        assertThat(connections.chatCatalog().automatic()).isFalse();
+        assertThat(connections.chatCatalog().systemDefault().modelId()).isEqualTo("z");
+        assertThat(connections.setModelDefaults("", null).automaticChat()).isEqualTo("conn_a|a");
+    }
+
     @Test void oneModelBatchSelectsTheFirstEligibleConnectionWithoutRevivingDisabledOrArchivedEntries() {
         for (int i = 0; i < 100; i++) {
             String id = "conn_" + (100 + i);
@@ -133,6 +161,6 @@ class AiSettingsBatchTest extends MigratedH2TestSupport {
                 failure -> assertThat(failure.getErrorCode()).isEqualTo("CHAT_MODEL_UNAVAILABLE"));
         verify(catalog).modelsForConnections(anyList());
         verify(catalog, never()).listModels(anyString(), anyBoolean());
-        assertThat(connections.chatCatalog()).isEqualTo(new ProviderConnectionService.ChatCatalog(false, List.of()));
+        assertThat(connections.chatCatalog()).isEqualTo(new ProviderConnectionService.ChatCatalog(false, List.of(), null, false));
     }
 }

@@ -65,7 +65,7 @@ public class ProviderConnectionService {
 
     public record ConnectionCatalog(ConnectionView connection, List<ModelView> models) { }
 
-    public record ChatCatalog(boolean legacyDiscovery, List<ChatGroup> groups) { }
+    public record ChatCatalog(boolean legacyDiscovery, List<ChatGroup> groups, ModelRef systemDefault, boolean automatic) { }
     public record ChatGroup(String provider, String label, List<ChatOption> models) { }
     public record ChatOption(String model, String label, ModelCapabilities capabilities) { }
 
@@ -88,7 +88,7 @@ public class ProviderConnectionService {
     public record PatchModel(Boolean enabled, String displayName, Integer contextWindow,
                              Integer maxOutputTokens, Map<String, Object> params) { }
 
-    public record ModelDefault(String chat, String embedding) { }
+    public record ModelDefault(String chat, String embedding, String automaticChat) { }
 
     public List<ConnectionView> list(boolean includeArchived) {
         return repository.listConnections(includeArchived).stream().map(this::view).toList();
@@ -111,7 +111,8 @@ public class ProviderConnectionService {
     /** Only the server can distinguish an empty managed catalog from a legacy installation. */
     public ChatCatalog chatCatalog() {
         var connections = repository.listConnections(false);
-        if (connections.isEmpty()) return new ChatCatalog(legacyDiscoveryAllowed(defaultRef(DEFAULT_CHAT_KEY)), List.of());
+        ModelRef stored = defaultRef(DEFAULT_CHAT_KEY);
+        if (connections.isEmpty()) return new ChatCatalog(legacyDiscoveryAllowed(stored), List.of(), null, false);
         var models = enabledModels(connections);
         var groups = new ArrayList<ChatGroup>();
         for (var connection : connections) {
@@ -125,7 +126,9 @@ public class ProviderConnectionService {
             }
             if (!options.isEmpty()) groups.add(new ChatGroup(connection.id(), connection.displayName(), options));
         }
-        return new ChatCatalog(false, groups);
+        ModelRef saved = usableChatRef(stored);
+        ModelRef selected = saved != null ? saved : firstUsableChatModel(connections, models);
+        return new ChatCatalog(false, groups, selected, saved == null && selected != null);
     }
 
     private boolean legacyDiscoveryAllowed(ModelRef stored) {
@@ -362,7 +365,7 @@ public class ProviderConnectionService {
                 case "dashscope", "aliyun", "qwen" -> importDashScope(userId);
                 default -> null;
             };
-            if (connectionId != null) {
+            if (connectionId != null && (imported.contains(connectionId) || "conn_legacy_dashscope".equals(connectionId))) {
                 String embeddingModel = model == null || model.isBlank()
                         ? (connectionId.contains("dashscope") ? "text-embedding-v3" : "text-embedding-3-small") : model;
                 if (repository.findModel(connectionId, embeddingModel).isEmpty()) {
@@ -441,7 +444,9 @@ public class ProviderConnectionService {
 
     @Transactional
     public ModelDefault modelDefaults() {
-        return new ModelDefault(refString(effectiveChatDefault(true)), refString(defaultEmbeddingRef()));
+        ModelRef saved = effectiveChatDefault(true);
+        ModelRef automatic = saved == null ? firstUsableChatModel(repository.listConnections(false)) : null;
+        return new ModelDefault(refString(saved), refString(defaultEmbeddingRef()), refString(automatic));
     }
 
     @Transactional
@@ -460,7 +465,11 @@ public class ProviderConnectionService {
     }
 
     private ModelRef firstUsableChatModel(List<ProviderConnectionRepository.ConnectionRow> connections) {
-        var models = enabledModels(connections);
+        return firstUsableChatModel(connections, enabledModels(connections));
+    }
+
+    private ModelRef firstUsableChatModel(List<ProviderConnectionRepository.ConnectionRow> connections,
+                                         Map<String, List<ProviderConnectionRepository.ModelRow>> models) {
         for (var connection : connections) {
             for (var model : models.getOrDefault(connection.id(), List.of())) {
                 if (usableForChat(model)) {
@@ -790,6 +799,9 @@ public class ProviderConnectionService {
 
     private ModelRef defaultRef(String key) {
         String value = systemConfigRepository.findByConfigKey(key).map(SystemConfig::getConfigValue).orElse("");
+        // Earlier migrations saved the seed even when there was no OpenAI connection.
+        if (DEFAULT_EMBEDDING_KEY.equals(key) && "conn_legacy_openai|text-embedding-3-small".equals(value)
+                && repository.findConnection("conn_legacy_openai").isEmpty()) return null;
         return parseRef(value);
     }
 

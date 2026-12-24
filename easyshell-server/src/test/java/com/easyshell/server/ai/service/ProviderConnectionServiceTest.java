@@ -421,7 +421,7 @@ class ProviderConnectionServiceTest {
     @Test
     void disabledRegistryIsAnAuthoritativeEmptyCatalog() {
         when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, false)));
-        assertThat(service.chatCatalog()).isEqualTo(new ProviderConnectionService.ChatCatalog(false, List.of()));
+        assertThat(service.chatCatalog()).isEqualTo(new ProviderConnectionService.ChatCatalog(false, List.of(), null, false));
         verify(repository, org.mockito.Mockito.never()).modelsForConnections(any());
     }
 
