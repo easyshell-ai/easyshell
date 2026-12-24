@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Alert, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
 import { ApiOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -9,27 +9,46 @@ import {
 } from '../../api/extensions';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import { getSessionEpoch } from '../../api/request';
+import FormModal from '../../components/form/FormModal';
+import { businessErrorCode } from '../../i18n/visibleError';
 import { parseMcpConfig } from './mcpConfig';
 import { forgetLookup, pendingLookup, rememberLookup } from './mcpLookupRecovery';
 import { checked, failureMessage, useRemote, type Remote } from './remote';
+
+const exampleConfig = { mcpServers: { Catalog: { type: 'streamable-http', url: 'https://example.com/mcp' } } };
 
 function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string) => void }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<McpInput>();
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const [urlDirty, setUrlDirty] = useState(false);
   const [error, setError] = useState('');
   const [mode, setMode] = useState<'url' | 'json'>('url');
   const [config, setConfig] = useState('');
+  const configInput = useRef<ComponentRef<typeof Input.TextArea>>(null);
   const [choices, setChoices] = useState<McpInput[]>([]);
   const [choice, setChoice] = useState<number>();
+  const reading = mode === 'json' && !choices.length;
+
+  function reset() {
+    setError('');
+    setConfig('');
+    setChoices([]);
+    setChoice(undefined);
+    setUrlDirty(false);
+    form.resetFields();
+  }
 
   async function save(values: McpInput) {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
     setError('');
     try {
       const result = await installMcp({ ...values, name: values.name.trim(), sourceUrl: values.sourceUrl.trim() });
       if (result.code !== 200 || !result.data) {
-        const code = result.errorCode || result.message;
+        const code = businessErrorCode(result);
         const key = code === 'MCP_CONNECTION_ALREADY_EXISTS' ? 'knowledge.mcpDuplicate'
           : code === 'MCP_HEADERS_UNSUPPORTED' ? 'knowledge.mcpHeadersUnsupported'
             : code === 'MCP_ENDPOINT_INVALID' ? 'knowledge.mcpInvalidAddress' : 'knowledge.mcpSaveFailed';
@@ -40,6 +59,7 @@ function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id
     } catch {
       setError(t('knowledge.mcpSaveFailed'));
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -52,36 +72,56 @@ function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id
     }
     try {
       const entries = parseMcpConfig(config);
-      if (!entries.length) { setError(t('knowledge.mcpNoHttpConfig')); return; }
+      if (!entries.length) {
+        setError(t('knowledge.mcpNoHttpConfig'));
+        configInput.current?.focus();
+        return;
+      }
       setChoices(entries);
       setChoice(entries.length === 1 ? 0 : undefined);
       setConfig('');
       setError('');
-    } catch { setError(t('knowledge.mcpInvalidConfig')); }
+    } catch {
+      setError(t('knowledge.mcpInvalidConfig'));
+      configInput.current?.focus();
+    }
   }
 
-  return <Modal open title={t('knowledge.addMcp')} confirmLoading={busy} onCancel={() => !busy && onClose()}
+  return <FormModal open title={t('knowledge.addMcp')} busy={busy} dirty={urlDirty || !!config} onCancel={onClose}
     onOk={submit} okButtonProps={{ disabled: mode === 'json' && choices.length > 0 && choice == null }}
-    okText={t(mode === 'json' && !choices.length ? 'knowledge.mcpReadConfig' : 'common.save')}>
-    <Space direction="vertical" size="middle" style={{ width: '100%', marginBottom: 16 }}>
+    okText={t(reading ? 'knowledge.mcpReadConfig' : 'common.save')}>
+    <Space orientation="vertical" size="middle" style={{ width: '100%', marginBottom: 16 }}>
       <Segmented block value={mode} disabled={busy} options={[
         { value: 'url', label: 'Streamable HTTP' }, { value: 'json', label: 'JSON' },
-      ]} onChange={value => { setMode(value === 'json' ? 'json' : 'url'); setError(''); setConfig(''); setChoices([]); setChoice(undefined); form.resetFields(); }} />
+      ]} onChange={value => { reset(); setMode(value === 'json' ? 'json' : 'url'); }} />
       <Typography.Text type="secondary">{t('knowledge.mcpSharedHint')}</Typography.Text>
     </Space>
-    {error && <Alert showIcon type="error" title={error} />}
-    {mode === 'url' ? <Form form={form} layout="vertical" disabled={busy} onFinish={values => void save(values)}>
-      <Form.Item name="name" label={t('knowledge.mcpName')} rules={[{ required: true, whitespace: true, max: 128 }]}><Input /></Form.Item>
-      <Form.Item name="sourceUrl" label={t('knowledge.mcpUrl')} rules={[{ required: true }]}>
-        <Input.Password placeholder="https://example.com/mcp" autoComplete="off" />
-      </Form.Item>
-    </Form> : choices.length ? <Select value={choice} onChange={setChoice} disabled={busy}
-      style={{ width: '100%' }} aria-label={t('knowledge.mcpChooseServer')} placeholder={t('knowledge.mcpChooseServer')}
-      options={choices.map((entry, index) => ({ value: index, label: entry.name }))} /> : <Input.TextArea
-      value={config} onChange={event => setConfig(event.target.value)} rows={7} maxLength={64_000}
-      autoComplete="off" spellCheck={false} aria-label={t('knowledge.mcpJsonConfig')}
-      placeholder={'{"mcpServers":{"Catalog":{"type":"streamable-http","url":"https://example.com/mcp"}}}'} />}
-  </Modal>;
+    <Form form={form} layout="vertical" disabled={busy} scrollToFirstError={{ focus: true }}
+      onValuesChange={(_, values) => { setUrlDirty(!!(values.name || values.sourceUrl)); setError(''); }}
+      onFinish={values => { if (mode === 'url') void save(values); }}>
+      {mode === 'url' ? <>
+        <Form.Item name="name" label={t('knowledge.mcpName')} rules={[{ required: true, whitespace: true, max: 128 }]}><Input /></Form.Item>
+        <Form.Item name="sourceUrl" label={t('knowledge.mcpUrl')} rules={[{ required: true, whitespace: true, message: t('knowledge.mcpInvalidAddress') }]}>
+          <Input.Password placeholder="https://example.com/mcp" autoComplete="off" spellCheck={false} />
+        </Form.Item>
+      </> : reading ? <Form.Item label={t('knowledge.mcpJsonConfig')} htmlFor="mcp-config" required
+        validateStatus={error ? 'error' : undefined}
+        help={error && <div id="mcp-config-error" role="alert">{error} <Typography.Text code>{JSON.stringify(exampleConfig)}</Typography.Text></div>}>
+        <Input.TextArea id="mcp-config" ref={configInput} className="es-form-code" value={config}
+          onChange={event => { setConfig(event.target.value); setError(''); }} rows={8} maxLength={64_000}
+          aria-invalid={!!error} aria-describedby={error ? 'mcp-config-error' : undefined} aria-required
+          autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+          placeholder={JSON.stringify(exampleConfig, null, 2)} />
+      </Form.Item> : <>
+        <Form.Item label={t('knowledge.mcpChooseServer')} htmlFor="mcp-service" required>
+          <Select id="mcp-service" value={choice} onChange={value => { setChoice(value); setError(''); }}
+            placeholder={t('knowledge.mcpChooseServer')} options={choices.map((entry, index) => ({ value: index, label: entry.name }))} />
+        </Form.Item>
+        <Button onClick={reset}>{t('common.back')}</Button>
+      </>}
+      {!reading && error && <Alert showIcon type="error" title={error} />}
+    </Form>
+  </FormModal>;
 }
 
 function McpDetails({ extension, healthy, onClose, onToggle, toggling }: {
@@ -278,7 +318,7 @@ export default function McpPanel({ extensions }: { extensions: Remote<Extension[
       <Space wrap size={6}>
         <Link to="/ai-capabilities">{t('header.ai_capabilities')}</Link>
         <Button size="small" icon={<ReloadOutlined />} loading={extensions.loading} onClick={() => void extensions.reload()}>{t('common.refresh')}</Button>
-        <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>{t('knowledge.addMcp')}</Button>
+        <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setAddOpen(true)}>{t('knowledge.addMcp')}</Button>
       </Space>
     </div>
     {(extensions.error || error) && <Alert showIcon type="error" title={extensions.error || error} />}

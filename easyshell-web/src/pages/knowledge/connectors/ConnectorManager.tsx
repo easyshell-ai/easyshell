@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Button, Drawer, Empty, Spin } from 'antd';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { Button, Drawer, Empty, Modal, Spin } from 'antd';
 import { ArrowLeftOutlined, ApiOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
+import { useGuardedClose } from '../../../components/form/useDraftClose';
 import {
   connectorError, listConnectors, manageConnector, publishedVersions, type Action, type Connector, type Trial,
 } from '../../../api/connectorManagement';
@@ -28,7 +29,7 @@ function wrapTab(this: HTMLElement, event: KeyboardEvent) {
   }
 }
 
-function Session() {
+function Session({ ref, close }: { ref: Ref<() => void>; close: () => void }) {
   const { t } = useTranslation();
   const l = useConnectorLabels();
   const [rows, setRows] = useState<Connector[]>([]);
@@ -45,6 +46,10 @@ function Session() {
   const content = useRef<HTMLDivElement>(null);
   const focusRow = useRef<number>(-1);
   const [visit, setVisit] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [modal, holder] = Modal.useModal();
+  const leave = useGuardedClose(true, dirty, action === 'save', (next: () => void) => next(), modal.confirm);
+  useImperativeHandle(ref, () => () => leave(close), [leave, close]);
   const current = rows.find(row => row.id === source?.id);
   const conflict = failure === 'EXTERNAL_VERSION_CONFLICT' || (source && source.version !== current?.version);
   const locked = !!conflict || listFailed;
@@ -98,6 +103,7 @@ function Session() {
 
   function navigate(next: Screen) {
     publication.current?.abort();
+    setDirty(false);
     setPublicationMismatch(false);
     focusRow.current = next.page === 'list' ? rows.findIndex(row => row.id === source?.id) : -1;
     setTrial(undefined);
@@ -155,11 +161,12 @@ function Session() {
     }
   }
 
-  const back = () => navigate(page === 'edit' && current && !listFailed ? { page: 'detail', source: current } : { page: 'list' });
+  const back = () => leave(() => navigate(page === 'edit' && current && !listFailed ? { page: 'detail', source: current } : { page: 'list' }));
   const status = action ? `${action === 'try' ? l.try : action === 'test' ? l.test : ''} ${t('common.loading')}`
     : conflict && !listFailed ? l.conflict : failure ? explain(l, failure) : publicationMismatch ? `${notice} ${l.unavailable}` : notice;
 
   return <div className="kc-session" ref={content} tabIndex={-1}>
+    {holder}
     <div className="kc-stack">
       {screen.page === 'list' ? <>
         <p>{l.intro}</p>
@@ -183,7 +190,7 @@ function Session() {
           </h2>
         </div>
         {screen.page === 'edit'
-          ? <ConnectorEditor source={source} locked={locked || action === 'load'} saving={action === 'save'}
+          ? <ConnectorEditor source={source} locked={locked || action === 'load'} saving={action === 'save'} onDirty={setDirty}
             save={input => void run({ kind: 'save', input, source })} cancel={back} />
           : <ConnectorDetails key={visit} source={screen.source} blocked={locked} action={action} run={run}
             trial={trial} clearTrial={() => { setTrial(undefined); setNotice(''); }}
@@ -210,6 +217,7 @@ export default function ConnectorManager() {
   const [openedAt, setOpenedAt] = useState<number>();
   const open = openedAt === session;
   const opener = useRef<HTMLElement | null>(null);
+  const requestClose = useRef<() => void>(null);
   useEffect(() => {
     if (open) return;
     const trigger = opener.current;
@@ -227,10 +235,10 @@ export default function ConnectorManager() {
     }}>
       {l.title}
     </Button>
-    <Drawer title={l.title} open={open} onClose={() => setOpenedAt(undefined)} destroyOnHidden
+    <Drawer title={l.title} open={open} onClose={() => requestClose.current?.()} destroyOnHidden
       size="min(640px, 100vw)" rootClassName="knowledge-connectors" focusable={{ trap: true, focusTriggerAfterClose: true }}
       closable={{ 'aria-label': t('common.close'), placement: 'end' }}>
-      {open && <Session />}
+      {open && <Session ref={requestClose} close={() => setOpenedAt(undefined)} />}
     </Drawer>
   </>;
 }

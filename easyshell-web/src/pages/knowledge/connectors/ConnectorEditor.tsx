@@ -10,15 +10,17 @@ interface Props {
   source?: Connector;
   locked: boolean;
   saving: boolean;
+  onDirty: (dirty: boolean) => void;
   save: (input: ConnectorInput) => void;
   cancel: () => void;
 }
 
-export default function ConnectorEditor({ source, locked, saving, save, cancel }: Props) {
+export default function ConnectorEditor({ source, locked, saving, save, cancel, onDirty }: Props) {
   const { t } = useTranslation();
   const l = useConnectorLabels();
   const prefix = useId();
-  const [draft, setDraft] = useState(() => initialDraft(source));
+  const [initial] = useState(() => initialDraft(source));
+  const [draft, setDraft] = useState(initial);
   const [errors, setErrors] = useState<Errors>({});
   const [rotating, setRotating] = useState(false);
   const [secretKey, setSecretKey] = useState(0);
@@ -41,6 +43,7 @@ export default function ConnectorEditor({ source, locked, saving, save, cancel }
     if (audience) setSecretKey(value => value + 1);
     const next = { ...draft, ...change, ...(audience && { sharedDataset: false, modelUse: false }) };
     setDraft(next);
+    onDirty((!audience && !!secretInput.current?.input?.value) || JSON.stringify(next) !== JSON.stringify(initial));
     if (Object.keys(errors).length) {
       const remaining = validate(next, audience ? '' : secretInput.current?.input?.value ?? '', !rotating && canRetain(next, source));
       setErrors(Object.fromEntries(Object.entries(remaining).filter(([key]) => key in errors)));
@@ -174,9 +177,7 @@ export default function ConnectorEditor({ source, locked, saving, save, cancel }
         {draft.auth !== 'NONE' && <div>
           <label htmlFor={id('secret')}>{l.secret}</label>
           <Input key={secretKey} ref={secretInput} {...props('secret')} type="password" autoComplete="new-password"
-            required={!retain} spellCheck={false} onChange={() => {
-              if (errors.secret) update({});
-            }} />
+            required={!retain} spellCheck={false} onChange={() => update({})} />
           {issue('secret') || <Typography.Text type="secondary">{retain ? l.retain : source ? l.rebind : l.keyHint}</Typography.Text>}
         </div>}
       </div>

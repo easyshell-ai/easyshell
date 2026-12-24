@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useState, type ComponentProps } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography, message } from 'antd';
 import { CommentOutlined, CopyOutlined, EditOutlined, EyeOutlined, HistoryOutlined, ImportOutlined, InfoCircleOutlined,
   LinkOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -11,6 +11,7 @@ import {
   confirmSkillUpdate, getSkillHistory, getSkillSnapshot, previewSkillUpdate, rollbackSkill, setSkillDiscovery,
   setSkillPublication, uninstallSkill, updateSkill,
 } from '../../api/skillLifecycle';
+import { useDraftClose } from '../../components/form/useDraftClose';
 import { checked, failureMessage, useRemote, type Remote } from './remote';
 import type { ApiResponse } from '../../types';
 import { checkedPackage, useSkillLabels } from './skillTools';
@@ -91,10 +92,17 @@ export function SkillEditor({ draft, revisionOf, onClose, onSaved }: {
   const [form] = Form.useForm<SkillInput>();
   const labels = useSkillLabels();
   const [files, setFiles] = useState(draft.files ?? {});
+  const [fieldsChanged, setFieldsChanged] = useState(false);
   const [saving, setSaving] = useState(false);
+  const saveLock = useRef(false);
   const [error, setError] = useState('');
+  const filesChanged = Object.keys(files).length !== Object.keys(draft.files ?? {}).length
+    || Object.entries(files).some(([path, text]) => draft.files?.[path] !== text);
+  const requestClose = useDraftClose(true, fieldsChanged || filesChanged, saving, onClose);
 
   async function save(values: SkillInput) {
+    if (saveLock.current) return;
+    saveLock.current = true;
     setSaving(true);
     setError('');
     try {
@@ -105,13 +113,14 @@ export function SkillEditor({ draft, revisionOf, onClose, onSaved }: {
     } catch (failure) {
       setError(failureMessage(failure, t('knowledge.skillSaveFailed')));
     } finally {
+      saveLock.current = false;
       setSaving(false);
     }
   }
 
   return <Modal {...skillModal} open mask={{ closable: false }}
     title={revisionOf ? t('knowledge.skillUpdate', 'Update Skill') : t('knowledge.editSkillDraft')}
-    onCancel={() => !saving && onClose()} onOk={() => form.submit()}
+    onCancel={requestClose} onOk={() => form.submit()} closable={!saving} keyboard={!saving}
     okText={t('knowledge.saveDraft')} confirmLoading={saving} cancelButtonProps={{ disabled: saving }}>
     <div className="knowledge-document-context skill-notice">
       <InfoCircleOutlined aria-hidden />
@@ -120,7 +129,11 @@ export function SkillEditor({ draft, revisionOf, onClose, onSaved }: {
         : t('knowledge.skillDraftHint')}</span>
     </div>
     <Form form={form} layout="vertical" initialValues={draft} disabled={saving} scrollToFirstError
-      onValuesChange={() => setError('')} onFinish={values => void save(values)}>
+      onValuesChange={(_, values) => {
+        setFieldsChanged(values.name !== draft.name || values.description !== draft.description
+          || values.content !== draft.content || (values.version ?? '') !== (draft.version ?? ''));
+        setError('');
+      }} onFinish={values => void save(values)}>
       <div className="skill-metadata">
         <Form.Item name="name" label={t('knowledge.skillName')} tooltip={t('knowledge.skillNameFormat')} rules={[{ required: true, max: 64 },
           { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, message: t('knowledge.skillNameFormat') }]}>

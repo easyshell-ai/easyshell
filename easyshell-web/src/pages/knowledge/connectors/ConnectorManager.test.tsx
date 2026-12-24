@@ -59,6 +59,22 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe('external knowledge connections', () => {
+  it('protects edits and credentials on back and drawer close', async () => {
+    await open();
+    click(l.rotate);
+    change(l.secret, 'fixture-secret');
+    click('common.back');
+    const prompt = await screen.findByText('script.unsavedBody');
+    fireEvent.click(within(prompt.closest<HTMLElement>('[role=dialog]')!).getByRole('button', { name: 'common.cancel' }));
+    await waitFor(() => expect(screen.queryByText('script.unsavedBody')).toBeNull());
+    expect((screen.getByLabelText(l.secret) as HTMLInputElement).value).toBe('fixture-secret');
+    change('knowledge.name', 'Edited');
+    click('common.close');
+    fireEvent.click(await screen.findByRole('button', { name: 'script.discard' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
   it('returns focus when Escape interrupts the drawer opening before the list loads', async () => {
     api.get.mockReturnValue(new Promise(() => {}));
     render(<ConnectorManager />);
@@ -284,6 +300,9 @@ describe('external knowledge connections', () => {
     attest();
     click('common.save');
     const signal = api.put.mock.calls[0][2].signal;
+    click('common.close');
+    expect(signal.aborted).toBe(false);
+    expect(screen.getByLabelText('knowledge.name')).toBeTruthy();
     act(() => clearSession());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(signal.aborted).toBe(true);

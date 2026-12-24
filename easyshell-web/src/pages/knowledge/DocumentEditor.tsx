@@ -13,6 +13,7 @@ import {
 } from '../../api/knowledge';
 import { businessErrorCode } from '../../i18n/visibleError';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import { useDraftClose } from '../../components/form/useDraftClose';
 import { useCurrentScope } from './remote';
 import type { ApiResponse } from '../../types';
 import { useDocumentLabels, useKnowledgeRequest, type DocumentLabels } from './documentTools';
@@ -121,11 +122,14 @@ function useDocument(baseId?: string, entryId?: string) {
 }
 
 function EditorForm({ target, initial, bases, basesLoading, basesError, onReloadBases, onOpenLibrary, onSaved, onClose,
-  setBusy, busy }: Props & { target: EditorTarget; initial?: KnowledgeDocument; busy: boolean; setBusy: (value: boolean) => void }) {
+  setBusy, busy, setDirty, requestClose }: Props & {
+    target: EditorTarget; initial?: KnowledgeDocument; busy: boolean; setBusy: (value: boolean) => void;
+    setDirty: (value: boolean) => void; requestClose: () => void;
+  }) {
   const { t } = useTranslation();
   const labels = useDocumentLabels();
   const [form] = Form.useForm<Fields>();
-  const [fields, setFields] = useState<Fields>(() => ({
+  const [initialFields] = useState<Fields>(() => ({
     baseId: target.kind === 'experience' ? undefined : target.base.id,
     title: target.kind === 'experience' ? target.title : initial?.entry.title ?? '',
     content: target.kind === 'experience' ? target.content : initial?.entry.content ?? '',
@@ -134,6 +138,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
     mode: initial?.mode ?? 'MARKDOWN', headingLevel: initial?.headingLevel ?? 2,
     delimiter: initial?.delimiter ?? '---', legacyDelimiter: '##', format: 'document',
   }));
+  const [fields, setFields] = useState(initialFields);
   const [revision, setRevision] = useState(initial?.entry.version);
   const [compare, setCompare] = useState(false);
   const [view, setView] = useState<'blocks' | 'markdown'>(target.kind === 'new' ? 'markdown' : 'blocks');
@@ -178,8 +183,10 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
   const failure = error?.error || (failed && labels.previewFailed);
   const count = preview?.preview.blockCount;
 
-  function update(changes: Partial<Fields>) {
-    setFields(previous => ({ ...previous, ...changes }));
+  function update() {
+    const next = form.getFieldsValue(true);
+    setFields(next);
+    setDirty((Object.keys(initialFields) as (keyof Fields)[]).some(key => next[key] !== initialFields[key]));
     setSavingError(undefined);
     setFileError('');
   }
@@ -193,7 +200,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
       if (text.length > 2_000_000) return setFileError(labels.tooLarge);
       const input = { content: text, title: title || file.name.replace(/\.(md|markdown|txt)$/i, '').slice(0, 255) };
       form.setFieldsValue(input);
-      update(input);
+      update();
     } catch {
       if (current()) setFileError(labels.fileError);
     } finally {
@@ -313,14 +320,14 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
   );
 
   return <>
-    <Form form={form} initialValues={fields} layout="vertical" disabled={busy}
+    <Form form={form} initialValues={initialFields} layout="vertical" disabled={busy}
       onValuesChange={update} onFinish={values => void save(values)}>
       {documentFields}
       {failure && <Alert type="error" showIcon title={failure} action={error?.conflict && entryId
         ? <Button onClick={() => setCompare(true)}>{labels.latest}</Button>
         : <Button onClick={() => { setSavingError(undefined); retry(); }}>{t('common.retry')}</Button>} />}
       <div className="knowledge-document-actions">
-        <Button onClick={onClose}>{t('common.cancel')}</Button>
+        <Button onClick={requestClose}>{t('common.cancel')}</Button>
         <Button type="primary" htmlType="submit" loading={busy}
           disabled={!!failure || !!fileError || pending || !writable.length || !!basesError || (ready && !preview)}>
           {review ? t('knowledge.saveToLibrary') : target.kind === 'import' ? t('knowledge.importMarkdown') : t('common.save')}
@@ -361,7 +368,9 @@ function EditorDialog(props: Props) {
   const { t } = useTranslation();
   const labels = useDocumentLabels();
   const [savingTarget, setSavingTarget] = useState<EditorTarget>();
+  const [dirtyTarget, setDirtyTarget] = useState<EditorTarget>();
   const busy = !!target && savingTarget === target;
+  const requestClose = useDraftClose(!!target, !!target && dirtyTarget === target, busy, onClose);
   const edit = target?.kind === 'edit' ? target : null;
   const { data, failed, retry, pending } = useDocument(edit?.base.id, edit?.entryId);
   const title = target?.kind === 'import' ? t('knowledge.importTitle') : target?.kind === 'experience'
@@ -369,12 +378,13 @@ function EditorDialog(props: Props) {
   const key = !target ? null : target.kind === 'experience' ? [target.kind, target.procedure]
     : [target.kind, target.base.id, edit?.entryId];
   // Keep the dialog mounted through close so Ant Design can restore the opener's focus.
-  return <Modal open={!!target} title={title} footer={null} onCancel={() => !busy && onClose()}
+  return <Modal open={!!target} title={title} footer={null} onCancel={requestClose} closable={!busy} keyboard={!busy}
     width="min(1160px, calc(100vw - 24px))" centered destroyOnHidden mask={{ closable: false }}
     className="knowledge-document-modal knowledge-page-modal">
     {pending && <Spin />}
     {failed && <Alert type="error" showIcon title={labels.unavailable} action={<Button onClick={retry}>{t('common.retry')}</Button>} />}
     {target && (!edit || data) && <EditorForm key={JSON.stringify(key)} {...props} target={target} initial={data}
+      requestClose={requestClose} setDirty={value => setDirtyTarget(value ? target : undefined)}
       setBusy={value => setSavingTarget(value ? target : undefined)} busy={busy} />}
   </Modal>;
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render as renderPage, screen, waitFor, within } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
+import { ConfigProvider, Modal } from 'antd';
 import { EditorView } from '@uiw/react-codemirror';
 import type { ReactElement } from 'react';
 import KnowledgePage from '.';
@@ -76,6 +77,14 @@ async function setMarkdown(insert: string, label = 'knowledge.markdown') {
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
 }
 
+function escape(element: Element) {
+  fireEvent.keyDown(element, { key: 'Escape', keyCode: 27, which: 27 });
+}
+
+function discardPrompt() {
+  return vi.spyOn(Modal, 'confirm').mockImplementation(() => ({ destroy: vi.fn(), update: vi.fn() }));
+}
+
 function previewDocument() {
   vi.mocked(previewKnowledgeDocument).mockImplementation(async (_, draft) => response({
     previewDigest: 'reviewed', blockCount: 1, changes: { added: 1, updated: 0, removed: 0, unchanged: 0 },
@@ -111,9 +120,29 @@ beforeAll(() => {
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
 });
-afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/knowledge'); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/knowledge'); });
 
 describe('knowledge base page', () => {
+  it('keeps a document draft on cancelled discard and closes directly after undo', async () => {
+    const confirm = discardPrompt();
+    window.history.replaceState(null, '', `/knowledge?base=${userBase.id}`);
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([userBase]));
+    vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [], page: 0, size: 50, total: 0, totalPages: 0 }));
+    render(<ConfigProvider theme={{ token: { motion: false } }}><KnowledgePage /></ConfigProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New document' }));
+    await setMarkdown('Keep this draft');
+    const editor = await editorFor('knowledge.markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.calls[0][0].onCancel?.());
+    expect(editor.state.doc.toString()).toBe('Keep this draft');
+    await setMarkdown('');
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(saveKnowledgeDocument).not.toHaveBeenCalled();
+  });
+
   it('discards late pages after returning to the same base and rejects rows from another base', async () => {
     let finish!: (value: Awaited<ReturnType<typeof getKnowledgeEntries>>) => void;
     vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase, userBase]));
@@ -387,7 +416,50 @@ describe('knowledge workspace', () => {
     expect(screen.queryByRole('button', { name: 'references/checks.md' })).toBeNull();
   });
 
+  it('does not prompt for a cancelled file operation, preview or reverted metadata', async () => {
+    const confirm = discardPrompt();
+    visit('skills');
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.newSkill' }));
+    const dialog = await screen.findByRole('dialog', { name: 'knowledge.editSkillDraft' });
+    const editor = within(dialog);
+    fireEvent.click(await editor.findByRole('button', { name: labels.add }));
+    const path = await screen.findByLabelText(labels.path);
+    fireEvent.change(path, { target: { value: 'temporary.txt' } });
+    fireEvent.click(within(path.closest<HTMLElement>('[role=dialog]')!).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByLabelText(labels.path)).toBeNull());
+    fireEvent.click(editor.getByRole('button', { name: 'knowledge.preview' }));
+    const name = screen.getByLabelText('knowledge.skillName');
+    fireEvent.change(name, { target: { value: 'temporary' } });
+    fireEvent.change(name, { target: { value: '' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(extensions.installSkill).not.toHaveBeenCalled();
+  });
+
+  it('guards an empty added file, keeps it on cancel and discards only on confirmation', async () => {
+    const confirm = discardPrompt();
+    visit('skills');
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.newSkill' }));
+    const dialog = await screen.findByRole('dialog', { name: 'knowledge.editSkillDraft' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: labels.add }));
+    const path = await screen.findByLabelText(labels.path);
+    fireEvent.change(path, { target: { value: 'notes.txt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.add' }));
+    await editorFor('notes.txt');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.calls[0][0].onCancel?.());
+    expect(within(dialog).getByRole('button', { name: 'notes.txt' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    act(() => confirm.mock.calls[1][0].onOk?.());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(extensions.installSkill).not.toHaveBeenCalled();
+  });
+
   it('saves a manual update against its reviewed revision without publishing it', async () => {
+    const confirm = discardPrompt();
     vi.mocked(updateSkill).mockResolvedValue(response({ ...skill, revision: 2, enabled: false }));
     visit('skills');
 
@@ -397,12 +469,16 @@ describe('knowledge workspace', () => {
     const editor = within(await screen.findByRole('dialog', { name: 'knowledge.skillUpdate' }));
     expect((editor.getByLabelText('knowledge.skillName') as HTMLInputElement).disabled).toBe(true);
     await setMarkdown('Second draft', 'knowledge.skillContent');
+    escape((await editorFor()).contentDOM);
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.calls[0][0].onCancel?.());
     fireEvent.click(editor.getByRole('button', { name: 'knowledge.saveDraft' }));
 
     await waitFor(() => expect(updateSkill).toHaveBeenCalledWith(skill.id, skill.revision,
       expect.objectContaining({ name: skill.name, content: 'Second draft',
         files: { 'references/checks.md': '<img src="https://example.com/beacon">' } })));
     expect(setSkillPublication).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledOnce();
   });
 
   it('keeps independent buffers across create, upload, rename, preview and delete, including mixed line endings', async () => {
@@ -453,6 +529,7 @@ describe('knowledge workspace', () => {
   });
 
   it('copies an imported revision to a local draft with a new name and no source or publication identity', async () => {
+    const confirm = discardPrompt();
     const files = { 'scripts/main.js': 'function main(input) {\r\n  return input;\r\n}\r\n', 'references/raw.txt': '  untrimmed\r\n' };
     const sourceUrl = 'https://example.com/checks';
     const definition = { description: 'Global checks', content: '# Steps\r\n', files, source: sourceUrl, version: '2.1' };
@@ -465,12 +542,17 @@ describe('knowledge workspace', () => {
     fireEvent.click(await editor.findByRole('button', { name: 'scripts/main.js' }));
     const view = await editorFor('scripts/main.js');
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '\n' } }));
+    escape(view.contentDOM);
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.calls[0][0].onCancel?.());
     fireEvent.click(editor.getByRole('button', { name: 'knowledge.saveDraft' }));
     await waitFor(() => expect(extensions.installSkill).toHaveBeenCalledWith({
       name: 'example-local', description: definition.description, content: definition.content, version: '2.1',
       sourceUrl: null, files: { ...files, 'scripts/main.js': files['scripts/main.js'] + '\r\n' },
     }));
     expect(updateSkill).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(confirm).toHaveBeenCalledOnce();
     expect(confirmSkillUpdate).not.toHaveBeenCalled();
     expect(setSkillPublication).not.toHaveBeenCalled();
   });
@@ -769,6 +851,40 @@ describe('knowledge workspace', () => {
     expect(extensions.importSkill).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'knowledge.importSkillDraft' }));
     await waitFor(() => expect(extensions.importSkill).toHaveBeenCalledWith('review-token'));
+  });
+
+  it('explains invalid MCP configurations and only displays server names after reading secrets', async () => {
+    visit('mcp');
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.addMcp' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'knowledge.addMcp' }));
+    expect(dialog.getByLabelText('knowledge.mcpUrl').getAttribute('type')).toBe('password');
+    fireEvent.click(dialog.getByRole('radio', { name: 'JSON' }));
+    const config = dialog.getByRole('textbox', { name: 'knowledge.mcpJsonConfig' });
+    const read = dialog.getByRole('button', { name: 'knowledge.mcpReadConfig' });
+    fireEvent.change(config, { target: { value: '{"private-fixture":' } });
+    fireEvent.click(read);
+    expect(await dialog.findByText('knowledge.mcpInvalidConfig')).toBeTruthy();
+    expect(config.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog.getByRole('alert').textContent).not.toContain('private-fixture');
+    fireEvent.change(config, { target: { value: '{"servers":{"Local":{"command":"ignored"}}}' } });
+    fireEvent.click(read);
+    expect(await dialog.findByText('knowledge.mcpNoHttpConfig')).toBeTruthy();
+    const url = 'https://example.com/mcp?token=private-fixture';
+    const headers = { Authorization: 'Bearer private-fixture' };
+    fireEvent.change(config, { target: { value: JSON.stringify({ mcpServers: { Catalog: { url, headers } } }) } });
+    fireEvent.click(read);
+    expect(dialog.queryByRole('textbox')).toBeNull();
+    expect(dialog.getByRole('combobox', { name: 'knowledge.mcpChooseServer' })).toBeTruthy();
+    expect(dialog.getByText('Catalog')).toBeTruthy();
+    expect(dialog.queryByText(/private-fixture/)).toBeNull();
+    expect(extensions.installMcp).not.toHaveBeenCalled();
+    vi.mocked(extensions.installMcp).mockResolvedValue({ code: 400, errorCode: 'MCP_ENDPOINT_INVALID', message: url, data: connection });
+    fireEvent.click(dialog.getByRole('button', { name: 'common.save' }));
+    expect(await dialog.findByText('knowledge.mcpInvalidAddress')).toBeTruthy();
+    expect(extensions.installMcp).toHaveBeenCalledExactlyOnceWith({ name: 'Catalog', sourceUrl: url, headers });
+    expect(dialog.queryByText(/private-fixture/)).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'common.back' }));
+    expect((dialog.getByRole('textbox', { name: 'knowledge.mcpJsonConfig' }) as HTMLTextAreaElement).value).toBe('');
   });
 
   it('requires a human lookup confirmation and uses the same request ID when the outcome is unknown', async () => {

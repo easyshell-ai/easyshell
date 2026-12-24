@@ -59,7 +59,7 @@ it('copies the exact generated draft only on Apply, with success once and no imp
 
 it('invalidates previews across metadata edit and undo, and blocks Apply while saving', async () => {
   show();
-  const name = screen.getByPlaceholderText('script.scriptName');
+  const name = screen.getByLabelText('script.scriptName');
   fireEvent.change(name, { target: { value: 'First' } });
   fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'original' } });
   generate().finish();
@@ -109,13 +109,13 @@ it('resets a failed source when navigating to a plain new document', async () =>
   await screen.findByRole('button', { name: 'common.retry' });
   fireEvent.click(screen.getByRole('button', { name: 'Blank document' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull());
-  expect((screen.getByPlaceholderText('script.scriptName') as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText('script.scriptName') as HTMLInputElement).value).toBe('');
   expect((screen.getByLabelText('Code') as HTMLTextAreaElement).value).toBe('');
 });
 it('uses the returned persisted ID for Save and run, never navigation on failure', async () => {
   vi.mocked(createScript).mockResolvedValueOnce({ code: 500 } as never).mockResolvedValueOnce({ code: 200, data: { id: 42 } } as never);
   show();
-  fireEvent.change(screen.getByPlaceholderText('script.scriptName'), { target: { value: 'Draft' } });
+  fireEvent.change(screen.getByLabelText('script.scriptName'), { target: { value: 'Draft' } });
   fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'echo ok' } });
   fireEvent.click(screen.getByRole('button', { name: 'script.saveAndRun' }));
   await waitFor(() => expect(message.error).toHaveBeenCalledWith('common.operationFailed'));
@@ -142,7 +142,10 @@ it('keeps the OS metadata when saving a marketplace copy', async () => {
   } as never);
   vi.mocked(createScript).mockResolvedValue({ code: 200, data: { id: 10 } } as never);
   show('/script/new?marketSlug=market-runbook');
-  await screen.findByDisplayValue('Market runbook');
+  expect(await screen.findByDisplayValue('Market runbook')).toBe(screen.getByRole('textbox', { name: 'script.scriptName' }));
+  expect(screen.getByRole('textbox', { name: 'script.description' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'script.scriptType' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'script.osOptional' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /common.save$/ }));
   await waitFor(() => expect(createScript).toHaveBeenCalledWith({
     name: 'Market runbook', description: '', content: 'df -h', scriptType: 'bash',

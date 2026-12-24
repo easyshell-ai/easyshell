@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert, Modal, Segmented } from 'antd';
+import { Button, Input, Select, Typography, message, theme, Spin, Tooltip, Alert, Modal, Segmented } from 'antd';
 import {
   ArrowLeftOutlined, SaveOutlined,
   FullscreenOutlined, FullscreenExitOutlined,
@@ -19,6 +19,7 @@ import ScriptAiPanel from './ScriptAiPanel';
 import DraftNavigationGuard from './DraftNavigationGuard';
 import { useTheme } from '../../contexts/themeContext';
 import { useResponsive } from '../../hooks/useResponsive';
+import './script.css';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
@@ -102,7 +103,6 @@ function ScriptDocument({ source }: { source: DocumentSource }) {
   const [mobilePane, setMobilePane] = useState<'editor' | 'ai'>('editor');
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
-  const editorContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!id && !templateId && !marketSlug) return;
@@ -225,45 +225,29 @@ function ScriptDocument({ source }: { source: DocumentSource }) {
   }
 
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      height: 'var(--es-content-inner-height, calc(100vh - 112px))',
-      backgroundColor: token.colorBgContainer,
-      borderRadius: token.borderRadiusLG,
-      overflow: 'hidden'
-    }}>
+    <div className="script-workbench">
       <DraftNavigationGuard dirty={!saved && (saving || dirty)} />
       {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => {
         setLoading(true);
         setLoadError(false);
         setLoadAttempt(value => value + 1);
       }}>{t('common.retry')}</Button>} />}
-      {marketSource && <Alert type="info" showIcon title={t('script.workbench.marketHint')} style={{ margin: '12px 16px 0' }} />}
-      {/* Header */}
-      <div style={{
-        padding: '12px 16px',
-        borderBottom: `1px solid ${token.colorBorderSecondary}`,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: 8,
-        flexShrink: 0,
-      }}>
-        <Space align="center" size="middle" style={{ minWidth: 0, flex: '1 1 180px' }}>
+      {marketSource && <Alert type="info" showIcon title={t('script.workbench.marketHint')} className="script-market-hint" />}
+      <div className="script-workbench-header">
+        <div className="script-workbench-title">
           <Button
             type="text"
-            icon={<ArrowLeftOutlined />}
+            icon={<ArrowLeftOutlined aria-hidden />}
             onClick={leaveWorkbench}
+            aria-label={t('script.workbench.backToList')}
             title={t('script.workbench.backToList')}
           />
-          <Typography.Title level={4} style={{ margin: 0, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={isEdit && name ? `${t('script.workbench.editTitle')} : ${name}` : undefined}>
+          <Typography.Title level={4} title={isEdit && name ? `${t('script.workbench.editTitle')} : ${name}` : undefined}>
             {marketSource ? t('script.workbench.marketTitle') : (isEdit ? t('script.workbench.editTitle') : t('script.workbench.newTitle'))}
             {isEdit && name && !isMobile && ` : ${name}`}
           </Typography.Title>
-        </Space>
-        <Space wrap>
+        </div>
+        <div className="script-workbench-actions">
           <Button disabled={saving} onClick={leaveWorkbench}>
             {t('common.cancel')}
           </Button>
@@ -276,10 +260,10 @@ function ScriptDocument({ source }: { source: DocumentSource }) {
           >
             {saving ? t('script.workbench.saving') : t('common.save')}
           </Button>
-        </Space>
+        </div>
       </div>
 
-      {isMobile && <div style={{ padding: '8px 12px 0', flexShrink: 0 }}>
+      {isMobile && <div className="script-workbench-switch">
         <Segmented block value={mobilePane} onChange={value => setMobilePane(value as 'editor' | 'ai')}
           options={[{ value: 'editor', label: t('script.workbench.editorPanel') }, { value: 'ai', label: t('script.workbench.aiPanel') }]} />
       </div>}
@@ -314,68 +298,65 @@ function ScriptDocument({ source }: { source: DocumentSource }) {
             </Tooltip>
           </div>}
 
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 16px 16px 16px', minHeight: 0, overflow: 'auto' }}>
-            <Space direction="vertical" size="small" style={{ width: '100%', marginBottom: 8, flexShrink: 0 }}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
+          <div className="script-workbench-body script-editor">
+            <div className="script-metadata">
+              <div>
+                <label htmlFor="script-name">{t('script.scriptName')}</label>
                 <Input
-                  placeholder={t('script.scriptName')}
+                  id="script-name"
+                  required
                   value={name}
                   disabled={!editable}
                   onChange={e => edit({ name: e.target.value })}
-                  style={{ flex: 1 }}
-                  size="middle"
                 />
+              </div>
+              <div>
+                <label htmlFor="script-type">{t('script.scriptType')}</label>
                 <Select
+                  id="script-type"
                   value={scriptType}
                   disabled={!editable}
                   onChange={scriptType => edit({ scriptType })}
-                  style={{ width: isMobile ? 96 : 120 }}
                   options={[
                     { value: 'bash', label: 'Bash' },
                     { value: 'shell', label: 'Shell' }
                   ]}
                 />
               </div>
-              <Input
-                placeholder={t('script.description')}
-                value={description}
-                disabled={!editable}
-                onChange={e => edit({ description: e.target.value })}
-                size="middle"
-              />
-              <Select
-                mode="multiple"
-                allowClear
-                value={supportedOS}
-                disabled={!editable}
-                onChange={supportedOS => edit({ supportedOS })}
-                placeholder={t('script.osOptional')}
-                aria-label={t('script.operatingSystems')}
-                style={{ width: '100%' }}
-                maxTagCount={4}
-                showSearch={{ optionFilterProp: 'label' }}
-                options={scriptOSOptions}
-              />
-            </Space>
+              <div className="script-metadata-wide">
+                <label htmlFor="script-description">{t('script.description')}</label>
+                <Input
+                  id="script-description"
+                  value={description}
+                  disabled={!editable}
+                  onChange={e => edit({ description: e.target.value })}
+                />
+              </div>
+              <div className="script-metadata-wide">
+                <label htmlFor="script-os">{t('script.osOptional')}</label>
+                <Select
+                  id="script-os"
+                  mode="multiple"
+                  allowClear
+                  value={supportedOS}
+                  disabled={!editable}
+                  onChange={supportedOS => edit({ supportedOS })}
+                  maxTagCount="responsive"
+                  showSearch={{ optionFilterProp: 'label' }}
+                  options={scriptOSOptions}
+                />
+              </div>
+            </div>
 
             <Alert
-              message={t('script.workbench.parameterHint')}
+              title={t('script.workbench.parameterHint')}
               type="info"
               showIcon
               icon={<InfoCircleOutlined />}
               banner
-              style={{ marginBottom: 8, flexShrink: 0 }}
             />
 
-            <div ref={editorContainerRef} style={{
-              flex: 1,
-              minHeight: 200,
-              border: `1px solid ${token.colorBorder}`,
-              borderRadius: token.borderRadius,
-              overflow: 'hidden',
-              display: 'flex',
-              flexDirection: 'column',
-            }}>
+            <div className="script-editor-code">
               <CodeMirror
                 value={content}
                 editable={editable}
@@ -462,7 +443,7 @@ function ScriptDocument({ source }: { source: DocumentSource }) {
             </Tooltip>
           </div>}
 
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 16px 16px 16px', minHeight: 0, overflow: 'auto' }}>
+          <div className="script-workbench-body">
             <ScriptAiPanel
               revision={revision}
               disabled={!editable}
