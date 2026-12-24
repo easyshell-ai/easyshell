@@ -396,7 +396,7 @@ cd ~/easyshell
 `PROVISION_SERVER_URL`，或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
 后端 18080 默认只绑定回环地址，Agent 不应直连。
 
-> **想使用 GHCR？** 在 `.env` 中设置：
+> **使用私有 GHCR 镜像**：默认从公开的 Docker Hub 拉取。改用 GHCR 时，请用有包读取权限的账号执行 `docker login ghcr.io`，再在 `.env` 中设置以下三项。升级时请同步更新三个版本号：
 > ```
 > EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
 > EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9

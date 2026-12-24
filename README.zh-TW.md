@@ -194,7 +194,7 @@ docker compose up -d
 
 新部署開啟 `http://localhost:18880/setup`，輸入部署初始化憑據，自訂使用者名稱和密碼建立首個帳號，再登入。`init-secrets` 將憑據保存於私有 secrets 卷的 `/secrets/setup_token`（權限 `0600`），透過私有 `server.env` 傳入，不寫入日誌或一般系統設定；亦可在受保護的 `.env` 設定 `EASYSHELL_SETUP_TOKEN`。僅在關閉錄影與螢幕共享的私密終端查看，不要貼入日誌或聊天；操作詳見[簡體中文說明](README.zh-CN.md)。升級保留既有帳號，不重開初始化、不重建預設帳號；全部帳號停用時須由部署者明確復原。
 
-> **想改用 GHCR？** 在 `.env` 中設定：
+> **使用私有 GHCR 映像檔**：預設從公開的 Docker Hub 拉取。若改用 GHCR，請以具備套件讀取權限的帳號執行 `docker login ghcr.io`，再於 `.env` 中設定以下三項。升級時請一併更新三個版本號：
 > ```
 > EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
 > EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9

@@ -196,7 +196,7 @@ docker compose up -d
 
 새 배포는 `http://localhost:18880/setup`에서 초기 설정 토큰과 직접 정한 사용자 이름·비밀번호로 첫 계정을 만든 뒤 로그인합니다. `init-secrets`는 토큰을 비공개 secrets 볼륨의 `/secrets/setup_token`(권한 `0600`)에 저장하고 비공개 `server.env`로 전달하며, 로그나 일반 시스템 설정에 기록하지 않습니다. 보호된 `.env`의 `EASYSHELL_SETUP_TOKEN`으로 지정할 수도 있습니다. 녹화와 화면 공유를 끈 개인 터미널에서만 확인하고 로그·채팅에 복사하지 마세요. 자세한 절차는 [영문 안내](README.md)를 참고하세요. 업그레이드는 기존 계정을 유지하며 초기 설정을 다시 열거나 기본 계정을 재생성하지 않습니다. 모든 계정이 비활성화되면 운영자의 명시적 복구가 필요합니다.
 
-> **GHCR을 대신 사용하고 싶으신가요?** `.env`에서 설정하세요:
+> **비공개 GHCR 패키지 사용**: 기본적으로 공개 Docker Hub에서 이미지를 가져옵니다. GHCR을 사용하려면 패키지 읽기 권한이 있는 계정으로 `docker login ghcr.io`를 실행한 후 `.env`에 다음 세 항목을 설정하세요. 업그레이드할 때 세 버전을 함께 변경하세요.
 > ```
 > EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
 > EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9

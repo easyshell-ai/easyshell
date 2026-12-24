@@ -196,7 +196,7 @@ docker compose up -d
 
 新規デプロイでは `http://localhost:18880/setup` を開き、初期設定トークンと任意のユーザー名・パスワードで最初のアカウントを作成してからログインします。`init-secrets` はトークンを非公開 secrets ボリュームの `/secrets/setup_token`（権限 `0600`）に保存し、非公開 `server.env` から渡します。ログや通常のシステム設定には保存しません。必要なら保護した `.env` に `EASYSHELL_SETUP_TOKEN` を設定してください。録画・画面共有を停止した端末でのみ確認し、ログやチャットに転記しないでください。詳細は[初期設定の手順（英語）](README.md#quick-start)を参照してください。更新時は既存アカウントを保持し、初期設定を再開したり既定アカウントを再作成したりしません。全アカウント無効時は運用者による復旧が必要です。
 
-> **GHCR を使用する場合**は、`.env` で以下を設定してください。
+> **非公開の GHCR パッケージを使う場合**：既定では公開の Docker Hub から取得します。GHCR を使うには、パッケージの読み取り権限があるアカウントで `docker login ghcr.io` を実行し、`.env` に以下を設定してください。更新時は 3 つのバージョンを同時に変更してください。
 > ```
 > EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
 > EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9

@@ -241,7 +241,7 @@ cd ~/easyshell
 ./install.sh --build
 ```
 
-To use GHCR instead of Docker Hub, set all three image references in `.env` to the same release:
+Docker Hub is public and used by default. To use the private GHCR packages, sign in with `docker login ghcr.io` using an account with package read access. Set all three image references in `.env` and update them together on each upgrade:
 
 ```dotenv
 EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
