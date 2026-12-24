@@ -11,8 +11,6 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,11 +42,16 @@ public class SkillImportService {
         this.reader = reader;
     }
 
-    /** Files are supporting UTF-8 documents keyed by their relative path; the entry Markdown is in body. */
+    /** Files are inert UTF-8 resources keyed by their relative path; the entry Markdown is in body. */
     public record Snapshot(String name, String description, String body, Map<String, String> files,
                            String version, String source, boolean autoDiscover) {
         public Snapshot {
-            files = Collections.unmodifiableMap(new LinkedHashMap<>(files));
+            files = SkillFiles.snapshot(body, files);
+        }
+
+        public Map<String, Object> definition() {
+            return Map.of("name", name, "description", description, "content", body, "files", files,
+                    "source", source, "autoDiscover", autoDiscover, "version", version == null ? "" : version);
         }
     }
 
@@ -121,18 +124,20 @@ public class SkillImportService {
     }
 
     private static ManifestEntry manifest(CatalogEntry entry, JsonNode files) {
-        var seen = new HashSet<String>();
+        List<String> paths = new ArrayList<>();
+        for (JsonNode item : files) paths.add(item.textValue());
+        SkillFiles.checkPaths(paths);
+        // A nested Skill owns its entire directory, including files listed before its entry.
+        List<String> nested = paths.stream()
+                .filter(file -> file.toLowerCase(Locale.ROOT).endsWith("/skill.md"))
+                .map(file -> file.substring(0, file.lastIndexOf('/') + 1)).toList();
         List<String> resources = new ArrayList<>();
         String document = null;
-        for (JsonNode item : files) {
-            String file = item.textValue();
-            if (!SkillDocument.safeRelativePath(file) || !seen.add(file.toLowerCase(Locale.ROOT))) {
-                throw invalid("SKILL_RESOURCE_PATH_INVALID");
-            }
+        for (String file : paths) {
             if (file.equals(DOCUMENT) || file.equals(entry.name() + ".md")) {
                 if (document != null) throw invalid("SKILL_CATALOG_INVALID");
                 document = file;
-            } else if (SkillDocument.documentResource(file)) {
+            } else if (SkillFiles.supported(file) && nested.stream().noneMatch(file::startsWith)) {
                 resources.add(file);
             }
         }

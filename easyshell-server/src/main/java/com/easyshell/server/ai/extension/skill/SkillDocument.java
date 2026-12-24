@@ -12,10 +12,10 @@ import org.yaml.snakeyaml.nodes.Tag;
 
 import java.io.StringReader;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -165,16 +165,6 @@ record SkillDocument(String name, String description, String body, String versio
         return true;
     }
 
-    static boolean documentResource(String path) {
-        if (!safeRelativePath(path)) return false;
-        for (String part : path.split("/")) {
-            if (part.startsWith(".") || part.equalsIgnoreCase("scripts")
-                    || part.equalsIgnoreCase("node_modules") || part.equalsIgnoreCase("SKILL.md")) return false;
-        }
-        String lower = path.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".md") || lower.endsWith(".txt");
-    }
-
     static String decode(byte[] bytes) {
         try {
             return requireText(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(),
@@ -185,12 +175,23 @@ record SkillDocument(String name, String description, String body, String versio
     }
 
     static String requireText(String text, int limit, String error) {
-        if (text == null || text.length() > limit || !StandardCharsets.UTF_8.newEncoder().canEncode(text)
-                || text.getBytes(StandardCharsets.UTF_8).length > limit
-                || text.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
+        textBytes(text, limit, error, error);
+        return text;
+    }
+
+    static int textBytes(String text, int limit, String error, String tooLarge) {
+        if (text == null) throw invalid(error);
+        if (text.length() > limit) throw invalid(tooLarge);
+        if (text.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
             throw invalid(error);
         }
-        return text;
+        try {
+            int size = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text)).remaining();
+            if (size > limit) throw invalid(tooLarge);
+            return size;
+        } catch (CharacterCodingException e) {
+            throw invalid(error);
+        }
     }
 
     static BusinessException invalid(String error) {

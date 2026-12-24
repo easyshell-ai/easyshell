@@ -41,13 +41,21 @@ class SkillImportServiceTest {
                 BASE + "index.json", """
                     {"skills":[
                       {"name":"runbook","version":"3","files":["runbook.md","references/notes.md",
-                          "assets/template.txt","assets/logo.png","scripts/example.md","bin/run.sh"]},
+                          "assets/template.txt","assets/logo.png","scripts/example.md","bin/run.sh","scripts/main.py",
+                          "scripts/main.js","config.yaml","templates/Makefile","nested/scripts/run.py","nested/SKILL.md",
+                          "node_modules/pkg/index.js",".hidden/file.js","assets/.hidden.txt"]},
                       {"name":"review","version":"1","files":["SKILL.md"]}
                     ]}
                     """,
                 BASE + "runbook/runbook.md", DOCUMENT.replace("name: runbook", "name: Release Runbook"),
                 BASE + "runbook/references/notes.md", "# Notes\n",
-                BASE + "runbook/assets/template.txt", "Example template\n"));
+                BASE + "runbook/assets/template.txt", "Example template\n",
+                BASE + "runbook/scripts/example.md", "Guide",
+                BASE + "runbook/bin/run.sh", "#!/bin/sh\n",
+                BASE + "runbook/scripts/main.py", "def main(input):\r\n    return input\r\n",
+                BASE + "runbook/scripts/main.js", "function main(input) { return input; }\n",
+                BASE + "runbook/config.yaml", "count: 1\n",
+                BASE + "runbook/templates/Makefile", "all:\n\t@true\n"));
 
         assertThat(fixture.service.listCatalog(BASE + "index.json")).containsExactly(
                 new SkillImportService.CatalogEntry("runbook", "3"), new SkillImportService.CatalogEntry("review", "1"));
@@ -62,11 +70,26 @@ class SkillImportServiceTest {
         assertThat(result.version()).isEqualTo("3");
         assertThat(result.source()).isEqualTo(BASE);
         assertThat(result.autoDiscover()).isFalse();
-        assertThat(result.files()).containsExactlyInAnyOrderEntriesOf(Map.of("references/notes.md", "# Notes\n",
-                "assets/template.txt", "Example template\n"));
+        assertThat(result.files().keySet()).containsExactly("assets/template.txt", "bin/run.sh", "config.yaml",
+                "references/notes.md", "scripts/example.md", "scripts/main.js", "scripts/main.py", "templates/Makefile");
+        assertThat(result.files()).containsEntry("scripts/main.py", "def main(input):\r\n    return input\r\n")
+                .containsEntry("templates/Makefile", "all:\n\t@true\n");
         assertThatThrownBy(() -> result.files().put("other.md", "other")).isInstanceOf(UnsupportedOperationException.class);
         assertThat(fixture.targets).containsExactly(BASE + "index.json", BASE + "runbook/runbook.md",
-                BASE + "runbook/references/notes.md", BASE + "runbook/assets/template.txt");
+                BASE + "runbook/references/notes.md", BASE + "runbook/assets/template.txt", BASE + "runbook/scripts/example.md",
+                BASE + "runbook/bin/run.sh", BASE + "runbook/scripts/main.py", BASE + "runbook/scripts/main.js",
+                BASE + "runbook/config.yaml", BASE + "runbook/templates/Makefile");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"a.js\",\"A.js\"", "\"a.js\",\"a.js/b.js\"", "\"A.js/b.py\",\"a.js\"",
+            "\"Scripts/a.py\",\"scripts/b.js\"", "\"SKILL.md/a.py\""})
+    void rejectsAmbiguousCatalogTreesBeforeReadingTheEntry(String resources) {
+        var fixture = new Fixture(Map.of(BASE + "index.json", """
+                {"skills":[{"name":"runbook","version":"1","files":["SKILL.md",%s]}]}
+                """.formatted(resources)));
+        assertFailure(() -> fixture.service.preview(BASE, null), "SKILL_RESOURCE_PATH_INVALID");
+        assertThat(fixture.targets).containsExactly(BASE + "index.json");
     }
 
     @ParameterizedTest

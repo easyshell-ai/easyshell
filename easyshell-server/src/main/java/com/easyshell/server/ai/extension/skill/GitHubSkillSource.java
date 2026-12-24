@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,12 +53,16 @@ final class GitHubSkillSource {
         Map<String, GitEntry> entries = tree(git, skillTree);
         GitEntry skill = entries.get("SKILL.md");
         if (skill == null || !skill.regular()) throw invalid("SKILL_GITHUB_ENTRY_NOT_FOUND");
+        if (entries.keySet().stream().filter("SKILL.md"::equalsIgnoreCase).count() > 1) {
+            throw invalid("SKILL_RESOURCE_PATH_INVALID");
+        }
         byte[] entry = readBlob(git, skill, SkillDocument.MAX_DOCUMENT_BYTES);
         String expectedName = location.path().isEmpty() ? null : location.path().get(location.path().size() - 1);
         SkillDocument document = SkillDocument.parse(SkillDocument.decode(entry), expectedName);
 
         Map<String, GitEntry> candidates = new LinkedHashMap<>();
-        collect(git, entries, "", 1, candidates, new HashSet<>());
+        collect(git, entries, "", 1, candidates);
+        SkillFiles.checkPaths(candidates.keySet());
         Map<String, String> files = new LinkedHashMap<>();
         int remaining = SkillDocument.MAX_SNAPSHOT_BYTES - entry.length;
         for (var candidate : candidates.entrySet()) {
@@ -71,19 +74,20 @@ final class GitHubSkillSource {
     }
 
     private void collect(URI git, Map<String, GitEntry> entries, String prefix, int depth,
-                         Map<String, GitEntry> files, HashSet<String> seen) {
+                         Map<String, GitEntry> files) {
         for (var entry : entries.entrySet()) {
             String name = entry.getKey();
             String path = prefix + name;
             GitEntry object = entry.getValue();
-            if (!usableSegment(name) || !SkillDocument.safeRelativePath(path)) continue;
-            if (object.regular() && SkillDocument.documentResource(path)) {
-                if (!seen.add(path.toLowerCase(Locale.ROOT))) throw invalid("SKILL_RESOURCE_PATH_INVALID");
+            if (!SkillFiles.usableSegment(name) || !SkillDocument.safeRelativePath(path)) continue;
+            if (object.regular() && SkillFiles.supported(path)) {
                 if (files.size() >= SkillDocument.MAX_RESOURCES) throw invalid("SKILL_IMPORT_TOO_LARGE");
                 files.put(path, object);
-            } else if (object.directory() && depth < 8 && !name.equalsIgnoreCase("SKILL.md")) {
+            } else if (object.directory() && depth < 8) {
                 Map<String, GitEntry> child = tree(git, object.sha());
-                if (!child.containsKey("SKILL.md")) collect(git, child, path + "/", depth + 1, files, seen);
+                if (child.keySet().stream().noneMatch("SKILL.md"::equalsIgnoreCase)) {
+                    collect(git, child, path + "/", depth + 1, files);
+                }
             }
         }
     }
@@ -160,19 +164,14 @@ final class GitHubSkillSource {
         }
         List<String> directory = new ArrayList<>();
         for (int i = ref + 1; i < end; i++) {
-            if (directory.size() == 8 || !usableSegment(parts[i])) throw invalid("SKILL_GITHUB_SOURCE_INVALID");
+            if (directory.size() == 8 || !SkillFiles.usableSegment(parts[i])) throw invalid("SKILL_GITHUB_SOURCE_INVALID");
             directory.add(parts[i]);
         }
         return new GitHubLocation(parts[0], parts[1], parts[ref].toLowerCase(Locale.ROOT), List.copyOf(directory));
     }
 
-    private static boolean usableSegment(String name) {
-        return SkillDocument.safeRelativePath(name) && !name.startsWith(".")
-                && !name.equalsIgnoreCase("scripts") && !name.equalsIgnoreCase("node_modules");
-    }
-
     private record GitEntry(String mode, String type, String sha, JsonNode size) {
-        boolean regular() { return "100644".equals(mode) && "blob".equals(type); }
+        boolean regular() { return "blob".equals(type) && ("100644".equals(mode) || "100755".equals(mode)); }
         boolean directory() { return "040000".equals(mode) && "tree".equals(type); }
     }
 

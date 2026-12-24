@@ -46,7 +46,7 @@ public class ExtensionController {
     public record DraftRequest(Long memoryId) { }
     public record ToolGrant(String digest, boolean enabled) { }
     public record Lookup(String toolName, String requestId) { }
-    private record Prepared(Long actor, SkillImportService.Snapshot snapshot, Map<String, Object> definition) { }
+    private record Prepared(Long actor, SkillImportService.Snapshot snapshot) { }
 
     @GetMapping
     public R<List<ExtensionService.Extension>> list(Authentication auth) {
@@ -78,12 +78,9 @@ public class ExtensionController {
             if (!"SKILL_CATALOG_SELECTION_REQUIRED".equals(failure.getErrorCode())) throw failure;
             return R.ok(new ImportPreview(null, imports.listCatalog(request.url()), null));
         }
-        var definition = Map.<String, Object>of("name", snapshot.name(), "description", snapshot.description(),
-                "content", snapshot.body(), "files", new java.util.TreeMap<>(snapshot.files()), "source", snapshot.source(),
-                "autoDiscover", snapshot.autoDiscover(), "version", snapshot.version() == null ? "" : snapshot.version());
         String token = UUID.randomUUID().toString();
-        previews.put(token, new Prepared(actor, snapshot, definition));
-        return R.ok(new ImportPreview(token, List.of(), definition));
+        previews.put(token, new Prepared(actor, snapshot));
+        return R.ok(new ImportPreview(token, List.of(), snapshot.definition()));
     }
 
     @PostMapping("/skills/import")
@@ -92,7 +89,7 @@ public class ExtensionController {
         Prepared prepared = request.token() == null ? null : previews.getIfPresent(request.token());
         if (prepared == null || !actor.equals(prepared.actor())) throw new BusinessException(410, "SKILL_PREVIEW_EXPIRED");
         var snapshot = prepared.snapshot();
-        return R.ok(extensions.installSkillSnapshot(actor, snapshot.name(), snapshot.source(), snapshot.version(), prepared.definition()));
+        return R.ok(extensions.installSkillSnapshot(actor, snapshot.name(), snapshot.source(), snapshot.version(), snapshot.definition()));
     }
 
     @PostMapping("/skills/draft")

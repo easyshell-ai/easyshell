@@ -7,8 +7,6 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
-import java.util.Map;
-import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
@@ -43,10 +41,7 @@ public class SkillLifecycleService {
             throw new BusinessException(410, "SKILL_PREVIEW_EXPIRED");
         }
         var skill = prepared.skill();
-        var definition = Map.<String, Object>of("name", skill.name(), "description", skill.description(),
-                "content", skill.body(), "files", new TreeMap<>(skill.files()), "source", skill.source(),
-                "autoDiscover", skill.autoDiscover(), "version", skill.version() == null ? "" : skill.version());
         return registry.updateImportedSkill(actor, id, prepared.revision(), skill.name(), skill.source(),
-                skill.version(), definition);
+                skill.version(), skill.definition());
     }
 }

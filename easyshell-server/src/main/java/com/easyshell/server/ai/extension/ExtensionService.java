@@ -2,6 +2,7 @@ package com.easyshell.server.ai.extension;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.extension.skill.SkillFiles;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -11,6 +12,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -78,7 +80,13 @@ public class ExtensionService {
     public record Extension(String id, String kind, String name, String sourceUrl, boolean enabled,
                             String approvalMode, long revision, String definitionJson) { }
     public record SkillInput(String name, String description, String sourceUrl, String content,
-                             List<String> references, String version) { }
+                             List<String> references, String version,
+                             @JsonDeserialize(using = SkillFiles.Reader.class) Map<String, String> files) {
+        public SkillInput(String name, String description, String sourceUrl, String content,
+                          List<String> references, String version) {
+            this(name, description, sourceUrl, content, references, version, null);
+        }
+    }
     public record McpInput(String name, String sourceUrl, Map<String, String> headers) {
         public McpInput(String name, String sourceUrl) { this(name, sourceUrl, null); }
         @Override public String toString() { return "McpInput[connection details omitted]"; }
@@ -138,13 +146,13 @@ public class ExtensionService {
     public Extension previewSkill(Long actor, SkillInput input) {
         users.requireActive(actor);
         return new Extension("", "SKILL", input == null ? "" : input.name(), null, false, "EACH_CALL", 0,
-                encode(manualSkill(input)));
+                skillPayload(manualSkill(input, null)));
     }
 
     @Transactional
     public Extension installSkill(Long actor, SkillInput input) {
         users.requireActive(actor);
-        var definition = manualSkill(input);
+        var definition = manualSkill(input, null);
         return createSkill(actor, input.name(), null, input.version(), definition);
     }
 
@@ -156,7 +164,7 @@ public class ExtensionService {
     }
 
     private Extension createSkill(Long actor, String name, String source, String version, Map<String, Object> definition) {
-        String payload = encode(new TreeMap<>(definition));
+        String payload = skillPayload(definition);
         String contentDigest = digest(payload);
         // Serialize installations for this account. A reinstall gets a new ID so old chat
         // selectors and update-preview tokens cannot address a different installation.
@@ -254,9 +262,10 @@ public class ExtensionService {
     @Transactional
     public Extension updateManualSkill(Long actor, String id, long expectedRevision, SkillInput input) {
         Extension current = lockSkill(actor, id, expectedRevision);
-        var definition = manualSkill(input);
-        if (current.sourceUrl() != null || !current.name().equals(input.name())) throw invalid("SKILL_UPDATE_IDENTITY_INVALID");
-        String payload = encode(new TreeMap<>(definition));
+        if (current.sourceUrl() != null || input == null || !current.name().equals(input.name())) {
+            throw invalid("SKILL_UPDATE_IDENTITY_INVALID");
+        }
+        String payload = skillPayload(manualSkill(input, current));
         return appendSkillRevision(actor, current, null, input.version(), payload, digest(payload), "AI_SKILL_UPDATE", "");
     }
 
@@ -267,7 +276,7 @@ public class ExtensionService {
         if (current.sourceUrl() == null || source == null || !current.name().equals(name)) {
             throw invalid("SKILL_UPDATE_IDENTITY_INVALID");
         }
-        String payload = encode(new TreeMap<>(definition));
+        String payload = skillPayload(definition);
         return appendSkillRevision(actor, current, source, version, payload, digest(payload), "AI_SKILL_UPDATE", "");
     }
 
@@ -798,13 +807,31 @@ public class ExtensionService {
                 && (node.path("required").isMissingNode() || (node.path("required").isArray() && node.path("required").isEmpty()));
     }
 
-    private Map<String, Object> manualSkill(SkillInput input) {
+    private Map<String, Object> manualSkill(SkillInput input, Extension current) {
         if (input == null || input.name() == null || input.name().length() > 64
                 || !input.name().matches("[a-z0-9]+(?:-[a-z0-9]+)*") || (input.sourceUrl() != null && !input.sourceUrl().isBlank())
                 || (input.references() != null && !input.references().isEmpty())) throw invalid("SKILL_INVALID");
+        if (input.content() == null || input.content().isBlank()) {
+            throw invalid("EXTENSION_FIELD_INVALID");
+        }
+        Map<?, ?> files = input.files();
+        // Legacy editors omit files; only an explicit empty map removes every file.
+        if (files == null && current != null) {
+            JsonNode stored = read(current.definitionJson()).path("files");
+            if (stored.isObject()) files = json.convertValue(stored, Map.class);
+        }
         return Map.of("name", input.name(), "description", bounded(input.description(), 1024),
-                "content", bounded(input.content(), 64_000), "files", Map.of(), "autoDiscover", false,
+                "content", input.content(), "files", files == null ? Map.of() : files, "autoDiscover", false,
                 "version", input.version() == null ? "" : bounded(input.version(), 128));
+    }
+
+    private String skillPayload(Map<String, Object> definition) {
+        var sorted = new TreeMap<>(definition);
+        if (!(sorted.get("content") instanceof String body) || !(sorted.getOrDefault("files", Map.of()) instanceof Map<?, ?> files)) {
+            throw invalid("SKILL_INVALID");
+        }
+        sorted.put("files", SkillFiles.snapshot(body, files));
+        return encode(sorted);
     }
 
     private void audit(Long actor, String action, String id, String detail) {

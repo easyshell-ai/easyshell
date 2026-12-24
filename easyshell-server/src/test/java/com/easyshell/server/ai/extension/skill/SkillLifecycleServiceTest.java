@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.extension.skill;
 
+import com.easyshell.server.ai.extension.ExtensionController;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpRemoteClient;
 import com.easyshell.server.common.exception.BusinessException;
@@ -13,8 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -30,6 +33,8 @@ class SkillLifecycleServiceTest {
     private static final String NAME = "public-checklist";
     private static final String SOURCE = "https://example.test/catalog/";
     private static final String REF = "references/checks.md";
+    private static final String SCRIPT = "scripts/check.py";
+    private static final String CODE = "\ufeffdef main(input):\r\n\treturn '✓'  \r\n";
 
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
@@ -90,6 +95,91 @@ class SkillLifecycleServiceTest {
     }
 
     @Test
+    void previewsAndRevisesManualPackagesWithoutLosingUneditedFiles() throws Exception {
+        var json = new ObjectMapper();
+        var files = new LinkedHashMap<String, String>();
+        files.put(SCRIPT, CODE);
+        files.put(REF, "Notes");
+        var input = new ExtensionService.SkillInput(NAME, "Review a public checklist", null,
+                "Read checklist", List.of(), "1", files);
+        var preview = registry.previewSkill(ADMIN, input);
+        assertThat(registry.list(ADMIN)).isEmpty();
+        var installed = atomic(() -> registry.installSkill(ADMIN, input));
+        String id = installed.id();
+        assertThat(installed.definitionJson()).isEqualTo(preview.definitionJson());
+        assertThat(json.readTree(installed.definitionJson()).path("files")).isEqualTo(json.valueToTree(files));
+        var first = registry.skillSnapshot(ADMIN, id, 1);
+        files.clear();
+        files.put(REF, "Notes");
+        files.put(SCRIPT, CODE);
+        assertThat(atomic(() -> registry.installSkill(ADMIN, input)).id()).isEqualTo(id);
+        assertThat(atomic(() -> registry.updateManualSkill(ADMIN, id, 1, input)).revision()).isEqualTo(1);
+        registry.setSkillPublished(ADMIN, id, 1, true);
+        registry.setSkillDiscovery(ADMIN, id, 1, true);
+        session("mine", READER, null);
+        assertThat(registry.useSkill(READER, id, "mine", SCRIPT)).isEqualTo(CODE);
+        assertThat(registry.loadDiscoveredSkill(READER, "mine", id, 1, SCRIPT)).isEqualTo(CODE);
+        assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, "scripts/Check.py"));
+        assertCode(403, () -> registry.useSkill(ADMIN, id, "mine", SCRIPT));
+
+        files.put(SCRIPT, "New source\n");
+        var updated = atomic(() -> registry.updateManualSkill(ADMIN, id, 1, input));
+        assertThat(updated.revision()).isEqualTo(2);
+        assertThat(updated.enabled()).isFalse();
+        assertThat(updated.approvalMode()).isEqualTo("EACH_CALL");
+        assertCode(404, () -> registry.useSkill(READER, id, "mine", SCRIPT));
+        assertThat(registry.skillSnapshot(ADMIN, id, 1)).isEqualTo(first);
+        var legacy = atomic(() -> registry.updateManualSkill(ADMIN, id, 2, manual("New body", "2")));
+        assertThat(json.readTree(legacy.definitionJson()).path("files")).isEqualTo(json.valueToTree(files));
+        files.clear();
+        var removed = atomic(() -> registry.updateManualSkill(ADMIN, id, 3, input));
+        assertThat(json.readTree(removed.definitionJson()).required("files").isEmpty()).isTrue();
+        var restored = atomic(() -> registry.rollbackSkill(ADMIN, id, 4, 1));
+        assertThat(restored.definitionJson()).isEqualTo(first.definitionJson());
+        assertThat(registry.skillSnapshot(ADMIN, id, 5).revision().digest()).isEqualTo(first.revision().digest());
+    }
+
+    @Test
+    void rejectsInvalidFilesOrLegacyReferencesWithoutSavingPartialDefinitions() {
+        var files = Map.of(SCRIPT, CODE);
+        var references = new ExtensionService.SkillInput(NAME, "Review", null, "body", List.of(REF), "1", files);
+        assertCode(400, () -> registry.installSkill(ADMIN, references));
+        var invalid = new ExtensionService.SkillInput(NAME, "Review", null, "body", List.of(), "1",
+                Map.of(SCRIPT, CODE, "scripts/../oops.js", "other"));
+        assertCode(400, () -> registry.previewSkill(ADMIN, invalid));
+        assertCode(400, () -> registry.installSkill(ADMIN, invalid));
+        assertThat(registry.list(ADMIN)).isEmpty();
+        String id = atomic(() -> registry.installSkill(ADMIN, manual("original", "1"))).id();
+        assertCode(400, () -> registry.updateManualSkill(ADMIN, id, 1, invalid));
+        assertThat(registry.skillHistory(ADMIN, id, null)).hasSize(1);
+    }
+
+    @Test
+    void confirmsOnlyTheInitialReviewedFilesAndKeepsTheImportedIdentity() throws Exception {
+        var users = mock(LiteUserAccess.class);
+        var auth = mock(Authentication.class);
+        var user = new User();
+        user.setId(ADMIN);
+        when(users.requireActive(auth)).thenReturn(user);
+        var controller = new ExtensionController(registry, users, imports, null, null, null);
+        var files = new LinkedHashMap<>(Map.of(SCRIPT, CODE, "scripts/run.sh", "#!/bin/sh\n"));
+        var snapshot = new SkillImportService.Snapshot(NAME, "Review", "Body", files, "1", SOURCE, true);
+        when(imports.preview(SOURCE, NAME)).thenReturn(snapshot);
+        var preview = controller.importPreview(new ExtensionController.ImportRequest(SOURCE, NAME), auth).getData();
+        assertThat(preview.skill().get("files")).isEqualTo(files);
+        files.put(SCRIPT, "Changed after preview");
+        var installed = atomic(() -> controller.confirmImport(new ExtensionController.ConfirmImport(preview.token()), auth).getData());
+        var json = new ObjectMapper();
+        assertThat(json.readTree(installed.definitionJson())).isEqualTo(json.valueToTree(preview.skill()));
+        assertThat(installed.enabled()).isFalse();
+        assertThat(installed.approvalMode()).isEqualTo("EACH_CALL");
+        assertCode(400, () -> registry.updateManualSkill(ADMIN, installed.id(), 1, manual("Edited", "2")));
+        registry.setSkillPublished(ADMIN, installed.id(), 1, true);
+        assertThat(registry.loadSkill(READER, installed.id(), SCRIPT)).isEqualTo(CODE);
+        verify(imports).preview(SOURCE, NAME);
+    }
+
+    @Test
     void discoversShortMetadataAndReauthorizesBodyAndReferences() {
         var installed = imported();
         String id = installed.id();
@@ -143,7 +233,7 @@ class SkillLifecycleServiceTest {
     @Test
     void confirmsOnlyTheReviewedImportedSnapshotAndBindsTheTokenToItsActorAndRevision() {
         String id = imported().id();
-        var reviewed = new SkillImportService.Snapshot(NAME, "Updated checklist", "New text", Map.of(REF, "New reference"),
+        var reviewed = new SkillImportService.Snapshot(NAME, "Updated checklist", "New text", Map.of(REF, "New reference", SCRIPT, CODE),
                 "2", SOURCE, true);
         when(imports.preview(SOURCE, NAME)).thenReturn(reviewed);
         var stale = lifecycle.previewUpdate(ADMIN, id, 1, SOURCE);
@@ -153,6 +243,8 @@ class SkillLifecycleServiceTest {
         assertCode(410, () -> lifecycle.confirmUpdate(ADMIN, "another-install", preview.token()));
         var updated = atomic(() -> lifecycle.confirmUpdate(ADMIN, id, preview.token()));
         assertThat(updated.definitionJson()).contains("New text", "New reference");
+        registry.setSkillPublished(ADMIN, id, 2, true);
+        assertThat(registry.loadSkill(READER, id, SCRIPT)).isEqualTo(CODE);
         assertCode(409, () -> lifecycle.confirmUpdate(ADMIN, id, stale.token()));
         assertCode(410, () -> lifecycle.confirmUpdate(ADMIN, id, preview.token()));
         verify(imports, times(2)).preview(SOURCE, NAME);
