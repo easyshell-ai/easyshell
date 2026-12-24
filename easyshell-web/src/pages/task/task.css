@@ -13,6 +13,27 @@
   overflow-wrap: anywhere;
 }
 
+.task-composer-review,
+.task-composer-review .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
+
+.task-review-parameters {
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 12px 0.25em;
+  margin: 12px 0 0;
+}
+
+.task-review-parameters dt {
+  font-weight: inherit;
+}
+
+.task-review-parameters dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .task-execution-nodes,
 .task-job-detail {
   grid-template-columns: minmax(0, 1fr);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import { Alert, Button, Descriptions, Drawer, Form, Input, InputNumber, Modal, Select, Space, Steps, Tag, Typography } from 'antd';
@@ -49,6 +49,7 @@ function TaskDraft({ scriptId, onClose, onCreated, scripts, hosts, clusters, tag
   const { t } = useTranslation();
   const current = useSessionOwner();
   const [form] = Form.useForm<TaskCreateRequest>();
+  const inputId = useId();
   const [step, setStep] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [source, setSource] = useState<'saved' | 'manual'>('saved');
@@ -89,8 +90,34 @@ function TaskDraft({ scriptId, onClose, onCreated, scripts, hosts, clusters, tag
   const selectedScript = snapshot?.script;
   const schema = source === 'manual' ? [...new Set([...content.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map(match => match[1]))] : snapshot?.keys ?? [];
   const schemaState = source === 'manual' || selectedScript ? 'ready' : snapshot || selectedId === -1 ? 'error' : 'loading';
+  const sourceReady = schemaState === 'ready' && (source === 'saved' || !!content.trim());
+  const targetField = targetMode === 'agent' ? 'agentIds' : targetMode === 'cluster' ? 'clusterIds' : 'tagIds';
+  const targetLabel = t(targetMode === 'agent' ? 'task.targetHost' : targetMode === 'cluster' ? 'task.targetCluster' : 'task.targetTag');
+  const { targetOptions, targetNames } = useMemo(() => {
+    const targetOptions: { value: string | number; label: string }[] = targetMode === 'agent'
+      ? hosts.filter(host => host.status === 1).map(host => ({ value: host.id, label: `${host.hostname} (${host.ip})` }))
+      : (targetMode === 'cluster' ? clusters : tags).map(item => ({ value: item.id, label: item.name }));
+    return { targetOptions, targetNames: new Map(targetOptions.map(({ value, label }) => [value, label])) };
+  }, [targetMode, hosts, clusters, tags]);
+  const targetIssue = (fields?: Partial<TaskCreateRequest>) => {
+    if (!fields?.[targetField]?.length) return 'task.composer.targetsRequired';
+    if (targetMode === 'agent' && fields.agentIds?.some(id => !targetNames.has(id))) return 'task.pleaseSelectOnlineHost';
+  };
+  const targetError = step === 1 ? targetIssue(watched) : undefined;
+  const parameterValue = (key: string) => Object.hasOwn(values, key) ? values[key] : '';
   const invalidate = () => { ++draftRevision.current; setDirty(true); setReview(null); setShowValues(false); };
   const changeSource = () => { invalidate(); setValues({}); setSourceRetry(value => value + 1); };
+  const editStep = (next: number) => {
+    ++draftRevision.current;
+    setError(null);
+    setReview(null);
+    setStep(next);
+  };
+  const advance = () => {
+    // Form watchers are batched; check the live selection after a last-moment removal.
+    if (step === 1 && targetIssue(form.getFieldsValue())) return;
+    editStep(step + 1);
+  };
   const finish = (leave: () => void) => {
     // Release the router's draft guard before the parent clears a deep link.
     flushSync(() => { setDirty(false); setSending(false); });
@@ -105,19 +132,19 @@ function TaskDraft({ scriptId, onClose, onCreated, scripts, hosts, clusters, tag
   const prepareReview = async () => {
     const revision = ++draftRevision.current;
     const fields = await form.validateFields().catch(() => null);
-    if (!current() || !fields || revision !== draftRevision.current || catalog !== 'ready' || schemaState !== 'ready') return;
-    if (source === 'saved' && (!selectedScript || selectedScript.id !== fields.scriptId)) return;
-    if (source === 'manual' && !content.trim()) { setError(t('task.pleaseInputScript')); return; }
-    const targets = targetMode === 'agent' ? fields.agentIds : targetMode === 'cluster' ? fields.clusterIds : fields.tagIds;
-    if (!targets?.length) { setError(t('task.composer.targetsRequired')); return; }
-    if (targetMode === 'agent' && fields.agentIds?.some(id => !hosts.some(host => host.id === id && host.status === 1))) return;
+    if (!current() || revision !== draftRevision.current || catalog !== 'ready') return;
+    if (!fields) {
+      if (form.getFieldError('name').length) form.focusField('name');
+      return;
+    }
+    if (!sourceReady || (source === 'saved' && selectedScript?.id !== fields.scriptId)) return editStep(0);
+    if (targetIssue(fields)) return editStep(1);
     const request: TaskCreateRequest = { name: fields.name.trim(), timeoutSeconds: fields.timeoutSeconds || 600,
       ...(source === 'saved' ? { scriptId: selectedScript!.id } : { scriptContent: content }),
       ...(targetMode === 'agent' ? { agentIds: [...fields.agentIds!] } : targetMode === 'cluster' ? { clusterIds: [...fields.clusterIds!] } : { tagIds: [...fields.tagIds!] }),
-      parameters: Object.fromEntries(schema.map(key => [key, values[key] || ''])),
+      parameters: Object.fromEntries(schema.map(key => [key, parameterValue(key)])),
     };
-    const labels = targetMode === 'agent' ? fields.agentIds!.map(id => { const host = hosts.find(item => item.id === id)!; return `${host.hostname} (${host.ip})`; })
-      : targetMode === 'cluster' ? fields.clusterIds!.map(id => clusters.find(item => item.id === id)?.name || String(id)) : fields.tagIds!.map(id => tags.find(item => item.id === id)?.name || String(id));
+    const labels = fields[targetField]!.map(id => targetNames.get(id) || String(id));
     setReview({ request: structuredClone(request), scriptName: selectedScript?.name || t('task.manualInput'), scriptPreview: selectedScript?.content || content, targets: labels, dynamic: targetMode !== 'agent' });
     setError(null); setStep(3); setShowValues(false);
   };
@@ -154,32 +181,46 @@ function TaskDraft({ scriptId, onClose, onCreated, scripts, hosts, clusters, tag
       } else { setError(response.message || t('task.createFailed')); release(); }
     } catch { if (owns()) setError(t('task.createFailed')); release(); }
   };
-  const fields = watched || {};
-  return <Drawer open width="min(760px, 100vw)" title={t('task.createTask')} onClose={close} closable={!sending} mask={{ closable: !sending }} keyboard={!sending}
-    footer={<Space wrap><Button onClick={close} disabled={sending}>{t('common.cancel')}</Button>{step > 0 && <Button disabled={sending} onClick={() => { ++draftRevision.current; setStep(step - 1); setReview(null); }}>{t('task.composer.back')}</Button>}
-      {step < 2 ? <Button type="primary" disabled={catalog !== 'ready' || (step === 0 && (schemaState !== 'ready' || source === 'manual' && !content.trim()))} onClick={() => setStep(step + 1)}>{t('task.composer.next')}</Button>
+  const parameters = Object.entries(review?.request.parameters ?? {});
+  return <Drawer open size="min(760px, 100vw)" title={t('task.createTask')} onClose={close} closable={!sending} mask={{ closable: !sending }} keyboard={!sending}
+    footer={<Space wrap><Button onClick={close} disabled={sending}>{t('common.cancel')}</Button>{step > 0 && <Button disabled={sending} onClick={() => editStep(step - 1)}>{t('task.composer.back')}</Button>}
+      {step < 2 ? <Button type="primary" disabled={catalog !== 'ready' || !sourceReady || !!targetError} onClick={advance}>{t('task.composer.next')}</Button>
         : step === 2 ? <Button type="primary" disabled={catalog !== 'ready' || schemaState !== 'ready'} onClick={() => void prepareReview()}>{t('task.composer.review')}</Button>
           : <Button type="primary" loading={sending} disabled={!review || sending} onClick={() => void execute()}>{t('task.executeTask')}</Button>}</Space>}>
     <DraftNavigationGuard dirty={dirty || sending} />
     <Steps current={step} size="small" responsive items={['source', 'targets', 'options', 'review'].map(key => ({ title: t(`task.composer.${key}`) }))} style={{ marginBottom: 24 }} />
     {catalog === 'error' && <Alert type="error" title={t('task.composer.catalogFailed')} action={<Button onClick={() => void loadCatalog()}>{t('common.refresh')}</Button>} />}
-    {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
     <Form form={form} layout="vertical" disabled={sending} initialValues={{ timeoutSeconds: 600, scriptId: selectedId }} onValuesChange={changed => {
       if ('scriptId' in changed) { changeSource(); setSelectedId(changed.scriptId); }
       else invalidate();
     }}>
       <div hidden={step !== 0}>
-        <Form.Item label={t('task.scriptSource')}><Select aria-label={t('task.scriptSource')} value={source} onChange={value => { changeSource(); setSource(value); }} options={[{ value: 'saved', label: t('task.selectScript') }, { value: 'manual', label: t('task.manualInput') }]} /></Form.Item>
-        {source === 'saved' ? <Form.Item name="scriptId" label={t('task.selectScript')}><Select showSearch optionFilterProp="label" options={[...scripts, ...(selectedScript && !scripts.some(item => item.id === selectedScript.id) ? [selectedScript] : [])].map(script => ({ value: script.id, label: `${script.name} (${script.scriptType})` }))} /></Form.Item>
-          : <Form.Item label={t('task.scriptContent')} required><Input.TextArea aria-label={t('task.scriptContent')} rows={12} value={content} onChange={event => { invalidate(); setValues({}); setContent(event.target.value); }} style={{ fontFamily: 'monospace' }} /></Form.Item>}
+        <Form.Item label={t('task.scriptSource')} htmlFor={`${inputId}-source`}>
+          <Select id={`${inputId}-source`} aria-label={t('task.scriptSource')} value={source} onChange={value => { changeSource(); setSource(value); }}
+            options={[{ value: 'saved', label: t('task.selectScript') }, { value: 'manual', label: t('task.manualInput') }]} />
+        </Form.Item>
+        {source === 'saved' ? <Form.Item name="scriptId" label={t('task.selectScript')} required>
+          <Select placeholder={t('task.pleaseSelectScript')} showSearch={{ optionFilterProp: 'label' }}
+            options={[...scripts, ...(selectedScript && !scripts.some(item => item.id === selectedScript.id) ? [selectedScript] : [])]
+              .map(script => ({ value: script.id, label: `${script.name} (${script.scriptType})` }))} />
+        </Form.Item> : <Form.Item label={t('task.scriptContent')} htmlFor={`${inputId}-content`} required>
+          <Input.TextArea id={`${inputId}-content`} aria-required aria-label={t('task.scriptContent')} placeholder={t('task.pleaseInputScript')} rows={12}
+            value={content} onChange={event => { invalidate(); setValues({}); setContent(event.target.value); }} style={{ fontFamily: 'monospace' }} />
+        </Form.Item>}
         {source === 'saved' && schemaState === 'error' && <Alert type="error" title={t('task.composer.scriptFailed')} action={<Button onClick={() => setSourceRetry(value => value + 1)}>{t('common.retry')}</Button>} />}
         {selectedScript && <><Typography.Text type="secondary">{selectedScript.name} · v{selectedScript.version} · {selectedScript.scriptType}</Typography.Text><pre className="task-script-preview">{selectedScript.content}</pre></>}
       </div>
       <div hidden={step !== 1}>
-        <Form.Item label={t('task.targetMode')}><Select value={targetMode} onChange={value => { invalidate(); setTargetMode(value); form.setFieldsValue({ agentIds: [], clusterIds: [], tagIds: [] }); }} options={[{ value: 'agent', label: t('task.byHost') }, { value: 'cluster', label: t('task.byCluster') }, { value: 'tag', label: t('task.byTag') }]} /></Form.Item>
-        {targetMode === 'agent' ? <Form.Item name="agentIds" label={t('task.targetHost')}><Select mode="multiple" showSearch optionFilterProp="label" options={hosts.filter(host => host.status === 1).map(host => ({ value: host.id, label: `${host.hostname} (${host.ip})` }))} /></Form.Item>
-          : targetMode === 'cluster' ? <Form.Item name="clusterIds" label={t('task.targetCluster')}><Select mode="multiple" options={clusters.map(cluster => ({ value: cluster.id, label: cluster.name }))} /></Form.Item>
-            : <Form.Item name="tagIds" label={t('task.targetTag')}><Select mode="multiple" options={tags.map(tag => ({ value: tag.id, label: tag.name }))} /></Form.Item>}
+        <Form.Item label={t('task.targetMode')} htmlFor={`${inputId}-mode`}>
+          <Select id={`${inputId}-mode`} aria-label={t('task.targetMode')} value={targetMode} onChange={value => {
+            invalidate();
+            setTargetMode(value);
+            form.setFieldsValue({ agentIds: [], clusterIds: [], tagIds: [] });
+          }} options={[{ value: 'agent', label: t('task.byHost') }, { value: 'cluster', label: t('task.byCluster') }, { value: 'tag', label: t('task.byTag') }]} />
+        </Form.Item>
+        <Form.Item key={targetField} name={targetField} label={targetLabel} required extra={targetError && t(targetError)}>
+          <Select mode="multiple" showSearch={{ optionFilterProp: 'label' }} options={targetOptions} />
+        </Form.Item>
         {targetMode !== 'agent' && <Alert type="info" title={t('task.composer.dynamicTargets')} />}
       </div>
       <div hidden={step !== 2}>
@@ -187,20 +228,32 @@ function TaskDraft({ scriptId, onClose, onCreated, scripts, hosts, clusters, tag
         <Form.Item name="timeoutSeconds" label={t('task.col.timeout')}><InputNumber min={10} max={86400} style={{ width: '100%' }} /></Form.Item>
         <Typography.Title level={5}>{t('task.parameters')}</Typography.Title>
         {!schema.length && <Typography.Paragraph type="secondary">{t('task.composer.noParameters')}</Typography.Paragraph>}
-        {schema.map(key => <Form.Item key={key} label={key}>{/pass|secret|token|key|pwd/i.test(key)
-          ? <Input.Password aria-label={key} value={values[key] || ''} autoComplete="off" onChange={event => { invalidate(); setValues(previous => ({ ...previous, [key]: event.target.value })); }} />
-          : <Input aria-label={key} value={values[key] || ''} autoComplete="off" onChange={event => { invalidate(); setValues(previous => ({ ...previous, [key]: event.target.value })); }} />}</Form.Item>)}
+        {schema.map((key, index) => {
+          const id = `${inputId}-parameter-${index}`;
+          return <Form.Item key={key} label={key} htmlFor={id}>
+            <Input.Password id={id} aria-label={key} value={parameterValue(key)} autoComplete="new-password" onChange={event => {
+              invalidate();
+              setValues(previous => ({ ...previous, [key]: event.target.value }));
+            }} />
+          </Form.Item>;
+        })}
       </div>
     </Form>
-    {step === 3 && review && <>
+    {step === 3 && review && <div className="task-composer-review">
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
       <Alert type="info" showIcon title={t('task.composer.explicitExecute')} style={{ marginBottom: 16 }} />
       <Descriptions column={1} bordered items={[{ key: 'name', label: t('task.col.name'), children: review.request.name }, { key: 'script', label: t('task.selectScript'), children: review.scriptName }, { key: 'targets', label: t('task.composer.targets'), children: review.targets.join(', ') }, { key: 'timeout', label: t('task.col.timeout'), children: review.request.timeoutSeconds }]} />
       {review.dynamic && <Alert type="warning" title={t('task.composer.dynamicTargets')} style={{ marginTop: 16 }} />}
-      <Typography.Title level={5} style={{ marginTop: 24 }}>{t('task.parameters')}</Typography.Title><Button size="small" disabled={sending} onClick={() => setShowValues(value => !value)}>{t(showValues ? 'task.composer.hideValues' : 'task.composer.showValues')}</Button>
-      {Object.entries(review.request.parameters || {}).map(([key, value]) => <p style={{ marginTop: 12 }} key={key}>{key}: {showValues ? value : '••••••'}</p>)}
+      <Typography.Title level={5} style={{ marginTop: 24 }}>{t('task.parameters')}</Typography.Title>
+      {parameters.some(([, value]) => value.length > 0) && <Button size="small" disabled={sending} aria-expanded={showValues} aria-controls={`${inputId}-parameters`} onClick={() => setShowValues(value => !value)}>{t(showValues ? 'task.composer.hideValues' : 'task.composer.showValues')}</Button>}
+      {parameters.length ? <dl id={`${inputId}-parameters`} className="task-review-parameters">
+        {parameters.map(([key, value]) => <Fragment key={key}>
+          <dt>{key}:</dt>
+          <dd>{!value ? '—' : showValues ? value : '••••••'}</dd>
+        </Fragment>)}
+      </dl> : <Typography.Paragraph type="secondary">{t('task.composer.noParameters')}</Typography.Paragraph>}
       <Typography.Title level={5} style={{ marginTop: 24 }}>{t('task.scriptContent')}</Typography.Title>
       <pre className="task-script-preview">{review.scriptPreview}</pre>
-    </>}
-    {step === 1 && !(targetMode === 'agent' ? fields.agentIds : targetMode === 'cluster' ? fields.clusterIds : fields.tagIds)?.length && <Typography.Paragraph type="secondary">{t('task.composer.targetsRequired')}</Typography.Paragraph>}
+    </div>}
   </Drawer>;
 }

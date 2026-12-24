@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, isInaccessible, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
 import TaskComposer from './TaskComposer';
@@ -32,7 +32,63 @@ beforeEach(() => {
 });
 afterEach(async () => { cleanup(); await act(async () => { Modal.destroyAll(); await new Promise(resolve => setTimeout(resolve, 350)); }); });
 function show(scriptId = '1') { return render(<I18nextProvider i18n={i18n}><TaskComposer scriptId={scriptId} onClose={vi.fn()} onCreated={vi.fn()} /></I18nextProvider>); }
-it('does not accept a review when the draft changes during async validation', async () => {
+async function selectOption(label: string, option: string) {
+  const input = screen.getByRole('combobox', { name: label });
+  fireEvent.mouseDown(input);
+  fireEvent.click(await screen.findByText(option, { selector: '.ant-select-item-option-content' }));
+  if (input.getAttribute('aria-expanded') === 'true') fireEvent.keyDown(input, { key: 'Escape', keyCode: 27, which: 27 });
+}
+async function advanceToOptions() {
+  await screen.findByText('Saved script · v2 · bash');
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await selectOption(en.task.targetHost, 'Host (1)');
+  const next = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+  await waitFor(() => expect(next.disabled).toBe(false));
+  fireEvent.click(next);
+}
+it('requires a selection in the active target mode and associates the hint with its selector', async () => {
+  vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 3, name: 'East' }] } as never);
+  vi.mocked(getTagList).mockResolvedValue({ code: 200, data: [{ id: 4, name: 'Prod' }] } as never);
+  show();
+  await screen.findByText('Saved script · v2 · bash');
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  for (const [mode, label, option] of [
+    [null, en.task.targetHost, 'Host (1)'],
+    [en.task.byCluster, en.task.targetCluster, 'East'],
+    [en.task.byTag, en.task.targetTag, 'Prod'],
+  ] as const) {
+    if (mode) await selectOption(en.task.targetMode, mode);
+    const next = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    fireEvent.click(next);
+    expect(screen.getByRole('combobox', { name: label, description: en.task.composer.targetsRequired })).toBeTruthy();
+    await selectOption(label, option);
+    await waitFor(() => expect(next.disabled).toBe(false));
+    expect(screen.queryByText(en.task.composer.targetsRequired)).toBeNull();
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+  await screen.findByText(en.task.pleaseInputName);
+  expect(document.activeElement).toBe(screen.getByLabelText(en.task.col.name));
+  fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Tagged' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+  await screen.findByText(en.task.composer.explicitExecute);
+  expect(screen.getByRole('cell', { name: 'Prod' })).toBeTruthy();
+  expect(createTask).not.toHaveBeenCalled();
+});
+it('blocks Next immediately after the last host is removed by keyboard', async () => {
+  show();
+  await advanceToOptions();
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  const host = screen.getByRole('combobox', { name: en.task.targetHost });
+  const next = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+  expect(next.disabled).toBe(false);
+  fireEvent.keyDown(host, { key: 'Backspace', keyCode: 8, which: 8 });
+  fireEvent.click(next);
+  await screen.findByRole('combobox', { name: en.task.targetHost, description: en.task.composer.targetsRequired });
+  expect(next.disabled).toBe(true);
+});
+it.each(['edit', 'back'])('ignores pending validation after %s', async action => {
   const original = Form.useForm;
   let resolve!: (value: object) => void;
   const delayed = new Promise<object>(done => { resolve = done; });
@@ -42,17 +98,20 @@ it('does not accept a review when the draft changes during async validation', as
     instance = result[0];
     return result;
   });
-  show();
-  await screen.findByText('Saved script · v2 · bash');
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  const validate = vi.spyOn(instance!, 'validateFields').mockReturnValue(delayed as never);
-  fireEvent.click(screen.getByRole('button', { name: 'Review' }));
-  fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Changed while validating' } });
-  await act(async () => resolve({ name: 'Old name', timeoutSeconds: 600, scriptId: 1, agentIds: ['h'] }));
-  expect(screen.queryByText(en.task.composer.explicitExecute)).toBeNull();
-  expect(createTask).not.toHaveBeenCalled();
-  validate.mockRestore(); vi.mocked(Form.useForm).mockRestore();
+  try {
+    show();
+    await advanceToOptions();
+    const validate = vi.spyOn(instance!, 'validateFields').mockReturnValueOnce(delayed as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(validate).toHaveBeenCalledOnce();
+    validate.mockRestore();
+    if (action === 'back') fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    else fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Changed while validating' } });
+    await act(async () => resolve({ name: 'Old name', timeoutSeconds: 600, scriptId: 1, agentIds: ['h'] }));
+    expect(screen.queryByText(en.task.composer.explicitExecute)).toBeNull();
+    if (action === 'back') expect(screen.getByRole('combobox', { name: en.task.targetHost })).toBeTruthy();
+    expect(createTask).not.toHaveBeenCalled();
+  } finally { vi.mocked(Form.useForm).mockRestore(); }
 });
 it('loads authoritative script and schema without executing on navigation', async () => {
   show(); await screen.findByText('Saved script · v2 · bash');
@@ -63,35 +122,52 @@ it('loads authoritative script and schema without executing on navigation', asyn
 it('requires explicit execute and sends a frozen reviewed request through risk confirmation', async () => {
   vi.mocked(createTask).mockResolvedValue({ code: 449, data: { overallRisk: 'HIGH', explanation: 'Review risk' } } as never);
   vi.mocked(submitTaskForApproval).mockResolvedValue({ code: 200 } as never);
-  show(); await screen.findByText('Saved script · v2 · bash');
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  fireEvent.mouseDown(screen.getByLabelText(en.task.targetHost));
-  fireEvent.click(await screen.findByText('Host (1)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  show();
+  await advanceToOptions();
   fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Frozen request' } });
   fireEvent.change(screen.getByLabelText('value'), { target: { value: 'secret-parameter' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText(en.task.composer.explicitExecute);
   expect(createTask).not.toHaveBeenCalled();
-  expect(screen.getByText(/••••••/)).toBeTruthy();
+  expect(screen.getByRole('definition').textContent).toBe('••••••');
+  expect(screen.queryByText('secret-parameter')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: en.task.composer.showValues }));
+  expect(screen.getByRole('definition').textContent).toBe('secret-parameter');
+  fireEvent.click(screen.getByRole('button', { name: en.task.composer.back }));
+  fireEvent.click(screen.getByRole('button', { name: en.task.composer.review }));
+  await screen.findByText(en.task.composer.explicitExecute);
+  expect(screen.getByRole('definition').textContent).toBe('••••••');
   fireEvent.click(screen.getByRole('button', { name: en.task.executeTask }));
   fireEvent.click(await screen.findByRole('button', { name: en.task.risk.submitApproval }));
   await waitFor(() => expect(submitTaskForApproval).toHaveBeenCalledOnce());
   expect(submitTaskForApproval).toHaveBeenCalledWith(vi.mocked(createTask).mock.calls[0][0]);
+  expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ agentIds: ['h'], parameters: { value: 'secret-parameter' } }));
+});
+it.each([{ keys: [] }, { keys: ['value'] }])('omits reveal when there are no values for $keys', async ({ keys }) => {
+  vi.mocked(getScriptParameters).mockResolvedValue({ code: 200, data: keys } as never);
+  show();
+  await advanceToOptions();
+  fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'No values' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+  await screen.findByText(en.task.composer.explicitExecute);
+  expect(screen.queryByRole('button', { name: en.task.composer.showValues })).toBeNull();
+  expect(screen.queryByText('••••••')).toBeNull();
+  if (keys.length) expect(screen.getByRole('definition').textContent).toBe('—');
+  else expect(screen.getAllByText(en.task.composer.noParameters).some(node => !isInaccessible(node))).toBe(true);
 });
 it('keeps banned requests non-confirmable', async () => {
   vi.mocked(createTask).mockResolvedValue({ code: 449, data: { overallRisk: 'BANNED' } } as never);
-  show(); await screen.findByText('Saved script · v2 · bash');
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  fireEvent.mouseDown(screen.getByLabelText(en.task.targetHost));
-  fireEvent.click(await screen.findByText('Host (1)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  show();
+  await advanceToOptions();
   fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Banned request' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText(en.task.composer.explicitExecute);
   fireEvent.click(screen.getByRole('button', { name: en.task.executeTask }));
   await screen.findByText(en.task.risk.notConfirmable);
   expect(submitTaskForApproval).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: en.task.composer.back }));
+  expect(screen.queryByText(en.task.risk.notConfirmable)).toBeNull();
+  expect(screen.getByDisplayValue('Banned request')).toBeTruthy();
 });
 it('destroys and invalidates an orphan risk confirmation before its follow-up POST', async () => {
   const original = Modal.confirm;
@@ -101,11 +177,8 @@ it('destroys and invalidates an orphan risk confirmation before its follow-up PO
     return original(options);
   });
   vi.mocked(createTask).mockResolvedValue({ code: 449, data: { overallRisk: 'HIGH', explanation: 'Risk' } } as never);
-  const view = show(); await screen.findByText('Saved script · v2 · bash');
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  fireEvent.mouseDown(screen.getByLabelText(en.task.targetHost));
-  fireEvent.click(await screen.findByText('Host (1)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  const view = show();
+  await advanceToOptions();
   fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Leaving' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText(en.task.composer.explicitExecute);
@@ -145,11 +218,7 @@ it('does not open a risk dialog for a create response from a previous account', 
   vi.mocked(createTask).mockReturnValueOnce(new Promise(done => { resolve = done; }));
   const created = vi.fn();
   render(<I18nextProvider i18n={i18n}><TaskComposer scriptId="1" onClose={vi.fn()} onCreated={created} /></I18nextProvider>);
-  await screen.findByText('Saved script · v2 · bash');
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-  fireEvent.mouseDown(screen.getByLabelText(en.task.targetHost));
-  fireEvent.click(await screen.findByText('Host (1)', { selector: '.ant-select-item-option-content' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await advanceToOptions();
   fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Old draft' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText(en.task.composer.explicitExecute);
