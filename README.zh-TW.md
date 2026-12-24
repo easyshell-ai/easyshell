@@ -18,6 +18,8 @@
 
 [快速開始](#快速開始) · [核心功能](#核心功能) · [技術部落格（英文）](https://easyshell.ai/blog)
 
+[**EasyShell 2.0.9**](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.9) — 可檢視 Skill 隨附檔案與修訂歷程、逐次核准沙箱指令碼執行，並在知識庫編輯器中預覽 Markdown。
+
 ## 在 AI 對話中找出原因
 
 在對話中選取 `api-03`。以這次的調查為例，`/var/log` 已用掉 92 GiB，光是 `gateway/access.log` 就占了 60 GiB，而且已經六天沒輪替了。從 `logrotate -d` 的輸出可以看到，`/etc/logrotate.d/gateway-old` 裡有一條重複的規則。
@@ -29,7 +31,7 @@ AI 建議停用重複的規則、輪替日誌，再壓縮已關閉的舊檔。�
   <sub>AI 對話中的磁碟用量調查。所有截圖皆使用英文介面與模擬產生的英文範例資料。</sub>
 </p>
 
-## 2.0.8 的 AI 維運：同樣的警示再次出現時
+## AI 維運：同樣的警示再次出現時
 
 在對話中建立維運計畫，指定主機和警示門檻。啟用 AI 喚醒後，警示一觸發，AI 就會依據最新的監控資料分析原因、提出修復方案。您可以先確認目標主機，展開腳本看它會處理哪些檔案，或針對方案提問，再決定是否核准。
 
@@ -194,8 +196,9 @@ docker compose up -d
 
 > **想改用 GHCR？** 在 `.env` 中設定：
 > ```
-> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:latest
-> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:latest
+> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
+> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9
+> EASYSHELL_CODE_SANDBOX_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-code-sandbox:2.0.9
 > ```
 
 > **開發者？從原始碼建構：**

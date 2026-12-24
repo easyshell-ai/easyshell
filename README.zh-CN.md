@@ -17,7 +17,9 @@
 
 ---
 
-[快速开始](#快速开始) · [核心功能](#核心功能) · [主机列表与集群](#4-主机列表与集群) · [中文文档](https://docs.easyshell.ai/zh-cn/) · [工程博客](https://easyshell.ai/zh/blog)
+[快速开始](#快速开始) · [核心功能](#核心功能) · [主机列表与集群](#1-主机列表与集群) · [中文文档](https://docs.easyshell.ai/zh-cn/) · [工程博客](https://easyshell.ai/zh/blog)
+
+[**EasyShell 2.0.9**](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.9) — 可审阅 Skill 配套文件和修订历史，逐次审批沙箱脚本执行，并在知识库编辑器中预览 Markdown。
 
 ## 在 AI 对话里查清原因
 
@@ -30,7 +32,7 @@ AI 建议停用重复规则，轮转日志，再压缩已关闭的日志文件�
   <sub>AI 对话中的磁盘排查示例。本文截图均使用英文界面和模拟生成的英文示例数据。</sub>
 </p>
 
-## 2.0.8 的 AI 运维：下次再告警，哪些操作可以自动执行？
+## AI 运维：下次再告警，哪些操作可以自动执行？
 
 在对话里创建运维计划，选好主机和告警阈值。开启「AI 唤醒」后，告警可以触发 AI 调查。AI 会查看最新监控数据，查明原因后提出修复方案。你可以核对目标主机，展开脚本看它会处理哪些文件，或点击「询问方案」再决定。
 
@@ -396,8 +398,9 @@ cd ~/easyshell
 
 > **想使用 GHCR？** 在 `.env` 中设置：
 > ```
-> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:latest
-> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:latest
+> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
+> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9
+> EASYSHELL_CODE_SANDBOX_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-code-sandbox:2.0.9
 > ```
 
 > **开发者？从源码构建：**

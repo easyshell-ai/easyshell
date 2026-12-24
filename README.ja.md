@@ -18,6 +18,8 @@
 
 [クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [技術ブログ（英語）](https://easyshell.ai/blog)
 
+[**EasyShell 2.0.9**](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.9) — Skill のファイルと改訂履歴を確認し、サンドボックスでのスクリプト実行を個別に承認できます。ナレッジベースの編集画面では Markdown をプレビューできます。
+
 ## AI チャットで原因を調べる
 
 チャットで `api-03` を選びます。この例では、使用中の 92 GiB のうち、`gateway/access.log` だけで 60 GiB を占めています。最後にログがローテーションされたのは 6 日前です。`logrotate -d` の出力を見ると、`/etc/logrotate.d/gateway-old` に重複したルールが見つかります。
@@ -29,7 +31,7 @@ AI の提案は、重複したルールを無効にし、ログをローテー�
   <sub>AI チャットでの調査例。すべての画面は英語表示で、説明用に作成した架空の英語データを使用しています。</sub>
 </p>
 
-## 2.0.8 の AI 運用：同じアラートが再び出たら
+## AI 運用：同じアラートが再び出たら
 
 チャットで監視プランを作成し、ホストとしきい値を指定します。アラート時に AI を起動する設定にしておくと、その時点の監視データに基づいて AI が原因を調べ、修復案を提示します。対象ホストとスクリプトの内容を確認し、疑問点は承認前に質問できます。
 
@@ -196,8 +198,9 @@ docker compose up -d
 
 > **GHCR を使用する場合**は、`.env` で以下を設定してください。
 > ```
-> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:latest
-> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:latest
+> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
+> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9
+> EASYSHELL_CODE_SANDBOX_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-code-sandbox:2.0.9
 > ```
 
 > **開発者向け：ソースからビルドする場合：**

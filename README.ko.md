@@ -18,6 +18,8 @@
 
 [빠른 시작](#빠른-시작) · [핵심 기능](#핵심-기능) · [기술 블로그(영어)](https://easyshell.ai/blog)
 
+[**EasyShell 2.0.9**](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.9) — Skill 파일과 변경 이력을 검토하고 샌드박스 스크립트 실행을 건별로 승인하세요. 지식 베이스 편집기에서 Markdown을 미리 볼 수 있습니다.
+
 ## AI 채팅에서 원인 찾기
 
 채팅에서 `api-03`을 선택합니다. 이 예에서는 사용 중인 92 GiB 가운데 `gateway/access.log` 파일 하나가 60 GiB를 차지합니다. 마지막으로 로그를 순환한 지 6일이 지났습니다. `logrotate -d` 출력에서 `/etc/logrotate.d/gateway-old`에 중복 규칙이 있는 것을 확인할 수 있습니다.
@@ -29,7 +31,7 @@ AI는 중복 규칙을 비활성화하고 로그를 순환한 뒤, 쓰기가 끝
   <sub>AI 채팅을 이용한 디스크 사용량 조사 예시입니다. 모든 화면은 영어로 표시되며 설명을 위해 만든 가상의 영문 데이터를 사용합니다.</sub>
 </p>
 
-## 2.0.8의 AI 운영: 같은 경보가 다시 울리면
+## AI 운영: 같은 경보가 다시 울리면
 
 채팅에서 운영 감시 계획을 만들고 호스트와 경보 임계값을 지정하세요. 경보가 울릴 때 AI가 작동하도록 설정하면 AI가 최신 모니터링 자료를 바탕으로 원인을 분석하고 복구 방법을 제안합니다. 승인하기 전에 대상 호스트를 확인하고 스크립트를 펼쳐 보거나 제안에 대해 질문할 수 있습니다.
 
@@ -196,8 +198,9 @@ docker compose up -d
 
 > **GHCR을 대신 사용하고 싶으신가요?** `.env`에서 설정하세요:
 > ```
-> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:latest
-> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:latest
+> EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
+> EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9
+> EASYSHELL_CODE_SANDBOX_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-code-sandbox:2.0.9
 > ```
 
 > **개발자이신가요? 소스에서 빌드하기:**

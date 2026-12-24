@@ -22,8 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#4-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a> · <a href="https://easyshell.ai/blog">Engineering blog</a>
+  <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#1-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a> · <a href="https://easyshell.ai/blog">Engineering blog</a>
 </p>
+
+[**EasyShell 2.0.9**](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.9) — Review Skill files and revisions, approve individual sandbox runs, and preview Markdown in the knowledge editor.
 
 ## Start the investigation in chat
 
@@ -36,7 +38,7 @@ The assistant proposes disabling the duplicate rule, rotating the log and compre
   <sub>Disk usage investigation in AI Chat. All screenshots use an English interface and synthetic sample data.</sub>
 </p>
 
-## AI Operations in 2.0.8: when the alert comes back
+## AI Operations: when the alert comes back
 
 Create an operations plan in chat and choose the host and alert threshold. When the alert fires with AI wake-ups enabled, the assistant checks fresh evidence before proposing a repair. Check the target host, expand the script or select **Ask about the proposal** before deciding.
 
@@ -237,6 +239,14 @@ refusing. From a source tree, the equivalent entry point is:
 cd ~/easyshell
 ./install.sh --dry-run
 ./install.sh --build
+```
+
+To use GHCR instead of Docker Hub, set all three image references in `.env` to the same release:
+
+```dotenv
+EASYSHELL_SERVER_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-server:2.0.9
+EASYSHELL_WEB_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-web:2.0.9
+EASYSHELL_CODE_SANDBOX_IMAGE=ghcr.io/easyshell-ai/easyshell/easyshell-code-sandbox:2.0.9
 ```
 
 For production, terminate TLS in an operator-managed reverse proxy, expose only the TLS port, and keep MySQL, Redis, and the backend port on loopback. Set `PROVISION_SERVER_URL` or `server.external-url` so agents can reach the web endpoint.
