@@ -1,5 +1,6 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { useListTools } from '../../components/common/useListTools';
+import { useDraftClose } from '../../components/form/useDraftClose';
 import { useLocation } from 'react-router-dom';
 import {
   Card,
@@ -37,6 +38,7 @@ import { useVerifiedSession } from '../../contexts/verifiedSession';
 import type { ScheduleHistorySource } from '../../router/paths';
 import OpsListToolbar from './OpsListToolbar';
 import OpsStats from './OpsStats';
+import { useOpsDraft } from './ai-opsDraft';
 import ModelSettingsField from './ModelSettingsField';
 import DetailDrawer from '../../components/common/DetailDrawer';
 import ScheduledHistory from './ScheduledHistory';
@@ -74,8 +76,9 @@ import { formatDateTime } from '../../utils/format';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import CodeMirror from '@uiw/react-codemirror';
 import { StreamLanguage } from '@codemirror/language';
+import { EditorView } from '@codemirror/view';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { Cron } from 'react-js-cron';
+import { Cron, converter } from 'react-js-cron';
 import type { CronError } from 'react-js-cron';
 import 'react-js-cron/dist/styles.css';
 
@@ -137,6 +140,7 @@ function scriptOption(script: Pick<Script, 'id' | 'name' | 'version'>) {
 interface CronBuilderProps {
   value?: string;
   onChange?: (val: string) => void;
+  disabled?: boolean;
 }
 
 /** Convert Spring 6-field cron to 5-field for react-js-cron */
@@ -159,7 +163,7 @@ const toSpring6Field = (fiveField: string): string => {
   return `0 ${fiveField}`;
 };
 
-const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
+const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange, disabled }) => {
   const { t, i18n } = useTranslation();
   const chinese = i18n.language.startsWith('zh');
   const [mode, setMode] = useState<'visual' | 'raw'>(() =>
@@ -169,8 +173,15 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
   const fiveFieldValue = useMemo(() => springTo5Field(value), [value]);
 
   const handleCronChange = useCallback((newFiveField: string) => {
+    // The visual picker emits its normalized expression on mount, including for untouched Spring schedules.
+    if (disabled || fiveFieldValue === newFiveField) return;
+    try {
+      if (JSON.stringify(converter.parseCronString(fiveFieldValue)) === JSON.stringify(converter.parseCronString(newFiveField))) return;
+    } catch {
+      // A new selection can replace an expression the visual picker could not parse.
+    }
     onChange?.(toSpring6Field(newFiveField));
-  }, [onChange]);
+  }, [disabled, fiveFieldValue, onChange]);
 
   const CRON_PRESETS_LABELS = [
     { label: t('scheduled.cron.presets.daily2am'), value: '0 0 2 * * ?' },
@@ -217,12 +228,12 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
   return (
     <div className="ops-cron">
       <div className="ops-work-toolbar">
-        <Segmented<'visual' | 'raw'> value={mode} onChange={setMode} options={[
+        <Segmented<'visual' | 'raw'> name="cronMode" value={mode} onChange={setMode} options={[
           { label: t('scheduled.cron.visual'), value: 'visual' }, { label: t('scheduled.cron.raw'), value: 'raw' },
         ]} />
         {mode === 'visual' && <Dropdown trigger={['click']} menu={{
           items: CRON_PRESETS_LABELS.map(({ label, value }) => ({ key: value, label })),
-          onClick: ({ key }) => onChange?.(key),
+          onClick: ({ key }) => { if (!disabled) onChange?.(key); },
         }}>
           <Button type="text">{t('scheduled.preset')}<DownOutlined aria-hidden /></Button>
         </Dropdown>}
@@ -240,6 +251,7 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
         </Text>
       </> : <>
         <Cron
+          disabled={disabled}
           value={fiveFieldValue}
           setValue={handleCronChange}
           onError={setCronError}
@@ -385,7 +397,8 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
   const [filter, setFilter] = useState(0);
   const [saveError, setSaveError] = useState('');
   const [replaceOriginal, setReplaceOriginal] = useState(false);
-  const [modalVisible, setModalVisible] = useState(false);
+  const [initialValues, setInitialValues] = useState<Record<string, unknown>>();
+  const modalVisible = !!initialValues;
   const [editingTask, setEditingTask] = useState<AiScheduledTask | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
@@ -396,6 +409,12 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
     if (historyId != null) clearHistory?.();
   };
   const [form] = Form.useForm();
+  const draft = useOpsDraft(form, initialValues);
+  const requestClose = useDraftClose(modalVisible, draft.dirty || replaceOriginal, submitting, () => {
+    if (!submitLock.current) setInitialValues(undefined);
+  });
+  const manualScript = useRef<HTMLDivElement>(null);
+  const calendar = useRef<HTMLElement>(null);
   const accounts = useOpsResource(getUserDirectory).data ?? [];
   const rows = useRowActions(tasks, current);
   const configuredChannels = useOpsResource(loadChannelIds).data;
@@ -409,7 +428,10 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
   const hosts = useOpsResource(getHostList);
   const clusters = useOpsResource(getClusterList);
   const tags = useOpsResource(getTagList);
-  const shellExtensions = useMemo(() => [StreamLanguage.define(shell)], []);
+  const scriptLabel = t('scheduled.field.scriptTemplate');
+  const shellExtensions = useMemo(() => [StreamLanguage.define(shell), EditorView.contentAttributes.of({
+    'aria-label': scriptLabel, 'aria-required': 'true', spellcheck: 'false',
+  })], [scriptLabel]);
   const scriptSource = Form.useWatch('scriptSource', { form, preserve: true }) as ScriptSource;
   const watchedLibraryId = Form.useWatch('libraryId', { form, preserve: true });
   // Form watchers are batched. A reopened editor must not fetch or preview the previous selection.
@@ -495,17 +517,27 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
     }
   }, [targetType, hosts.data, clusters.data, tags.data]);
 
+  const editDraft = () => {
+    draft.refresh();
+    setSaveError('');
+  };
+  const openEditor = (values: Record<string, unknown>) => {
+    draft.reset();
+    setReplaceOriginal(false);
+    setSaveError('');
+    form.resetFields();
+    form.setFieldsValue(values);
+    setInitialValues(values);
+  };
+
   const handleCreate = (initialTaskType = 'custom') => {
     if (!current() || submitLock.current) return;
     handledRoute.current = routeKey;
-    setReplaceOriginal(false);
-    setSaveError('');
     setEditingTask(null);
     setPolicyBase({});
     setPolicyNotifyBase({});
     setPolicyProblem(null);
-    form.resetFields();
-    form.setFieldsValue({
+    openEditor({
       taskType: initialTaskType,
       scriptSource: 'library',
       analysisEnabled: false,
@@ -523,16 +555,12 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
       securityLowChannels: [],
       securityEvents: DEFAULT_SECURITY_EVENTS,
     });
-    setModalVisible(true);
   };
 
   const handleEdit = (task: AiScheduledTask) => {
     if (!current() || submitLock.current || currentAccountId !== task.createdBy || rows.busy.has(task.id)) return;
     handledRoute.current = routeKey;
     unlistedEdit.current = !tasks.some(row => row.id === task.id);
-    setReplaceOriginal(false);
-    form.resetFields();
-    setSaveError('');
     setEditingTask(task);
     const security = isSecurityType(task.taskType);
     const parsed = parseSecurityPolicy(security ? task.securityPolicyJson : null);
@@ -550,7 +578,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
               : null
         : null,
     );
-    form.setFieldsValue({
+    openEditor({
       name: task.name,
       scriptSource: task.scriptTemplate?.trim() ? 'manual' : 'library',
       libraryId: undefined,
@@ -580,7 +608,6 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
       securityLowChannels: parsed.values.channelsBySeverity?.LOW ?? [],
       securityEvents: parsed.values.events ?? DEFAULT_SECURITY_EVENTS,
     });
-    setModalVisible(true);
   };
 
   const handleSubmit = async () => {
@@ -678,7 +705,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
       if (!validEdit()) return;
       if (res.code === 200) {
         message.success(editingTask ? t('scheduled.updateSuccess') : t('scheduled.createSuccess'));
-        setModalVisible(false);
+        setInitialValues(undefined);
         fetchTasks();
       } else {
         setSaveError(operationError(t, res, 'scheduled.saveError'));
@@ -686,7 +713,13 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
     } catch (error) {
       if (!validEdit()) return;
       const first = (error as { errorFields?: { name: string[] }[] })?.errorFields?.[0];
-      if (first) form.scrollToField(first.name, { focus: true });
+      if (first) requestAnimationFrame(() => {
+        if (!current() || submitLock.current) return;
+        const custom = first.name[0] === 'scriptTemplate' ? manualScript.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea')
+          : first.name[0] === 'cronExpression' ? calendar.current?.querySelector<HTMLElement>('.ops-cron input[type="text"]') : null;
+        if (custom) custom.focus();
+        else form.scrollToField(first.name, { focus: true });
+      });
       else setSaveError(t('scheduled.saveError'));
     } finally {
       if (editingTask) rows.release(editingTask.id);
@@ -867,7 +900,9 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
         className="ops-editor ops-schedule-editor"
         title={editingTask ? t('scheduled.editTask') : t('scheduled.createTask')}
         open={modalVisible}
-        onCancel={() => { if (!submitLock.current) setModalVisible(false); }}
+        onCancel={requestClose}
+        keyboard={!submitting}
+        mask={{ closable: !submitting }}
         cancelButtonProps={{ disabled: submitting }}
         closable={!submitting}
         onOk={handleSubmit}
@@ -888,7 +923,10 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
           </div>
         </>}
       >
-        <Form form={form} layout="vertical" className="ops-form" disabled={submitting} onValuesChange={() => setSaveError('')}>
+        <Form form={form} layout="vertical" className="ops-form" disabled={submitting} onValuesChange={changed => {
+          if ('targetType' in changed) form.setFieldValue('targetIds', []);
+          editDraft();
+        }}>
           {editingTask?.creatorReviewRequired && <Alert showIcon type="warning" title={t('scheduled.creatorReviewHint')} />}
           <div className="ops-target-fields ops-schedule-identity">
             <Form.Item name="name" label={t('scheduled.field.name')} rules={[{ required: true, whitespace: true, message: t('scheduled.field.nameRequired') }]}>
@@ -905,10 +943,10 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
             <TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder={t('scheduled.field.descriptionPlaceholder')} />
           </Form.Item>
 
-          {!isSecurityScan && <Form.Item label={t('scheduled.field.scriptTemplate')} required className="ops-script-source">
+          {!isSecurityScan && <Form.Item label={scriptLabel} required className="ops-script-source">
             {keepOriginal ? <OriginalScript type={original.taskType} onReplace={() => setReplaceOriginal(true)} /> : <>
               <Form.Item name="scriptSource" noStyle>
-                <Segmented<ScriptSource> block aria-label={t('task.scriptSource')} options={[
+                <Segmented<ScriptSource> name="scriptSource" block aria-label={t('task.scriptSource')} options={[
                   { value: 'library', label: t('nav.script_library') },
                   { value: 'manual', label: t('task.manualInput') },
                 ]} />
@@ -928,19 +966,20 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
                   action={<Button size="small" onClick={() => {
                     if (!form.getFieldValue('scriptTemplate')?.trim()) form.setFieldValue('scriptTemplate', libraryScript.content);
                     form.setFieldValue('scriptSource', 'manual');
+                    editDraft();
                   }}>{t('task.manualInput')}</Button>} />}
                 {libraryScript && <details key={libraryScript.id} className="ops-raw">
                   <summary>{t('scheduled.scriptSnapshot')}</summary>
                   <pre>{libraryScript.content}</pre>
                 </details>}
               </>}
-              {scriptSource === 'manual' && <div style={{
+              {scriptSource === 'manual' && <div ref={manualScript} style={{
                 border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, overflow: 'hidden',
               }}>
                 <Form.Item name="scriptTemplate" noStyle getValueProps={value => ({ value: value ?? '' })}
                   rules={[{ required: true, whitespace: true, message: t('scheduled.scriptRequired') }]}>
                   <CodeMirror height="160px" extensions={shellExtensions} theme={isDark ? 'dark' : 'light'}
-                    placeholder={t('task.pleaseInputScript')} readOnly={submitting}
+                    placeholder={t('task.pleaseInputScript')} readOnly={submitting} indentWithTab={false}
                     style={{ overflow: 'auto' }} basicSetup={{
                       lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: false,
                     }} />
@@ -954,7 +993,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
 
           <div className="ops-target-fields">
             <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]}>
-              <Select onChange={() => form.setFieldsValue({ targetIds: [] })}>
+              <Select>
                 <Select.Option value="agent">{t('scheduled.targetType.agent')}</Select.Option>
                 <Select.Option value="cluster">{t('scheduled.targetType.cluster')}</Select.Option>
                 <Select.Option value="tag">{t('scheduled.targetType.tag')}</Select.Option>
@@ -966,9 +1005,10 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
             </Form.Item>
           </div>
 
-          <div className="ops-form-section">
-            <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
-              {isSecurityScan ? <FrequencyPicker /> : <CronBuilder />}
+          <section className="ops-form-section" ref={calendar}>
+            <h4>{t('scheduled.runTime')}</h4>
+            <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, whitespace: true, message: t('scheduled.field.cronRequired') }]}>
+              {isSecurityScan ? <FrequencyPicker /> : <CronBuilder disabled={submitting} />}
             </Form.Item>
             <div className="ops-target-fields ops-calendar-fields">
               <Form.Item name="timeZone" label={t('scheduled.field.timeZone')} rules={[{ required: true }]}>
@@ -982,7 +1022,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
             <Form.Item className="ops-switch-field" name="enabled" label={t('scheduled.field.enabled')} valuePropName="checked">
               <Switch />
             </Form.Item>
-          </div>
+          </section>
 
           <Form.Item className="ops-switch-field" name="analysisEnabled" label={t('reports.detail.aiAnalysis')} valuePropName="checked" hidden={isSecurityScan}>
             <Switch aria-label={t('reports.detail.aiAnalysis')} />
@@ -1041,6 +1081,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
                         form.setFieldsValue({
                           securityObjective: cur ? `${cur}\n${prompt}` : prompt,
                         });
+                        editDraft();
                       }}
                     >
                       {t(`security.schedUx.templates.${tplKey}.label`)}
@@ -1080,11 +1121,13 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
                 <ModelSettingsField disabled={submitting} />
               </Form.Item>
 
+              <h4 className="ops-notification-heading">{t('nav.taskCenter.notifications')}</h4>
               <Form.Item
                 name="securityNotifyMode"
                 label={t('security.schedUx.routing.modeLabel')}
               >
                 <Segmented
+                  name="securityNotifyMode"
                   options={[
                     { value: 'threshold', label: t('security.schedUx.routing.modeThreshold') },
                     { value: 'bySeverity', label: t('security.schedUx.routing.modeBySeverity') },
@@ -1187,7 +1230,8 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
               <span className="ops-record-meta">{t('security.schedUx.routing.healthSeparationNote')}</span>
             </section>
           ) : (
-            <>
+            <section>
+              <h4 className="ops-notification-heading">{t('nav.taskCenter.notifications')}</h4>
               <Form.Item name="notifyStrategy" label={t('scheduled.field.notifyStrategy')} dependencies={['analysisEnabled']}
                 rules={[{ validator: (_, strategy: string) => usesAiNotification(strategy) && !form.getFieldValue('analysisEnabled')
                   ? Promise.reject(t('scheduled.analysisRequiredForNotification')) : Promise.resolve() }]}>
@@ -1212,7 +1256,7 @@ function SchedulePage({ embedded = false, historyId, source, clearHistory, curre
                   options={scriptChannelOptions}
                 />
               </Form.Item>}
-            </>
+            </section>
           )}
         </Form>
       </Modal>

@@ -620,9 +620,12 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 .ops-schedule-footer > :last-child {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: end;
   gap: 8px;
   margin-inline-start: auto;
 }
+.ops-schedule-footer > :last-child > .ant-btn + .ant-btn { margin-inline-start: 0; }
 
 .ops-editor .ant-modal-container {
   display: flex;
@@ -757,9 +760,11 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 }
 
 .ops-editor .ant-modal-body {
+  min-block-size: 0;
   max-block-size: calc(100dvh - 168px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 12px;
   padding-inline: 2px;
 }
 
@@ -767,7 +772,6 @@ a.ops-setup-failed:hover { text-decoration: underline; }
   padding-block-end: 0;
 }
 .ops-plan-modal .ant-modal-body {
-  min-block-size: 0;
   margin-inline-end: -12px;
   padding-inline-end: 12px;
   scrollbar-gutter: stable;
@@ -802,13 +806,29 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 }
 .ops-editor .ant-modal-header { margin-block-end: 16px; }
 .ops-editor .ant-modal-title { font-size: 18px; font-weight: 600; }
-.ops-editor .ant-modal-footer .ant-btn { min-inline-size: 80px; }
+.ops-editor .ant-modal-footer .ant-btn {
+  min-inline-size: 80px;
+  max-inline-size: 100%;
+  min-block-size: 32px;
+  block-size: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ops-editor .ant-modal-footer .ops-form-error {
+  max-block-size: 30dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
 .ops-editor .ant-form-item-label { padding-block-end: 4px; }
 .ops-editor .ant-form-item-label > label, .ops-editor .ops-form-label { font-weight: 500; }
 .ops-editor .ops-form-label { margin-block-end: 4px; }
 .ops-editor .ops-advanced > summary { padding-block: 8px; }
 .ops-editor .ops-advanced[open] > summary { margin-block-end: 8px; }
-.ops-security-policy h4 { margin: 0 0 12px; font-size: 16px; }
+.ops-schedule-editor h4 { margin: 0 0 12px; font-size: 16px; }
+.ops-schedule-editor .ops-notification-heading {
+  border-block-start: 1px solid var(--es-color-border-secondary);
+  padding-block-start: 12px;
+}
 .ops-security-policy .ant-form-item { margin-block-end: 12px; }
 .ops-policy-templates { display: grid; gap: 6px; margin-block-end: 12px; }
 .ops-policy-templates .ant-btn { box-shadow: none; }
@@ -988,12 +1008,12 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .ops-plan-modal .ant-modal-title {
+  .ops-editor .ant-modal-title {
     padding-inline-end: 44px;
     overflow-wrap: anywhere;
   }
 
-  .ops-plan-modal .ant-modal-close {
+  .ops-editor .ant-modal-close {
     inset-block-start: 8px;
     inset-inline-end: 8px;
     inline-size: 44px;

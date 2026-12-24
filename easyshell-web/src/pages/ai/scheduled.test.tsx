@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { message } from 'antd';
+import { ConfigProvider, Modal, message } from 'antd';
 import { BrowserRouter } from 'react-router-dom';
 import { clearSession, getSessionEpoch } from '../../api/request';
 import { VerifiedSessionContext } from '../../contexts/verifiedSession';
@@ -51,11 +51,18 @@ const locale = vi.hoisted(() => ({ prefix: '' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => locale.prefix + key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) }));
 vi.mock('@uiw/react-codemirror', () => ({ default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
   <textarea aria-label="Manual script" value={value} onChange={event => onChange(event.target.value)} /> }));
-vi.mock('react-js-cron', () => ({ Cron: () => null }));
+vi.mock('react-js-cron', async original => {
+  const { converter } = await original<typeof import('react-js-cron')>();
+  const { useEffect } = await import('react');
+  return { converter, Cron: ({ value, setValue }: { value: string; setValue: (value: string) => void }) => {
+    useEffect(() => { setValue(value); }, [value, setValue]);
+    return null;
+  } };
+});
 
 function AiScheduled({ userId = 7, ...props }: React.ComponentProps<typeof SchedulePage> & { userId?: number }) {
   return <VerifiedSessionContext.Provider value={{ userId, epoch: getSessionEpoch() }}>
-    <BrowserRouter><SchedulePage {...props} /></BrowserRouter>
+    <ConfigProvider theme={{ token: { motion: false } }}><BrowserRouter><SchedulePage {...props} /></BrowserRouter></ConfigProvider>
   </VerifiedSessionContext.Provider>;
 }
 
@@ -207,6 +214,39 @@ async function enterScript(content: string) {
 }
 
 describe('scheduled script options', () => {
+  it('closes a pristine schedule immediately and guards a retained manual draft on reopen', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({ destroy: vi.fn(), update: vi.fn() }));
+    await openCreate();
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /scheduled\.createTask/ }));
+    await enterScript('printf original');
+    fireEvent.click(screen.getByText('nav.script_library'));
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => { confirm.mock.calls[0][0].onOk?.(); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(createScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it('protects an objective applied from a template without marking the loaded policy as changed', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({ destroy: vi.fn(), update: vi.fn() }));
+    window.history.pushState({}, '', '/?taskType=SECURITY_SCAN&edit=5');
+    render(<AiScheduled />);
+    const objective = await screen.findByLabelText<HTMLTextAreaElement>('security.policy.objective');
+    fireEvent.click(screen.getByText('security.schedUx.templates.ssh.label'));
+    expect(objective.value).toContain('security.schedUx.templates.ssh.prompt');
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => { confirm.mock.calls[0][0].onCancel?.(); });
+    expect(objective.value).toContain('security.schedUx.templates.ssh.prompt');
+    fireEvent.change(objective, { target: { value: 'Check SSH exposure' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('keeps an existing dynamic script and paused state unless explicitly replaced', async () => {
     vi.mocked(getTemplates).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
       code: 200, data: [{ type: 'inspect', script: 'uptime' }, { type: 'disk', script: 'df -h' }],
@@ -344,6 +384,7 @@ describe('scheduled script options', () => {
     await enterScript('   ');
     fireEvent.click(submit);
     await screen.findByText('scheduled.scriptRequired');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Manual script')));
     expect(createScheduledTask).not.toHaveBeenCalled();
   });
 
@@ -775,6 +816,7 @@ describe('schedule request ownership', () => {
     const submit = await screen.findByRole('button', { name: 'common.save' });
     await act(async () => { submit.click(); submit.click(); });
     await waitFor(() => expect(updateScheduledTask).toHaveBeenCalledOnce());
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'common.cancel' }).disabled).toBe(true);
     await act(async () => clearSession());
     expect(screen.queryByRole('dialog')).toBeNull();
     await act(async () => save.finish(securityTask));

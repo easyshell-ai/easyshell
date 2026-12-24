@@ -1,15 +1,17 @@
 import { useRef, useState } from 'react';
-import { Alert, Checkbox, Form, Input, InputNumber, Modal, Select, Switch, message } from 'antd';
+import { Alert, Checkbox, Form, Input, InputNumber, Select, Switch, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getAiConfig } from '../../api/ai';
 import {
   createMonitorTrigger, updateMonitorTrigger, type MonitorRow, type PlanChoice, type RuleView, type TriggerInput,
 } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import FormModal from '../../components/form/FormModal';
 import { monitorError } from './monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 import { opsComparator, opsComparators } from '../ai/opsPresentation';
+import { useOpsDraft } from '../ai/ai-opsDraft';
 import { monitorMetrics, notificationLabel } from './probeFields';
 import WindowField from './WindowField';
 
@@ -33,21 +35,19 @@ export default function TriggerEditor({ row, rule, plans, planId, close, saved }
     ? [sub.destination.slice(7)] : []) : selectedPlans.length ? [] : ['inapp'];
   const channels = new Set(['inapp', ...selectedChannels, ...Object.entries(config.data?.channels ?? {})
     .filter(([, channel]) => channel.enabled).map(([key]) => key)]);
-  const initial: Partial<Fields> = {
+  const [initial] = useState<Partial<Fields>>(() => ({
     name: rule?.name, enabled: rule?.enabled ?? true, metric: rule?.metric ?? metrics[0].key,
     comparator: rule?.comparator ?? 'GT', threshold: rule?.threshold, consecutive: rule?.consecutive ?? 1,
     recoveryThreshold: rule?.recoveryThreshold, recoveryConsecutive: rule?.recoveryConsecutive ?? 1,
     windowSeconds: rule?.windowSeconds ?? undefined,
     planIds: selectedPlans, notifyChannels: selectedChannels,
-  };
+    ...(optIn && { allowShell: false }),
+  }));
+  const draft = useOpsDraft(form, initial);
   const metric = Form.useWatch('metric', form) ?? initial.metric;
   const unit = metrics.find(item => item.key === metric)?.unit;
   const submit = async (values: Fields) => {
     if (pending.current) return;
-    if (!values.planIds?.length && !values.notifyChannels?.length) {
-      setError(t('monitorRules.chooseDestination'));
-      return;
-    }
     const input = {
       ...values, name: values.name.trim(), planIds: values.planIds ?? [], notifyChannels: values.notifyChannels ?? [],
       recoveryThreshold: values.recoveryThreshold ?? undefined, windowSeconds: values.windowSeconds ?? undefined,
@@ -73,10 +73,12 @@ export default function TriggerEditor({ row, rule, plans, planId, close, saved }
       setSaving(false);
     }
   };
-  return <Modal open title={`${t(rule ? 'aiOps.editRule' : 'monitorRules.add')} · ${maskChatSecrets(row.probe.name)}`}
+  return <FormModal open title={`${t(rule ? 'aiOps.editRule' : 'monitorRules.add')} · ${maskChatSecrets(row.probe.name)}`}
     width="min(600px, calc(100vw - 24px))" okText={t('common.save')} onOk={() => form.submit()}
-    onCancel={() => { if (!pending.current) close(); }} confirmLoading={saving} cancelButtonProps={{ disabled: saving }}>
-    <Form name="trigger" form={form} initialValues={initial} layout="vertical" onFinish={submit} disabled={saving}>
+    onCancel={() => { if (!pending.current) close(); }} busy={saving} dirty={draft.dirty}
+    footer={buttons => <>{error && <Alert className="ops-form-error" type="error" showIcon title={error} />}{buttons}</>}>
+    <Form name="trigger" form={form} initialValues={initial} layout="vertical" onFinish={submit} disabled={saving}
+      scrollToFirstError={{ focus: true }} onValuesChange={() => { draft.refresh(); setError(''); }}>
       <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true, whitespace: true }]}>
         <Input maxLength={128} />
       </Form.Item>
@@ -106,7 +108,9 @@ export default function TriggerEditor({ row, rule, plans, planId, close, saved }
           options={plans.map(plan => ({ value: plan.id, label: [maskChatSecrets(plan.name),
             !plan.enabled ? t('aiOps.paused') : !plan.wakeEnabled ? t('monitorRules.wakePaused') : null].filter(Boolean).join(' · ') }))} />
       </Form.Item>
-      <Form.Item name="notifyChannels" label={t('monitor.notifyChannels')} extra={config.error && t('aiOps.optionsUnavailable')}>
+      <Form.Item name="notifyChannels" label={t('monitor.notifyChannels')} extra={config.error && t('aiOps.optionsUnavailable')}
+        dependencies={['planIds']} rules={[{ validator: (_, channels?: string[]) => channels?.length || form.getFieldValue('planIds')?.length
+          ? Promise.resolve() : Promise.reject(new Error(t('monitorRules.chooseDestination'))) }]}>
         <Select mode="multiple" allowClear loading={config.loading}
           options={Array.from(channels, value => ({ value, label: t(notificationLabel(value), { defaultValue: value }) }))} />
       </Form.Item>
@@ -115,8 +119,7 @@ export default function TriggerEditor({ row, rule, plans, planId, close, saved }
       }]}>
         <Checkbox>{t('monitorRules.allowShell', { revision: row.probe.collectionRevision })}</Checkbox>
       </Form.Item>}
-      <Form.Item name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
-      {error && <Alert type="error" showIcon title={error} />}
+      <Form.Item className="es-form-toggle" name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
     </Form>
-  </Modal>;
+  </FormModal>;
 }

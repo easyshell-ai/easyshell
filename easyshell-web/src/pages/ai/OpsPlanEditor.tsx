@@ -10,6 +10,7 @@ import { getHostList } from '../../api/host';
 import { getMonitorPage, type MonitorProbe, type ProbeSummary } from '../../api/monitor';
 import { getSessionEpoch } from '../../api/request';
 import HelpTip from '../../components/common/HelpTip';
+import { useDraftClose } from '../../components/form/useDraftClose';
 import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
@@ -26,6 +27,7 @@ import { useSubmissionKey } from '../../hooks/useSubmissionKey';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
 import OpsFormField from './OpsFormField';
+import { draftChanged, useOpsDraft } from './ai-opsDraft';
 import { ModelSettingsControls } from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
@@ -203,6 +205,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const [params] = useSearchParams();
   const plansPage = readOpsPlansPage(params);
   const [initial] = useState(() => initialFields(plan, startManual, card?.draft));
+  const draftState = useOpsDraft(form, card ? undefined : initial);
+  const [otherScopeChanged, setOtherScopeChanged] = useState(false);
   const [targetEditVersion, setTargetEditVersion] = useState<number>();
   const submission = useSubmissionKey('plan', plan ? undefined : owner, card?.draft.id);
   const submissionKey = submission.key;
@@ -348,6 +352,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
     if (next === type) return;
     const { targetIds, networkTargets, probeIds, bindings } = form.getFieldsValue(true);
     drafts.current[type] = { targetIds, networkTargets, probeIds, bindings };
+    if (!card) setOtherScopeChanged((Object.keys(drafts.current) as Scope[]).some(scope =>
+      scope !== next && draftChanged(drafts.current[scope]!, draftForScope(plan, scope))));
     const draft = drafts.current[next] ?? draftForScope(plan, next);
     for (const field of scopeFields) form.setFieldValue(field, draft[field]);
   };
@@ -377,23 +383,30 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const saveBlocked = !plan && !owner || !!unconfirmed || !!checkedPlan || Boolean(setupBlocked) || startsAi && checkingModel || checkSelection
     || !!card && (missingTargets || invalidTargets || invalidChannels || !selectedObjective.trim() || similar.loading);
   const disabled = saving || !!unconfirmed || !!checkedPlan;
+  const busy = saving || checkingSave || creatingMonitor;
+  const dirty = draftState.dirty || otherScopeChanged || modelChanged || reasoningEffort !== (plan?.reasoningEffort ?? '');
+  const requestClose = useDraftClose(!card, dirty && !checkedPlan, busy, close);
 
   const fieldLabels: Record<string, string> = {
     name: t('aiOps.name'), objective: t('aiOps.objective'), targetIds: t(type === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts'),
     networkTargets: t('aiOps.planView.networkTargets'), probeIds: t('aiOps.planView.networkChecks'),
     bindings: t('aiOps.probeBindings'), notifyChannels: t('monitor.notifyChannels'),
   };
-  const focusField = (name: FieldName) => {
+  const revealField = (name: FieldName) => {
     const field = Array.isArray(name) ? name[0] : name;
-    if (field === 'notifyChannels' && advancedSection.current) advancedSection.current.open = true;
-    if ((field === 'bindings' || field === 'networkTargets' && !primaryAddress || field === 'probeIds' && !primaryMonitor)
-      && legacySection.current) {
-      if (advancedSection.current) advancedSection.current.open = true;
-      legacySection.current.open = true;
+    const nested = field === 'bindings' || field === 'probeIds' && !primaryMonitor;
+    if (advancedSection.current && (nested || field === 'notifyChannels' || field === 'networkTargets' && !primaryAddress)) {
+      advancedSection.current.open = true;
+      setAdvanced(true);
     }
+    if (nested && legacySection.current) legacySection.current.open = true;
+  };
+  const focusField = (name: FieldName) => {
+    revealField(name);
     requestAnimationFrame(() => form.scrollToField(name, { focus: true }));
   };
   const showFieldError = (name: FieldName, errorMessage: string) => {
+    revealField(name);
     form.setFields([{ name, errors: [errorMessage] }]);
     setError({ message: t('opsPlanForm.invalid'), fields: [name] });
   };
@@ -404,6 +417,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const selectCreatedMonitor = (probe: MonitorProbe) => {
     setRetainedMonitors(previous => [...previous, probe]);
     form.setFieldValue('probeIds', [...(form.getFieldValue('probeIds') ?? []), probe.id]);
+    draftState.refresh();
     probes.reload();
     setCreatingMonitor(false);
     focusField('probeIds');
@@ -514,7 +528,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         else if (code === 'AI_OPS_NOTIFY_CHANNELS_INVALID') showFieldError('notifyChannels', message);
         else if (code === 'AI_OPS_NETWORK_TARGET_INVALID' || code === 'AI_OPS_NETWORK_TARGETS_INVALID') showFieldError('networkTargets', message);
         else if (code === 'AI_OPS_NETWORK_PROBE_NOT_FOUND') showFieldError('probeIds', message);
-        else if (code === 'AI_OPS_TARGET_LIMIT') showFieldError('targetIds', t('opsPlanForm.limit'));
+        else if (code === 'AI_OPS_TARGET_LIMIT') showFieldError(type !== 'network' ? 'targetIds'
+          : primaryAddress ? 'networkTargets' : 'probeIds', t('opsPlanForm.limit'));
         else if (code === 'AI_OPS_HOST_UNAVAILABLE' || code === 'AI_OPS_CLUSTER_NOT_FOUND') {
           targetCatalog.reload();
           showFieldError('targetIds', message);
@@ -614,6 +629,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       {!card && !plan && <Button size="small" type="link" disabled={checkingSave || saving} onClick={() => {
         submission.startNew();
         form.setFieldValue('autoApproveLevels', []);
+        draftState.refresh();
         setUnconfirmed(undefined);
         setCheckedPlan(undefined);
         setCheckError(false);
@@ -625,10 +641,14 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const fields = <Form form={form} name={formName} layout="vertical" className="ops-form" disabled={disabled}
       initialValues={initial} onFinish={submit}
       onFinishFailed={({ errorFields, outOfDate }) => {
-        if (!outOfDate) setError({ message: t('opsPlanForm.invalid'), fields: errorFields.map(field => field.name) });
+        if (outOfDate) return;
+        const fields = errorFields.map(field => field.name);
+        fields.forEach(revealField);
+        setError({ message: t('opsPlanForm.invalid'), fields });
       }}
       onValuesChange={(changed: Partial<PlanFields>) => {
         if (changed.targetType) switchScope(changed.targetType);
+        draftState.refresh();
         if (error) setError(undefined);
         if (!('autoApproveLevels' in changed)) editCard(modelSelection,
           'targetIds' in changed || 'targetType' in changed || 'networkTargets' in changed);
@@ -709,6 +729,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         action={<Button size="small" onClick={() => focusField('notifyChannels')}>{t('common.edit')}</Button>} />}
       <details ref={advancedSection} className="ops-raw ops-advanced" onToggle={event => setAdvanced(event.currentTarget.open)}>
         <summary>{t('settingsDialog.advanced')}</summary>
+        {legacyAddresses && !primaryAddress && <div hidden={!advanced}>{networkAddress}</div>}
         {legacyMonitors && !primaryMonitor && <details ref={legacySection}
           className="ops-raw ops-existing-monitors">
           <summary>{t('aiOps.linkNetworkMonitors')}</summary>
@@ -750,10 +771,10 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         onClick={() => form.submit()}>{t(saveLabel)}</Button>
     </div>
   </div>;
-  return <><Modal open className="ops-editor ops-plan-modal" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={close} onOk={() => form.submit()}
-    okText={t(saveLabel)} cancelText={t('common.cancel')} confirmLoading={saving} closable={!saving} cancelButtonProps={{ disabled: saving }}
-    okButtonProps={{ disabled: saveBlocked }} footer={buttons => <>{recovery}{buttons}</>}
-    mask={{ closable: !saving && !creatingMonitor }} keyboard={!saving && !creatingMonitor} width="min(640px, calc(100vw - 24px))">
+  return <><Modal open className="ops-editor ops-plan-modal" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={requestClose} onOk={() => form.submit()}
+    okText={t(saveLabel)} cancelText={t('common.cancel')} confirmLoading={saving} closable={!busy} cancelButtonProps={{ disabled: busy }}
+    okButtonProps={{ disabled: saveBlocked || creatingMonitor }} footer={buttons => <>{recovery}{buttons}</>}
+    mask={{ closable: !busy }} keyboard={!busy} width="min(640px, calc(100vw - 24px))">
     {fields}
   </Modal>
     {creatingMonitor && <MonitorProbeEditor networkOnly probes={networkMonitors} onClose={closeMonitorEditor} onSaved={selectCreatedMonitor} />}

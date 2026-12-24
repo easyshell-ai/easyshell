@@ -1,15 +1,20 @@
 import { useRef, useState } from 'react';
-import { Alert, Button, Form, Input, InputNumber, Modal, Select } from 'antd';
+import { Alert, Button, Form, Input, InputNumber, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { createPassiveMonitor, getPassiveTargets, type PassiveInput } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { monitorError } from './monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
+import FormModal from '../../components/form/FormModal';
+import { useOpsDraft } from '../ai/ai-opsDraft';
+
+const initial = { targetType: 'agent', metric: 'cpu_percent', intervalSeconds: 60, aggregation: 'ANY' };
 
 export default function PassiveEditor({ close, saved }: { close: () => void; saved: (id: number) => void }) {
   const { t } = useTranslation();
   const targets = useOpsResource(getPassiveTargets);
   const [form] = Form.useForm<PassiveInput>();
+  const draft = useOpsDraft(form, initial);
   const cluster = Form.useWatch('targetType', form) === 'cluster';
   const options = cluster ? targets.data?.clusters : targets.data?.agents;
   const [saving, setSaving] = useState(false);
@@ -33,17 +38,21 @@ export default function PassiveEditor({ close, saved }: { close: () => void; sav
       setSaving(false);
     }
   };
-  return <Modal open title={t('monitorRules.createPassive')} onCancel={() => { if (!pending.current) close(); }}
-    okText={t('common.create')} confirmLoading={saving} onOk={() => form.submit()}
-    cancelButtonProps={{ disabled: saving }} okButtonProps={{ disabled: !options?.length || targets.error }}>
+  return <FormModal open title={t('monitorRules.createPassive')} onCancel={() => { if (!pending.current) close(); }}
+    okText={t('common.create')} busy={saving} dirty={draft.dirty} onOk={() => form.submit()}
+    okButtonProps={{ disabled: !options?.length || targets.error }}>
     <Form name="passive" layout="vertical" form={form} onFinish={submit} disabled={saving}
-      initialValues={{ targetType: 'agent', metric: 'cpu_percent', intervalSeconds: 60, aggregation: 'ANY' }}>
+      initialValues={initial} scrollToFirstError={{ focus: true }} onValuesChange={changed => {
+        if ('targetType' in changed) form.resetFields(['targetId']);
+        draft.refresh();
+        setError('');
+      }}>
       <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true, whitespace: true }]}>
         <Input maxLength={128} />
       </Form.Item>
       <div className="monitor-form-grid">
         <Form.Item name="targetType" label={t('aiOps.targetType')}>
-          <Select onChange={() => form.resetFields(['targetId'])} options={[
+          <Select options={[
             { value: 'agent', label: t('aiOps.scope.HOST') }, { value: 'cluster', label: t('aiOps.scope.CLUSTER') },
           ]} />
         </Form.Item>
@@ -67,5 +76,5 @@ export default function PassiveEditor({ close, saved }: { close: () => void; sav
       {options?.length === 0 && <Alert showIcon type="info" title={t('aiOps.noResources')} />}
       {error && <Alert type="error" showIcon title={error} />}
     </Form>
-  </Modal>;
+  </FormModal>;
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { ConfigProvider } from 'antd';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import type { MonitorPageData, MonitorProbe, MonitorRow, RuleView } from '../../api/monitor';
@@ -8,6 +9,7 @@ import { loadLocale } from '../../i18n/localeResources';
 import { monitorProbePath, monitorTriggerPath } from '../../router/paths';
 import MonitorPage from './index';
 import MonitorProbeEditor from './MonitorProbeEditor';
+import TriggerEditor from './TriggerEditor';
 import { planReturnPath, readMonitorQuery, readMonitorReturn } from './monitorLocation';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }));
@@ -228,6 +230,21 @@ it('edits one condition with both locks, preserving destinations and the request
   expect(http.post).not.toHaveBeenCalled();
 });
 
+it('focuses a missing trigger destination and clears the error when a plan is selected', async () => {
+  render(<I18nextProvider i18n={i18n}><ConfigProvider theme={{ token: { motion: false } }}>
+    <TriggerEditor row={row} rule={{ ...rule, subscriptions: [] }} plans={page.plans} close={vi.fn()} saved={vi.fn()} />
+  </ConfigProvider></I18nextProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const error = i18n.t('monitorRules.chooseDestination');
+  await screen.findByText(error);
+  const channels = screen.getByRole('combobox', { name: i18n.t('monitor.notifyChannels') });
+  await waitFor(() => expect(document.activeElement).toBe(channels));
+  expect(http.put).not.toHaveBeenCalled();
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: i18n.t('aiOps.plans') }));
+  fireEvent.click(await screen.findByText(/Production/, { selector: '.ant-select-item-option-content' }));
+  await waitFor(() => expect(screen.queryByText(error)).toBeNull());
+});
+
 it('requires explicit Shell consent and creates a notification rule without loading the script or scheduling another probe', async () => {
   http.get.mockResolvedValueOnce(ok({ ...page, items: [{ ...row, shellAllowed: false, rules: [], ruleCount: 0, planCount: 0 }] }));
   http.post.mockResolvedValueOnce(ok(55));
@@ -441,11 +458,55 @@ const webProbe: MonitorProbe = {
   nextRunAt: null, createdBy: 1, createdAt: at, updatedAt: at,
 };
 
-function editMonitor(probe?: MonitorProbe) {
-  render(<I18nextProvider i18n={i18n}><MonitorProbeEditor networkOnly probe={probe}
-    onClose={vi.fn()} onSaved={vi.fn()} /></I18nextProvider>);
+function editMonitor(probe?: MonitorProbe, onClose = vi.fn()) {
+  render(<I18nextProvider i18n={i18n}><ConfigProvider theme={{ token: { motion: false } }}>
+    <MonitorProbeEditor networkOnly probe={probe} onClose={onClose} onSaved={vi.fn()} />
+  </ConfigProvider></I18nextProvider>);
   return within(screen.getByRole('dialog'));
 }
+
+it('only guards actual probe edits and reveals hidden retention errors on submission', async () => {
+  const close = vi.fn();
+  const editor = editMonitor(webProbe, close);
+  const advanced = editor.getByText('Advanced');
+  fireEvent.click(advanced);
+  const days = editor.getByLabelText<HTMLInputElement>(i18n.t('aiOps.retentionDays'));
+  const original = days.value;
+  fireEvent.change(days, { target: { value: '' } });
+  fireEvent.click(advanced);
+  expect(advanced.closest('details')?.open).toBe(false);
+  fireEvent.click(editor.getByRole('button', { name: 'OK' }));
+  await waitFor(() => expect(document.activeElement).toBe(days));
+  expect(advanced.closest('details')?.open).toBe(true);
+  fireEvent.click(editor.getByRole('button', { name: 'Cancel' }));
+  const prompt = (await screen.findByText(i18n.t('script.unsavedBody'))).closest<HTMLElement>('[role=dialog]')!;
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(within(prompt).getByText('Cancel'));
+  await waitFor(() => expect(screen.queryByText(i18n.t('script.unsavedBody'))).toBeNull());
+  fireEvent.change(days, { target: { value: original } });
+  fireEvent.click(editor.getByRole('button', { name: 'Cancel' }));
+  expect(close).toHaveBeenCalledOnce();
+  expect(http.put).not.toHaveBeenCalled();
+});
+
+it('keeps a probe edit locked during the preflight version check and accepts a successful save directly', async () => {
+  let resolve!: (response: ReturnType<typeof ok>) => void;
+  http.get.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  http.put.mockResolvedValue(ok(webProbe));
+  const close = vi.fn();
+  const saved = vi.fn();
+  render(<I18nextProvider i18n={i18n}><MonitorProbeEditor probe={webProbe} onClose={close} onSaved={saved} /></I18nextProvider>);
+  const editor = within(screen.getByRole('dialog'));
+  fireEvent.change(editor.getByLabelText('Name'), { target: { value: 'Edited' } });
+  fireEvent.click(editor.getByRole('button', { name: 'OK' }));
+  await waitFor(() => expect(http.get).toHaveBeenCalledOnce());
+  expect(editor.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', keyCode: 27 });
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => resolve(ok(webProbe)));
+  await waitFor(() => expect(saved).toHaveBeenCalledExactlyOnceWith(webProbe));
+  expect(screen.queryByText(i18n.t('script.unsavedTitle'))).toBeNull();
+});
 
 it('keeps creation enabled by default and uses cold HTTP connections unless explicitly changed', async () => {
   http.post.mockResolvedValue(ok(webProbe));

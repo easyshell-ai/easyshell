@@ -786,6 +786,8 @@ it('keeps a lost pause editable until a retry is confirmed by reading the update
   expect(saveOpsPlan).toHaveBeenCalledTimes(2);
   expect(getOpsPlan).toHaveBeenCalledTimes(2);
   expect(submit.disabled).toBe(true);
+  fireEvent.click(dialog.getByRole('button', { name: 'common.cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('saves a name edit while setup waits without requiring a working model or opening a new conversation', async () => {
@@ -1372,6 +1374,34 @@ it('lets an operator bind a cache rule with the correct unit to an existing rule
   await waitFor(() => expect(saveOpsRule).toHaveBeenCalledWith(4, expect.objectContaining({
     collector: 'DOCKER_BUILD_CACHE_RECLAIMABLE_GIB', threshold: 250, relatedRuleId: 3,
   }), 5));
+});
+
+it('reopens an invalid advanced timeout and keeps an edited custom collector stopped', async () => {
+  vi.mocked(listOpsCollectors).mockResolvedValue(ok([{ id: 'CUSTOM_SHELL', unit: '' }]));
+  vi.mocked(saveOpsRule).mockResolvedValue(ok(rule));
+  render(<MemoryRouter><OpsRules planId={4} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.newRule' }));
+  await choose('aiOps.collector', 'aiOps.collectors.CUSTOM_SHELL');
+  const script = await screen.findByRole('textbox', { name: 'task.scriptContent' });
+  const enabled = screen.getByRole('switch', { name: 'monitor.enabled' });
+  expect(enabled.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(enabled);
+  fireEvent.change(script, { target: { value: 'printf 42' } });
+  expect(enabled.getAttribute('aria-checked')).toBe('false');
+  const advanced = screen.getByText('settingsDialog.advanced');
+  fireEvent.click(advanced);
+  const timeout = screen.getByLabelText('monitor.timeout');
+  fireEvent.change(timeout, { target: { value: '' } });
+  fireEvent.click(advanced);
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  await waitFor(() => expect(document.activeElement).toBe(timeout));
+  expect(advanced.closest('details')?.open).toBe(true);
+  expect(saveOpsRule).not.toHaveBeenCalled();
+  fireEvent.change(timeout, { target: { value: '8' } });
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  await waitFor(() => expect(saveOpsRule).toHaveBeenCalledExactlyOnceWith(4, expect.objectContaining({
+    collector: 'CUSTOM_SHELL', enabled: false, timeoutSeconds: 8, scriptContent: 'printf 42',
+  }), undefined));
 });
 
 it('creates a built-in monitoring rule without asking for a name or advanced settings', async () => {

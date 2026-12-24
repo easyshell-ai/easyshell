@@ -1,4 +1,5 @@
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Modal } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { BusinessFormProps, DraftFields } from '../../api/businessDrafts';
@@ -325,6 +326,36 @@ it('keeps the plan defaults, notification edits and network-only scope without s
     name: 'Watch CPU', objective: 'Watch CPU', targetType: null, targetIds: [], networkTargets: [address], probeIds: [],
     enabled: true, autoConfigure: true, notifyChannels: ['inapp', 'slack'], notifyCompleted: true,
   });
+});
+
+it('protects a model-only change and closes without confirmation after reverting it', async () => {
+  const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({ destroy: vi.fn(), update: vi.fn() }));
+  const close = vi.fn();
+  render(<MemoryRouter><OpsPlanEditor plan={plan} close={close} saved={vi.fn()} /></MemoryRouter>);
+  fireEvent.click(screen.getByText('workspace.reasoningEffort.high'));
+  fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  act(() => { confirm.mock.calls[0][0].onCancel?.(); });
+  fireEvent.click(screen.getByText('workspace.reasoningEffort.default'));
+  fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+  expect(close).toHaveBeenCalledTimes(1);
+  confirm.mockRestore();
+});
+
+it('reveals retained website addresses and focuses the invalid field from the plan summary', async () => {
+  http.put.mockResolvedValueOnce({ code: 400, errorCode: 'AI_OPS_NETWORK_TARGET_INVALID' });
+  render(<MemoryRouter><OpsPlanEditor plan={{ ...plan, networkTargets: ['https://old.example'] }}
+    close={vi.fn()} saved={vi.fn()} /></MemoryRouter>);
+  const advanced = screen.getByText('settingsDialog.advanced').closest('details');
+  expect(advanced?.open).toBe(false);
+  fireEvent.click(submitButton());
+  const link = await screen.findByRole('link', { name: 'aiOps.planView.networkTargets' });
+  expect(advanced?.open).toBe(true);
+  fireEvent.click(link);
+  const field = screen.getByRole('combobox', { name: 'aiOps.planView.networkTargets' });
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  expect(http.put.mock.calls[0][1].networkTargets).toEqual(['https://old.example']);
 });
 
 it('keeps in-app notices visible in the modal even when the saved channel list is empty', async () => {

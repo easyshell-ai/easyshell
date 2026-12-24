@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Alert, AutoComplete, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography, message } from 'antd';
+import { Alert, AutoComplete, Form, Input, InputNumber, Select, Switch, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { monitorError } from './monitorError';
 import { createMonitorProbe, getMonitorProbe, updateMonitorProbe, type MonitorProbe, type MonitorProbeInput } from '../../api/monitor';
@@ -8,6 +8,8 @@ import { maskChatSecrets } from '../../utils/chatDisplay';
 import { RetentionFields } from './RetentionSettings';
 import { activeKinds, readProbeJson } from './probeFields';
 import OpsFormField from '../ai/OpsFormField';
+import { useOpsDraft } from '../ai/ai-opsDraft';
+import FormModal from '../../components/form/FormModal';
 import './monitor.css';
 
 interface MonitorProbeEditorProps {
@@ -74,7 +76,9 @@ function ProbeEditorForm({ probe, networkOnly = false, hosts = [], probes = [], 
   const { t } = useTranslation();
   const [form] = Form.useForm<ProbeFields>();
   const [initialValues] = useState(() => probeFields(probe, networkOnly));
+  const draft = useOpsDraft(form, initialValues);
   const kind = Form.useWatch('kind', form) ?? initialValues.kind;
+  const interval = Form.useWatch('intervalSeconds', form);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
   const advanced = useRef<HTMLDetailsElement>(null);
@@ -154,49 +158,55 @@ function ProbeEditorForm({ probe, networkOnly = false, hosts = [], probes = [], 
     }
   };
 
-  return <Modal open title={t(probe ? 'monitor.edit' : 'monitor.create')} width="min(640px, calc(100vw - 24px))"
-    onCancel={() => { if (!pending.current) onClose(); }} onOk={() => form.submit()} confirmLoading={saving}
-    closable={!saving} keyboard={!saving} mask={{ closable: !saving }} cancelButtonProps={{ disabled: saving }}
+  return <FormModal open title={t(probe ? 'monitor.edit' : 'monitor.create')} width="min(640px, calc(100vw - 24px))"
+    onCancel={() => { if (!pending.current) onClose(); }} onOk={() => form.submit()} busy={saving} dirty={draft.dirty}
     okButtonProps={{ disabled: unavailable }}>
     {unavailable ? <Alert showIcon type="warning" title={t('aiOps.referenceUnavailable')} /> :
       <Form name="monitorProbe" form={form} layout="vertical" initialValues={initialValues} onFinish={submit} disabled={saving}
-        onFinishFailed={({ errorFields: [first] }) => {
+        onValuesChange={draft.refresh}
+        onFinishFailed={({ errorFields }) => {
+          const [first] = errorFields;
           if (!first) return;
-          if (advanced.current?.querySelector(`[id="monitorProbe_${first.name.join('_')}"]`)) advanced.current.open = true;
+          if (advanced.current && errorFields.some(({ name }) => advanced.current?.contains(document.getElementById(`monitorProbe_${name.join('_')}`)))) {
+            advanced.current.open = true;
+          }
           requestAnimationFrame(() => form.scrollToField(first.name, { focus: true }));
         }}>
-        <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true }]}><Input maxLength={128} /></Form.Item>
         <div className="monitor-form-grid">
+          <Form.Item name="name" label={t('monitor.name')} rules={[{ required: true, whitespace: true }]}><Input maxLength={128} /></Form.Item>
           <Form.Item name="kind" label={t('monitor.kindLabel')} rules={[{ required: true }]}>
-            <Select disabled={!!probe} options={allowedKinds.map(value => ({ value, label: t(`monitor.kind.${value}`) }))} />
+            <Select disabled={saving || !!probe} options={allowedKinds.map(value => ({ value, label: t(`monitor.kind.${value}`) }))} />
           </Form.Item>
-          {!probe && <Form.Item name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>}
         </div>
         {kind === 'SHELL' ? <>
            <OpsFormField name="targetAgentId" fieldId="monitorProbe_targetAgentId" label={t('monitor.agent')}
              rules={[{ required: true }]} hint={t('monitor.agentHint')}>
-             <Select showSearch optionFilterProp="label" options={hostOptions} placeholder={t('monitor.agentPlaceholder')} />
+             <Select showSearch={{ optionFilterProp: 'label' }} options={hostOptions} placeholder={t('monitor.agentPlaceholder')} />
            </OpsFormField>
            <OpsFormField name="scriptContent" fieldId="monitorProbe_scriptContent" label={t('monitor.script')}
-             rules={[{ required: true }]} hint={t('monitor.scriptHint')}>
-             <Input.TextArea rows={7} />
+             rules={[{ required: true, whitespace: true }]} hint={t('monitor.scriptHint')}>
+             <Input.TextArea className="es-form-code" autoSize={{ minRows: 7, maxRows: 14 }}
+               spellCheck={false} autoCapitalize="off" autoCorrect="off" />
            </OpsFormField>
           {fixedMetrics ? <Form.Item label={t('monitor.contract')}>
             <pre className="monitor-code">{maskChatSecrets(probe?.resultContractJson ?? '')}</pre>
-          </Form.Item> : <Space size={12} wrap>
+          </Form.Item> : <div className="monitor-form-grid">
             <Form.Item name="metricKey" label={t('monitor.metricKey')} rules={[{ required: true }]}>
-              <Input placeholder="download_mbps" style={{ width: 180 }} />
+              <Input placeholder="download_mbps" />
             </Form.Item>
-            <Form.Item name="metricUnit" label={t('monitor.metricUnit')}><Input placeholder="Mbps" style={{ width: 100 }} /></Form.Item>
-          </Space>}
+            <Form.Item name="metricUnit" label={t('monitor.metricUnit')}><Input placeholder="Mbps" /></Form.Item>
+          </div>}
         </> : <>
            <OpsFormField name="target" fieldId="monitorProbe_target" label={t('monitor.target')}
              rules={[{ required: true }]} hint={t('monitor.targetHint')}>
              <AutoComplete options={targetOptions} placeholder="baidu.com / https://www.baidu.com" />
            </OpsFormField>
          </>}
+         {!probe && <Form.Item className="es-form-toggle" name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>}
          <details ref={advanced} className="ops-raw ops-advanced">
-           <summary>{t('settingsDialog.advanced')}</summary>
+           <summary><span>{t('settingsDialog.advanced')}</span>
+             {interval > 0 && <> · {t('aiOps.planView.frequency', { seconds: interval })}</>}
+           </summary>
            <div className="monitor-form-grid">
              <Form.Item name="intervalSeconds" label={t('monitor.interval')} rules={[{ required: true, type: 'integer', min: 5, max: 86400 }]}>
                <InputNumber min={5} max={86400} suffix="s" style={{ width: '100%' }} />
@@ -206,10 +216,10 @@ function ProbeEditorForm({ probe, networkOnly = false, hosts = [], probes = [], 
              </Form.Item>
            </div>
            {kind === 'PING' && <Form.Item name="count" label={t('monitor.pingCount')}><InputNumber min={1} max={20} /></Form.Item>}
-          {kind === 'TCP' && <Space size={12} wrap>
+          {kind === 'TCP' && <div className="monitor-form-grid">
             <Form.Item name="port" label={t('monitor.port')}><InputNumber min={1} max={65535} /></Form.Item>
             <Form.Item name="attempts" label={t('monitor.attempts')}><InputNumber min={1} max={10} /></Form.Item>
-          </Space>}
+          </div>}
           {kind === 'HTTP' && <Form.Item name="expectedStatus" label={t('monitor.expectedStatus')}><InputNumber min={100} max={599} /></Form.Item>}
            {kind === 'BANDWIDTH' && <Form.Item name="maxBytesMb" label={t('monitor.maxBytes')}><InputNumber min={1} max={100} suffix="MB" /></Form.Item>}
            {(kind === 'HTTP' || kind === 'BANDWIDTH') && !probe?.managed && <Form.Item name="connectionMode" label={t('monitorRules.connection')}>
@@ -221,7 +231,7 @@ function ProbeEditorForm({ probe, networkOnly = false, hosts = [], probes = [], 
            <RetentionFields />
          </details>
       </Form>}
-  </Modal>;
+  </FormModal>;
 }
 
 export default function MonitorProbeEditor(props: MonitorProbeEditorProps) {

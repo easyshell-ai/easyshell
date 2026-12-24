@@ -11,10 +11,12 @@ import {
 } from '../../api/aiOps';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import HelpTip from '../../components/common/HelpTip';
+import { useDraftClose } from '../../components/form/useDraftClose';
 import { chatSessionPath, monitorProbePath, opsPlanRulePath, selectPlanRule, MONITOR_RULES_PATH } from '../../router/paths';
 import type { ApiResponse } from '../../types';
 import { opsCollectorUnit, opsComparator, opsComparators } from './opsPresentation';
 import OpsFormField from './OpsFormField';
+import { useOpsDraft } from './ai-opsDraft';
 import OpsTriggerTable, { InactiveReason, Sample } from './OpsTriggerTable';
 import OpsSourceEditor from './OpsSourceEditor';
 import { planTriggerRows, type HostTemplate, type PlanBinding, type PlanSources, type PlanTrigger } from './planTriggers';
@@ -34,6 +36,8 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<OpsRuleInput>();
+  const [initial] = useState(() => rule ? { ...rule, reason: undefined, metricUnit: rule.unit } : draft ?? defaultRule);
+  const draftState = useOpsDraft(form, initial);
   const catalog = useOpsResource(listOpsCollectors);
   const collector = Form.useWatch('collector', form) ?? rule?.collector ?? defaultRule.collector;
   const agentId = Form.useWatch('agentId', form) ?? rule?.agentId;
@@ -43,6 +47,8 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
   const metricUnit = Form.useWatch('metricUnit', form);
   const advanced = useRef<HTMLDetailsElement>(null);
   const [checkingSave, setCheckingSave] = useState(false);
+  const busy = saving || checkingSave;
+  const requestClose = useDraftClose(true, draftState.dirty, busy, close);
   const [matches, setMatches] = useState<OpsRule[]>();
   const [checkError, setCheckError] = useState(false);
   const roots = rules.filter(item => item.id !== rule?.id && !item.deleted && item.relatedRuleId == null
@@ -65,9 +71,10 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
       setCheckingSave(false);
     }
   };
-  return <Modal open className="ops-editor" title={t(rule ? 'aiOps.editRule' : 'aiOps.newRule')} onCancel={close} onOk={() => form.submit()}
+  return <Modal open className="ops-editor" title={t(rule ? 'aiOps.editRule' : 'aiOps.newRule')} onCancel={requestClose} onOk={() => form.submit()}
     width="min(560px, calc(100vw - 24px))" okText={t('common.save')} cancelText={t('common.cancel')} confirmLoading={saving}
-    okButtonProps={{ disabled: !current || !!unconfirmed }} cancelButtonProps={{ disabled: saving }}
+    closable={!busy} keyboard={!busy} mask={{ closable: !busy }}
+    okButtonProps={{ disabled: !current || !!unconfirmed }} cancelButtonProps={{ disabled: busy }}
     footer={buttons => <>
       {unconfirmed && <Alert className="ops-form-error" type="warning" showIcon title={t('aiOps.saveOutcomeUnknown')}
         action={<Button size="small" loading={checkingSave} onClick={() => void checkSave()}>{t('aiOps.checkSave')}</Button>}
@@ -79,11 +86,19 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
           }}>{t('common.edit')}</Button></>)} />}
       {buttons}
     </>}>
-    <Form form={form} className="ops-form" layout="vertical" disabled={saving}
-      initialValues={rule ? { ...rule, reason: undefined, metricUnit: rule.unit } : draft ?? defaultRule}
-      onFinishFailed={({ errorFields: [first] }) => {
+    <Form form={form} className="ops-form" layout="vertical" disabled={saving || !!unconfirmed}
+      initialValues={initial}
+      onValuesChange={(changed: Partial<OpsRuleInput>) => {
+        if ('agentId' in changed) form.setFieldValue('relatedRuleId', undefined);
+        if (changed.collector === CUSTOM_SHELL || 'scriptContent' in changed || 'metricUnit' in changed) form.setFieldValue('enabled', false);
+        draftState.refresh();
+      }}
+      onFinishFailed={({ errorFields }) => {
+        const [first] = errorFields;
         if (!first) return;
-        if (advanced.current?.querySelector(`[id="${first.name.join('_')}"]`)) advanced.current.open = true;
+        if (advanced.current && errorFields.some(({ name }) => advanced.current?.contains(document.getElementById(name.join('_'))))) {
+          advanced.current.open = true;
+        }
         requestAnimationFrame(() => form.scrollToField(first.name, { focus: true }));
       }}
       onFinish={values => {
@@ -96,21 +111,18 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
       {catalog.error && <Alert showIcon type="warning" title={t('aiOps.planView.catalogUnavailable')}
         action={<Button size="small" onClick={catalog.reload}>{t('common.retry')}</Button>} />}
       {!rule && (!!hostOptions.length || !!draft?.agentId) && <Form.Item name="agentId" label={t('aiOps.executionHost')}>
-        <Select allowClear placeholder={t('aiOps.allHosts')} options={hostOptions}
-          onChange={() => form.setFieldValue('relatedRuleId', undefined)} />
+        <Select allowClear placeholder={t('aiOps.allHosts')} options={hostOptions} />
       </Form.Item>}
       <Form.Item name="collector" label={t('aiOps.collector')} rules={[{ required: true }]}>
-        <Select loading={catalog.loading} onChange={key => {
-          if (key === CUSTOM_SHELL) form.setFieldValue('enabled', false);
-        }} options={collectors.map(item => ({
+        <Select loading={catalog.loading} options={collectors.map(item => ({
           value: item.id, label: t(`aiOps.collectors.${item.id}`, { defaultValue: item.id }),
         }))} />
       </Form.Item>
       {custom && <OpsFormField name="scriptContent" label={t('task.scriptContent')}
           hint={t('aiOps.planView.customShellHint')}
           rules={[{ required: true, whitespace: true }]}>
-          <Input.TextArea rows={4} maxLength={16384} placeholder={"awk 'NR == 1 { print $1 / 3600 }' /proc/uptime"}
-            onChange={() => form.setFieldValue('enabled', false)} />
+          <Input.TextArea className="es-form-code" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+            autoSize={{ minRows: 4, maxRows: 12 }} maxLength={16384} placeholder={"awk 'NR == 1 { print $1 / 3600 }' /proc/uptime"} />
         </OpsFormField>}
       <div className="ops-fields">
         <Form.Item name="comparator" label={t('monitor.alertComparator')} rules={[{ required: true }]}>
@@ -132,7 +144,7 @@ function RuleEditor({ rule, rules, draft, hostOptions, save, close, saving, unco
           <Input maxLength={128} />
         </Form.Item>
         {custom && <Form.Item name="metricUnit" label={t('monitor.metricUnit')}>
-          <Input maxLength={32} onChange={() => form.setFieldValue('enabled', false)} />
+          <Input maxLength={32} />
         </Form.Item>}
         <Form.Item name="timeoutSeconds" label={t('monitor.timeout')} rules={[{ required: true, type: 'integer', min: 1, max: 120 }]}>
           <InputNumber min={1} max={120} suffix={t('common.seconds')} />
