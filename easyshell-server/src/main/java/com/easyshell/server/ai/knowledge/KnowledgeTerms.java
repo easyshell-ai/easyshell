@@ -6,13 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /** Small deterministic query expansion. Never tokenize a host, path or version into unrelated numbers. */
 final class KnowledgeTerms {
-    private static final Pattern TOKEN = Pattern.compile(
-            "[\\p{IsHan}]+|/?[a-z0-9_]+(?:[./:@_-]+[a-z0-9_]+)*|[\\p{L}\\p{N}]{2,}");
-    private static final Pattern IDENTIFIER = Pattern.compile("(?=.*[0-9./:@_-])/?[a-z0-9_]+(?:[./:@_-]+[a-z0-9_]+)*");
     private static final List<List<String>> ALIASES = List.of(
             List.of("k8s", "kubernetes"), List.of("pg", "pgsql", "postgres", "postgresql"),
             List.of("gateway", "网关"), List.of("upstream", "上游"), List.of("certificate", "证书"),
@@ -35,12 +31,25 @@ final class KnowledgeTerms {
         String full = normalize(query).strip();
         var tokens = new LinkedHashMap<String, Term>();
         var pairs = new ArrayList<String>();
-        var matcher = TOKEN.matcher(full);
-        while (matcher.find()) {
-            String token = matcher.group();
-            if (token.codePointCount(0, token.length()) < 2 || COMMON.contains(token)) continue;
-            boolean han = Character.UnicodeScript.of(token.codePointAt(0)) == Character.UnicodeScript.HAN;
-            if (!han || token.codePointCount(0, token.length()) <= 4) add(tokens, token, 3);
+        for (int start = 0, end; start < full.length(); start = end) {
+            int first = full.codePointAt(start);
+            boolean han = isHan(first);
+            end = asciiEnd(full, start);
+            if (end == start) {
+                end += Character.charCount(first);
+                if (!han && !letterOrNumber(first)) continue;
+                while (end < full.length()) {
+                    int cp = full.codePointAt(end);
+                    boolean member = han ? isHan(cp) : letterOrNumber(cp);
+                    if (!member) break;
+                    end += Character.charCount(cp);
+                }
+            }
+            int length = full.codePointCount(start, end);
+            if (length < 2) continue;
+            String token = full.substring(start, end);
+            if (COMMON.contains(token)) continue;
+            if (!han || length <= 4) add(tokens, token, 3);
             if (han) {
                 for (var group : ALIASES) {
                     for (String alias : group) if (token.contains(alias)) add(tokens, alias, 3);
@@ -58,10 +67,33 @@ final class KnowledgeTerms {
                 .limit(20).toList();
     }
 
+    private static boolean isHan(int cp) {
+        return Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN;
+    }
+
+    private static boolean letterOrNumber(int cp) {
+        return Character.isLetterOrDigit(cp) || Character.getType(cp) == Character.LETTER_NUMBER
+                || Character.getType(cp) == Character.OTHER_NUMBER;
+    }
+
+    /** Allow a leading slash and internal separators, but end at the last word character. */
+    private static int asciiEnd(String text, int start) {
+        int first = text.charAt(start) == '/' ? start + 1 : start;
+        if (first == text.length() || !word(text.charAt(first))) return start;
+        int end = first + 1;
+        for (int i = end; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (word(c)) end = i + 1;
+            else if ("./:@-".indexOf(c) < 0) break;
+        }
+        return end;
+    }
+
     private static void add(LinkedHashMap<String, Term> tokens, String token, int weight) {
         if (tokens.containsKey(token)) return;
         List<String> group = ALIASES.stream().filter(g -> g.contains(token)).findFirst().orElse(List.of(token));
-        boolean exact = group.size() == 1 && IDENTIFIER.matcher(token).matches();
+        boolean exact = group.size() == 1 && asciiEnd(token, 0) == token.length()
+                && token.chars().anyMatch(c -> c < 'a' || c > 'z');
         tokens.put(token, new Term(group, exact ? 12 : weight, exact));
     }
 
