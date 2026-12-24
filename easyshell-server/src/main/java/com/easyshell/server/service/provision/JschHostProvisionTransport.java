@@ -11,7 +11,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
 
-/** Fresh-only installer and read-only inspector. Never adopts a pre-existing installation. */
+/** Inspect, install or explicitly replace an Agent over a pinned SSH connection. */
 @Component
 public class JschHostProvisionTransport implements HostProvisionTransport {
     static final String ROOT="/opt/easyshell";
@@ -83,10 +83,8 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 return managed(session,context,hostKey,binary);
             }
             boolean existing=existing(session,context);
-            if (existing) {
-                String blocker = takeoverBlocker(session, context);
-                if (blocker != null) return new Result("BLOCKED_EXISTING_INSTALLATION", blocker);
-            }
+            var layout = existing ? takeoverLayout(session, context) : Layout.PLAIN;
+            if (layout.blocker != null) return new Result("BLOCKED_EXISTING_INSTALLATION", layout.blocker);
             if(inspect){
                 if(existing)return new Result("EXISTING_INSTALLATION","READ_ONLY_INSPECTION_COMPLETE");
                 if(residualPathPresent(session,context))
@@ -104,7 +102,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             byte[] config=bound?boundConfig(context,agentId,nonce)
                     :legacy?legacyConfig(context,agentId,nonce):config(context,agentId,nonce);
             byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
-            if (takeover && existing) takeoverExisting(session, context);
+            if (takeover && existing) takeoverExisting(session, context, layout);
             if (takeover && !existing && residualPathPresent(session, context)) {
                 archiveLegacyBackupOnlyRoot(session, context);
             }
@@ -138,7 +136,9 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                     +fileProof(ROOT+"/configs/agent.yaml",HostAgentArtifacts.sha(config),"600")+fileProof(UNIT,HostAgentArtifacts.sha(unit),"600")
                     +(bound?fileProof(ROOT+"/state/enrollment-token",HostAgentArtifacts.sha(enrollmentToken),"600"):"")
                     +(legacy?fileProof(ROOT+"/state/bootstrap-token",HostAgentArtifacts.sha(bootstrapToken),"600"):"")
-                    +" && "+parents(true)+" && systemctl daemon-reload && systemctl enable easyshell-agent.service && systemctl start easyshell-agent.service",30000);
+                    +" && "+parents(true)+" && systemctl daemon-reload"
+                    +" && test \"$(systemctl show --all -p DropInPaths easyshell-agent.service)\" = DropInPaths="
+                    +" && systemctl enable easyshell-agent.service && systemctl start easyshell-agent.service",30000);
             verifyService(session,context,nonce,binary.sha256());
             // The previous installation stays in its pre-takeover backup until the new
             // Agent has actually registered. Local process verification is not enough.
@@ -159,31 +159,73 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         required(session, context, proof + " && mv -T -- " + ROOT + " " + backup, 10_000);
     }
 
+    private enum Layout {
+        PLAIN(null), LOCAL_OVERRIDES(null), INIT("TAKEOVER_INIT_SCRIPT"),
+        UNSAFE_OVERRIDES("TAKEOVER_SYSTEMD_DROP_IN"), UNVERIFIED("TAKEOVER_LAYOUT_UNVERIFIED");
+
+        final String blocker;
+        Layout(String blocker) { this.blocker = blocker; }
+    }
+
+    // Only archive the Agent's own directory. Never follow links, accept hooks, or move
+    // global/vendor overrides. Output is a state code, not paths or environment values.
     static final String SERVICE_LAYOUT = """
+                local_overrides() (
+                    unit=/etc/systemd/system/easyshell-agent.service
+                    dir=$unit.d
+                    test -f "$unit" && test ! -L "$unit" && test -d "$dir" && test ! -L "$dir" || exit 1
+                    case $(stat -c %u:%a:%h "$unit") in 0:600:1|0:644:1) ;; *) exit 1 ;; esac
+                    case $(stat -c %u:%a "$dir") in 0:700|0:750|0:755) ;; *) exit 1 ;; esac
+                    test "$(systemctl show -p FragmentPath easyshell-agent.service)" = "FragmentPath=$unit" || exit 1
+                    test "$(systemctl show -p NeedDaemonReload easyshell-agent.service)" = NeedDaemonReload=no || exit 1
+                    pid=$(systemctl show -p MainPID easyshell-agent.service) || exit 1
+                    pid=${pid#MainPID=}
+                    case "$pid" in
+                        0) ;;
+                        ''|*[!0-9]*) exit 1 ;;
+                        *) test "$pid" -gt 1 && test "$(readlink "/proc/$pid/exe")" = /opt/easyshell/easyshell-agent || exit 1 ;;
+                    esac
+                    for f in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+                        if test ! -e "$f" && test ! -L "$f"; then continue; fi
+                        case ${f##*/} in .*|*[!A-Za-z0-9_.-]*) exit 1 ;; *.conf) ;; *) exit 1 ;; esac
+                        test -f "$f" && test ! -L "$f" || exit 1
+                        case $(stat -c %u:%a:%h "$f") in 0:600:1|0:640:1|0:644:1) ;; *) exit 1 ;; esac
+                        LC_ALL=C awk '
+                            /^[[:space:]]*($|[#;])/ { next }
+                            /^[[:space:]]*\\[(Unit|Service)\\][[:space:]]*$/ { next }
+                            /^[[:space:]]*(After|Before|Wants|Requires|Environment|EnvironmentFile|Restart|RestartSec)[[:space:]]*=/ { next }
+                            { exit 1 }
+                        ' "$f" || exit 1
+                    done
+                    set -f
+                    for path in ${paths#DropInPaths=}; do
+                        test "${path%/*}" = "$dir" && test -f "$path" || exit 1
+                    done
+                )
                 if test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent; then
                     printf init
-                elif test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d; then
-                    printf dropin
                 else
                     paths=$(systemctl show --all -p DropInPaths easyshell-agent.service) || exit 1
-                    case "$paths" in
-                        DropInPaths=) printf clear ;;
-                        DropInPaths=*) printf dropin ;;
-                        *) exit 1 ;;
-                    esac
+                    case "$paths" in DropInPaths=*) ;; *) exit 1 ;; esac
+                    if test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d; then
+                        if local_overrides; then printf local; else printf dropin; fi
+                    elif test "$paths" = DropInPaths=; then printf clear
+                    else printf dropin; fi
                 fi
                 """;
 
     // Repeat this read-only check on each attempt. An earlier inspection never authorizes a takeover.
-    private String takeoverBlocker(ProvisionSshConnection session, AttemptContext c) throws Exception {
+    private Layout takeoverLayout(ProvisionSshConnection session, AttemptContext c) throws Exception {
         var layout = command(session, c, SERVICE_LAYOUT, 10000);
         if (layout.exit() != 0) throw new ProvisionFailure("UNIT_INSPECTION_FAILED");
-        switch (layout.output().trim()) {
-            case "init": return "TAKEOVER_INIT_SCRIPT";
-            case "dropin": return "TAKEOVER_SYSTEMD_DROP_IN";
-            case "clear": break;
-            default: throw new ProvisionFailure("UNIT_INSPECTION_FAILED");
-        }
+        Layout detected = switch (layout.output().trim()) {
+            case "init" -> Layout.INIT;
+            case "dropin" -> Layout.UNSAFE_OVERRIDES;
+            case "local" -> Layout.LOCAL_OVERRIDES;
+            case "clear" -> Layout.PLAIN;
+            default -> throw new ProvisionFailure("UNIT_INSPECTION_FAILED");
+        };
+        if (detected.blocker != null) return detected;
         // A failed or legacy uninstall can leave /opt/easyshell residuals. Takeover must
         // accept a residual directory without the binary/config; otherwise a stale host can
         // never be re-added. If the binary/config exist, validate their shape.
@@ -196,29 +238,48 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +" && test ! -L "+ROOT+"/configs/agent.yaml; }; }; fi";
         String unitProof="if test -e "+UNIT+" || test -L "+UNIT+"; then test -f "+UNIT+" && test ! -L "+UNIT
                 +" && test \"$(stat -c %u "+UNIT+")\" = 0"
-                +" && grep -qx 'Description=EasyShell Agent' "+UNIT
-                +" && grep -qx 'ExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml' "+UNIT+"; fi";
-        var shape=command(session,c,rootProof+" && "+unitProof,10000);
-        return shape.exit() == 0 ? null : "TAKEOVER_UNSUPPORTED_INSTALLATION";
+                +" && grep -Fxq 'WorkingDirectory=/opt/easyshell' "+UNIT
+                +" && grep -Fxq 'ExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml' "+UNIT+"; fi";
+        var shape=command(session,c,parents(true)+" && "+rootProof+" && "+unitProof,10000);
+        return shape.exit() == 0 ? detected : Layout.UNVERIFIED;
+    }
+
+    static String archiveOverrides(String attemptId) {
+        if (!attemptId.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("INVALID_ATTEMPT_ID");
+        String dir = UNIT + ".d";
+        String backup = dir + ".pre-takeover-" + attemptId;
+        return "test \"$(" + SERVICE_LAYOUT + ")\" = local"
+                + " && test ! -e " + backup + " && test ! -L " + backup
+                + " && mv -Tn -- " + dir + " " + backup
+                + " && test ! -e " + dir + " && test ! -L " + dir;
     }
 
     /** Move the verified installation aside only after explicit operator confirmation. */
-    private void takeoverExisting(ProvisionSshConnection session,AttemptContext c)throws Exception {
+    private void takeoverExisting(ProvisionSshConnection session,AttemptContext c, Layout layout)throws Exception {
         String id=c.id;
         if(id==null||!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("INVALID_ATTEMPT_ID");
         String backupRoot="/opt/easyshell.pre-takeover-"+id;
         String backupUnit=UNIT+".pre-takeover-"+id;
+        String backupOverrides=UNIT+".d.pre-takeover-"+id;
         String enable="/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
         // Record only an Agent identity proven to point at this exact platform origin.
         // Retirement happens after the replacement registers, never before it succeeds.
         String oldAgentId=provenOldAgentId(session,c);
         if(oldAgentId!=null)jdbc.update("UPDATE host_provision_attempt SET takeover_old_agent_id=? WHERE id=?",oldAgentId,c.id);
         required(session,c,"test ! -e "+backupRoot+" && test ! -L "+backupRoot
-                +" && test ! -e "+backupUnit+" && test ! -L "+backupUnit,10000);
+                +" && test ! -e "+backupUnit+" && test ! -L "+backupUnit
+                +" && test ! -e "+backupOverrides+" && test ! -L "+backupOverrides
+                +" && if test -L "+enable+"; then test \"$(readlink "+enable+")\" = "+UNIT+"; else test ! -e "+enable+"; fi",10000);
+        boolean local = layout == Layout.LOCAL_OVERRIDES;
         c.beforeMutation();
-        required(session,c,"if systemctl list-unit-files --no-legend --no-pager easyshell-agent.service | grep -q .; then systemctl stop easyshell-agent.service || true; systemctl disable easyshell-agent.service >/dev/null 2>&1 || true; fi"
+        String stop = local ? "systemctl stop easyshell-agent.service"
+                : "if systemctl list-unit-files --no-legend --no-pager easyshell-agent.service | grep -q .; then systemctl stop easyshell-agent.service; fi";
+        required(session,c,"test \"$(" + SERVICE_LAYOUT + ")\" = " + (local ? "local" : "clear")
+                +" && "+stop
                 +" && pid="+sdValue("MainPID")+" && { test -z \"$pid\" || test \"$pid\" = 0; }"
                 +" && "+noOwnedProcess(),30000);
+        if (local) required(session, c, parents(true) + " && " + archiveOverrides(id), 10000);
+        required(session,c,"systemctl disable easyshell-agent.service >/dev/null 2>&1 || true",10000);
         required(session,c,"if test -L "+enable+"; then test \"$(readlink "+enable+")\" = "+UNIT+" && unlink -- "+enable
                 +"; elif test -e "+enable+"; then exit 1; fi"
                 +" && if test -e "+ROOT+" || test -L "+ROOT+"; then mv -T -- "+ROOT+" "+backupRoot+"; fi"

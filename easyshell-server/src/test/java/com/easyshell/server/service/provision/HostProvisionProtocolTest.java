@@ -37,9 +37,9 @@ class HostProvisionProtocolTest {
                 if(verifyFailures>0){verifyFailures--;return new Reply(1,"");}
             }
             if(cmd.equals(JschHostProvisionTransport.SERVICE_LAYOUT))return new Reply(0,layout);
-            if(cmd.contains("stat -c %u:%a /opt/easyshell/easyshell-agent") || cmd.contains("Description=EasyShell Agent"))return new Reply(existing?shapeExit:1,"");
+            if(cmd.contains("stat -c %u:%a /opt/easyshell/easyshell-agent"))return new Reply(existing?shapeExit:1,"");
             if(cmd.contains("test ! -e /opt/easyshell.pre-takeover-"))return new Reply(0,"");
-            if(cmd.contains("systemctl stop easyshell-agent.service || true") && cmd.contains("for proc in /proc/")){stopped=true;return new Reply(0,"");}
+            if(cmd.contains("systemctl stop easyshell-agent.service") && cmd.contains("for proc in /proc/")){stopped=true;return new Reply(0,"");}
             if(cmd.contains("mv -T -- /opt/easyshell ") && cmd.contains(".pre-takeover-")){
                 int at=cmd.indexOf("mv -T -- /opt/easyshell ");
                 takeoverMoved=true;backupRoot=cmd.substring(cmd.indexOf("/opt/easyshell.pre-takeover-",at),cmd.indexOf(";",at)).trim();existing=false;return new Reply(0,"");
@@ -194,7 +194,7 @@ class HostProvisionProtocolTest {
 
     @Test void reportsTheSameBlockerBeforeMutationOnEveryEntryPath() throws Exception {
         var blockers = Map.of("init", "TAKEOVER_INIT_SCRIPT", "dropin", "TAKEOVER_SYSTEMD_DROP_IN",
-                "clear", "TAKEOVER_UNSUPPORTED_INSTALLATION");
+                "clear", "TAKEOVER_LAYOUT_UNVERIFIED", "local", "TAKEOVER_LAYOUT_UNVERIFIED");
         for (String operation : List.of("INSPECT", "INSTALL", "TAKEOVER")) {
             for (var entry : blockers.entrySet()) {
                 var remote = new Remote();
@@ -216,6 +216,43 @@ class HostProvisionProtocolTest {
         assertThatThrownBy(() -> installer(remote).execute(context("TAKEOVER")))
                 .isInstanceOf(ProvisionFailure.class).hasMessage("UNIT_INSPECTION_FAILED");
         assertThat(remote.stopped).isFalse();
+    }
+
+    @Test void localOverridesAreOnlyArchivedByConfirmedTakeoverAndNeverInherited() throws Exception {
+        for (String operation : List.of("INSPECT", "INSTALL", "TAKEOVER")) {
+            var remote = new Remote();
+            remote.existing = true;
+            remote.layout = "local";
+            var attempt = boundContext(operation);
+            var result = installer(remote).execute(attempt);
+            if (!"TAKEOVER".equals(operation)) {
+                assertThat(result.status()).isEqualTo("INSPECT".equals(operation)
+                        ? "EXISTING_INSTALLATION" : "BLOCKED_EXISTING_INSTALLATION");
+                assertThat(attempt.mutated() || remote.stopped || remote.takeoverMoved).isFalse();
+                assertThat(remote.commands).noneMatch(cmd -> cmd.contains("mv -T"));
+                continue;
+            }
+            assertThat(result.status()).isEqualTo("INSTALLED_UNVERIFIED");
+            assertThat(remote.takeoverMoved).isTrue();
+            var steps = remote.commands.stream().filter(cmd -> cmd.contains("systemctl stop ")
+                    || cmd.contains("mv -Tn ") || cmd.contains("systemctl start ")).toList();
+            assertThat(steps).hasSize(3);
+            assertThat(steps.get(0)).contains("systemctl stop easyshell-agent.service");
+            assertThat(steps.get(1)).contains("easyshell-agent.service.d.pre-takeover-" + attempt.id);
+            assertThat(steps.get(2)).contains("DropInPaths=", "systemctl start easyshell-agent.service");
+            assertThat(remote.backupDeleteAttempt).isFalse();
+        }
+    }
+
+    @Test void failedStopKeepsTheOriginalUnitOverridesAndAgentInPlace() {
+        var remote = new Remote();
+        remote.existing = true;
+        remote.layout = "local";
+        remote.failAt = "systemctl stop easyshell-agent.service";
+        assertThatThrownBy(() -> installer(remote).execute(boundContext("TAKEOVER")))
+                .hasMessage("SYNTHETIC_CHANNEL_INTERRUPTION");
+        assertThat(remote.commands).noneMatch(cmd -> cmd.contains("mv -T") || cmd.contains("systemctl disable "));
+        assertThat(remote.uploads).isZero();
     }
     @Test void ubuntuAbsentUnitExitOneRequiresSuccessfulNotFoundCorroboration()throws Exception{
         var fresh=new Remote();fresh.unitExit=1;

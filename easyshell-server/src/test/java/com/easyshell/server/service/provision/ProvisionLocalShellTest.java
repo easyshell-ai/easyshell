@@ -29,6 +29,46 @@ class ProvisionLocalShellTest {
                 Path.of("missing"));
         assertThat(shell(clear + probe + "test \"$result\" = init")).isZero();
     }
+
+    @Test void archivesOnlyPrivateAgentOverridesAndNeverReplacesAnExistingBackup() throws Exception {
+        String unit = "./etc/systemd/system/easyshell-agent.service";
+        Path service = root.resolve(unit);
+        Path dir = Files.createDirectories(root.resolve(unit + ".d"));
+        Files.writeString(service, JschHostProvisionTransport.unit());
+        Path file = dir.resolve("20-controller-link.conf");
+        String config = "[Unit]\nWants=link.service\nAfter=link.service\n[Service]\nEnvironment=SSL_CERT_FILE=/etc/ca.pem\n";
+        Files.writeString(file, config);
+        String attempt = java.util.UUID.randomUUID().toString();
+        Path backup = root.resolve(unit + ".d.pre-takeover-" + attempt);
+        String script = """
+                systemctl() {
+                    case "$*" in
+                        *DropInPaths*) echo "DropInPaths=./etc/systemd/system/easyshell-agent.service.d/20-controller-link.conf" ;;
+                        *FragmentPath*) echo "FragmentPath=./etc/systemd/system/easyshell-agent.service" ;;
+                        *MainPID*) echo "MainPID=0" ;;
+                        *NeedDaemonReload*) echo "NeedDaemonReload=no" ;;
+                        *) exit 1 ;;
+                    esac
+                }
+                """ + JschHostProvisionTransport.archiveOverrides(attempt)
+                .replace("/etc/", "./etc/").replaceAll("0:(?=[67])", Files.getAttribute(root, "unix:uid") + ":");
+        assertThat(shell("chmod 755 etc/systemd/system/*.d && chmod 644 etc/systemd/system/*.service etc/systemd/system/*.d/*.conf")).isZero();
+        Files.createDirectory(backup);
+        assertThat(shell(script)).isNotZero();
+        Files.delete(backup);
+        Files.createSymbolicLink(dir.resolve("extra.conf"), file);
+        assertThat(shell(script)).isNotZero();
+        Files.delete(dir.resolve("extra.conf"));
+        Files.writeString(file, "[Service]\nExecStop=/usr/bin/false\n");
+        assertThat(shell(script)).isNotZero();
+        Files.writeString(file, config);
+        assertThat(shell(script.replace("DropInPaths=./etc/", "DropInPaths=/run/"))).isNotZero();
+        assertThat(shell(script.replace("echo \"NeedDaemonReload=no\"", "echo \"NeedDaemonReload=yes\""))).isNotZero();
+        assertThat(shell(script)).isZero();
+        assertThat(Files.exists(dir)).isFalse();
+        assertThat(Files.readString(backup.resolve(file.getFileName()))).isEqualTo(config);
+        assertThat(Files.readString(service)).isEqualTo(JschHostProvisionTransport.unit());
+    }
     @Test void privateFirstByteNoClobberAndAllSecretAliasesRemoved()throws Exception{
         assertThat(shell("umask 077; mkdir -m 700 config && (set -C; : > config/.agent-new) && test \"$(stat -c %a config/.agent-new)\" = 600 && printf synthetic-secret > config/.agent-new && ln -T config/.agent-new config/agent.yaml && unlink config/.agent-new")).isZero();
         assertThat(Files.readString(root.resolve("config/agent.yaml"))).isEqualTo("synthetic-secret");

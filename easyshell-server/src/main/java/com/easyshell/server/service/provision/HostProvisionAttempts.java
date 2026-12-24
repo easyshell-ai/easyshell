@@ -306,7 +306,7 @@ public class HostProvisionAttempts {
             // Transport result text is not persisted. Only fixed coordinator-owned codes are public.
             String code=Set.of("LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND","REINSTALL_LOCALLY_VERIFIED",
                     "UNINSTALLED_CLEAN","UNINSTALLED_WITH_RETAINED_RESIDUALS","UNINSTALLED_WITH_CONFIG_BACKUP",
-                    "RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP","TAKEOVER_UNSUPPORTED_INSTALLATION",
+                    "RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP","TAKEOVER_LAYOUT_UNVERIFIED",
                     "TAKEOVER_INIT_SCRIPT","TAKEOVER_SYSTEMD_DROP_IN",
                     "READ_ONLY_INSPECTION_COMPLETE","EXISTING_INSTALLATION").contains(result.code())?result.code():outcome;
             finishCurrent(id,token,outcome,code);
