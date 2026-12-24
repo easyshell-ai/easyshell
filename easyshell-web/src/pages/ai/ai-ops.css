@@ -763,6 +763,38 @@ a.ops-setup-failed:hover { text-decoration: underline; }
   padding-inline: 2px;
 }
 
+.ops-plan-modal.ant-modal {
+  padding-block-end: 0;
+}
+.ops-plan-modal .ant-modal-body {
+  min-block-size: 0;
+  margin-inline-end: -12px;
+  padding-inline-end: 12px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--es-color-text-quaternary) transparent;
+}
+.ops-plan-modal .ant-modal-body:is(:hover, :focus-within) {
+  scrollbar-color: var(--es-color-text-tertiary) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  .ops-plan-modal .ant-modal-body,
+  .ops-plan-modal .ant-modal-body:is(:hover, :focus-within) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .ops-plan-modal .ant-modal-body::-webkit-scrollbar { width: 8px; }
+  .ops-plan-modal .ant-modal-body::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 8px;
+    background-clip: padding-box;
+  }
+  .ops-plan-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+    background-color: var(--es-color-text-tertiary);
+    background-clip: padding-box;
+  }
+}
+
 .ops-editor .ant-modal-footer {
   flex: none;
   padding-block-start: 12px;
