@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render as renderPage, screen, waitFor, within } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
+import { EditorView } from '@uiw/react-codemirror';
 import type { ReactElement } from 'react';
 import KnowledgePage from '.';
 import {
@@ -59,6 +60,12 @@ vi.mock('../../api/sop', () => ({ getSopList: vi.fn(), deleteSop: vi.fn() }));
 
 const response = <T,>(data: T) => ({ code: 200, message: '', data });
 const render = (component: ReactElement) => renderPage(<BrowserRouter>{component}</BrowserRouter>);
+async function setMarkdown(insert: string, label = 'knowledge.markdown') {
+  const view = EditorView.findFromDOM(await screen.findByRole('textbox', { name: label }));
+  if (!view) throw new Error('No document editor');
+  act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
+}
+
 function previewDocument() {
   vi.mocked(previewKnowledgeDocument).mockImplementation(async (_, draft) => response({
     previewDigest: 'reviewed', blockCount: 1, changes: { added: 1, updated: 0, removed: 0, unchanged: 0 },
@@ -125,7 +132,8 @@ describe('knowledge base page', () => {
     render(<KnowledgePage />);
     fireEvent.click(await screen.findByRole('button', { name: 'New document' }));
     fireEvent.change(await screen.findByLabelText('knowledge.entryTitle'), { target: { value: 'Draft' } });
-    fireEvent.change(screen.getByLabelText('knowledge.markdown'), { target: { value: 'Content' } });
+    await setMarkdown('Content');
+    fireEvent.click(screen.getByRole('radio', { name: 'Block preview' }));
     await screen.findByText('Lines 1–2');
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(saveKnowledgeDocument).toHaveBeenCalledTimes(1));
@@ -175,7 +183,9 @@ describe('knowledge base page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New document' }));
     fireEvent.change(await screen.findByLabelText('knowledge.entryTitle'), { target: { value: 'Host onboarding' } });
     fireEvent.change(screen.getByLabelText('knowledge.whenToUse'), { target: { value: 'When adding a host' } });
-    fireEvent.change(screen.getByLabelText('knowledge.markdown'), { target: { value: '# Host\nUse addHost.' } });
+    await setMarkdown('# Host\nUse addHost.');
+    expect(await screen.findByRole('heading', { name: 'Host' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Block preview' }));
     await screen.findByText('Lines 1–2');
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
 
@@ -255,9 +265,7 @@ describe('knowledge base page', () => {
     fireEvent.click(await screen.findByRole('button', { name: /knowledge.importMarkdown/ }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Separate entries (legacy)' }));
     fireEvent.change(screen.getByLabelText('knowledge.delimiter'), { target: { value: '%%' } });
-    fireEvent.change(await screen.findByLabelText('knowledge.importContent'), {
-      target: { value: '## Host\nUse addHost.%%Cluster\nUse cluster tools.' },
-    });
+    await setMarkdown('## Host\nUse addHost.%%Cluster\nUse cluster tools.', 'knowledge.importContent');
     expect(await screen.findByText('Preview from server')).toBeTruthy();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'knowledge.importMarkdown' }));
 
@@ -351,7 +359,7 @@ describe('knowledge workspace', () => {
     fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'knowledge.libraryTarget' }));
     expect(screen.queryByText(systemBase.name)).toBeNull();
     fireEvent.click(await screen.findByText(userBase.name));
-    fireEvent.change(dialog.getByLabelText('knowledge.markdown'), { target: { value: 'Reviewed summary' } });
+    await setMarkdown('Reviewed summary');
     expect(await dialog.findByText('knowledge.sharedBaseHint')).toBeTruthy();
     await dialog.findByText('Lines 1–2');
     fireEvent.click(save);
@@ -437,8 +445,8 @@ describe('knowledge workspace', () => {
     const procedureRow = within(list.getAllByRole('listitem')[0]);
     fireEvent.click(procedureRow.getByRole('button', { name: 'knowledge.saveToLibrary' }));
     const review = within(await screen.findByRole('dialog', { name: 'knowledge.reviewProcedure' }));
-    const content = review.getByLabelText('knowledge.markdown') as HTMLTextAreaElement;
-    expect(content.value).toContain('1. Compare the baseline');
+    const content = await review.findByRole('textbox', { name: 'knowledge.markdown' });
+    expect(EditorView.findFromDOM(content)?.state.doc.toString()).toContain('1. Compare the baseline');
     expect(saveKnowledgeDocument).not.toHaveBeenCalled();
     fireEvent.mouseDown(review.getByRole('combobox', { name: 'knowledge.libraryTarget' }));
     fireEvent.click(await screen.findByText(userBase.name));

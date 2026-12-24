@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Checkbox, Form, Input, Modal, Pagination, Segmented, Select, Spin, Switch, Typography, message } from 'antd';
-import { FileTextOutlined } from '@ant-design/icons';
+import { BookOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   importKnowledgeEntries, previewKnowledgeImport, type KnowledgeBase, type KnowledgeImportInput,
 } from '../../api/customKnowledge';
@@ -15,6 +16,17 @@ import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import { useCurrentScope } from './remote';
 import type { ApiResponse } from '../../types';
 import { useDocumentLabels, useKnowledgeRequest, type DocumentLabels } from './documentTools';
+
+const MarkdownField = lazy(() => import('./MarkdownField'));
+
+const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+  const { t } = useTranslation();
+  if (!text.trim()) return <div className="knowledge-empty-preview">{t('knowledge.noContent')}</div>;
+  return <article className="knowledge-md-preview" tabIndex={0} aria-label={t('knowledge.preview')}>
+    {text.length > 100_000 ? <pre>{text}</pre>
+      : <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{text}</ReactMarkdown>}
+  </article>;
+});
 
 type EditorTarget =
   | { kind: 'new' | 'import'; base: KnowledgeBase }
@@ -124,10 +136,9 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
   }));
   const [revision, setRevision] = useState(initial?.entry.version);
   const [compare, setCompare] = useState(false);
-  const [view, setView] = useState<'blocks' | 'markdown'>('blocks');
+  const [view, setView] = useState<'blocks' | 'markdown'>(target.kind === 'new' ? 'markdown' : 'blocks');
   const [fileError, setFileError] = useState('');
   const [savingError, setSavingError] = useState<ReturnType<typeof problem>>();
-  const fileInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
   const current = useCurrentScope(target, getSessionEpoch());
   const writable = bases.filter(base => !base.readonly && base.scope !== 'SYSTEM');
@@ -140,6 +151,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
   const custom = fields.mode === 'LINE' || fields.mode === 'LITERAL';
   const delimiter = custom ? fields.delimiter : null;
   const { content, title, enabled, headingLevel, mode, legacyDelimiter, whenToUse } = fields;
+  const previewText = useDeferredValue(content);
   const allowed = !!base && (!review || (!basesLoading && !basesError));
   const ready = allowed && !!content.trim() && (legacy || (!!title.trim() && (!custom || !!delimiter?.trim())));
   const loadPreview = useCallback(async (signal: AbortSignal): Promise<Preview> => {
@@ -220,9 +232,8 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
     }
   }
 
-  return <>
-    <Form form={form} initialValues={fields} layout="vertical" disabled={busy}
-      onValuesChange={update} onFinish={values => void save(values)}>
+  const documentFields = (
+    <div className="knowledge-document-scroll">
       {review ? <>
         {target.procedure && <Alert showIcon type="info" title={t('knowledge.legacyProcedureHint')} />}
         {basesError && <Alert showIcon type="error" title={basesError}
@@ -243,7 +254,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
           </Form.Item>
         </>}
       </> : <div className="knowledge-document-context">
-        <strong>{target.base.name}</strong>
+        <BookOutlined aria-hidden /><strong>{target.base.name}</strong>
         {revision != null && <span>{labels.version} {revision}</span>}
         {initial?.operatedBy != null && <span>{labels.operator} #{initial.operatedBy}</span>}
       </div>}
@@ -251,7 +262,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
       {target.kind === 'import' && <Form.Item name="format" label={labels.importAs}>
         <Segmented block options={[{ value: 'document', label: labels.whole }, { value: 'legacy', label: labels.legacy }]} />
       </Form.Item>}
-      <div className="knowledge-fields">
+      <div className="knowledge-fields knowledge-document-meta">
         {!legacy && <Form.Item name="title" label={t('knowledge.entryTitle')} rules={[{ required: true, whitespace: true, max: 255 }]}>
           <Input maxLength={255} />
         </Form.Item>}
@@ -262,7 +273,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
           <Switch />
         </Form.Item>}
       </div>
-      <div className="knowledge-fields">
+      <div className="knowledge-fields knowledge-split">
         {legacy ? <Form.Item name="legacyDelimiter" label={t('knowledge.delimiter')}>
           <Input maxLength={32} placeholder="##" />
         </Form.Item> : <>
@@ -280,50 +291,31 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
           {legacy ? labels.legacyHint : mode === 'LITERAL' ? labels.literalHint : mode === 'NONE' ? labels.noneHint : labels.fenceHint}
         </Typography.Text>
       </div>
-      <div className="knowledge-editor-grid">
-        <div>
-          <div className="knowledge-editor-bar">
-            <strong>{labels.original}</strong>
-            {!review && <>
-              <input type="file" hidden ref={fileInput} accept=".md,.txt,.markdown,text/plain,text/markdown" onChange={event => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                if (file) void loadFile(file);
-              }} />
-              <Button icon={<FileTextOutlined aria-hidden />} onClick={() => fileInput.current?.click()}>{labels.file}</Button>
-            </>}
-          </div>
-          {fileError && <Alert type="error" showIcon title={fileError} />}
-          <Form.Item name="content" label={t(target.kind === 'import' ? 'knowledge.importContent' : 'knowledge.markdown')}
-            rules={[{ required: true, whitespace: true }]} getValueFromEvent={event => {
-              const text: string = event.target.value;
-              return content.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text;
-            }}>
-            <Input.TextArea className="knowledge-md-input" rows={15} onPaste={event => {
-              const text = event.clipboardData.getData('text/plain');
-              const field = event.currentTarget;
-              if (!text.includes('\r') || field.selectionStart !== 0 || field.selectionEnd !== field.value.length) return;
-              event.preventDefault();
-              form.setFieldValue('content', text);
-              update({ content: text });
-            }} />
-          </Form.Item>
-        </div>
-        <div>
-          <div className="knowledge-editor-bar">
-            <Segmented value={view} onChange={setView} aria-label={t('knowledge.preview')} options={[
-              { value: 'blocks', label: labels.blocks }, { value: 'markdown', label: t('knowledge.preview') },
-            ]} />
-          </div>
-          <div role="status" aria-atomic="true" className="knowledge-sr">
-            {count ? t(legacy ? 'knowledge.entryCount' : 'knowledge.importPreview', { count }) : ''}
-          </div>
-          {view === 'markdown' ? <article className="knowledge-md-preview">
-            {content.length > 100_000 ? <pre>{content}</pre> : <ReactMarkdown disallowedElements={['img']}>{content}</ReactMarkdown>}
-          </article> : preview ? <BlockPreview preview={preview} editing={!!entryId} /> :
-            <div className="knowledge-empty-preview">{pending ? <Spin /> : !failure && t('knowledge.noBlocks')}</div>}
-        </div>
-      </div>
+      {fileError && <Alert type="error" showIcon title={fileError} />}
+      <Suspense fallback={<Spin />}>
+        <Form.Item name="content" className="knowledge-content-field" rules={[{ required: true, whitespace: true,
+          message: t('knowledge.noContent') }]}>
+          <MarkdownField label={t(target.kind === 'import' ? 'knowledge.importContent' : 'knowledge.markdown')}
+            disabled={busy} onFile={review ? undefined : loadFile}
+            tabs={<Segmented value={view} onChange={setView} aria-label={t('knowledge.preview')} options={[
+              { value: 'markdown', label: t('knowledge.preview') }, { value: 'blocks', label: labels.blocks },
+            ]} />}>
+            <div role="status" aria-atomic="true" className="knowledge-sr">
+              {count ? t(legacy ? 'knowledge.entryCount' : 'knowledge.importPreview', { count }) : ''}
+            </div>
+            {view === 'markdown' ? <MarkdownPreview text={previewText} />
+              : preview ? <BlockPreview preview={preview} editing={!!entryId} />
+                : <div className="knowledge-empty-preview">{pending ? <Spin /> : !failure && t('knowledge.noBlocks')}</div>}
+          </MarkdownField>
+        </Form.Item>
+      </Suspense>
+    </div>
+  );
+
+  return <>
+    <Form form={form} initialValues={fields} layout="vertical" disabled={busy}
+      onValuesChange={update} onFinish={values => void save(values)}>
+      {documentFields}
       {failure && <Alert type="error" showIcon title={failure} action={error?.conflict && entryId
         ? <Button onClick={() => setCompare(true)}>{labels.latest}</Button>
         : <Button onClick={() => { setSavingError(undefined); retry(); }}>{t('common.retry')}</Button>} />}
@@ -378,7 +370,7 @@ function EditorDialog(props: Props) {
     : [target.kind, target.base.id, edit?.entryId];
   // Keep the dialog mounted through close so Ant Design can restore the opener's focus.
   return <Modal open={!!target} title={title} footer={null} onCancel={() => !busy && onClose()}
-    width="min(1080px, calc(100vw - 24px))" centered destroyOnHidden mask={{ closable: false }}
+    width="min(1160px, calc(100vw - 24px))" centered destroyOnHidden mask={{ closable: false }}
     className="knowledge-document-modal knowledge-page-modal">
     {pending && <Spin />}
     {failed && <Alert type="error" showIcon title={labels.unavailable} action={<Button onClick={retry}>{t('common.retry')}</Button>} />}

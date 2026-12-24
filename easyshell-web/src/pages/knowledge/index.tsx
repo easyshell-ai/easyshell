@@ -28,10 +28,12 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import PageShell from '../../layouts/PageShell';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import {
@@ -463,24 +465,32 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
 
       <Modal
         open={baseModal.open}
-        className="knowledge-page-modal"
-        title={baseModal.base ? t('knowledge.editBase') : t('knowledge.createBase')}
+        className="knowledge-page-modal knowledge-base-modal"
+        centered
+        width={500}
+        title={<span className="knowledge-base-title"><BookOutlined aria-hidden />
+          {baseModal.base ? t('knowledge.editBase') : t('knowledge.createBase')}</span>}
         onCancel={() => { if (!saving) setBaseModal({ open: false, base: null }); }}
         onOk={() => baseForm.submit()}
+        okText={t(baseModal.base ? 'common.save' : 'common.create')}
         confirmLoading={saving}
         destroyOnHidden
       >
-        <Form form={baseForm} layout="vertical" onFinish={values => void saveBase(values)}>
-          {!baseModal.base && <Typography.Paragraph type="secondary">{t('knowledge.sharedBaseHint')}</Typography.Paragraph>}
+        <Form form={baseForm} layout="vertical" disabled={saving} onFinish={values => void saveBase(values)}>
+          {!baseModal.base && <Typography.Paragraph type="secondary">{labels.baseHint}</Typography.Paragraph>}
           <Form.Item name="name" label={t('knowledge.name')} rules={[{ required: true, whitespace: true }, { max: 128 }]}>
             <Input maxLength={128} />
           </Form.Item>
           <Form.Item name="description" label={t('knowledge.description')} rules={[{ max: 1000 }]}>
-            <TextArea rows={3} maxLength={1000} />
+            <TextArea rows={4} maxLength={1000} />
           </Form.Item>
-          <Form.Item name="enabled" label={t('common.enabled')} valuePropName="checked">
-            <Switch />
-          </Form.Item>
+          <div className="knowledge-base-options">
+            {(!baseModal.base || baseModal.base.scope === 'SHARED') &&
+              <span><TeamOutlined aria-hidden />{t('knowledge.sharedBaseHint')}</span>}
+            <Form.Item name="enabled" label={t('common.enabled')} valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
       </>}
@@ -499,7 +509,7 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
         {article && <article className="knowledge-md-preview" tabIndex={0}>
           <Typography.Text type="secondary">{labels.version} {article.version}</Typography.Text>
           {article.whenToUse && <Typography.Paragraph type="secondary">{article.whenToUse}</Typography.Paragraph>}
-          <ReactMarkdown disallowedElements={['img']}>{article.content}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{article.content}</ReactMarkdown>
         </article>}
       </Modal>
     </PageShell>

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { EditorView } from '@uiw/react-codemirror';
 import { ConfigProvider } from 'antd';
 import type { KnowledgeBase, KnowledgeEntry } from '../../api/customKnowledge';
 import type { DocumentInput, KnowledgeHit } from '../../api/knowledge';
@@ -83,7 +84,8 @@ describe('knowledge documents', () => {
       .mockResolvedValueOnce(preview('exact')).mockResolvedValueOnce(ok(entry));
     render(<DocumentEditor target={{ kind: 'import', base }} bases={[base]} onClose={vi.fn()} onSaved={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('knowledge.entryTitle'), { target: { value: 'Guide' } });
-    fireEvent.change(screen.getByLabelText('knowledge.importContent'), { target: { value: 'A %% B' } });
+    const editor = EditorView.findFromDOM(await screen.findByRole('textbox', { name: 'knowledge.importContent' }));
+    act(() => editor!.dispatch({ changes: { from: 0, insert: 'A %% B' } }));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
     const signal = api.post.mock.calls[0][2].signal;
     fireEvent.mouseDown(screen.getByRole('combobox', { name: labels.rule }));

@@ -22,6 +22,7 @@
     "@ant-design/icons": "^6.1.0",
     "@ant-design/pro-components": "~3.1.4-0",
     "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/lang-python": "^6.2.1",
     "@codemirror/language": "^6.12.2",
     "@codemirror/legacy-modes": "^6.5.2",

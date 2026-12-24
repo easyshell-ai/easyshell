@@ -1,6 +1,8 @@
 {
   "en-US": {
-    "create": "New document", "edit": "Edit document", "file": "Load file", "original": "Source", "blocks": "Block preview",
+    "create": "New document", "edit": "Edit document", "file": "Load file", "blocks": "Block preview",
+    "heading": "Heading", "bold": "Bold", "italic": "Italic", "list": "Bulleted list", "quote": "Quote", "code": "Code block", "link": "Link",
+    "baseHint": "Collect documents for AI to search and cite.", "skillHint": "Write instructions for AI to follow when repeating a task.",
     "importAs": "Import as", "whole": "One document", "legacy": "Separate entries (legacy)",
     "rule": "Split by", "level": "Heading level", "MARKDOWN": "Markdown headings", "LINE": "Exact line", "LITERAL": "Literal text", "NONE": "No splitting",
     "fenceHint": "Markers inside fenced code are ignored.", "literalHint": "Splits anywhere, even inline and inside code.",
@@ -21,7 +23,9 @@
     "review": "Review failed or partial outcomes", "filtered": "No matches in loaded records. Clear the filter or load older records."
   },
   "zh-CN": {
-    "create": "新建文档", "edit": "编辑文档", "file": "从文件载入", "original": "原文", "blocks": "分块预览",
+    "create": "新建文档", "edit": "编辑文档", "file": "载入文件", "blocks": "分块预览",
+    "heading": "二级标题", "bold": "加粗", "italic": "斜体", "list": "无序列表", "quote": "引用", "code": "代码块", "link": "链接",
+    "baseHint": "收集手册、配置说明等文档，供 AI 检索和引用。", "skillHint": "写明何时使用、操作步骤和检查方法，让 AI 能重复执行同类任务。",
     "importAs": "导入方式", "whole": "保留为一份文档", "legacy": "拆成多个独立条目（兼容）",
     "rule": "分块规则", "level": "标题级别", "MARKDOWN": "Markdown 标题", "LINE": "整行分隔符", "LITERAL": "自定义字面量", "NONE": "不拆分",
     "fenceHint": "忽略代码围栏内的标记。", "literalHint": "精确匹配任意位置，包括行内和代码块内。",
@@ -42,7 +46,9 @@
     "review": "复盘失败或部分完成的记录", "filtered": "已加载的记录中无匹配项，请清除筛选或加载更早的记录。"
   },
   "zh-TW": {
-    "create": "新增文件", "edit": "編輯文件", "file": "從檔案載入", "original": "原文", "blocks": "分塊預覽",
+    "create": "新增文件", "edit": "編輯文件", "file": "載入檔案", "blocks": "分塊預覽",
+    "heading": "二級標題", "bold": "粗體", "italic": "斜體", "list": "項目清單", "quote": "引用", "code": "程式碼區塊", "link": "連結",
+    "baseHint": "收集手冊、設定說明等文件，供 AI 檢索和引用。", "skillHint": "寫明使用時機、操作步驟和檢查方法，讓 AI 可重複執行同類任務。",
     "importAs": "匯入方式", "whole": "保留為一份文件", "legacy": "拆成多筆獨立項目（相容）",
     "rule": "分塊規則", "level": "標題層級", "MARKDOWN": "Markdown 標題", "LINE": "整行分隔符號", "LITERAL": "自訂字串", "NONE": "不拆分",
     "fenceHint": "忽略程式碼區塊內的標記。", "literalHint": "完全比對任何位置，包括行內與程式碼區塊內。",
@@ -63,7 +69,9 @@
     "review": "檢討失敗或部分完成的紀錄", "filtered": "已載入的紀錄中無相符項目，請清除篩選或載入較早的紀錄。"
   },
   "ja-JP": {
-    "create": "新規ドキュメント", "edit": "ドキュメントを編集", "file": "ファイルを開く", "original": "原文", "blocks": "ブロックのプレビュー",
+    "create": "新規ドキュメント", "edit": "ドキュメントを編集", "file": "ファイルを開く", "blocks": "ブロックのプレビュー",
+    "heading": "見出し", "bold": "太字", "italic": "斜体", "list": "箇条書き", "quote": "引用", "code": "コードブロック", "link": "リンク",
+    "baseHint": "AI が検索・引用できるマニュアルや設定資料をまとめます。", "skillHint": "AI が同じ作業を繰り返せるように、使用条件と手順を記述します。",
     "importAs": "取り込み方法", "whole": "1 つのドキュメント", "legacy": "個別の項目に分割（従来方式）",
     "rule": "分割方法", "level": "見出しレベル", "MARKDOWN": "Markdown 見出し", "LINE": "行全体の一致", "LITERAL": "文字列の完全一致", "NONE": "分割しない",
     "fenceHint": "コードフェンス内のマーカーは無視されます。", "literalHint": "行の途中やコード内でも一致した位置で分割します。",
@@ -84,7 +92,9 @@
     "review": "失敗・部分完了を振り返る", "filtered": "読み込み済みの記録に該当なし。絞り込みを解除するか過去の記録を読み込んでください。"
   },
   "ko-KR": {
-    "create": "새 문서", "edit": "문서 편집", "file": "파일 열기", "original": "원문", "blocks": "블록 미리보기",
+    "create": "새 문서", "edit": "문서 편집", "file": "파일 열기", "blocks": "블록 미리보기",
+    "heading": "제목", "bold": "굵게", "italic": "기울임꼴", "list": "글머리 기호 목록", "quote": "인용", "code": "코드 블록", "link": "링크",
+    "baseHint": "AI가 검색하고 인용할 수 있는 매뉴얼과 설정 문서를 모읍니다.", "skillHint": "AI가 작업을 반복할 수 있도록 사용 조건과 절차를 작성하세요.",
     "importAs": "가져오기 방식", "whole": "문서 하나", "legacy": "독립 항목으로 나누기(기존 방식)",
     "rule": "분할 기준", "level": "제목 수준", "MARKDOWN": "Markdown 제목", "LINE": "줄 전체 일치", "LITERAL": "문자열 일치", "NONE": "분할 안 함",
     "fenceHint": "코드 울타리 안의 표시는 무시합니다.", "literalHint": "줄 중간이나 코드 안에서도 일치하면 분할합니다.",
@@ -105,7 +115,9 @@
     "review": "실패 또는 부분 완료 기록 검토", "filtered": "불러온 기록에 일치하는 항목이 없습니다. 필터를 해제하거나 이전 기록을 불러오세요."
   },
   "de-DE": {
-    "create": "Neues Dokument", "edit": "Dokument bearbeiten", "file": "Datei laden", "original": "Original", "blocks": "Blockvorschau",
+    "create": "Neues Dokument", "edit": "Dokument bearbeiten", "file": "Datei laden", "blocks": "Blockvorschau",
+    "heading": "Überschrift", "bold": "Fett", "italic": "Kursiv", "list": "Aufzählung", "quote": "Zitat", "code": "Codeblock", "link": "Link",
+    "baseHint": "Dokumente sammeln, die die KI durchsuchen und zitieren kann.", "skillHint": "Beschreiben Sie, wann und wie die KI eine wiederkehrende Aufgabe ausführen soll.",
     "importAs": "Importieren als", "whole": "Ein Dokument", "legacy": "Separate Einträge (klassisch)",
     "rule": "Aufteilen nach", "level": "Überschriftsebene", "MARKDOWN": "Markdown-Überschriften", "LINE": "Ganze Zeile", "LITERAL": "Exakte Zeichenfolge", "NONE": "Nicht aufteilen",
     "fenceHint": "Markierungen in Codeblöcken werden ignoriert.", "literalHint": "Trennt auch mitten in Zeilen und in Codeblöcken.",
@@ -126,7 +138,9 @@
     "review": "Fehlschläge und Teilergebnisse prüfen", "filtered": "Keine Treffer in geladenen Einträgen. Filter entfernen oder ältere Einträge laden."
   },
   "fr-FR": {
-    "create": "Nouveau document", "edit": "Modifier le document", "file": "Charger un fichier", "original": "Source", "blocks": "Aperçu des blocs",
+    "create": "Nouveau document", "edit": "Modifier le document", "file": "Charger un fichier", "blocks": "Aperçu des blocs",
+    "heading": "Titre", "bold": "Gras", "italic": "Italique", "list": "Liste à puces", "quote": "Citation", "code": "Bloc de code", "link": "Lien",
+    "baseHint": "Regroupez des documents que l’IA pourra consulter et citer.", "skillHint": "Indiquez quand et comment l’IA doit réaliser une tâche récurrente.",
     "importAs": "Importer comme", "whole": "Document unique", "legacy": "Entrées séparées (ancien mode)",
     "rule": "Découper par", "level": "Niveau de titre", "MARKDOWN": "Titres Markdown", "LINE": "Ligne exacte", "LITERAL": "Texte littéral", "NONE": "Ne pas découper",
     "fenceHint": "Les marqueurs dans les blocs de code sont ignorés.", "literalHint": "Découpe aussi en milieu de ligne et dans le code.",
@@ -147,7 +161,9 @@
     "review": "Examiner les échecs et résultats partiels", "filtered": "Aucun résultat parmi les éléments chargés. Effacez le filtre ou chargez les éléments plus anciens."
   },
   "es-ES": {
-    "create": "Nuevo documento", "edit": "Editar documento", "file": "Cargar archivo", "original": "Original", "blocks": "Vista previa de bloques",
+    "create": "Nuevo documento", "edit": "Editar documento", "file": "Cargar archivo", "blocks": "Vista previa de bloques",
+    "heading": "Encabezado", "bold": "Negrita", "italic": "Cursiva", "list": "Lista con viñetas", "quote": "Cita", "code": "Bloque de código", "link": "Enlace",
+    "baseHint": "Reúne documentos que la IA pueda consultar y citar.", "skillHint": "Describe cuándo y cómo debe realizar la IA una tarea recurrente.",
     "importAs": "Importar como", "whole": "Un documento", "legacy": "Entradas separadas (modo anterior)",
     "rule": "Dividir por", "level": "Nivel de título", "MARKDOWN": "Títulos Markdown", "LINE": "Línea exacta", "LITERAL": "Texto literal", "NONE": "Sin dividir",
     "fenceHint": "Se ignoran las marcas en bloques de código.", "literalHint": "Divide en cualquier lugar, incluso en mitad de una línea o en el código.",
@@ -168,7 +184,9 @@
     "review": "Revisar fallos y resultados parciales", "filtered": "Sin coincidencias en los registros cargados. Quita el filtro o carga registros anteriores."
   },
   "pt-BR": {
-    "create": "Novo documento", "edit": "Editar documento", "file": "Carregar arquivo", "original": "Original", "blocks": "Prévia dos blocos",
+    "create": "Novo documento", "edit": "Editar documento", "file": "Carregar arquivo", "blocks": "Prévia dos blocos",
+    "heading": "Título", "bold": "Negrito", "italic": "Itálico", "list": "Lista com marcadores", "quote": "Citação", "code": "Bloco de código", "link": "Link",
+    "baseHint": "Reúna documentos que a IA possa consultar e citar.", "skillHint": "Descreva quando e como a IA deve realizar uma tarefa recorrente.",
     "importAs": "Importar como", "whole": "Um documento", "legacy": "Entradas separadas (modo antigo)",
     "rule": "Dividir por", "level": "Nível do título", "MARKDOWN": "Títulos Markdown", "LINE": "Linha exata", "LITERAL": "Texto literal", "NONE": "Não dividir",
     "fenceHint": "Marcadores em blocos de código são ignorados.", "literalHint": "Divide em qualquer posição, mesmo no meio de linhas e em código.",
@@ -189,7 +207,9 @@
     "review": "Revisar falhas e resultados parciais", "filtered": "Nenhum resultado nos registros carregados. Limpe o filtro ou carregue registros anteriores."
   },
   "ru-RU": {
-    "create": "Новый документ", "edit": "Изменить документ", "file": "Загрузить файл", "original": "Исходный текст", "blocks": "Просмотр блоков",
+    "create": "Новый документ", "edit": "Изменить документ", "file": "Загрузить файл", "blocks": "Просмотр блоков",
+    "heading": "Заголовок", "bold": "Полужирный", "italic": "Курсив", "list": "Маркированный список", "quote": "Цитата", "code": "Блок кода", "link": "Ссылка",
+    "baseHint": "Соберите документы, в которых ИИ сможет искать информацию и цитаты.", "skillHint": "Опишите, когда и как ИИ должен выполнять повторяющуюся задачу.",
     "importAs": "Способ импорта", "whole": "Один документ", "legacy": "Отдельные записи (старый режим)",
     "rule": "Разделение", "level": "Уровень заголовка", "MARKDOWN": "Заголовки Markdown", "LINE": "Строка целиком", "LITERAL": "Точное совпадение", "NONE": "Не разделять",
     "fenceHint": "Маркеры в блоках кода пропускаются.", "literalHint": "Делит текст даже внутри строки и в блоках кода.",

@@ -12,6 +12,7 @@ import {
 } from '../../api/skillLifecycle';
 import { checked, failureMessage, useRemote, type Remote } from './remote';
 import type { ApiResponse } from '../../types';
+import { useDocumentLabels } from './documentTools';
 
 interface SkillDefinition {
   description: string;
@@ -56,6 +57,7 @@ export function SkillEditor({ draft, revisionOf, onClose, onSaved }: {
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<SkillInput>();
+  const labels = useDocumentLabels();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -76,7 +78,7 @@ export function SkillEditor({ draft, revisionOf, onClose, onSaved }: {
   return <Modal open title={revisionOf ? t('knowledge.skillUpdate', 'Update Skill') : t('knowledge.editSkillDraft')}
     onCancel={() => !saving && onClose()} onOk={() => form.submit()}
     okText={t('knowledge.saveDraft')} confirmLoading={saving} width={760}>
-    <Alert showIcon type="info" title={revisionOf
+    <Alert showIcon type="info" description={!revisionOf && labels.skillHint} title={revisionOf
       ? t('knowledge.skillRevisionDraftHint', 'Saving a changed revision unpublishes the Skill until you review and publish it again.')
       : t('knowledge.skillDraftHint')} />
     {error && <Alert showIcon type="error" title={error} />}
