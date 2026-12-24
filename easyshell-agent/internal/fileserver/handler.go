@@ -2,6 +2,7 @@ package fileserver
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -96,7 +97,9 @@ type uploadState struct {
 	mu sync.Mutex
 
 	file          *os.File
-	tempPath      string
+	dir           *os.Root
+	tempName      string
+	tempInfo      os.FileInfo
 	destPath      string
 	requestedPath string
 	protocol      int
@@ -179,13 +182,19 @@ func (h *Handler) handleList(data []byte, reqID string, send func(interface{})) 
 		return
 	}
 
-	absPath, err := h.config.ValidatePath(req.Path)
+	absPath, err := h.config.requestPath(req.Path)
 	if err != nil {
 		send(fileFailure(reqID, err))
 		return
 	}
 
-	entries, err := os.ReadDir(absPath)
+	dir, err := h.config.openDirectory(absPath, false)
+	if err != nil {
+		send(fileFailure(reqID, err))
+		return
+	}
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		send(fileFailure(reqID, err))
 		return
@@ -232,32 +241,22 @@ func (h *Handler) handleDownload(data []byte, reqID string, send func(interface{
 		return
 	}
 
-	absPath, err := h.config.ValidatePath(req.Path)
+	absPath, err := h.config.requestPath(req.Path)
 	if err != nil {
 		send(fileFailure(reqID, err))
 		return
 	}
 
-	info, err := os.Stat(absPath)
-	if err != nil {
-		send(fileFailure(reqID, err))
-		return
-	}
-	if info.IsDir() {
-		send(OperationFailed(reqID))
-		return
-	}
-	if err := h.config.ValidateFileSize(info.Size()); err != nil {
-		send(fileFailure(reqID, err))
-		return
-	}
-
-	file, err := os.Open(absPath)
+	file, info, err := h.config.openDownload(absPath)
 	if err != nil {
 		send(fileFailure(reqID, err))
 		return
 	}
 	defer file.Close()
+	if err := h.config.ValidateFileSize(info.Size()); err != nil {
+		send(fileFailure(reqID, err))
+		return
+	}
 
 	totalSize := info.Size()
 
@@ -330,8 +329,23 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 		return
 	}
 
-	tempFile, err := os.CreateTemp(filepath.Dir(absPath), ".easyshell_upload_*")
+	dir, _, err := h.config.openParent(absPath)
 	if err != nil {
+		send(fileFailure(reqID, err))
+		return
+	}
+	tempName := ".easyshell_upload_" + rand.Text()
+	tempFile, err := dir.OpenFile(tempName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		dir.Close()
+		send(fileFailure(reqID, err))
+		return
+	}
+	tempInfo, err := tempFile.Stat()
+	if err != nil {
+		tempFile.Close()
+		dir.Remove(tempName)
+		dir.Close()
 		send(fileFailure(reqID, err))
 		return
 	}
@@ -343,7 +357,9 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 
 	state := &uploadState{
 		file:          tempFile,
-		tempPath:      tempFile.Name(),
+		dir:           dir,
+		tempName:      tempName,
+		tempInfo:      tempInfo,
 		destPath:      absPath,
 		requestedPath: req.Path,
 		protocol:      protocol,
@@ -358,8 +374,7 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 	h.uploadsMu.Lock()
 	if receipt, found := h.receipts[reqID]; h.uploads[reqID] != nil || (found && time.Now().Before(receipt.expiresAt)) {
 		h.uploadsMu.Unlock()
-		_ = tempFile.Close()
-		_ = os.Remove(state.tempPath)
+		state.discardTemp()
 		send(OperationFailed(reqID))
 		return
 	}
@@ -530,13 +545,6 @@ func (h *Handler) commitUploadLocked(reqID string, state *uploadState, req *File
 		h.discardUploadLocked(reqID, state)
 		return fmt.Errorf("failed to sync file: %w", err)
 	}
-	if err := state.file.Close(); err != nil {
-		state.file = nil
-		h.discardUploadLocked(reqID, state)
-		return fmt.Errorf("failed to close file: %w", err)
-	}
-	state.file = nil
-
 	// The destination was validated at upload_start; re-validate it now so a parent
 	// directory swapped for a symlink in the meantime cannot redirect the commit.
 	validated, err := h.config.ValidateWriteTarget(state.requestedPath)
@@ -544,16 +552,36 @@ func (h *Handler) commitUploadLocked(reqID string, state *uploadState, req *File
 		h.discardUploadLocked(reqID, state)
 		return fmt.Errorf("destination rejected: %w", err)
 	}
-	if validated != state.destPath {
+	if validated != state.destPath || isProtectedPath(validated, h.config.RootPath) {
 		h.discardUploadLocked(reqID, state)
 		return errors.New("destination changed during upload")
 	}
 
-	if err := os.Rename(state.tempPath, state.destPath); err != nil {
+	current, name, err := h.config.openParent(validated)
+	if err != nil {
+		h.discardUploadLocked(reqID, state)
+		return err
+	}
+	defer current.Close()
+	if err := sameDirectory(state.dir, current); err != nil {
+		h.discardUploadLocked(reqID, state)
+		return err
+	}
+	if err := state.file.Close(); err != nil {
+		state.file = nil
+		h.discardUploadLocked(reqID, state)
+		return fmt.Errorf("failed to close file: %w", err)
+	}
+	state.file = nil
+	if !state.ownsTemp() {
+		h.discardUploadLocked(reqID, state)
+		return ErrUnsafePath
+	}
+	if err := state.dir.Rename(state.tempName, name); err != nil {
 		h.discardUploadLocked(reqID, state)
 		return fmt.Errorf("failed to commit file: %w", err)
 	}
-
+	state.dir.Close()
 	state.phase = uploadCommitted
 	return nil
 }
@@ -568,14 +596,26 @@ func (h *Handler) removeUpload(id string, state *uploadState) {
 	h.uploadsMu.Unlock()
 }
 
-// discardUploadLocked closes and removes a failed session. The caller must hold state.mu.
-func (h *Handler) discardUploadLocked(id string, state *uploadState) {
-	state.phase = uploadFailed
+func (state *uploadState) ownsTemp() bool {
+	info, err := state.dir.Lstat(state.tempName)
+	return err == nil && os.SameFile(info, state.tempInfo)
+}
+
+func (state *uploadState) discardTemp() {
 	if state.file != nil {
 		_ = state.file.Close()
 		state.file = nil
 	}
-	_ = os.Remove(state.tempPath)
+	if state.ownsTemp() {
+		_ = state.dir.Remove(state.tempName)
+	}
+	_ = state.dir.Close()
+}
+
+// discardUploadLocked closes and removes a failed session. The caller must hold state.mu.
+func (h *Handler) discardUploadLocked(id string, state *uploadState) {
+	state.phase = uploadFailed
+	state.discardTemp()
 	h.removeUpload(id, state)
 }
 
@@ -652,10 +692,12 @@ func (h *Handler) handleMkdir(data []byte, reqID string, send func(interface{}))
 		return
 	}
 
-	if err := os.MkdirAll(absPath, 0755); err != nil {
+	dir, err := h.config.openDirectory(absPath, true)
+	if err != nil {
 		send(fileFailure(reqID, err))
 		return
 	}
+	dir.Close()
 
 	send(FileOperationResult{Type: "file_result", RequestID: reqID, Success: true})
 }
@@ -678,7 +720,12 @@ func (h *Handler) handleDelete(data []byte, reqID string, send func(interface{})
 		return
 	}
 
-	if err := os.RemoveAll(absPath); err != nil {
+	dir, name, err := h.config.openParent(absPath)
+	if err == nil {
+		defer dir.Close()
+		err = dir.RemoveAll(name)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		send(fileFailure(reqID, err))
 		return
 	}
@@ -709,7 +756,7 @@ func (h *Handler) handleRename(data []byte, reqID string, send func(interface{})
 		return
 	}
 
-	if err := os.Rename(oldAbs, newAbs); err != nil {
+	if err := h.config.rename(oldAbs, newAbs); err != nil {
 		send(fileFailure(reqID, err))
 		return
 	}
@@ -776,15 +823,11 @@ func (h *Handler) cleanupUploads(now time.Time, idle time.Duration) {
 			continue
 		}
 		state.phase = uploadCleaned
-		if state.file != nil {
-			_ = state.file.Close()
-			state.file = nil
-		}
-		_ = os.Remove(state.tempPath)
+		state.discardTemp()
 		state.mu.Unlock()
 
 		h.removeUpload(id, state)
-		slog.Info("cleaned up abandoned upload session", "path", state.tempPath)
+		slog.Info("cleaned up abandoned upload session", "name", state.tempName)
 	}
 
 	h.pruneReceipts(now)
@@ -800,26 +843,36 @@ func (h *Handler) CleanupStaleTempFiles() {
 	if h.config.SystemRoot {
 		return
 	}
-	root := h.config.RootPath
-	cutoff := time.Now().Add(-time.Hour)
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			rel, relErr := filepath.Rel(root, path)
-			if relErr == nil && strings.Count(rel, string(os.PathSeparator)) > 32 {
-				return filepath.SkipDir
+	root, err := h.config.openDirectory(h.config.RootPath, false)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	cleanupTempDirectory(root, time.Now().Add(-time.Hour), 0)
+}
+
+func cleanupTempDirectory(dir *os.Root, cutoff time.Time, depth int) {
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && depth < 33 {
+			child, err := childDirectory(dir, name)
+			if err == nil {
+				cleanupTempDirectory(child, cutoff, depth+1)
+				child.Close()
 			}
-			return nil
+			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.ModTime().After(cutoff) {
-			return nil
+		if !strings.HasPrefix(name, ".easyshell_upload_") {
+			continue
 		}
-		if strings.HasPrefix(filepath.Base(path), ".easyshell_upload_") {
-			slog.Info("cleaning up stale temp file", "path", path)
-			_ = os.Remove(path)
+		info, err := dir.Lstat(name)
+		if err == nil && info.Mode().IsRegular() && !info.ModTime().After(cutoff) {
+			slog.Info("cleaning up stale temp file", "name", name)
+			_ = dir.Remove(name)
 		}
-		return nil
-	})
+	}
 }

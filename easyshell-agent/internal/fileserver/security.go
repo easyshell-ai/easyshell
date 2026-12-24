@@ -77,6 +77,7 @@ var systemRoots = map[string]bool{
 type SecurityConfig struct {
 	Enabled         bool
 	RootPath        string
+	rootInfo        os.FileInfo
 	SystemRoot      bool
 	ReadOnly        bool
 	MaxFileSize     int64
@@ -86,10 +87,11 @@ type SecurityConfig struct {
 }
 
 func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {
-	root := filepath.Clean(cfg.Root)
+	root := cfg.Root
 	if root == "" {
 		root = config.DefaultFileRoot
 	}
+	root = filepath.Clean(root)
 	if systemRoots[root] && !cfg.AllowSystemRoot {
 		return nil, fmt.Errorf("%w: refusing to use %s as the file root without agent.file.allow-system-root: true", ErrUnsafePath, root)
 	}
@@ -102,6 +104,20 @@ func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {
 		MaxFileSize:    int64(cfg.MaxSizeMB) * 1024 * 1024,
 		MaxListEntries: cfg.MaxListEntries,
 		WhitelistPaths: cfg.Whitelist,
+	}
+	if sc.Enabled {
+		info, err := os.Lstat(root)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, ErrUnsafePath
+		}
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil || resolved != root {
+			return nil, ErrSymlinkTraversal
+		}
+		sc.rootInfo = info
 	}
 
 	for _, pattern := range DefaultBlacklist {
@@ -159,10 +175,7 @@ func resolveExisting(path string) (string, []string, error) {
 	}
 }
 
-// checkResolved applies every rule that must hold for the *real* location of a path:
-// containment in the file root, the blacklist and the whitelist (all of which were
-// previously only checked against the literal, pre-symlink path). Write targets share this
-// function, so uploads, mkdir and rename destinations are subject to the same whitelist.
+// Apply the same policy to the literal request and to any resolved destination.
 func (sc *SecurityConfig) checkResolved(resolved string) error {
 	if !sc.withinRoot(resolved) {
 		return ErrSymlinkTraversal
@@ -186,81 +199,51 @@ func (sc *SecurityConfig) checkResolved(resolved string) error {
 	return nil
 }
 
+// A leading slash denotes the file manager's root, not the host's root.
+func (sc *SecurityConfig) requestPath(requestedPath string) (string, error) {
+	if requestedPath == "" || strings.ContainsRune(requestedPath, 0) {
+		return "", ErrPathTraversal
+	}
+	local := filepath.Clean(strings.TrimLeft(requestedPath, string(filepath.Separator)))
+	if !filepath.IsLocal(local) {
+		return "", ErrPathTraversal
+	}
+	path := filepath.Join(sc.RootPath, local)
+	if err := sc.checkResolved(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func (sc *SecurityConfig) ValidatePath(requestedPath string) (string, error) {
-	if requestedPath == "" {
-		return "", ErrPathTraversal
-	}
-	if strings.ContainsRune(requestedPath, 0) {
-		return "", ErrPathTraversal
+	absPath, err := sc.requestPath(requestedPath)
+	if err != nil {
+		return "", err
 	}
 
-	cleaned := filepath.Clean(requestedPath)
-	absPath := filepath.Clean(filepath.Join(sc.RootPath, cleaned))
-
-	if !sc.withinRoot(absPath) {
-		return "", ErrPathTraversal
-	}
-
-	// Reject any component that is itself a symlink: a symlinked directory would let a
-	// request escape the root even when the final component is fine.
 	if err := sc.rejectSymlinkComponents(absPath); err != nil {
 		return "", err
 	}
-
-	if info, err := os.Lstat(absPath); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return "", ErrSymlinkTraversal
-		}
-
-		evalPath, err := filepath.EvalSymlinks(absPath)
-		if err != nil {
-			return "", ErrSymlinkTraversal
-		}
-		if err := sc.checkResolved(filepath.Clean(evalPath)); err != nil {
-			return "", err
-		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-
-	// The blacklist is checked against the literal path as well, so rules anchored at "^"
-	// keep working for paths that do not exist yet.
-	if sc.isBlacklisted(absPath) {
-		return "", ErrAccessDenied
-	}
-
 	return absPath, nil
 }
 
-// rejectSymlinkComponents walks every component of the path and refuses the request when
-// any of them is a symlink (this is what made "/tmp/link -> /etc" style bypasses work).
+// A missing suffix is valid during validation. Actual operations always pin
+// their own directory handles, including when that suffix now exists.
 func (sc *SecurityConfig) rejectSymlinkComponents(absPath string) error {
-	current := sc.RootPath
-	if current == "/" {
-		current = ""
+	if absPath == sc.RootPath {
+		return nil
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(absPath, sc.RootPath), string(os.PathSeparator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		current = current + string(os.PathSeparator) + part
-		info, err := os.Lstat(current)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil // nothing below here exists yet
-			}
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return ErrSymlinkTraversal
-		}
+	dir, _, err := sc.openParent(absPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	return dir.Close()
 }
 
-// ValidateWrite validates a destination path for a write operation. When the target does
-// not exist, the closest existing ancestor is resolved and validated instead, which closes
-// the "upload through a symlinked parent directory" hole.
+// ValidateWrite checks an existing entry for deletion or rename.
 func (sc *SecurityConfig) ValidateWrite(requestedPath string) (string, error) {
 	if sc.ReadOnly {
 		return "", ErrReadOnly
@@ -274,19 +257,19 @@ func (sc *SecurityConfig) ValidateWriteTarget(requestedPath string) (string, err
 	if sc.ReadOnly {
 		return "", ErrReadOnly
 	}
-	if requestedPath == "" {
-		return "", ErrPathTraversal
-	}
-
-	cleaned := filepath.Clean(requestedPath)
-	absPath := filepath.Clean(filepath.Join(sc.RootPath, cleaned))
-	if !sc.withinRoot(absPath) {
-		return "", ErrPathTraversal
+	absPath, err := sc.requestPath(requestedPath)
+	if err != nil {
+		return "", err
 	}
 
 	resolved, remaining, err := resolveExisting(absPath)
 	if err != nil {
 		return "", err
+	}
+	// A protected system directory can itself be an alias. Resolving the
+	// destination must not make the protected entry replaceable.
+	if absPath != resolved && isProtectedPath(absPath, sc.RootPath) {
+		return "", ErrAccessDenied
 	}
 	if err := sc.checkResolved(resolved); err != nil {
 		return "", err

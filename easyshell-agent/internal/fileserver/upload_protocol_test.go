@@ -314,6 +314,7 @@ func TestUploadCommitRejectsSymlinkedParent(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "file.txt")); !os.IsNotExist(err) {
 		t.Fatalf("file escaped the root: %v", err)
 	}
+	assertNoTempFiles(t, moved)
 }
 
 func TestUploadWhitelistAppliesToWriteTargets(t *testing.T) {
@@ -373,16 +374,13 @@ func TestUploadWhitelistAppliesToWriteTargets(t *testing.T) {
 func TestCleanupUploadsDoesNotTakeStateLockWhileHoldingUploadsLock(t *testing.T) {
 	root := t.TempDir()
 	h := NewHandler(newConfig(t, root, false))
-	tempPath := filepath.Join(root, ".easyshell_upload_deadlock")
-	file, err := os.Create(tempPath)
-	if err != nil {
-		t.Fatal(err)
+	c := &resultCollector{}
+	uploadStart(t, h, c, "u1", "out.txt", 1, 2)
+	if !c.last(t).Success {
+		t.Fatal("upload start failed")
 	}
-	state := &uploadState{
-		file: file, tempPath: tempPath, phase: uploadReceiving,
-		lastActivity: time.Now().Add(-time.Hour),
-	}
-	h.uploads["u1"] = state
+	state := h.uploads["u1"]
+	state.lastActivity = time.Now().Add(-time.Hour)
 
 	state.mu.Lock()
 

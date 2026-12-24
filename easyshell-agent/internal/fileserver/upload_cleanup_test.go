@@ -16,13 +16,14 @@ func TestCleanupUploadsRemovesAbandonedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHandler(sc)
-	path := filepath.Join(root, ".easyshell_upload_old")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
+	c := &resultCollector{}
+	uploadStart(t, h, c, "old", "out.txt", 1, 2)
+	if !c.last(t).Success {
+		t.Fatal("upload start failed")
 	}
-	state := &uploadState{file: file, tempPath: path, lastActivity: time.Now().Add(-11 * time.Minute)}
-	h.uploads["old"] = state
+	state := h.uploads["old"]
+	path := filepath.Join(root, state.tempName)
+	state.lastActivity = time.Now().Add(-11 * time.Minute)
 
 	h.cleanupUploads(time.Now(), 10*time.Minute)
 
