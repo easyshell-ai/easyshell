@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "Ejecutar el script del Skill en el entorno aislado",
     "skillInput": "Entrada de esta ejecución",
-    "skillSource": "Ver el script de esta revisión",
+    "skillSource": "Revisa el script de esta revisión antes de aprobar",
+    "skillUnverified": "No se pudo verificar todo el código fuente. La aprobación está desactivada. Vuelve a abrir el script para reintentar.",
     "skillOnce": "Permitir una vez",
     "skillApproved": "Ejecución única aprobada",
     "title": "Su respuesta es necesaria",

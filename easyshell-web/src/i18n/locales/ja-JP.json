@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "サンドボックスで Skill スクリプトを実行",
     "skillInput": "今回の入力",
-    "skillSource": "このリビジョンのスクリプトを表示",
+    "skillSource": "承認前にこのリビジョンのスクリプトを確認",
+    "skillUnverified": "ソース全体を検証できないため承認できません。スクリプトを開き直して再試行してください。",
     "skillOnce": "今回のみ許可",
     "skillApproved": "今回のみ承認済み",
     "title": "あなたの答えは必要です",

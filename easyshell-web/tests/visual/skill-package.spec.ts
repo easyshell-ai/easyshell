@@ -123,7 +123,7 @@ test('sandbox approval shows the pinned script and sends only the decision once'
       digest: createHash('sha256').update(source).digest('hex'), inputJson: '{"limit":80,"values":[42,85,92]}' },
     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
   };
-  const answered = { ...question, state: 'ANSWERED', answerValues: question.options, version: 2 };
+  const answered = { ...question, skillExecution: null, state: 'ANSWERED', answerValues: question.options, version: 2 };
   const decisions: unknown[] = [];
   await page.route('**/api/v1/ai/chat/sessions/global-contract/snapshot**', route => route.fulfill({
     json: { code: 200, data: { approvals: [], questions: decisions.length ? [] : [question],
@@ -139,6 +139,8 @@ test('sandbox approval shows the pinned script and sends only the decision once'
   await page.goto('/ai/chat?session=global-contract');
   const card = page.locator('.workspace-skill-approval');
   await expect(card).toContainText(question.skillExecution.inputJson);
+  const allow = card.getByRole('button', { name: '仅允许本次运行' });
+  await expect(allow).toBeDisabled();
   await card.getByText('查看此版本的脚本').click();
   await expect(card.locator('details pre')).toHaveText(source);
   expect(decisions).toEqual([]);
@@ -146,7 +148,6 @@ test('sandbox approval shows the pinned script and sends only the decision once'
   await expect.poll(() => card.evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(260);
   await card.scrollIntoViewIfNeeded();
   expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
-  const allow = card.getByRole('button', { name: '仅允许本次运行' });
   await expect(allow).toBeInViewport();
   expect((await allow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await allow.click();

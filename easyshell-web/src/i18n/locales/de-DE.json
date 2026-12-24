@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "Skill-Skript in der Sandbox ausführen",
     "skillInput": "Eingabe für diesen Lauf",
-    "skillSource": "Skript dieser Revision anzeigen",
+    "skillSource": "Skript dieser Revision vor der Freigabe prüfen",
+    "skillUnverified": "Der vollständige Quellcode konnte nicht verifiziert werden. Öffnen Sie das Skript erneut, um die Freigabe zu ermöglichen.",
     "skillOnce": "Einmal erlauben",
     "skillApproved": "Einmalige Ausführung genehmigt",
     "title": "Ihre Antwort ist notwendig",

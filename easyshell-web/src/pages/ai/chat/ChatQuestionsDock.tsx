@@ -16,9 +16,12 @@ export interface PendingQuestionProps {
 export function PendingQuestionCard(props: PendingQuestionProps) {
   const { currentSessionId, question } = props;
   const key = JSON.stringify([currentSessionId, question.sessionId, question.id, question.version]);
-  return question.requestType === 'SKILL_APPROVAL'
-    ? <SkillApproval key={key} {...props} />
-    : <QuestionForm key={key} {...props} />;
+  if (question.requestType === 'SKILL_APPROVAL') {
+    const skill = question.skillExecution;
+    const review = JSON.stringify([key, skill?.skillId, skill?.revision, skill?.path, skill?.digest]);
+    return <SkillApproval key={review} {...props} />;
+  }
+  return <QuestionForm key={key} {...props} />;
 }
 
 function QuestionForm({ question, currentSessionId, busy, onDecide }: PendingQuestionProps) {

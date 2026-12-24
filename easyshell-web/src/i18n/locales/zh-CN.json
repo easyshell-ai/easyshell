@@ -6834,7 +6834,8 @@
   "questions": {
     "skillSandbox": "在沙箱中运行 Skill 脚本",
     "skillInput": "本次输入",
-    "skillSource": "查看此版本的脚本",
+    "skillSource": "批准前请查看此版本的脚本",
+    "skillUnverified": "无法核对完整源码，已禁用批准。请重新展开脚本重试。",
     "skillOnce": "仅允许本次运行",
     "skillApproved": "已批准本次运行",
     "title": "需要你的回答",

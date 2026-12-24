@@ -6834,7 +6834,8 @@
   "questions": {
     "skillSandbox": "Run Skill script in the sandbox",
     "skillInput": "Input for this run",
-    "skillSource": "View script at this revision",
+    "skillSource": "Review this revision’s script before approving",
+    "skillUnverified": "Approval is disabled because the full source could not be verified. Reopen the script to retry.",
     "skillOnce": "Allow once",
     "skillApproved": "Approved for one run",
     "title": "Your answer is needed",

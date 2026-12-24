@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "샌드박스에서 Skill 스크립트 실행",
     "skillInput": "이번 실행의 입력값",
-    "skillSource": "이 버전의 스크립트 보기",
+    "skillSource": "승인 전에 이 버전의 스크립트 확인",
+    "skillUnverified": "전체 소스를 검증할 수 없어 승인할 수 없습니다. 스크립트를 다시 열어 재시도하세요.",
     "skillOnce": "이번만 허용",
     "skillApproved": "이번 실행만 승인됨",
     "title": "답변이 필요합니다.",

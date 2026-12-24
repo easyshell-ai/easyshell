@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "在沙箱中執行 Skill 指令碼",
     "skillInput": "本次輸入",
-    "skillSource": "查看此版本的指令碼",
+    "skillSource": "核准前請查看此版本的指令碼",
+    "skillUnverified": "無法核對完整原始碼，已停用核准。請重新展開指令碼再試一次。",
     "skillOnce": "僅允許本次執行",
     "skillApproved": "已核准本次執行",
     "title": "需要你的回答嗎?",

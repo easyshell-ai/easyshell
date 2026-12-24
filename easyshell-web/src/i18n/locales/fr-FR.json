@@ -6751,7 +6751,8 @@
   "questions": {
     "skillSandbox": "Exécuter le script du Skill dans le bac à sable",
     "skillInput": "Entrée de cette exécution",
-    "skillSource": "Voir le script de cette révision",
+    "skillSource": "Vérifier le script de cette révision avant d’approuver",
+    "skillUnverified": "Approbation désactivée : le code source complet n’a pas pu être vérifié. Rouvrez le script pour réessayer.",
     "skillOnce": "Autoriser une fois",
     "skillApproved": "Exécution unique autorisée",
     "title": "Votre réponse est nécessaire",
