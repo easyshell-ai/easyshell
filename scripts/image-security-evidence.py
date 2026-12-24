@@ -262,18 +262,28 @@ def generate_sbom(trivy: str, archive: Path, platform: str, output: Path) -> dic
 
 
 def scan_image(args, layout, output):
-    subprocess.run([
+    scan = subprocess.run([
         args.trivy, "image", "--input", str(layout), "--platform", args.scan_platform,
         "--scanners", "vuln", "--severity", "CRITICAL,HIGH", "--ignore-unfixed",
         "--exit-code", "1", "--ignorefile", args.ignorefile,
         "--format", "json", "--output", str(output),
-    ], check=True)
+    ], check=False)
+    if scan.returncode and not output.is_file():
+        scan.check_returncode()
     try:
         document = json.loads(output.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise EvidenceError("Trivy did not write a valid JSON scan report") from exc
     if not isinstance(document, dict):
         raise EvidenceError("scan report is not a JSON object")
+    if scan.returncode:
+        # Failed jobs do not upload the OCI archive. Retain only package diagnostics in CI.
+        for result in document.get("Results") or []:
+            for finding in result.get("Vulnerabilities") or []:
+                fields = {key: finding.get(key) for key in (
+                    "VulnerabilityID", "Severity", "PkgName", "InstalledVersion", "FixedVersion")}
+                print("Trivy finding: " + json.dumps(fields, ensure_ascii=True), file=sys.stderr)
+        scan.check_returncode()
     return document
 
 

@@ -50,7 +50,8 @@ class ImageEvidenceTests(unittest.TestCase):
             "assert platform == config['os'] + '/' + config['architecture']\n"
             "if args[args.index('--format') + 1] == 'json':\n"
             "    assert '--exit-code' in args and '--ignore-unfixed' in args\n"
-            "    out.write_text(json.dumps({'Results': [{'Vulnerabilities': [{'Severity':'CRITICAL'}, "
+            "    out.write_text(json.dumps({'Results': [{'Vulnerabilities': [{'Severity':'CRITICAL', "
+            "'PkgName':'fixture-pkg', 'FixedVersion':'1.2.3', 'Description':'not-for-log'}, "
             "{'Severity':'HIGH'}]}], 'manifest': desc['digest']}))\n"
             "    sys.exit(int(os.environ.get('MOCK_SCAN_EXIT', '0')))\n"
             "else:\n"
@@ -322,6 +323,9 @@ class ImageEvidenceTests(unittest.TestCase):
         with patch.dict(os.environ, MOCK_SCAN_EXIT="1"):
             result = self.generate()
         self.assertEqual(result.returncode, 1)
+        self.assertIn("fixture-pkg", result.stderr)
+        self.assertIn("1.2.3", result.stderr)
+        self.assertNotIn("not-for-log", result.stderr)
         self.assertFalse(list(self.output.rglob("evidence.json")))
         self.assertFalse(list(self.output.glob("trivy-oci-*")))
 
