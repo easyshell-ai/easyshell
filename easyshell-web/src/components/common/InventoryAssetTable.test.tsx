@@ -134,9 +134,10 @@ describe('inventory asset tables', () => {
     expect(splitter.getAttribute('aria-valuenow')).toBe('80');
     fireEvent.pointerCancel(splitter, { pointerId: 1 });
     expect(splitter.getAttribute('aria-valuenow')).toBe('160');
-    fireEvent.pointerDown(splitter, { pointerId: 2, clientX: 160, button: 0 });
-    fireEvent.pointerMove(splitter, { pointerId: 2, clientX: 200 });
-    fireEvent.pointerUp(splitter, { pointerId: 2, clientX: 200 });
+    // A second drag with the same mouse reuses its active pointer ID.
+    fireEvent.pointerDown(splitter, { pointerId: 1, clientX: 160, button: 0 });
+    fireEvent.pointerMove(splitter, { pointerId: 1, clientX: 200 });
+    fireEvent.pointerUp(splitter, { pointerId: 1, clientX: 200 });
     fireEvent.click(splitter);
     fireEvent.keyDown(splitter, { key: 'Enter', keyCode: 13 });
     expect(splitter.getAttribute('aria-valuenow')).toBe('200');
