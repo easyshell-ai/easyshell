@@ -35,6 +35,7 @@ import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import PageShell from '../../layouts/PageShell';
+import FormModal from '../../components/form/FormModal';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import {
   createKnowledgeBase,
@@ -103,6 +104,7 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
     route: typeof articleRoute; article?: KnowledgeEntry; error?: 'unavailable' | 'stale';
   }>();
   const [baseModal, setBaseModal] = useState<{ open: boolean; base: KnowledgeBase | null }>({ open: false, base: null });
+  const [baseDirty, setBaseDirty] = useState(false);
   const [editor, setEditor] = useState<React.ComponentProps<typeof DocumentEditor>['target']>();
   const [saving, setSaving] = useState(false);
   const section = linkedBlock || (linkedBase && linkedEntry) ? 'library' : sections.find(key => key === link.get('section')) ?? 'library';
@@ -114,6 +116,9 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
     setLink(next, { replace: true });
   };
   const [baseForm] = Form.useForm<BaseFormValues>();
+  const baseDefaults = {
+    name: baseModal.base?.name ?? '', description: baseModal.base?.description ?? '', enabled: baseModal.base?.enabled ?? true,
+  };
 
   const fallback = t('knowledge.loadFailed');
   const readBases = useCallback(async () => checked(await getKnowledgeBases(), fallback), [fallback]);
@@ -192,17 +197,13 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
 
   const openCreateBase = () => {
     if (!current() || saving || loadingBases) return;
-    baseForm.setFieldsValue({ name: '', description: '', enabled: true });
+    setBaseDirty(false);
     setBaseModal({ open: true, base: null });
   };
 
   const openEditBase = () => {
     if (!current() || !selectedBase || readonly || saving) return;
-    baseForm.setFieldsValue({
-      name: selectedBase.name,
-      description: selectedBase.description ?? '',
-      enabled: selectedBase.enabled,
-    });
+    setBaseDirty(false);
     setBaseModal({ open: true, base: selectedBase });
   };
 
@@ -463,8 +464,10 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
         </Col>
       </Row>
 
-      <Modal
+      <FormModal
         open={baseModal.open}
+        dirty={baseDirty}
+        busy={saving}
         className="knowledge-page-modal knowledge-base-modal"
         centered
         width={500}
@@ -473,10 +476,12 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
         onCancel={() => { if (!saving) setBaseModal({ open: false, base: null }); }}
         onOk={() => baseForm.submit()}
         okText={t(baseModal.base ? 'common.save' : 'common.create')}
-        confirmLoading={saving}
         destroyOnHidden
       >
-        <Form form={baseForm} layout="vertical" disabled={saving} onFinish={values => void saveBase(values)}>
+        <Form<BaseFormValues> form={baseForm} layout="vertical" disabled={saving} initialValues={baseDefaults}
+          onValuesChange={(_, values) => setBaseDirty(values.name !== baseDefaults.name
+            || values.description !== baseDefaults.description || values.enabled !== baseDefaults.enabled)}
+          scrollToFirstError={{ focus: true }} clearOnDestroy onFinish={values => void saveBase(values)}>
           {!baseModal.base && <Typography.Paragraph type="secondary">{labels.baseHint}</Typography.Paragraph>}
           <Form.Item name="name" label={t('knowledge.name')} rules={[{ required: true, whitespace: true }, { max: 128 }]}>
             <Input maxLength={128} />
@@ -492,7 +497,7 @@ function KnowledgeLibrary({ epoch }: { epoch: number }) {
             </Form.Item>
           </div>
         </Form>
-      </Modal>
+      </FormModal>
       </>}
 
       <KnowledgeWorkspace section={section} bases={bases} basesLoading={loadingBases} basesError={error}

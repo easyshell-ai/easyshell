@@ -16,7 +16,10 @@ test('settings catalog: only known generic keys are editable', async ({ page }, 
   await expect(row.getByRole('button', { name: '保存 服务器公开访问地址', exact: true })).toBeEnabled();
   // Catalog ownership is authoritative: keys without a definition are not rendered as editable rows.
   await expect(page.locator('.settings-row').filter({ hasText: 'task.log-retention-days' })).toHaveCount(0);
-  await row.getByRole('img', { name: 'Help' }).hover();
+  const help = row.getByRole('button', { name: '服务器公开访问地址 · 帮助' });
+  await help.press('Enter');
   await expect(page.getByText('server.external-url', { exact: true })).toBeVisible();
   await expect(page).toHaveScreenshot('settings-catalog.png');
+  await help.press('Escape');
+  await expect(page.getByText('server.external-url', { exact: true })).toBeHidden();
 });

@@ -43,6 +43,8 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
   const current = useSessionOwner();
   const latest = useRef<symbol | null>(null);
   const pendingDefaults = useRef<symbol | null>(null);
+  const importing = useRef(false);
+  const [importBusy, setImportBusy] = useState(false);
   const [editor, setEditor] = useState<{ connection?: AiProviderConnection } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -264,11 +266,31 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
   };
 
   return <section className="provider-connections" aria-label={t('aiConfig.connections.title')}>
-    <header className="provider-connections-head">
-      <div style={{ minWidth: 0, maxWidth: '100%' }}>
+    <header>
+      <div className="provider-connections-head">
         <h3 className="settings-section-title"><ApiOutlined /> {t('aiConfig.connections.title')}<HelpTip interactive title={t('aiConfig.connections.hint')} /></h3>
-        <div className="provider-defaults">
-          <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+        <Space wrap>
+          <Button loading={importBusy} onClick={async () => {
+            if (!current() || importing.current) return;
+            importing.current = true;
+            setImportBusy(true);
+            try {
+              const response = await importLegacyConnections();
+              if (!current()) return;
+              if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
+              else { message.success(t('aiConfig.connections.imported')); notifyAiReadinessChanged(); await load(); }
+            } catch {
+              if (current()) message.error(t('aiConfig.connections.importFailed'));
+            } finally {
+              importing.current = false;
+              if (current()) setImportBusy(false);
+            }
+          }}>{t('aiConfig.connections.importLegacy')}</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>{t('aiConfig.connections.add')}</Button>
+        </Space>
+      </div>
+      <div className="provider-defaults">
+          <div>
             <label htmlFor="provider-chat-default">{t('aiConfig.connections.chatDefault')}</label>
             <Select
               id="provider-chat-default"
@@ -283,7 +305,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
               onChange={value => void saveDefaultRef(value, 'chat')}
             />
           </div>
-          <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+          <div>
             <Space size={4}>
               <label htmlFor="provider-embedding-default">{t('aiConfig.connections.embeddingDefault')}</label>
               <HelpTip interactive title={t('aiConfig.connections.embeddingHint')} ariaLabel={`${t('aiConfig.connections.embeddingDefault')} · ${t('header.help')}`} />
@@ -300,21 +322,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
               onChange={value => void saveDefaultRef(value, 'embedding')}
             />
           </div>
-        </div>
       </div>
-      <Space wrap>
-        <Button onClick={async () => {
-          try {
-            const response = await importLegacyConnections();
-            if (!current()) return;
-            if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
-            else { message.success(t('aiConfig.connections.imported')); notifyAiReadinessChanged(); await load(); }
-          } catch {
-            if (current()) message.error(t('aiConfig.connections.importFailed'));
-          }
-        }}>{t('aiConfig.connections.importLegacy')}</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditor({})}>{t('aiConfig.connections.add')}</Button>
-      </Space>
     </header>
     {loading ? <Spin /> : error ? <Alert type="error" showIcon
       title={t('aiConfig.connections.loadFailed')}

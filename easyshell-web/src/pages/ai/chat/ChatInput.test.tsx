@@ -164,7 +164,8 @@ describe('one-question external source', () => {
       fireEvent.click(term(query));
       fireEvent.click(confirm());
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'workspace.messageInput' }));
+      const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+      await waitFor(() => expect(document.activeElement).toBe(input));
     }
     await choose(source.name, '502');
     await choose(second.name, 'nginx');

@@ -19,7 +19,14 @@ test('knowledge: load Markdown once, edit it and preview aligned panes', async (
   await page.getByRole('button', { name: /新建知识库/ }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('switch')).toBeChecked();
-  await expect(dialog.getByRole('textbox', { name: '名称' })).toBeVisible();
+  const baseName = dialog.getByRole('textbox', { name: '名称' });
+  await baseName.fill('Runbooks');
+  await page.keyboard.press('Escape');
+  const discard = page.getByRole('dialog').filter({ hasText: '放弃未保存的修改？' });
+  await discard.getByRole('button', { name: /取\s*消/ }).click();
+  await expect(discard).toBeHidden();
+  await expect(baseName).toHaveValue('Runbooks');
+  await baseName.clear();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await page.getByRole('button', { name: /新建文档/ }).click();

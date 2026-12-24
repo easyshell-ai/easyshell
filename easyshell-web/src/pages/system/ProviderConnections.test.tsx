@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProviderConnections from './ProviderConnections';
 import { clearSession } from '../../api/request';
-import { createProviderConnection, getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults, updateProviderConnection, syncProviderModels } from '../../api/ai';
+import { createProviderConnection, getConnectionModels, getModelDefaults, getProviderConnections, importLegacyConnections, patchProviderModel, saveModelDefaults, updateProviderConnection, syncProviderModels } from '../../api/ai';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -12,7 +12,7 @@ vi.mock('../../api/ai', () => ({
   getProviderConnections: vi.fn(), getModelDefaults: vi.fn(), getConnectionModels: vi.fn(),
   createProviderConnection: vi.fn(), updateProviderConnection: vi.fn(), archiveProviderConnection: vi.fn(),
   syncProviderModels: vi.fn(), patchProviderModel: vi.fn(), deleteProviderModel: vi.fn(),
-  saveModelDefaults: vi.fn(), testProviderConnection: vi.fn(),
+  saveModelDefaults: vi.fn(), testProviderConnection: vi.fn(), importLegacyConnections: vi.fn(),
 }));
 
 beforeAll(() => {
@@ -35,6 +35,19 @@ describe('credential edit isolation', () => {
     render(<ProviderConnections />);
     await screen.findByText(first.displayName);
   }
+
+  it('imports legacy providers once and permits a retry when the request fails', async () => {
+    await setup();
+    let fail!: (error: Error) => void;
+    vi.mocked(importLegacyConnections).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ code: 200, message: '', data: [] });
+    const button = screen.getByRole('button', { name: 'Import legacy providers' });
+    act(() => { fireEvent.click(button); fireEvent.click(button); });
+    expect(importLegacyConnections).toHaveBeenCalledOnce();
+    await act(async () => fail(new Error('offline')));
+    fireEvent.click(button);
+    await waitFor(() => expect(importLegacyConnections).toHaveBeenCalledTimes(2));
+  });
 
   it('keeps embedding help outside the selector label and dismisses it with Escape', async () => {
     await setup();
