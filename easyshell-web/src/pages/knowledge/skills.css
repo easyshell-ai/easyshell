@@ -1,0 +1,190 @@
+.skill-modal .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+}
+.skill-modal .ant-modal-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 3px 6px;
+  margin-inline: -3px -6px;
+  overflow-wrap: anywhere;
+}
+.skill-modal.knowledge-document-modal .ant-modal-body > form { max-height: none; }
+.skill-modal .ant-modal-footer { padding-top: 4px; }
+.skill-modal .ant-modal-footer .ant-btn { min-height: 36px; border-radius: 8px; }
+.skill-modal :is(.ant-space, .ant-space-item, .ant-btn, .ant-select) {
+  max-width: 100%;
+  min-width: 0;
+}
+.skill-modal .ant-modal-footer .ant-space { justify-content: flex-end; }
+.skill-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 180px;
+  color: var(--es-color-text-secondary);
+}
+.skill-path-modal .ant-input {
+  margin: 6px 0 10px;
+  font-family: var(--es-font-family-code, monospace);
+}
+.skill-actions, .skill-history, .skill-bar, .skill-status, .skill-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.skill-actions, .skill-history { margin-bottom: 10px; }
+.skill-actions .ant-btn { margin-inline-start: auto; }
+.skill-history .ant-select { flex: 1 1 260px; }
+.skill-origin { flex-basis: 100%; }
+.skill-metadata {
+  display: grid;
+  gap: 0 16px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 4fr);
+}
+.skill-metadata .ant-form-item { min-width: 0; }
+.skill-metadata .ant-input { border-radius: 8px; padding-block: 7px; }
+.skill-package {
+  display: grid;
+  grid-template-columns: clamp(180px, 23%, 250px) minmax(0, 1fr);
+  grid-template-rows: clamp(330px, calc(100dvh - 400px), 590px);
+  border: 1px solid var(--es-color-border);
+  border-radius: 10px;
+  background: var(--es-color-bg-container);
+  overflow: hidden;
+}
+.skill-package:has(.cm-focused) { border-color: var(--es-color-primary); }
+.ant-form-item-has-error .skill-package { border-color: var(--es-color-error); }
+.skill-package aside, .skill-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.skill-package aside {
+  border-inline-end: 1px solid var(--es-color-border);
+  background: var(--es-color-fill-alter);
+}
+.skill-bar {
+  flex: none;
+  min-height: 47px;
+  padding: 7px 10px 7px 14px;
+  border-bottom: 1px solid var(--es-color-border);
+  gap: 2px;
+  font-size: 13px;
+}
+.skill-pane .skill-bar { background: var(--es-color-fill-alter); }
+.skill-bar strong { flex: 1; min-width: 0; font-weight: 600; }
+.skill-bar .skill-path { flex-basis: 80px; }
+.skill-bar strong span {
+  margin-inline-start: 4px;
+  font-weight: 400;
+  color: var(--es-color-text-secondary);
+}
+.skill-bar .ant-btn { padding-inline: 8px; }
+.skill-bar .knowledge-format { margin-inline-end: 4px; }
+.skill-path {
+  font-family: var(--es-font-family-code, monospace);
+  overflow-wrap: anywhere;
+  max-height: 4.8em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.skill-tree {
+  overflow: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+}
+.skill-tree ul { margin: 0; padding: 0; list-style: none; }
+.skill-tree ul ul {
+  padding-inline-start: 5px;
+  margin-inline-start: 12px;
+  border-inline-start: 1px solid var(--es-color-border);
+}
+.skill-tree button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 90px;
+  min-height: 34px;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--es-color-text);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.skill-tree button .anticon { color: var(--es-color-text-secondary); }
+.skill-tree [aria-expanded] .anticon:first-child { font-size: 9px; }
+.skill-tree button > span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skill-tree button:hover { background: var(--es-color-fill-alter); }
+.skill-tree button[aria-current] {
+  background: var(--es-color-primary-bg);
+  font-weight: 600;
+}
+.skill-tree [aria-current] .anticon { color: var(--es-color-primary); }
+.skill-pane .knowledge-source, .skill-content { height: 100%; min-height: 0; border: 0; }
+.skill-pane .knowledge-result { flex: 1; min-height: 0; }
+.skill-pane .cm-editor .cm-gutters {
+  background: var(--es-color-fill-alter);
+  border-color: var(--es-color-border);
+  color: var(--es-color-text-secondary);
+}
+.skill-status, .skill-runtime {
+  color: var(--es-color-text-secondary);
+  font-size: var(--es-font-size-sm, 13px);
+  gap: 4px 10px;
+}
+.skill-status {
+  flex: none;
+  padding: 6px 14px;
+  border-top: 1px solid var(--es-color-border);
+  font-variant-numeric: tabular-nums;
+}
+.skill-status .ant-typography { min-width: 0; overflow-wrap: anywhere; }
+.skill-status > span:last-child { margin-inline-start: auto; }
+.skill-runtime {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  margin: 10px 0;
+  line-height: 1.6;
+}
+.skill-runtime .anticon { margin-top: 3px; color: var(--es-color-primary); font-size: 15px; }
+
+@media (max-width: 920px) {
+  .skill-metadata { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .skill-metadata .ant-form-item:last-child { grid-column: 1 / -1; }
+  .skill-bar .knowledge-format { order: 1; flex-basis: 100%; margin: 0; padding: 0; border: 0; }
+  .skill-bar .knowledge-format .ant-btn { flex: 1; min-width: 0; }
+}
+
+@media (max-width: 767px) {
+  .skill-modal .ant-modal-container { max-height: calc(100dvh - 16px); }
+  .skill-modal .skill-notice { flex-wrap: nowrap; align-items: flex-start; line-height: 1.45; }
+  .skill-notice .anticon { flex: none; margin-top: .22em; }
+  .skill-modal .ant-modal-footer .ant-btn,
+  .skill-path-modal :is(.ant-btn, .ant-input),
+  .skill-tree button { min-height: 44px; }
+  .skill-package {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto max(40dvh, 310px);
+  }
+  .skill-package aside { border-inline-end: none; border-bottom: 1px solid var(--es-color-border); }
+  .skill-bar { padding: 2px 6px 2px 10px; }
+  .skill-bar .ant-btn-icon-only:not(.knowledge-format .ant-btn) { min-width: 42px; }
+  .skill-tree { padding: 4px 6px; max-height: 142px; }
+  .skill-tree button { font-size: 14px; }
+  .skill-status { padding: 6px 8px; }
+}

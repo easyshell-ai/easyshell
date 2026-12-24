@@ -1,6 +1,6 @@
 import request from './request';
 import type { ApiResponse } from '../types';
-import type { Extension, SkillInput } from './extensions';
+import type { Extension, SkillInput, SkillPreview } from './extensions';
 
 export interface SkillRevision {
   revision: number;
@@ -16,7 +16,7 @@ export interface SkillSnapshot {
 
 interface UpdatePreview {
   token: string;
-  skill: { name: string; description: string; body: string; files: Record<string, string>; version: string | null; source: string };
+  skill: Omit<SkillPreview, 'content'> & { body: string };
 }
 
 const root = (id: string) => `/v1/ai/extensions/skills/${encodeURIComponent(id)}`;

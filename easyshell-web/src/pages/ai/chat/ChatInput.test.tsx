@@ -5,7 +5,7 @@ import type { ComponentRef } from 'react';
 import { ConfigProvider, Input } from 'antd';
 import ChatInput from './ChatInput';
 import { referencePickerLabels } from './ReferencePicker';
-import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
+import { getChatMcpConnections, getChatSkills } from '../../../api/extensions';
 import { getKnowledgeBases } from '../../../api/customKnowledge';
 import request, { getSessionEpoch } from '../../../api/request';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
@@ -21,7 +21,7 @@ vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => 
   ],
 }) }));
 vi.mock('../../../components/conversation/AttachmentPreview', () => ({ default: () => null }));
-vi.mock('../../../api/extensions', () => ({ getExtensions: vi.fn(), getChatMcpConnections: vi.fn() }));
+vi.mock('../../../api/extensions', () => ({ getChatSkills: vi.fn(), getChatMcpConnections: vi.fn() }));
 vi.mock('../../../api/customKnowledge', () => ({ getKnowledgeBases: vi.fn() }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -404,9 +404,8 @@ describe('attachment composer', () => {
   });
 
   it('uses a selected Skill directive in the current draft', async () => {
-    vi.mocked(getExtensions).mockResolvedValue({ code: 200, data: [
-      { id: `ext_${'a'.repeat(40)}`, kind: 'SKILL', name: 'handoff', sourceUrl: null,
-        enabled: true, approvalMode: 'EACH_CALL', revision: 1, definitionJson: null },
+    vi.mocked(getChatSkills).mockResolvedValue({ code: 200, data: [
+      { id: `ext_${'a'.repeat(40)}`, name: 'handoff' },
     ], message: '' });
     const callbacks = props();
     const view = renderDraft(callbacks);

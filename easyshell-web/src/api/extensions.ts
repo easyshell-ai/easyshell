@@ -17,14 +17,21 @@ export interface SkillInput {
   description: string;
   sourceUrl?: string | null;
   content: string;
+  files?: Record<string, string>;
   references?: string[];
   version?: string | null;
+}
+
+export interface SkillPreview extends Pick<SkillInput, 'name' | 'description' | 'content'> {
+  files: Record<string, string>;
+  version: string | null;
+  source: string;
 }
 
 export interface SkillImportPreview {
   token: string | null;
   choices: { name: string; version: string | null }[];
-  skill: Pick<SkillInput, 'name' | 'description' | 'content'> | null;
+  skill: SkillPreview | null;
 }
 
 export interface McpInput {
@@ -54,11 +61,15 @@ const root = '/v1/ai/extensions';
 const extensionPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
 
 export function getExtensions(): Promise<ApiResponse<Extension[]>> {
-  return request.get(root);
+  return request.get(root, { params: { summary: true } });
 }
 
 export function getChatMcpConnections(): Promise<ApiResponse<Pick<Extension, 'id' | 'name'>[]>> {
   return request.get(`${root}/chat-mcp`);
+}
+
+export function getChatSkills(): Promise<ApiResponse<Pick<Extension, 'id' | 'name'>[]>> {
+  return request.get(`${root}/chat-skills`);
 }
 
 export function installSkill(input: SkillInput): Promise<ApiResponse<Extension>> {

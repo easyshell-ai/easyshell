@@ -1,0 +1,112 @@
+{
+  "en-US": {
+    "githubHint": "For GitHub, link to the Skill folder or SKILL.md at a specific commit. Use the full 40-character commit SHA instead of a branch or tag.",
+    "resources": "Selected files are passed as JSON in input.files[path], without filesystem access.",
+    "files": "Files", "add": "New file", "rename": "Rename file", "upload": "Upload file", "remove": "Delete this file from the draft?",
+    "source": "Source", "readOnly": "Read-only", "fork": "Copy to local draft", "description": "When should AI use this Skill?",
+    "required": "Add instructions to SKILL.md.", "path": "Relative path", "pathHint": "Use / to create folders, for example scripts/check.py or references/guide.md.",
+    "replace": "Replace body", "replaceHint": "This replaces the body of SKILL.md. Name, version and description stay as entered above.",
+    "duplicate": "This path already exists.", "invalidPath": "Check file types and relative paths. Use unique names without hidden folders or parent directories.",
+    "invalidText": "Choose a UTF-8 text file.", "limits": "Up to 24 extra files, 64,000 bytes each. SKILL.md: 256,000 bytes. Total: 512,000 bytes.",
+    "runtime": "Publish and enable automatic discovery to run scripts/*.py or scripts/*.js (main(input), up to 32,768 bytes) in a regular global BUILD chat. Each sandbox run needs your approval. Other files and @skill are read-only."
+  },
+  "zh-CN": {
+    "githubHint": "从 GitHub 导入时，请粘贴 Skill 目录或 SKILL.md 的链接，用完整的 40 位提交 SHA 代替分支名或标签。",
+    "resources": "所选文件内容通过 JSON 的 input.files[path] 传入，脚本无法访问文件系统。",
+    "files": "文件", "add": "新建文件", "rename": "重命名文件", "upload": "上传文件", "remove": "从草稿中删除此文件？",
+    "source": "源码", "readOnly": "只读", "fork": "复制为本地草稿", "description": "什么情况下让 AI 使用这个 Skill？",
+    "required": "请在 SKILL.md 中填写操作说明。", "path": "相对路径", "pathHint": "用 / 创建目录，例如 scripts/check.py 或 references/guide.md。",
+    "replace": "替换正文", "replaceHint": "文件内容将替换 SKILL.md 正文。名称、版本和简介仍以上方填写的内容为准。",
+    "duplicate": "此路径已存在。", "invalidPath": "请检查文件类型和相对路径，避免重名、隐藏目录或上级目录。",
+    "invalidText": "请选择 UTF-8 文本文件。", "limits": "最多添加 24 个文件，每个不超过 64,000 字节。SKILL.md 不超过 256,000 字节，合计不超过 512,000 字节。",
+    "runtime": "发布并开启自动发现后，可在全局 BUILD 普通对话中运行 scripts/*.py 或 scripts/*.js（入口 main(input)，最多 32,768 字节）。每次在沙箱中运行前都需要你确认。其他文件和 @skill 引用仅供读取。"
+  },
+  "zh-TW": {
+    "githubHint": "從 GitHub 匯入時，請貼上 Skill 資料夾或 SKILL.md 的連結，並以完整的 40 字元提交 SHA 取代分支名稱或標籤。",
+    "resources": "所選檔案內容透過 JSON 的 input.files[path] 傳入，指令碼無法存取檔案系統。",
+    "files": "檔案", "add": "新增檔案", "rename": "重新命名檔案", "upload": "上傳檔案", "remove": "要從草稿中刪除此檔案嗎？",
+    "source": "原始碼", "readOnly": "唯讀", "fork": "複製為本機草稿", "description": "AI 應在什麼情況下使用此 Skill？",
+    "required": "請在 SKILL.md 填寫操作說明。", "path": "相對路徑", "pathHint": "使用 / 建立資料夾，例如 scripts/check.py 或 references/guide.md。",
+    "replace": "取代內文", "replaceHint": "檔案內容將取代 SKILL.md 內文。名稱、版本和簡介仍以上方填寫的內容為準。",
+    "duplicate": "此路徑已存在。", "invalidPath": "請檢查檔案類型和相對路徑，避免同名、隱藏資料夾或上層目錄。",
+    "invalidText": "請選擇 UTF-8 文字檔。", "limits": "最多新增 24 個檔案，每個不超過 64,000 位元組。SKILL.md 不超過 256,000 位元組，合計不超過 512,000 位元組。",
+    "runtime": "發布並開啟自動探索後，可在全域 BUILD 一般對話中執行 scripts/*.py 或 scripts/*.js（進入點 main(input)，最多 32,768 位元組）。每次在沙箱執行前都需要你確認。其他檔案和 @skill 引用僅供讀取。"
+  },
+  "ja-JP": {
+    "githubHint": "GitHub では、Skill フォルダーまたは SKILL.md へのリンクを指定してください。ブランチ名やタグの代わりに、40 文字の完全なコミット SHA を使用します。",
+    "resources": "選択したファイルは JSON の input.files[path] で渡されます。ファイルシステムにはアクセスできません。",
+    "files": "ファイル", "add": "新規ファイル", "rename": "ファイル名を変更", "upload": "ファイルをアップロード", "remove": "下書きからこのファイルを削除しますか？",
+    "source": "ソース", "readOnly": "読み取り専用", "fork": "ローカルの下書きにコピー", "description": "AI がこの Skill を使う場面を記入してください",
+    "required": "SKILL.md に手順を記入してください。", "path": "相対パス", "pathHint": "/ でフォルダーを作成できます。例：scripts/check.py、references/guide.md",
+    "replace": "本文を置換", "replaceHint": "SKILL.md の本文を置き換えます。名前、バージョン、説明は上記の入力内容を使用します。",
+    "duplicate": "このパスは既に存在します。", "invalidPath": "ファイルの種類と相対パスを確認してください。重複する名前、隠しフォルダー、親ディレクトリは使えません。",
+    "invalidText": "UTF-8 のテキストファイルを選択してください。", "limits": "追加は 24 ファイルまで、各 64,000 バイトまで。SKILL.md は 256,000 バイト、合計は 512,000 バイトまでです。",
+    "runtime": "公開して自動検出を有効にすると、通常のグローバル BUILD チャットで scripts/*.py または scripts/*.js（main(input)、最大 32,768 バイト）を実行できます。サンドボックスでの実行には毎回承認が必要です。その他のファイルと @skill は読み取り専用です。"
+  },
+  "ko-KR": {
+    "githubHint": "GitHub에서는 Skill 폴더 또는 SKILL.md 링크를 입력하세요. 브랜치나 태그 대신 40자 전체 커밋 SHA를 사용하세요.",
+    "resources": "선택한 파일은 JSON의 input.files[path]로 전달되며 파일 시스템에 접근할 수 없습니다.",
+    "files": "파일", "add": "새 파일", "rename": "파일 이름 변경", "upload": "파일 업로드", "remove": "초안에서 이 파일을 삭제할까요?",
+    "source": "소스", "readOnly": "읽기 전용", "fork": "로컬 초안으로 복사", "description": "AI가 이 Skill을 언제 사용해야 하나요?",
+    "required": "SKILL.md에 지침을 입력하세요.", "path": "상대 경로", "pathHint": "/로 폴더를 만들 수 있습니다. 예: scripts/check.py 또는 references/guide.md",
+    "replace": "본문 교체", "replaceHint": "SKILL.md 본문을 교체합니다. 이름, 버전, 설명은 위에 입력한 내용을 사용합니다.",
+    "duplicate": "이미 존재하는 경로입니다.", "invalidPath": "파일 형식과 상대 경로를 확인하세요. 중복된 이름, 숨김 폴더, 상위 디렉터리는 사용할 수 없습니다.",
+    "invalidText": "UTF-8 텍스트 파일을 선택하세요.", "limits": "파일은 최대 24개까지 추가할 수 있으며 각 64,000바이트, SKILL.md는 256,000바이트, 전체는 512,000바이트까지 가능합니다.",
+    "runtime": "게시하고 자동 검색을 켜면 일반 글로벌 BUILD 채팅에서 scripts/*.py 또는 scripts/*.js(main(input), 최대 32,768바이트)를 실행할 수 있습니다. 샌드박스에서 실행할 때마다 승인이 필요합니다. 다른 파일과 @skill은 읽기 전용입니다."
+  },
+  "de-DE": {
+    "githubHint": "Verlinken Sie auf GitHub den Skill-Ordner oder SKILL.md. Verwenden Sie statt eines Branches oder Tags den vollständigen 40-stelligen Commit-SHA.",
+    "resources": "Ausgewählte Dateien werden als JSON in input.files[path] übergeben, ohne Zugriff auf das Dateisystem.",
+    "files": "Dateien", "add": "Neue Datei", "rename": "Datei umbenennen", "upload": "Datei hochladen", "remove": "Diese Datei aus dem Entwurf löschen?",
+    "source": "Quelltext", "readOnly": "Schreibgeschützt", "fork": "Als lokalen Entwurf kopieren", "description": "Wann soll die KI diesen Skill verwenden?",
+    "required": "Anweisungen in SKILL.md eingeben.", "path": "Relativer Pfad", "pathHint": "Ordner mit / anlegen, z. B. scripts/check.py oder references/guide.md.",
+    "replace": "Text ersetzen", "replaceHint": "Der Text von SKILL.md wird ersetzt. Name, Version und Beschreibung bleiben wie oben eingegeben.",
+    "duplicate": "Dieser Pfad ist bereits vorhanden.", "invalidPath": "Dateitypen und relative Pfade prüfen. Eindeutige Namen ohne versteckte oder übergeordnete Ordner verwenden.",
+    "invalidText": "Eine UTF-8-Textdatei auswählen.", "limits": "Bis zu 24 zusätzliche Dateien mit je 64.000 Byte. SKILL.md: 256.000 Byte. Insgesamt: 512.000 Byte.",
+    "runtime": "Nach Veröffentlichung und Aktivierung der automatischen Erkennung sind scripts/*.py und scripts/*.js (main(input), bis 32.768 Byte) im normalen globalen BUILD-Chat ausführbar. Jeder Sandbox-Lauf erfordert Ihre Zustimmung. Andere Dateien und @skill sind schreibgeschützt."
+  },
+  "fr-FR": {
+    "githubHint": "Pour GitHub, indiquez le lien vers le dossier du Skill ou SKILL.md. Utilisez le SHA complet du commit (40 caractères) à la place de la branche ou du tag.",
+    "resources": "Les fichiers sélectionnés sont transmis en JSON dans input.files[path], sans accès au système de fichiers.",
+    "files": "Fichiers", "add": "Nouveau fichier", "rename": "Renommer le fichier", "upload": "Importer un fichier", "remove": "Supprimer ce fichier du brouillon ?",
+    "source": "Source", "readOnly": "Lecture seule", "fork": "Copier dans un brouillon local", "description": "Quand l’IA doit-elle utiliser ce Skill ?",
+    "required": "Ajoutez des instructions dans SKILL.md.", "path": "Chemin relatif", "pathHint": "Créez des dossiers avec /, par exemple scripts/check.py ou references/guide.md.",
+    "replace": "Remplacer le texte", "replaceHint": "Le texte de SKILL.md sera remplacé. Le nom, la version et la description resteront tels que saisis ci-dessus.",
+    "duplicate": "Ce chemin existe déjà.", "invalidPath": "Vérifiez les types de fichiers et les chemins relatifs. Évitez les doublons et les dossiers cachés ou parents.",
+    "invalidText": "Choisissez un fichier texte UTF-8.", "limits": "Jusqu’à 24 fichiers supplémentaires de 64 000 octets chacun. SKILL.md : 256 000 octets. Total : 512 000 octets.",
+    "runtime": "Publiez le Skill et activez la découverte automatique pour exécuter scripts/*.py ou scripts/*.js (main(input), 32 768 octets max.) dans un chat global BUILD standard. Chaque exécution en bac à sable requiert votre accord. Les autres fichiers et @skill sont en lecture seule."
+  },
+  "es-ES": {
+    "githubHint": "En GitHub, enlaza la carpeta del Skill o SKILL.md. Usa el SHA completo del commit (40 caracteres) en lugar de una rama o etiqueta.",
+    "resources": "Los archivos seleccionados se pasan como JSON en input.files[path], sin acceso al sistema de archivos.",
+    "files": "Archivos", "add": "Nuevo archivo", "rename": "Renombrar archivo", "upload": "Subir archivo", "remove": "¿Eliminar este archivo del borrador?",
+    "source": "Código fuente", "readOnly": "Solo lectura", "fork": "Copiar a un borrador local", "description": "¿Cuándo debe usar la IA este Skill?",
+    "required": "Añade instrucciones a SKILL.md.", "path": "Ruta relativa", "pathHint": "Crea carpetas con /, por ejemplo scripts/check.py o references/guide.md.",
+    "replace": "Reemplazar el texto", "replaceHint": "Se reemplazará el cuerpo de SKILL.md. Se conservarán el nombre, la versión y la descripción de arriba.",
+    "duplicate": "La ruta ya existe.", "invalidPath": "Revisa los tipos de archivo y las rutas relativas. Evita nombres duplicados y carpetas ocultas o superiores.",
+    "invalidText": "Elige un archivo de texto UTF-8.", "limits": "Hasta 24 archivos adicionales de 64 000 bytes cada uno. SKILL.md: 256 000 bytes. Total: 512 000 bytes.",
+    "runtime": "Publica el Skill y activa la detección automática para ejecutar scripts/*.py o scripts/*.js (main(input), hasta 32 768 bytes) en un chat global BUILD normal. Cada ejecución en el entorno aislado requiere tu aprobación. Los demás archivos y @skill son de solo lectura."
+  },
+  "pt-BR": {
+    "githubHint": "No GitHub, use o link para a pasta do Skill ou para SKILL.md. Informe o SHA completo do commit (40 caracteres) em vez do nome da branch ou da tag.",
+    "resources": "Os arquivos selecionados são enviados como JSON em input.files[path], sem acesso ao sistema de arquivos.",
+    "files": "Arquivos", "add": "Novo arquivo", "rename": "Renomear arquivo", "upload": "Enviar arquivo", "remove": "Excluir este arquivo do rascunho?",
+    "source": "Código-fonte", "readOnly": "Somente leitura", "fork": "Copiar para rascunho local", "description": "Quando a IA deve usar este Skill?",
+    "required": "Adicione instruções ao SKILL.md.", "path": "Caminho relativo", "pathHint": "Crie pastas com /, por exemplo scripts/check.py ou references/guide.md.",
+    "replace": "Substituir texto", "replaceHint": "O corpo do SKILL.md será substituído. O nome, a versão e a descrição serão mantidos como preenchidos acima.",
+    "duplicate": "Este caminho já existe.", "invalidPath": "Confira os tipos de arquivo e os caminhos relativos. Evite nomes repetidos e pastas ocultas ou superiores.",
+    "invalidText": "Escolha um arquivo de texto UTF-8.", "limits": "Até 24 arquivos adicionais de 64.000 bytes cada. SKILL.md: 256.000 bytes. Total: 512.000 bytes.",
+    "runtime": "Publique o Skill e ative a descoberta automática para executar scripts/*.py ou scripts/*.js (main(input), até 32.768 bytes) em um chat global BUILD comum. Cada execução no ambiente isolado exige sua aprovação. Os demais arquivos e @skill são somente leitura."
+  },
+  "ru-RU": {
+    "githubHint": "Для GitHub укажите ссылку на папку Skill или SKILL.md. Вместо ветки или тега используйте полный SHA коммита (40 символов).",
+    "resources": "Выбранные файлы передаются в формате JSON через input.files[path] без доступа к файловой системе.",
+    "files": "Файлы", "add": "Новый файл", "rename": "Переименовать файл", "upload": "Загрузить файл", "remove": "Удалить этот файл из черновика?",
+    "source": "Исходный текст", "readOnly": "Только чтение", "fork": "Копировать в локальный черновик", "description": "Когда ИИ должен использовать этот Skill?",
+    "required": "Добавьте инструкции в SKILL.md.", "path": "Относительный путь", "pathHint": "Для создания папок используйте /, например scripts/check.py или references/guide.md.",
+    "replace": "Заменить текст", "replaceHint": "Текст SKILL.md будет заменён. Имя, версия и описание останутся такими, как указано выше.",
+    "duplicate": "Этот путь уже существует.", "invalidPath": "Проверьте типы файлов и относительные пути. Не используйте повторяющиеся имена, скрытые или родительские папки.",
+    "invalidText": "Выберите текстовый файл в кодировке UTF-8.", "limits": "До 24 дополнительных файлов по 64 000 байт. SKILL.md: 256 000 байт. Всего: 512 000 байт.",
+    "runtime": "Опубликуйте Skill и включите автоматическое обнаружение для запуска scripts/*.py или scripts/*.js (main(input), до 32 768 байт) в обычном глобальном чате BUILD. Каждый запуск в изолированной среде требует вашего согласия. Остальные файлы и @skill доступны только для чтения."
+  }
+}

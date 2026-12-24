@@ -19,7 +19,7 @@ import { useDocumentLabels, useKnowledgeRequest, type DocumentLabels } from './d
 
 const MarkdownField = lazy(() => import('./MarkdownField'));
 
-const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
   const { t } = useTranslation();
   if (!text.trim()) return <div className="knowledge-empty-preview">{t('knowledge.noContent')}</div>;
   return <article className="knowledge-md-preview" tabIndex={0} aria-label={t('knowledge.preview')}>

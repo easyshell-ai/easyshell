@@ -10,7 +10,7 @@ import approvalLabels from '../../../i18n/approvalScope.json';
 import { normalizeLanguage } from '../../../i18n/localeResources';
 import AttachmentLibrary from '../../../components/conversation/AttachmentLibrary';
 import type { AiChatAttachment } from '../../../types';
-import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
+import { getChatMcpConnections, getChatSkills } from '../../../api/extensions';
 import { getKnowledgeBases } from '../../../api/customKnowledge';
 import { getAvailableConnectors, isConnectorSelection, isQueryToken, MAX_CONNECTOR_QUERY_IDS, validConnectorQuery } from '../../../api/availableConnectors';
 import { chatConnectorLabels } from '../../../i18n/chatConnectors';
@@ -268,10 +268,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
         });
       }
       const response = resourcePicker === 'knowledge' ? await getKnowledgeBases()
-        : resourcePicker === 'mcp' ? await getChatMcpConnections() : await getExtensions();
+        : resourcePicker === 'mcp' ? await getChatMcpConnections() : await getChatSkills();
       if (response.code !== 200 || !response.data) throw new Error('Resources unavailable');
-      return response.data.filter(item => (!('enabled' in item) || item.enabled)
-        && (!('kind' in item) || item.kind === 'SKILL'))
+      return response.data.filter(item => !('enabled' in item) || item.enabled)
         .map(item => ({ value: item.id, label: item.name }));
     };
     void load().then(options => { if (!signal.aborted) setResourceOptions(options); })

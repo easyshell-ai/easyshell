@@ -17,7 +17,9 @@ import { previewKnowledgeDocument, saveKnowledgeDocument } from '../../api/knowl
 import { getAgentDefaults } from '../../api/agent';
 import { listOpsExperiences } from '../../api/aiOps';
 import * as extensions from '../../api/extensions';
-import { setSkillPublication, updateSkill } from '../../api/skillLifecycle';
+import { confirmSkillUpdate, getSkillHistory, getSkillSnapshot, previewSkillUpdate, setSkillPublication, updateSkill } from '../../api/skillLifecycle';
+import skillLabels from './skillLabels.json';
+import { SUPPORTED_LANGUAGES } from '../../i18n/localeResources';
 import { getExperienceGeneration, getMemoryList, rebuildMemoryIndex, setExperiencePinned, startExperienceGeneration } from '../../api/memory';
 import { getSopList } from '../../api/sop';
 import type { AiSessionSummary, AiSopTemplate } from '../../types';
@@ -51,7 +53,10 @@ vi.mock('../../api/extensions', () => ({
   getMcpTools: vi.fn(), getMcpActivity: vi.fn(), recoverMcpLookup: vi.fn(), runMcpLookup: vi.fn(), installMcp: vi.fn(),
   discoverMcpTools: vi.fn(), setMcpToolEnabled: vi.fn(), setExtensionEnabled: vi.fn(),
 }));
-vi.mock('../../api/skillLifecycle', () => ({ updateSkill: vi.fn(), setSkillPublication: vi.fn() }));
+vi.mock('../../api/skillLifecycle', () => ({
+  updateSkill: vi.fn(), setSkillPublication: vi.fn(), getSkillHistory: vi.fn(), getSkillSnapshot: vi.fn(),
+  previewSkillUpdate: vi.fn(), confirmSkillUpdate: vi.fn(),
+}));
 vi.mock('../../api/memory', () => ({
   getExperienceGeneration: vi.fn(), getMemoryList: vi.fn(), deleteMemory: vi.fn(), startExperienceGeneration: vi.fn(),
   rebuildMemoryIndex: vi.fn(), setExperiencePinned: vi.fn(), isGeneratingExperience: (state: string) => ['QUEUED', 'RUNNING'].includes(state),
@@ -60,9 +65,14 @@ vi.mock('../../api/sop', () => ({ getSopList: vi.fn(), deleteSop: vi.fn() }));
 
 const response = <T,>(data: T) => ({ code: 200, message: '', data });
 const render = (component: ReactElement) => renderPage(<BrowserRouter>{component}</BrowserRouter>);
-async function setMarkdown(insert: string, label = 'knowledge.markdown') {
-  const view = EditorView.findFromDOM(await screen.findByRole('textbox', { name: label }));
+const labels = skillLabels['en-US'];
+async function editorFor(label = 'knowledge.skillContent') {
+  const view = EditorView.findFromDOM(await screen.findByLabelText(label, { selector: '.cm-content' }, { timeout: 5000 }));
   if (!view) throw new Error('No document editor');
+  return view;
+}
+async function setMarkdown(insert: string, label = 'knowledge.markdown') {
+  const view = await editorFor(label);
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
 }
 
@@ -98,6 +108,8 @@ beforeAll(() => {
     }),
   });
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/knowledge'); });
 
@@ -280,6 +292,7 @@ const skill: extensions.Extension = {
   revision: 1, sourceUrl: null, definitionJson: JSON.stringify({ description: 'Reviewable description', content: '# Actual Skill body',
     files: { 'references/checks.md': '<img src="https://example.com/beacon">' } }),
 };
+const metadata = { revision: 1, version: '1.0', digest: 'reviewed-version', createdAt: '2026-12-01T00:00:00Z' };
 
 const connection: extensions.Extension = {
   ...skill, id: 'connection', kind: 'MCP', name: 'Read-only catalog', sourceUrl: 'https://example.com/mcp', definitionJson: null,
@@ -299,11 +312,17 @@ const procedure = {
   }),
 } as AiSopTemplate;
 
-function visit(section: string, procedures: AiSopTemplate[] = []) {
+function visit(section: string, procedures: AiSopTemplate[] = [], currentSkill = skill) {
   vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase, userBase]));
   vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [], page: 0, size: 50, total: 0, totalPages: 0 }));
   vi.mocked(getAgentDefaults).mockResolvedValue(response({ slots: [], defaultAgentKey: 'operations', legacyRoleMapping: {}, legacyExecutionIntegrated: true }));
-  vi.mocked(extensions.getExtensions).mockResolvedValue(response([skill, connection]));
+  const { description, version } = JSON.parse(currentSkill.definitionJson!);
+  const summary = { ...currentSkill, definitionJson: JSON.stringify({ description, version }) };
+  vi.mocked(extensions.getExtensions).mockResolvedValue(response([summary, connection]));
+  vi.mocked(getSkillSnapshot).mockResolvedValue(response({
+    revision: { ...metadata, revision: currentSkill.revision, version: version ?? null },
+    definitionJson: currentSkill.definitionJson!,
+  }));
   vi.mocked(getExperienceGeneration).mockResolvedValue(response(null));
   vi.mocked(getMemoryList).mockResolvedValue(response({ content: [memory] } as Awaited<ReturnType<typeof getMemoryList>>['data']));
   vi.mocked(getSopList).mockResolvedValue(response({
@@ -314,13 +333,30 @@ function visit(section: string, procedures: AiSopTemplate[] = []) {
 }
 
 describe('knowledge workspace', () => {
+  it('provides the package controls and execution guidance in every supported language', () => {
+    for (const { code } of SUPPORTED_LANGUAGES) {
+      expect(Object.keys(skillLabels[code]).sort()).toEqual(Object.keys(labels).sort());
+      expect(Object.values(skillLabels[code]).every(text => text.trim())).toBe(true);
+    }
+  });
+
   it('shows shared Skill actions without an account access settings entry', async () => {
     visit('skills');
 
+    await screen.findByText('Reviewable description');
+    expect(getSkillSnapshot).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
-    expect(await screen.findByText('# Actual Skill body')).toBeTruthy();
-    fireEvent.click(screen.getByText('references/checks.md'));
-    expect(await screen.findByText('<img src="https://example.com/beacon">')).toBeTruthy();
+    const body = await editorFor();
+    expect(getSkillSnapshot).toHaveBeenCalledExactlyOnceWith(skill.id, skill.revision);
+    expect(body.state.doc.toString()).toBe('# Actual Skill body');
+    expect(body.state.readOnly).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'references' }));
+    expect(screen.queryByRole('button', { name: 'references/checks.md' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'references' }));
+    fireEvent.click(screen.getByRole('button', { name: 'references/checks.md' }));
+    expect((await editorFor('references/checks.md')).state.doc.toString()).toBe('<img src="https://example.com/beacon">');
+    expect(screen.getByText(`@skill:${skill.id}#references/checks.md`)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'knowledge.preview' }));
     expect(document.querySelector('img[src="https://example.com/beacon"]')).toBeNull();
     expect(screen.getByRole('link', { name: 'knowledge.openSkillInChat' }).getAttribute('href')).toBe('/ai/chat?skill=skill%2Fexample');
     expect(screen.queryByRole('button', { name: 'knowledge.manageAccess' })).toBeNull();
@@ -328,20 +364,162 @@ describe('knowledge workspace', () => {
     expect(screen.getByRole('button', { name: 'knowledge.skillUpdate' })).toBeTruthy();
   });
 
+  it('rejects an unpinned snapshot, retries and drops late results when the list advances', async () => {
+    visit('skills');
+    const next = { ...metadata, revision: 2 };
+    let finish!: (result: Awaited<ReturnType<typeof getSkillSnapshot>>) => void;
+    vi.mocked(getSkillSnapshot)
+      .mockResolvedValueOnce(response({ revision: next, definitionJson: skill.definitionJson! }))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(response({ revision: next, definitionJson: JSON.stringify({ content: 'Pinned replacement', files: {} }) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
+    await screen.findByText('knowledge.skillBodyUnavailable');
+    expect(screen.getByRole('button', { name: 'knowledge.skillUpdate' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+    await screen.findByText('common.loading');
+    vi.mocked(extensions.getExtensions).mockResolvedValue(response([{ ...skill, revision: 2, definitionJson: '{}' }]));
+    fireEvent.click(screen.getByRole('button', { name: 'common.refresh' }));
+    const body = await editorFor();
+    expect(getSkillSnapshot).toHaveBeenLastCalledWith(skill.id, 2);
+    expect(body.state.doc.toString()).toBe('Pinned replacement');
+    await act(async () => finish(response({ revision: metadata, definitionJson: skill.definitionJson! })));
+    expect((await editorFor()).state.doc.toString()).toBe('Pinned replacement');
+    expect(screen.queryByRole('button', { name: 'references/checks.md' })).toBeNull();
+  });
+
   it('saves a manual update against its reviewed revision without publishing it', async () => {
     vi.mocked(updateSkill).mockResolvedValue(response({ ...skill, revision: 2, enabled: false }));
     visit('skills');
 
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
+    await editorFor();
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.skillUpdate' }));
     const editor = within(await screen.findByRole('dialog', { name: 'knowledge.skillUpdate' }));
     expect((editor.getByLabelText('knowledge.skillName') as HTMLInputElement).disabled).toBe(true);
-    fireEvent.change(editor.getByLabelText('knowledge.skillContent'), { target: { value: 'Second draft' } });
+    await setMarkdown('Second draft', 'knowledge.skillContent');
     fireEvent.click(editor.getByRole('button', { name: 'knowledge.saveDraft' }));
 
     await waitFor(() => expect(updateSkill).toHaveBeenCalledWith(skill.id, skill.revision,
-      expect.objectContaining({ name: skill.name, content: 'Second draft' })));
+      expect.objectContaining({ name: skill.name, content: 'Second draft',
+        files: { 'references/checks.md': '<img src="https://example.com/beacon">' } })));
     expect(setSkillPublication).not.toHaveBeenCalled();
+  });
+
+  it('keeps independent buffers across create, upload, rename, preview and delete, including mixed line endings', async () => {
+    vi.mocked(extensions.installSkill).mockResolvedValue(response(skill));
+    visit('skills');
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.newSkill' }));
+    const dialog = await screen.findByRole('dialog', { name: 'knowledge.editSkillDraft' });
+    const editor = within(dialog);
+    const click = (name: string) => fireEvent.click(editor.getByRole('button', { name }));
+    async function path(value: string, submit = 'common.add') {
+      const input = await screen.findByLabelText(labels.path);
+      const controls = within(input.closest<HTMLElement>('[role=dialog]')!);
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(controls.getByRole('button', { name: submit }));
+    }
+    fireEvent.change(editor.getByLabelText('knowledge.skillName'), { target: { value: 'local-check' } });
+    fireEvent.change(editor.getByLabelText('knowledge.skillDescription'), { target: { value: 'Check readiness' } });
+    await setMarkdown('# First', 'knowledge.skillContent');
+    click('knowledge.preview');
+    expect(editor.getByRole('heading', { name: 'First' })).toBeTruthy();
+    click(labels.add);
+    await path('scripts/example.py');
+    const program = 'def main(input):\n    return input\n';
+    await setMarkdown(program, 'scripts/example.py');
+    click(labels.rename);
+    await path('scripts/main.py', 'common.save');
+    expect((await editorFor('scripts/main.py')).state.doc.toString()).toBe(program);
+    const data = '\ufeffname: α\r\nmode: on\n  \r\n';
+    fireEvent.change(dialog.querySelector('input[type="file"]')!, { target: { files: [new File([data], 'settings.yml')] } });
+    await path('config/settings.yml');
+    const file = await editorFor('config/settings.yml');
+    act(() => {
+      file.dispatch({ changes: { from: file.state.doc.line(2).to, insert: 'c' } });
+      file.dispatch({ changes: { from: file.state.doc.line(2).to, insert: 'e' } });
+    });
+    click(labels.add);
+    await path('temporary.txt');
+    await editorFor('temporary.txt');
+    click('common.delete');
+    await screen.findByText(labels.remove);
+    fireEvent.click(screen.getAllByRole('button', { name: 'common.delete' }).at(-1)!);
+    expect((await editorFor()).state.doc.toString()).toBe('# First');
+    click('knowledge.saveDraft');
+    await waitFor(() => expect(extensions.installSkill).toHaveBeenCalledWith({
+      name: 'local-check', description: 'Check readiness', content: '# First', sourceUrl: null, version: '1',
+      files: { 'scripts/main.py': program, 'config/settings.yml': '\ufeffname: α\r\nmode: once\n  \r\n' },
+    }));
+  });
+
+  it('copies an imported revision to a local draft with a new name and no source or publication identity', async () => {
+    const files = { 'scripts/main.js': 'function main(input) {\r\n  return input;\r\n}\r\n', 'references/raw.txt': '  untrimmed\r\n' };
+    const sourceUrl = 'https://example.com/checks';
+    const definition = { description: 'Global checks', content: '# Steps\r\n', files, source: sourceUrl, version: '2.1' };
+    vi.mocked(extensions.installSkill).mockResolvedValue(response(skill));
+    visit('skills', [], { ...skill, sourceUrl, definitionJson: JSON.stringify(definition) });
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
+    fireEvent.click(await screen.findByRole('button', { name: labels.fork }));
+    const editor = within(await screen.findByRole('dialog', { name: 'knowledge.editSkillDraft' }));
+    expect(editor.getByDisplayValue('example-local')).toBeTruthy();
+    fireEvent.click(await editor.findByRole('button', { name: 'scripts/main.js' }));
+    const view = await editorFor('scripts/main.js');
+    act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '\n' } }));
+    fireEvent.click(editor.getByRole('button', { name: 'knowledge.saveDraft' }));
+    await waitFor(() => expect(extensions.installSkill).toHaveBeenCalledWith({
+      name: 'example-local', description: definition.description, content: definition.content, version: '2.1',
+      sourceUrl: null, files: { ...files, 'scripts/main.js': files['scripts/main.js'] + '\r\n' },
+    }));
+    expect(updateSkill).not.toHaveBeenCalled();
+    expect(confirmSkillUpdate).not.toHaveBeenCalled();
+    expect(setSkillPublication).not.toHaveBeenCalled();
+  });
+
+  it('opens a read-only history snapshot with its own file set and no live reference', async () => {
+    visit('skills', [], { ...skill, revision: 2 });
+    vi.mocked(getSkillHistory).mockResolvedValue(response([{ ...metadata, revision: 2, version: '2.0' }, metadata]));
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
+    await editorFor();
+    vi.mocked(getSkillSnapshot).mockResolvedValueOnce(response({ revision: metadata,
+      definitionJson: JSON.stringify({ description: 'Prior version', content: 'Snapshot', files: { 'scripts/v1.sh': 'echo history' } }),
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.skillHistory' }));
+    await screen.findByText(/knowledge.skillRevision · 2.0/);
+    expect(getSkillSnapshot).toHaveBeenCalledTimes(1);
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'knowledge.skillHistory' }));
+    fireEvent.click(await screen.findByText(/knowledge.skillRevision · 1.0/));
+    fireEvent.click(await screen.findByRole('button', { name: 'scripts/v1.sh' }));
+    expect(getSkillSnapshot).toHaveBeenLastCalledWith(skill.id, 1);
+    const view = await editorFor('scripts/v1.sh');
+    expect(view.state.readOnly).toBe(true);
+    expect(view.state.doc.toString()).toBe('echo history');
+    expect(screen.queryByText(`@skill:${skill.id}#scripts/v1.sh`)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'references/checks.md' })).toBeNull();
+  });
+
+  it('reviews the body and files of an upstream update and invalidates the token when the URL changes', async () => {
+    const sourceUrl = 'https://example.com/checks';
+    vi.mocked(previewSkillUpdate).mockResolvedValue(response({ token: 'pinned', skill: {
+      name: 'example', body: 'Upstream revision', description: 'Checks', source: sourceUrl, version: '2',
+      files: { 'templates/settings.j2': '{{ option }}' },
+    } }));
+    visit('skills', [], { ...skill, sourceUrl });
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
+    await editorFor();
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.skillUpdate' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'knowledge.skillUpdate' }));
+    expect(dialog.getByText(labels.githubHint)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'knowledge.previewSkill' }));
+    expect((await editorFor()).state.doc.toString()).toBe('Upstream revision');
+    expect(previewSkillUpdate).toHaveBeenCalledWith(skill.id, skill.revision, sourceUrl);
+    fireEvent.click(dialog.getByRole('button', { name: 'templates/settings.j2' }));
+    const view = await editorFor('templates/settings.j2');
+    expect(view.state.readOnly).toBe(true);
+    expect(view.state.doc.toString()).toBe('{{ option }}');
+    fireEvent.change(dialog.getByLabelText('knowledge.skillSource'), { target: { value: 'https://example.com/other' } });
+    expect(dialog.getByRole('button', { name: 'knowledge.saveDraft' }).hasAttribute('disabled')).toBe(true);
+    expect(dialog.queryByRole('button', { name: 'templates/settings.j2' })).toBeNull();
+    expect(confirmSkillUpdate).not.toHaveBeenCalled();
   });
 
   it('saves the reviewed summary only to the user-selected writable base', async () => {
@@ -381,8 +559,8 @@ describe('knowledge workspace', () => {
     const editor = within(await screen.findByRole('dialog', { name: 'knowledge.editSkillDraft' }));
     expect(extensions.prepareSkillDraft).toHaveBeenCalledWith(memory.id);
     expect(extensions.installSkill).not.toHaveBeenCalled();
-    expect((editor.getByLabelText('knowledge.skillContent') as HTMLTextAreaElement).value).toBe('Generated body');
-    fireEvent.change(editor.getByLabelText('knowledge.skillContent'), { target: { value: 'Edited body' } });
+    expect((await editorFor()).state.doc.toString()).toBe('Generated body');
+    await setMarkdown('Edited body', 'knowledge.skillContent');
     fireEvent.click(editor.getByRole('button', { name: 'knowledge.saveDraft' }));
     await waitFor(() => expect(extensions.installSkill).toHaveBeenCalledWith(expect.objectContaining({ content: 'Edited body' })));
     expect(extensions.publishSkill).not.toHaveBeenCalled();
@@ -418,11 +596,11 @@ describe('knowledge workspace', () => {
     expect(review.getByText(/1\. Compare the baseline/)).toBeTruthy();
     expect(review.getByText(/MEDIUM.*Compare the baseline.*explore.*listHosts/)).toBeTruthy();
     fireEvent.click(review.getByRole('button', { name: 'knowledge.prepareSkillDraft' }));
-    const body = await screen.findByLabelText('knowledge.skillContent') as HTMLTextAreaElement;
-    expect(body.value).toContain('Compare the baseline');
-    expect(body.value).toContain('MEDIUM');
-    expect(body.value).toContain('explore');
-    expect(body.value).toContain('listHosts');
+    const body = (await editorFor()).state.doc.toString();
+    expect(body).toContain('Compare the baseline');
+    expect(body).toContain('MEDIUM');
+    expect(body).toContain('explore');
+    expect(body).toContain('listHosts');
     expect(extensions.prepareSkillDraft).not.toHaveBeenCalled();
     expect(extensions.installSkill).not.toHaveBeenCalled();
   });
@@ -544,10 +722,30 @@ describe('knowledge workspace', () => {
     expect(setExperiencePinned).toHaveBeenLastCalledWith(memory.id, false);
   });
 
+  it('shows the GitHub permalink hint as the import error when a commit is required', async () => {
+    vi.mocked(extensions.previewSkillImport).mockResolvedValue({
+      code: 400, errorCode: 'SKILL_GITHUB_COMMIT_REQUIRED', message: '', data: { choices: [], token: null, skill: null },
+    });
+    visit('skills');
+    fireEvent.click(await screen.findByRole('button', { name: 'knowledge.importSkill' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'knowledge.importSkill' }));
+    expect(dialog.getByText(labels.githubHint)).toBeTruthy();
+    const source = dialog.getByLabelText('knowledge.skillSource');
+    expect(source.getAttribute('placeholder')).toMatch(/\/tree\/[a-f0-9]{40}\/.+/);
+    fireEvent.change(source, { target: { value: 'https://github.com/org/repo/tree/main/check' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'knowledge.previewSkill' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain(labels.githubHint);
+    expect(dialog.getAllByText(labels.githubHint)).toHaveLength(1);
+    expect(dialog.getByRole('button', { name: 'knowledge.importSkillDraft' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('requires an explicit catalog choice and a reviewed body before importing a Skill token', async () => {
     vi.mocked(extensions.previewSkillImport)
       .mockResolvedValueOnce(response({ token: null, choices: [{ name: 'safety-check', version: '2' }], skill: null }))
-      .mockResolvedValueOnce(response({ token: 'review-token', choices: [], skill: { name: 'safety-check', description: 'Check', content: 'Imported checklist' } }));
+      .mockResolvedValueOnce(response({ token: 'review-token', choices: [], skill: {
+        name: 'safety-check', description: 'Check', content: 'Imported checklist', files: { 'scripts/check.js': 'function main(input) {}' },
+        version: '2', source: 'https://example.com/catalog/safety-check',
+      } }));
     vi.mocked(extensions.importSkill).mockResolvedValue(response(skill));
     visit('skills');
 
@@ -559,7 +757,13 @@ describe('knowledge workspace', () => {
     fireEvent.mouseDown(await dialog.findByRole('combobox', { name: 'knowledge.selectSkill' }));
     fireEvent.click(await screen.findByText('safety-check · 2'));
     fireEvent.click(dialog.getByRole('button', { name: 'knowledge.previewSkill' }));
-    expect(await dialog.findByText('Imported checklist')).toBeTruthy();
+    expect((await editorFor()).state.doc.toString()).toBe('Imported checklist');
+    expect(dialog.getByText('https://example.com/catalog/safety-check')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'scripts/check.js' }));
+    const code = await editorFor('scripts/check.js');
+    expect(code.state.readOnly).toBe(true);
+    expect(code.state.doc.toString()).toBe('function main(input) {}');
+    expect(dialog.queryByRole('button', { name: labels.rename })).toBeNull();
     expect(extensions.previewSkillImport).toHaveBeenNthCalledWith(1, url, null);
     expect(extensions.previewSkillImport).toHaveBeenNthCalledWith(2, url, 'safety-check');
     expect(extensions.importSkill).not.toHaveBeenCalled();
