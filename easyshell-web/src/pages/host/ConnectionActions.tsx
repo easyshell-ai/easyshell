@@ -76,7 +76,8 @@ function TargetActions({
   };
   const takeoverAvailable = available && !takeoverBlockers.has(record.attemptSummary ?? '')
     && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
-  const takeoverPrimary = takeoverAvailable && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus);
+  const takeoverPrimary = takeoverAvailable && (['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus)
+    || record.attemptSummary === 'TAKEOVER_UNSUPPORTED_INSTALLATION');
   const deployAvailable = canDeployProvision(record);
   const takeoverConfirmed = Boolean(record.ip) && takeoverIp.trim().toLowerCase() === record.ip.toLowerCase();
   const openTakeover = () => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); };
@@ -203,9 +204,6 @@ function TargetActions({
       okText={t('host.takeoverExisting')} okButtonProps={{ danger: true, disabled: takeoverBusy || !takeoverConfirmed }}
       width="min(560px, calc(100vw - 24px))">
       <Alert type="warning" showIcon title={t('host.takeoverWarning')} style={{ marginBottom: 12 }} />
-      {['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus) && (
-        <Alert type="info" showIcon title={t('host.existingInstallationHint')} style={{ marginBottom: 12 }} />
-      )}
       <div style={{ marginBottom: 8 }}>{t('host.takeoverConfirmLabel', { ip: record.ip })}</div>
       <Input value={takeoverIp} onChange={event => setTakeoverIp(event.target.value)} placeholder={record.ip} autoComplete="off" />
       {takeoverError && <Alert type="error" showIcon title={takeoverError} style={{ marginTop: 12 }} />}

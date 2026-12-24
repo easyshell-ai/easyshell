@@ -57,7 +57,7 @@ const completed = new Set([
 const MAX_FINALIZE_ATTEMPTS = 5;
 
 export const takeoverBlockers: ReadonlyMap<string, string> = new Map([
-  ['TAKEOVER_UNSUPPORTED_INSTALLATION', 'host.provisionMessages.takeoverUnsupported'],
+  ['TAKEOVER_LAYOUT_UNVERIFIED', 'host.provisionMessages.takeoverUnsupported'],
   ['TAKEOVER_INIT_SCRIPT', 'host.provisionMessages.takeoverInitScript'],
   ['TAKEOVER_SYSTEMD_DROP_IN', 'host.provisionMessages.takeoverDropIn'],
 ]);
@@ -69,6 +69,8 @@ const summaries: ReadonlyMap<string, string> = new Map([
   ['UNINSTALLED_WITH_CONFIG_BACKUP', 'host.provisionMessages.uninstalledWithConfigBackup'],
   ['RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP', 'host.provisionMessages.residualPathRequiresManualCleanup'],
   ['TAKEOVER_INCOMPLETE', 'host.provisionMessages.takeoverIncomplete'],
+  // Older servers reported all layouts, including recoverable drop-ins, with this code.
+  ['TAKEOVER_UNSUPPORTED_INSTALLATION', 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION'],
   ...takeoverBlockers,
   ['SSH_HOST_KEY_CHANGED', 'host.provisionCodes.hostKeyChanged'],
   ['SSH_HOST_KEY_UNTRUSTED', 'host.provisionCodes.hostKeyUntrusted'],

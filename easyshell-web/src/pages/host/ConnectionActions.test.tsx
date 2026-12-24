@@ -9,7 +9,7 @@ Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ ma
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-it.each(['TAKEOVER_SYSTEMD_DROP_IN', 'TAKEOVER_INIT_SCRIPT', 'TAKEOVER_UNSUPPORTED_INSTALLATION'])(
+it.each(['TAKEOVER_SYSTEMD_DROP_IN', 'TAKEOVER_INIT_SCRIPT', 'TAKEOVER_LAYOUT_UNVERIFIED'])(
   'offers another inspection instead of repeating a blocked takeover: %s', async attemptSummary => {
     const record = { id: 12, provisionStatus: 'BLOCKED_EXISTING_INSTALLATION', targetRevision: 2, attemptSummary } as HostCredentialVO;
     render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} />);
@@ -20,6 +20,15 @@ it.each(['TAKEOVER_SYSTEMD_DROP_IN', 'TAKEOVER_INIT_SCRIPT', 'TAKEOVER_UNSUPPORT
     expect(screen.queryByText('host.deploy')).toBeNull();
   },
 );
+
+it('allows a new takeover after the legacy catch-all failure without another inspection', async () => {
+  const record = { id: 12, ip: '10.0.0.9', targetRevision: 2, provisionStatus: 'FAILED',
+    latestAttemptOperation: 'TAKEOVER', attemptSummary: 'TAKEOVER_UNSUPPORTED_INSTALLATION' } as HostCredentialVO;
+  render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'host.takeoverExisting' }));
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  expect(takeoverProvision).not.toHaveBeenCalled();
+});
 
 it('discards a delayed managed review after a target revision change, including an ABA change', async () => {
   const record = { id: 12, ip: '10.0.0.9', provisionStatus: 'EXISTING_INSTALLATION', targetRevision: 2,
@@ -86,6 +95,8 @@ it('requires the exact host IP before taking over an existing installation', asy
   render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} onUpdated={updated} />);
   fireEvent.click(screen.getByRole('button', { name: 'host.takeoverExisting' }));
   const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+  expect(within(dialog).getByText('host.takeoverWarning')).toBeTruthy();
   const ok = within(dialog).getByRole('button', { name: 'host.takeoverExisting' }) as HTMLButtonElement;
   expect(ok.disabled).toBe(true);
   fireEvent.change(within(dialog).getByPlaceholderText('10.0.0.9'), { target: { value: '10.0.0.9' } });
