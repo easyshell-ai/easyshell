@@ -14,55 +14,39 @@ for image in "$server_image" "$web_image" "$sandbox_image"; do
 done
 export EASYSHELL_SERVER_IMAGE="$server_image" EASYSHELL_WEB_IMAGE="$web_image" EASYSHELL_CODE_SANDBOX_IMAGE="$sandbox_image"
 preflight
+clock_tool="$(dirname "$0")/upgrade_clock.py"
 # An older installer runs this bundle's updater against the installed Compose files.
 # Forward only missing settings; never replace a site's explicit service overrides.
 clock_settings() {
-  dc config --format json 2>/dev/null | python3 -c '
-import json,re,sys
+  dc config --format json 2>/dev/null | python3 -I -c '
+import json,sys
 env=json.load(sys.stdin)["services"]["easyshell-server"].get("environment", {})
-offset=env.get("EASYSHELL_STORAGE_OFFSET")
-if offset is None:
-    print("unset")
-elif re.fullmatch(r"([+-](0[0-9]|1[0-3]):[0-5][0-9]|\+14:00)", offset) and offset != "-00:00":
-    print(offset)
-else:
-    sys.exit(1)
+print(json.dumps(env.get("EASYSHELL_STORAGE_OFFSET")))
 print("EASYSHELL_MAINTENANCE_ZONE" in env)
 ' 2>/dev/null
 }
-clock_query() {
-  docker exec "$mysql" sh -ec '
-    export MYSQL_PWD="$(cat /secrets/db_password)"
-    exec mysql -uroot --database "$1" -Nse "$2"
-  ' sh "$db" "$1" 2>/dev/null
-}
 verify_clock() {
-  local settings offset persisted exists bound
-  settings=$(clock_settings) || die 'cannot resolve EASYSHELL_STORAGE_OFFSET; use a MySQL offset from -13:59 to +14:00 (+00:00 for UTC)'
-  if [[ ${settings%%$'\n'*} == unset || ${settings##*$'\n'} == False ]]; then
+  local settings offset persisted mode=check
+  settings=$(clock_settings) || die 'cannot resolve EASYSHELL_STORAGE_OFFSET'
+  if [[ ${settings%%$'\n'*} == null || ${settings##*$'\n'} == False ]]; then
     clock_override=$'services:\n  easyshell-server:\n    environment:'
-    if [[ ${settings%%$'\n'*} == unset ]]; then
+    if [[ ${settings%%$'\n'*} == null ]]; then
       clock_override+=$'\n      EASYSHELL_STORAGE_OFFSET:'
     fi
     if [[ ${settings##*$'\n'} == False ]]; then
       clock_override+=$'\n      EASYSHELL_MAINTENANCE_ZONE: ${EASYSHELL_MAINTENANCE_ZONE:-UTC}'
     fi
-    settings=$(clock_settings) || die 'cannot forward EASYSHELL_STORAGE_OFFSET; use a MySQL offset from -13:59 to +14:00 (+00:00 for UTC)'
+    settings=$(clock_settings) || die 'cannot forward EASYSHELL_STORAGE_OFFSET'
   fi
   offset=${settings%%$'\n'*}
   persisted=$(unset EASYSHELL_STORAGE_OFFSET; clock_settings) || die 'cannot verify persistent EASYSHELL_STORAGE_OFFSET'
   [[ "$offset" == "${persisted%%$'\n'*}" ]] || die 'persist EASYSHELL_STORAGE_OFFSET in the installation .env before upgrading; shell-only overrides cannot survive recreation'
-  exists=$(clock_query "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='storage_clock'") || die 'cannot inspect storage clock'
-  case "$exists" in
-    0) [[ "$offset" != unset ]] || die 'review the historical DATETIME/TIMESTAMP encoding and set EASYSHELL_STORAGE_OFFSET in the installation .env before upgrading (e.g. +08:00 for verified stock 2.0.7)' ;;
-    1)
-      bound=$(clock_query 'SELECT storage_offset FROM storage_clock WHERE id=1') || die 'cannot read storage clock'
-      [[ "$offset" != unset ]] || offset=+00:00
-      [[ "$bound" == "$offset" ]] || die 'EASYSHELL_STORAGE_OFFSET does not match the stored database clock' ;;
-    *) die 'invalid storage clock census' ;;
-  esac
+  if ((maintenance && !dry_run)); then mode=apply; fi
+  pending_clock=$(python3 -I "$clock_tool" resolve "$mysql" "$db" "$server" "$offset" "$mode") || die 'storage clock verification failed'
+  if [[ -n "$pending_clock" ]]; then
+    printf 'Upgrade: EASYSHELL_STORAGE_OFFSET=%s -> %s/.env\n' "$pending_clock" "$compose_dir"
+  fi
 }
-verify_clock
 # Ensure Compose actually uses the requested image overrides, including the one-shot initializer.
 dc config --format json 2>/dev/null | python3 -c '
 import json,os,sys
@@ -70,6 +54,7 @@ s=json.load(sys.stdin)["services"]
 for service,env in (("easyshell-server","EASYSHELL_SERVER_IMAGE"),("easyshell-secrets","EASYSHELL_SERVER_IMAGE"),("easyshell-web","EASYSHELL_WEB_IMAGE"),("easyshell-code-sandbox","EASYSHELL_CODE_SANDBOX_IMAGE")):
  assert s[service]["image"]==os.environ[env]
 ' 2>/dev/null || die 'Compose does not honor all required target images'
+verify_clock
 if ((dry_run)); then
   printf 'DRY RUN: would pull fixed application images, stop writers, back up, start with --no-build, and verify health. No image availability or migration proven.\n'
   exit 0
@@ -86,6 +71,12 @@ wait_healthy() {
 }
 # Explicit service list avoids changing the MySQL/Redis engine images.
 quiet dc pull easyshell-secrets easyshell-server easyshell-web easyshell-code-sandbox || die 'fixed image pull failed (Sandbox must be published); services not stopped'
+if [[ -n "$pending_clock" ]]; then
+  python3 -I "$clock_tool" save "$compose_dir" "$pending_clock"
+  saved=$(unset EASYSHELL_STORAGE_OFFSET; clock_settings) || die 'cannot read back the saved storage clock'
+  [[ "${saved%%$'\n'*}" == "\"$pending_clock\"" && "$(clock_settings)" == "$saved" ]] \
+    || die 'Compose did not retain the saved EASYSHELL_STORAGE_OFFSET'
+fi
 stop_writers
 make_backup
 # --no-deps/--no-recreate preserves existing database identity and engine image.

@@ -529,7 +529,7 @@ jobs:
           stage="$RUNNER_TEMP/easyshell"
           mkdir -p "$stage/scripts"
           cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.trial.yml .env.example "$stage/"
-          cp scripts/*.sh "$stage/scripts/"
+          cp scripts/*.sh scripts/upgrade_clock.py "$stage/scripts/"
           cp "$RUNNER_TEMP/release-proof/verified-release-set.json" "$stage/verified-release-set.json"
           printf '%s\n' "${{ needs.prepare.outputs.version }}" > "$stage/VERSION"
           cp install.sh "$RUNNER_TEMP/install.sh"

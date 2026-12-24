@@ -16,33 +16,41 @@ import time
 from urllib.error import URLError
 from urllib.request import build_opener, ProxyHandler
 
+from upgrade_clock import LEGACY_SERVERS, corroborated
+
 
 images = importlib.import_module("release-images")
 ROOT = Path(__file__).resolve().parents[1]
 # These disposable baselines use Asia/Shanghai in both the server image and JDBC.
 # Require a reviewed storage clock for each new pin, independently of the runner.
-UPGRADE_STORAGE_OFFSETS = {"2.0.3": "+08:00", "2.0.5": "+08:00", "2.0.6": "+08:00", "2.0.7": "+08:00"}
+UPGRADE_STORAGE_OFFSETS = {v: pin[1] for v, pin in LEGACY_SERVERS.items()}
+
+
+def legacy_server(version):
+    return f"{images.HUB}server:{version}@sha256:{LEGACY_SERVERS[version][0]}"
+
+
 UPGRADE_BASES = {
     "2.0.3": ("1.2.42", "fd1e4006b046de8e2bcfecbcc33c22f97aec2cb1", {
-        "server": images.HUB + "server:2.0.3@sha256:53ac7b0c5396444efdde155947abf47f40f78dbeb618da2d43ccbbe50ab8a14d",
+        "server": legacy_server("2.0.3"),
         "web": images.HUB + "web:2.0.3@sha256:873192d4fa9ca677497c9496c5f52dd8512f29cb1d1341528725c545452a29b0",
         "code-sandbox": images.HUB + "code-sandbox:2.0.3@sha256:f795fe6ececea58befc0dc9e7eaaaf4e2ea31982802b89bbf096f35f2c88cf14",
     }),
     # v2.0.5 images were repaired from this commit, after the original tag.
     "2.0.5": ("1.2.56", "b9aad500c0978d71c3d958fcc7441ab2e033ad5d", {
-        "server": images.HUB + "server:2.0.5@sha256:4140f326d9306cf2c3660a57523b09abf2808f0a21b7f9770145924a4ae6ff60",
+        "server": legacy_server("2.0.5"),
         "web": images.HUB + "web:2.0.5@sha256:30b95a8a1a031491bc385ace316fff70c98a116348213ec4ff77ea7f4580faf8",
         "code-sandbox": images.HUB + "code-sandbox:2.0.5@sha256:15636e5ecc8d58e90937e0601379e0b47591ae514db892c690a2f9d882f6d4be",
     }),
     # Match the public deployment bundle after the 2.0.6 image repairs.
     "2.0.6": ("1.2.68", "fca35af1c28c1acfe36e129d864eb4a558e0006e", {
-        "server": images.HUB + "server:2.0.6@sha256:8425c00ce9328b00f4ad57970084f64c1a9ef4c29dd7051d19bc2fd1d1011aa9",
+        "server": legacy_server("2.0.6"),
         "web": images.HUB + "web:2.0.6@sha256:27564614c4d9c69f8b155c597aafa35aa3d9d17b70406a3e9c7e2071cad977bf",
         "code-sandbox": images.HUB + "code-sandbox:2.0.6@sha256:1017e6e5675d802109dbf5708cec176f53674ad71874023a9ec24d42279120df",
     }),
     # The v2.0.7 bundle pins the repaired server from f3321276 alongside the tagged Compose sources.
     "2.0.7": ("1.2.69", "c8cd23e3ff09e63293ca39aa81e497b047de6143", {
-        "server": images.HUB + "server:2.0.7@sha256:cc1e7ac27a26bd9cfdfc993431a7bddca4c0ff9c74298afb838d202ad2cd9e50",
+        "server": legacy_server("2.0.7"),
         "web": images.HUB + "web:2.0.7@sha256:ac9ca6f6053e49f500483e8d58d1018e8513d08e67014500050a8aeac64eacb3",
         "code-sandbox": images.HUB + "code-sandbox:2.0.7@sha256:28bfce632fdaf3792b966fafb60d9213fd85ed50b750a020c8b69d8234adc5fb",
     }),
@@ -279,6 +287,8 @@ def seed_207_history(dc):
         SET time_zone = '+08:00';
         SET @owner = (SELECT id FROM sys_user WHERE username='{USER}');
         SET @at = '2026-11-01 13:30:00.123456';
+        INSERT INTO agent (id, hostname, ip, status, registered_at, registered_epoch_ms)
+        VALUES ('release-clock', 'release-clock', '127.0.0.1', 0, @at, FLOOR(UNIX_TIMESTAMP(@at) * 1000));
         INSERT INTO script (name, content, script_type, version, is_public, is_template, created_by, created_at)
         VALUES ('release-library', 'printf retained', 'shell', 4, FALSE, FALSE, @owner, @at);
         INSERT INTO ai_inspect_report (scheduled_task_id, task_name, task_type, created_by, status,
@@ -316,6 +326,8 @@ def seed_207_history(dc):
 
 
 def read_207_history(dc):
+    if not corroborated(lambda query: sql(dc, query), UPGRADE_STORAGE_OFFSETS["2.0.7"]):
+        raise ValueError("Missing historical Agent clock evidence")
     data = sql(dc, f"""
         SET time_zone = '+08:00';
         SELECT u.id, s.id, s.version, SHA2(s.content,256), r.id, r.status, r.script_output, r.ai_analysis,

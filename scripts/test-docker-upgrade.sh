@@ -5,11 +5,21 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp/opencode}/easyshell-upgrade-test.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/bin"
+mkdir "$work/installation"
+cp "$root/docker-compose.yml" "$work/installation/"
+export MOCK_ENV="$work/installation/.env"
+unset EASYSHELL_STORAGE_OFFSET EASYSHELL_UPGRADE_STORAGE_OFFSET
 cat > "$work/bin/docker" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 printf '%s\n' "$*" >> "$MOCK_LOG"
 if [[ $1 == info ]]; then exit 0; fi
+if [[ $1 == image && $2 == inspect ]]; then
+  [[ ${@: -1} == sha256:original ]] || exit 1
+  if [[ $CASE == clock-rebuilt ]]; then printf '[]\n'
+  else printf '["laolupaojiao/easyshell-server@sha256:cc1e7ac27a26bd9cfdfc993431a7bddca4c0ff9c74298afb838d202ad2cd9e50"]\n'; fi
+  exit 0
+fi
 if [[ $1 == compose ]]; then
   shift
   if [[ ${1:-} == version ]]; then exit 0; fi
@@ -34,12 +44,16 @@ keys=['mysql84_data','db_root_secret','easyshell_secrets','redis_data','sandbox_
 s={x:{'environment':{}} for x in ['easyshell-mysql','easyshell-redis','easyshell-server','easyshell-web','easyshell-secrets','easyshell-code-sandbox']}
 s['easyshell-server']['environment']={'MYSQL_HOST':'easyshell-mysql','EASYSHELL_AI_ATTACHMENTS_DIRECTORY':'/var/lib/easyshell/chat-attachments'}
 case=os.environ.get('CASE')
+saved=next((line.split('=',1)[1] for line in open(os.environ['MOCK_ENV']).read().splitlines()
+            if line.startswith('EASYSHELL_STORAGE_OFFSET=')),None)
 if os.environ['CLOCK_OVERLAY']=='1' or case=='clock-bound':
  s['easyshell-server']['environment'].update(EASYSHELL_MAINTENANCE_ZONE='UTC',EASYSHELL_STORAGE_OFFSET={
   'clock-missing':None,'clock-invalid':'+14:03','clock-bound':'+00:00','clock-conflict':'+05:45',
   'clock-runtime':os.environ.get('EASYSHELL_STORAGE_OFFSET'),'clock-default':None,
   'clock-literal':'unset','clock-multiline':'+08:00\n-04:00'
  }.get(case,'+08:00'))
+ if case in ('clock-stock','clock-rebuilt','clock-zone','clock-empty','clock-mixed','clock-restore','clock-ignored','clock-pull-fail'):
+  s['easyshell-server']['environment']['EASYSHELL_STORAGE_OFFSET']=None if case=='clock-ignored' else saved
 s['easyshell-server']['environment'].update(SPRING_FLYWAY_LOCATIONS='classpath:db/finalmigration',SPRING_JPA_HIBERNATE_DDL_AUTO='none')
 s['easyshell-server']['environment']['SPRING_PROFILES_ACTIVE']='legacy-team' if os.environ.get('CASE')=='profile-mismatch' else 'workspace-final'
 for svc,target,key in [('easyshell-mysql','/var/lib/mysql','mysql84_data'),('easyshell-mysql','/secrets','db_root_secret'),('easyshell-server','/secrets','easyshell_secrets'),('easyshell-redis','/data','redis_data')]:
@@ -51,7 +65,7 @@ print(json.dumps({'services':s,'volumes':{k:{'name':'original_'+k} for k in keys
 PY
       ;;
     ps) printf '%s\n' "${@: -1}" ;;
-    pull) [[ ${CASE:-} != pull-fail ]] ;;
+    pull) [[ ${CASE:-} != pull-fail && ${CASE:-} != clock-pull-fail ]] ;;
     stop) touch "$MOCK_STATE/stopped" ;;
     up) [[ ${CASE:-} == clock-bound || $clock_overlay == 1 ]] || exit 89
         touch "$MOCK_STATE/started"; [[ ${CASE:-} != up-fail ]] ;;
@@ -74,6 +88,10 @@ fi
 if [[ $1 == inspect ]]; then
   format=$3; id=$4
   case "$format" in
+    '{{json .}}')
+      extra=''
+      if [[ $CASE == clock-zone ]]; then extra=',"JAVA_OPTS=-Duser.timezone=UTC"'; fi
+      printf '{"Image":"sha256:original","Config":{"Env":["SPRING_PROFILES_ACTIVE=workspace-final","EASYSHELL_VERSION=2.0.7"%s],"Entrypoint":["/opt/easyshell/scripts/server-entrypoint.sh"]},"Mounts":[]}\n' "$extra" ;;
     *compose.project*) [[ ${CASE:-} != wrong-project ]] && printf 'original\n' || printf 'other\n' ;;
     *compose.service*) printf '%s\n' "$id" ;;
     *Mounts*)
@@ -107,8 +125,15 @@ if [[ $1 == exec ]]; then
     *mysqldump*--single-transaction*) [[ ${CASE:-} != dump-fail ]] || exit 1; printf '%s\n' '-- synthetic SQL dump' ;;
     *'SELECT VERSION()'*) [[ ${CASE:-} != mysql-version ]] && printf '8.0.36\n' || printf '5.7.44\n' ;;
     *"table_name='storage_clock'"*)
-      case ${CASE:-} in clock-bound|clock-default|clock-conflict) printf '1\n' ;; clock-query-failed) exit 1 ;; *) printf '0\n' ;; esac ;;
-    *'SELECT storage_offset FROM storage_clock'*) printf '+00:00\n' ;;
+      case ${CASE:-} in clock-bound|clock-default|clock-conflict|clock-restore) printf '1\n' ;; clock-query-failed) exit 1 ;; *) printf '0\n' ;; esac ;;
+    *'SELECT storage_offset FROM storage_clock'*) [[ $CASE == clock-restore ]] && printf '%s\n' '-03:30' || printf '+00:00\n' ;;
+    *'information_schema.columns'*) printf '4\n' ;;
+    *'TIMESTAMPDIFF(MICROSECOND'*)
+      case $CASE in
+        clock-empty|clock-missing) printf '0\tNULL\n' ;;
+        clock-mixed) printf '4\t3\n' ;;
+        *) printf '4\t4\n' ;;
+      esac ;;
     *'table_name IN'*) [[ ${CASE:-} != intermediate-db ]] && printf '0\n' || printf '1\n' ;;
     *'SELECT COUNT(*)'*) [[ ${CASE:-} != empty-db ]] && printf '22\n' || printf '0\n' ;;
     *) [[ ${CASE:-} != tool-fail ]] ;;
@@ -126,9 +151,14 @@ chmod +x "$work/bin/docker"
 export PATH="$work/bin:$PATH" MOCK_LOG="$work/docker.log" MOCK_STATE="$work/state"
 mkdir -p "$MOCK_STATE/fixture"
 printf 'synthetic-private-secret\n' > "$MOCK_STATE/fixture/secret"
-args=(--project original --compose-file "$root/docker-compose.yml" --backup-dir "$work/backup"
+args=(--project original --compose-file "$work/installation/docker-compose.yml" --backup-dir "$work/backup"
   --server-image registry/server:1.2.3 --web-image registry/web:1.2.3 --sandbox-image registry/sandbox:1.2.3 --health-timeout 1)
-reset() { rm -rf "$work/backup"; rm -f "$MOCK_STATE/stopped" "$MOCK_STATE/started"; : > "$MOCK_LOG"; }
+reset() {
+  rm -rf "$work/backup"
+  rm -f "$MOCK_STATE/stopped" "$MOCK_STATE/started" "$MOCK_ENV"
+  printf 'EXISTING=preserved' > "$MOCK_ENV"
+  : > "$MOCK_LOG"
+}
 run() { bash "$root/scripts/upgrade.sh" "${args[@]}" "$@" > "$work/output" 2>&1; }
 assert_no_mutation() { ! grep -Eq '(^run | pull | stop | up )' "$MOCK_LOG"; }
 export CASE=ok
@@ -139,7 +169,7 @@ assert_no_mutation
 printf 'PASS dry-run has no Docker mutation or backup writes\n'
 for CASE in clock-missing clock-invalid clock-conflict clock-query-failed clock-runtime clock-literal clock-multiline; do
   reset
-  if EASYSHELL_STORAGE_OFFSET=+08:00 run --app-only --maintenance-confirmed; then exit 1; fi
+  if EASYSHELL_STORAGE_OFFSET=+08:00 run --app-only --maintenance-confirmed </dev/null; then exit 1; fi
   assert_no_mutation
   grep -Eq 'storage clock|EASYSHELL_STORAGE_OFFSET' "$work/output"
 done
@@ -149,11 +179,73 @@ for CASE in clock-bound clock-default; do
   assert_no_mutation
 done
 printf 'PASS clock adoption, persistent settings, UTC recreation and pre-maintenance rejection\n'
+for CASE in clock-empty clock-mixed clock-zone clock-rebuilt; do
+  reset
+  if run --app-only --maintenance-confirmed </dev/null; then exit 1; fi
+  assert_no_mutation
+  grep -q EASYSHELL_UPGRADE_STORAGE_OFFSET "$work/output"
+  [[ $(cat "$MOCK_ENV") == EXISTING=preserved ]]
+done
+printf -v terminal_cmd '%q ' bash "$root/scripts/upgrade.sh" "${args[@]}" --app-only --maintenance-confirmed
+CASE=clock-mixed
+reset
+if printf '1\n' | script -qe -c "$terminal_cmd" /dev/null > "$work/output"; then exit 1; fi
+assert_no_mutation
+CASE=clock-stock
+reset
+run --app-only --dry-run
+assert_no_mutation
+[[ $(cat "$MOCK_ENV") == EXISTING=preserved ]]
+run --app-only --maintenance-confirmed </dev/null
+[[ $(cat "$MOCK_ENV") == $'EXISTING=preserved\nEASYSHELL_STORAGE_OFFSET=+08:00' ]]
+[[ $(stat -c %a "$MOCK_ENV") == 600 ]]
+rm -rf "$work/backup"
+rm -f "$MOCK_STATE/started" "$MOCK_STATE/stopped"
+run --app-only --maintenance-confirmed </dev/null
+[[ $(grep -c '^EASYSHELL_STORAGE_OFFSET=' "$MOCK_ENV") == 1 ]]
+CASE=clock-pull-fail
+reset
+if run --app-only --maintenance-confirmed; then exit 1; fi
+[[ $(cat "$MOCK_ENV") == EXISTING=preserved && ! -e "$MOCK_STATE/stopped" ]]
+CASE=clock-restore
+reset
+run --app-only --maintenance-confirmed
+grep -qx 'EASYSHELL_STORAGE_OFFSET=-03:30' "$MOCK_ENV"
+CASE=clock-empty
+reset
+EASYSHELL_UPGRADE_STORAGE_OFFSET=+05:45 run --app-only --maintenance-confirmed </dev/null
+grep -qx 'EASYSHELL_STORAGE_OFFSET=+05:45' "$MOCK_ENV"
+for value in +08:00 -00:00 +14:01; do
+  rm -f "$MOCK_STATE/started" "$MOCK_STATE/stopped"
+  : > "$MOCK_LOG"
+  if EASYSHELL_UPGRADE_STORAGE_OFFSET=$value run --app-only --maintenance-confirmed --backup-dir "$work/retry"; then exit 1; fi
+  assert_no_mutation
+  grep -q EASYSHELL_STORAGE_OFFSET "$work/output"
+  grep -qx 'EASYSHELL_STORAGE_OFFSET=+05:45' "$MOCK_ENV"
+done
+reset
+if printf '\n' | script -qe -c "$terminal_cmd" /dev/null > "$work/output"; then exit 1; fi
+assert_no_mutation
+[[ $(cat "$MOCK_ENV") == EXISTING=preserved ]]
+printf '1\n' | script -qe -c "$terminal_cmd" /dev/null > "$work/output"
+grep -qx 'EASYSHELL_STORAGE_OFFSET=+08:00' "$MOCK_ENV"
+CASE=clock-ignored
+reset
+if run --app-only --maintenance-confirmed; then exit 1; fi
+[[ ! -e "$MOCK_STATE/stopped" ]]
+grep -q 'did not retain' "$work/output"
+CASE=clock-stock
+reset
+mv "$MOCK_ENV" "$work/private"
+ln -s "$work/private" "$MOCK_ENV"
+if run --app-only --maintenance-confirmed; then exit 1; fi
+[[ ! -e "$MOCK_STATE/stopped" && $(cat "$work/private") == EXISTING=preserved ]]
+printf 'PASS legacy clock evidence, custom offsets, persistence, readback, retry and safe cancellation\n'
 for CASE in config-fail profile-mismatch missing-volume wrong-project wrong-mount wrong-attachments lost-attachments legacy-files unhealthy mysql-version empty-db intermediate-db tool-fail pull-fail; do
   export CASE
   reset
   if run --maintenance-confirmed; then cat "$work/output"; exit 1; fi
-  ! grep -Eq ' stop | up |^run ' "$MOCK_LOG"
+  if grep -Eq ' stop | up |^run ' "$MOCK_LOG"; then exit 1; fi
   printf 'PASS pre-maintenance refusal: %s\n' "$CASE"
 done
 CASE=profile-mismatch
@@ -182,7 +274,7 @@ for CASE in dump-fail archive-fail up-fail init-fail health-fail; do
   [[ $(tail -1 "$MOCK_LOG") == *'stop easyshell-web easyshell-server easyshell-code-sandbox' ]]
   if [[ $CASE == dump-fail || $CASE == archive-fail ]]; then
     [[ -f "$work/backup/INCOMPLETE" ]]
-    ! grep -q ' up ' "$MOCK_LOG"
+    if grep -q ' up ' "$MOCK_LOG"; then exit 1; fi
   fi
   printf 'PASS maintenance failure stops application: %s\n' "$CASE"
 done
@@ -193,7 +285,7 @@ run --maintenance-confirmed
 (cd "$work/backup"; sha256sum -c SHA256SUMS >/dev/null)
 grep -q -- '--routines --events --triggers' "$MOCK_LOG"
 grep -q -- '--no-build --pull never' "$MOCK_LOG"
-! grep -Eq ' down | build | repair|synthetic-private-secret' "$work/output"
+if grep -Eq ' down | build | repair|synthetic-private-secret' "$work/output"; then exit 1; fi
 python3 - "$MOCK_LOG" "$work/backup" <<'PY'
 import os,stat,sys
 lines=open(sys.argv[1]).read().splitlines()
@@ -216,7 +308,7 @@ printf 'PASS 1.1.2 absent attachment volume allowed without inventing backup\n'
 CASE=ok
 reset
 bash "$root/scripts/backup.sh" --project original --compose-file "$root/docker-compose.yml" --backup-dir "$work/backup" --maintenance-confirmed > "$work/output" 2>&1
-! grep -Eq ' pull | up ' "$MOCK_LOG"
+if grep -Eq ' pull | up ' "$MOCK_LOG"; then exit 1; fi
 [[ -f "$work/backup/SHA256SUMS" ]]
 printf 'PASS standalone backup leaves writers stopped\n'
 CASE=ok
