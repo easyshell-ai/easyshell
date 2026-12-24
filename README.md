@@ -106,44 +106,7 @@ There is no default account. If the CLI is not available yet, use `docker exec e
 
 ## Product Tour
 
-### Knowledge Base
-
-Use the `+` menu to attach a file or select knowledge bases, Skills and MCP connections for one message. MCP calls are restricted to eligible read-only tools and follow the configured approval rules. Track delegated tasks in chat and save findings in project notes.
-
-<p align="center">
-  <img src="docs/images/v208/light/knowledge.webp" alt="EasyShell knowledge base" width="92%" />
-</p>
-
-### 1. Host security and evidence
-
-The risk register brings together findings, severity rationale, references and proposed repairs.
-
-- Risk detail keeps the target host, generation, and online state attached to the finding.
-- The risk detail distinguishes observed facts from AI assessment.
-- Evidence preserves the command output and verification conclusion.
-- Disposition history records who acknowledged, reopened, accepted, or resolved the risk.
-
-### 2. Visual workflows
-
-Build a reusable runbook on the canvas with scripts, conditions, AI analysis, notifications, and human approval steps. Published workflows are versioned, and run history lets you review results by step.
-
-<p align="center">
-  <img src="docs/images/v208/light/workflows.webp" alt="Disk capacity review in the workflow editor" width="92%" />
-</p>
-
-### 3. Multi-host terminal and files
-
-Open up to ten hosts side by side. Use the terminal to work across hosts and track their output. The file workspace gives each host its own browser, with batch selection and cross-host transfer.
-
-<p align="center">
-  <img src="docs/images/v208/light/terminal.webp" alt="Browser terminal workspace" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/v208/light/files.webp" alt="Host file browser" width="92%" />
-</p>
-
-### 4. Hosts and clusters
+### 1. Hosts and clusters
 
 Browse the host list in table or card view. Search by hostname or IP, filter by cluster or status, and check CPU, memory, disk trends, and the last heartbeat. Onboard servers individually or import them in bulk from CSV.
 
@@ -153,9 +116,40 @@ Browse the host list in table or card view. Search by hostname or IP, filter by 
 
 Group hosts by environment or service. The cluster view shows member counts, online status, and a resource summary for each group.
 
-**Rule engine.** Create a rule cluster to group hosts automatically by operating system, CPU, memory, disk capacity, host tags, or Shell output. Combine conditions into nested all/any groups, preview who would join or leave, and review what actually changed after a scheduled or manual refresh. [Read the rule engine guide](https://docs.easyshell.ai/guides/rule-engine/).
+### 2. Rule engine
 
-### 5. Operations dashboard
+Create a rule cluster to group hosts automatically by operating system, CPU, memory, disk capacity, host tags, or Shell output. Combine conditions into nested all/any groups, preview who would join or leave, and review what actually changed after a scheduled or manual refresh. [Read the rule engine guide](https://docs.easyshell.ai/guides/rule-engine/).
+
+### 3. Host security: evidence and AI assessments
+
+The risk register brings together findings, severity rationale, references and proposed repairs.
+
+- Risk detail keeps the target host, generation, and online state attached to the finding.
+- The risk detail distinguishes observed facts from AI assessment.
+- Evidence preserves the command output and verification conclusion.
+- Disposition history records who acknowledged, reopened, accepted, or resolved the risk.
+
+### 4. Scheduled inspections and audit
+
+Scheduled AI inspections analyze host output and turn it into a report. Audit events record who did what, to which resource, from where, and whether it succeeded.
+
+### 5. Knowledge Base
+
+Use the `+` menu to attach a file or select knowledge bases, Skills and MCP connections for one message. MCP calls are restricted to eligible read-only tools and follow the configured approval rules. Track delegated tasks in chat and save findings in project notes.
+
+<p align="center">
+  <img src="docs/images/v208/light/knowledge.webp" alt="EasyShell knowledge base" width="92%" />
+</p>
+
+### 6. Visual workflows
+
+Build a reusable runbook on the canvas with scripts, conditions, AI analysis, notifications, and human approval steps. Published workflows are versioned, and run history lets you review results by step.
+
+<p align="center">
+  <img src="docs/images/v208/light/workflows.webp" alt="Disk capacity review in the workflow editor" width="92%" />
+</p>
+
+### 7. Operations dashboard
 
 The operations dashboard puts fleet health, task throughput, unresolved risk and pending approvals on one screen.
 
@@ -169,7 +163,7 @@ Switch to **Game View** for a separate floorplan of the hosts and clusters that 
   <img src="docs/images/v208/light/game-view.webp" alt="Game View groups ten hosts by cluster and highlights high CPU usage on worker-03." width="92%" />
 </p>
 
-### 6. Script library and task history
+### 8. Script library and task history
 
 Save scripts and templates for recurring work, or adapt a local copy of a runbook from the Script Market. Use the Task Center to check execution status and open the results for each target host.
 
@@ -181,9 +175,17 @@ Save scripts and templates for recurring work, or adapt a local copy of a runboo
 - Task center with success, failure, timeout, partial failure, and pending-approval states.
 - Every dispatch uses the same risk gate, streaming log path, and audit trail.
 
-### 7. Scheduled inspections and audit
+### 9. Multi-host terminal and files
 
-Scheduled AI inspections analyze host output and turn it into a report. Audit events record who did what, to which resource, from where, and whether it succeeded.
+Open up to ten hosts side by side. Use the terminal to work across hosts and track their output. The file workspace gives each host its own browser, with batch selection and cross-host transfer.
+
+<p align="center">
+  <img src="docs/images/v208/light/terminal.webp" alt="Browser terminal workspace" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/v208/light/files.webp" alt="Host file browser" width="92%" />
+</p>
 
 ---
 

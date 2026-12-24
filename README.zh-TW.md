@@ -57,38 +57,7 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
 
 ## 核心功能
 
-### 知識庫
-
-從輸入框的 `+` 選單附加檔案，或為單則訊息選取知識庫、Skills 和 MCP 連線。MCP 僅可呼叫符合條件的唯讀工具，並須遵守已設定的核准規則。
-
-<p align="center">
-  <img src="docs/images/v208/light/knowledge.webp" alt="團隊共用的知識庫清單" width="92%" />
-</p>
-
-### 1. 主機安全與風險證據
-
-主機安全台帳保留風險等級、觀測證據、AI 評估與處置紀錄。腳本執行依風險與設定決定是否需要確認；工作流可加上人工核准步驟。詳見 [SECURITY.md](./SECURITY.md)。
-
-### 2. 視覺化工作流
-
-在畫布上組合腳本、條件分支、AI 分析、通知與人工核准。已發布的工作流有版本，執行結果可依步驟查閱。詳見[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)（簡體中文）。
-
-<p align="center">
-  <img src="docs/images/v208/light/workflows.webp" alt="工作流編輯器中的磁碟容量檢查流程" width="92%" />
-</p>
-
-### 3. 多主機終端機與檔案管理
-
-在瀏覽器並排開啟最多十台主機。每台主機都有獨立的終端機和檔案面板，支援批次選取、上傳下載與跨主機傳輸。
-
-<p align="center">
-  <img src="docs/images/v208/light/terminal.webp" alt="瀏覽器中的主機終端機" width="92%" />
-</p>
-<p align="center">
-  <img src="docs/images/v208/light/files.webp" alt="多主機檔案工作台" width="92%" />
-</p>
-
-### 4. 主機清單與叢集
+### 1. 主機清單與叢集
 
 在表格或卡片中查看主機的連線狀態、CPU、記憶體與磁碟趨勢。可依叢集和狀態篩選、使用 CSV 批次匯入，並管理主機 Agent 的部署與升級。
 
@@ -96,33 +65,15 @@ EasyShell 主控端的四個服務共用 2 個 vCPU 和 2 GiB 記憶體，另外
   <img src="docs/images/v208/light/hosts.webp" alt="受管主機與資源使用概況" width="92%" />
 </p>
 
-**規則引擎。** 依作業系統、硬體容量、主機標籤或 Shell 輸出更新叢集成員。先預覽成員增減，再從重新整理記錄確認實際變更。[查看使用指南（簡體中文）](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
+### 2. 規則引擎
 
-### 5. 維運儀表板
+依作業系統、硬體容量、主機標籤或 Shell 輸出更新叢集成員。先預覽成員增減，再從重新整理記錄確認實際變更。[查看使用指南（簡體中文）](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
 
-在儀表板上查看主機狀態、任務、尚未處理的風險與待核准事項。
+### 3. 主機安全：實測證據與 AI 評估
 
-<p align="center">
-  <img src="docs/images/v208/light/dashboard.webp" alt="維運儀表板：主機狀態、任務與風險" width="92%" />
-</p>
+主機安全台帳保留風險等級、觀測證據、AI 評估與處置紀錄。腳本執行依風險與設定決定是否需要確認；工作流可加上人工核准步驟。詳見 [SECURITY.md](./SECURITY.md)。
 
-也可以切換到 **Game View**，從配置圖找出各叢集中需要留意的主機。
-
-<p align="center">
-  <img src="docs/images/v208/light/game-view.webp" alt="Game View 按叢集顯示 10 台主機，並標示 CPU 使用率偏高的 worker-03。" width="92%" />
-</p>
-
-### 6. AI 腳本助手
-
-描述需求並選取作業系統，AI 就會在雙欄編輯器中即時起草或修改 Shell 腳本。檢視差異與摘要後，可將腳本存入腳本庫，或在通過權限檢查和必要的核准後派送執行。
-
-### 7. AI 任務編排
-
-> 檢查所選主機的磁碟與記憶體，標出使用率超過 80% 的項目，並提出處理建議。
-
-AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授權範圍內同時派送到多台主機，再由 AI 彙整結果、評估風險並提出建議。
-
-### 8. AI 定時巡檢
+### 4. AI 定時巡檢
 
 > **定時任務 → 腳本執行 → AI 智慧分析 → 智能告警** —— AI 分析輸出結果並自主決策是否告警。
 
@@ -147,7 +98,47 @@ AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授�
 | [飛書 (Feishu)](https://docs.easyshell.ai/configuration/bot-channels/) | ✅ 已支援 |
 | [企業微信 (WeCom)](https://docs.easyshell.ai/configuration/bot-channels/) | ✅ 已支援 |
 
-### 9. 即時串流日誌
+### 5. 知識庫
+
+從輸入框的 `+` 選單附加檔案，或為單則訊息選取知識庫、Skills 和 MCP 連線。MCP 僅可呼叫符合條件的唯讀工具，並須遵守已設定的核准規則。
+
+<p align="center">
+  <img src="docs/images/v208/light/knowledge.webp" alt="團隊共用的知識庫清單" width="92%" />
+</p>
+
+### 6. AI 任務編排
+
+> 檢查所選主機的磁碟與記憶體，標出使用率超過 80% 的項目，並提出處理建議。
+
+AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授權範圍內同時派送到多台主機，再由 AI 彙整結果、評估風險並提出建議。
+
+### 7. 視覺化工作流
+
+在畫布上組合腳本、條件分支、AI 分析、通知與人工核准。已發布的工作流有版本，執行結果可依步驟查閱。詳見[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)（簡體中文）。
+
+<p align="center">
+  <img src="docs/images/v208/light/workflows.webp" alt="工作流編輯器中的磁碟容量檢查流程" width="92%" />
+</p>
+
+### 8. 維運儀表板
+
+在儀表板上查看主機狀態、任務、尚未處理的風險與待核准事項。
+
+<p align="center">
+  <img src="docs/images/v208/light/dashboard.webp" alt="維運儀表板：主機狀態、任務與風險" width="92%" />
+</p>
+
+也可以切換到 **Game View**，從配置圖找出各叢集中需要留意的主機。
+
+<p align="center">
+  <img src="docs/images/v208/light/game-view.webp" alt="Game View 按叢集顯示 10 台主機，並標示 CPU 使用率偏高的 worker-03。" width="92%" />
+</p>
+
+### 9. AI 腳本助手
+
+描述需求並選取作業系統，AI 就會在雙欄編輯器中即時起草或修改 Shell 腳本。檢視差異與摘要後，可將腳本存入腳本庫，或在通過權限檢查和必要的核准後派送執行。
+
+### 10. 即時串流日誌
 
 > 即時觀察腳本在所有目標主機上的執行過程。
 
@@ -158,6 +149,17 @@ AI 會把調查拆成幾個步驟。若需要執行腳本，EasyShell 可在授�
 </p>
 
 在稽核日誌查看任務下發、核准及風險處置的操作人、目標和結果。
+
+### 11. 多主機終端機與檔案管理
+
+在瀏覽器並排開啟最多十台主機。每台主機都有獨立的終端機和檔案面板，支援批次選取、上傳下載與跨主機傳輸。
+
+<p align="center">
+  <img src="docs/images/v208/light/terminal.webp" alt="瀏覽器中的主機終端機" width="92%" />
+</p>
+<p align="center">
+  <img src="docs/images/v208/light/files.webp" alt="多主機檔案工作台" width="92%" />
+</p>
 
 ---
 
@@ -208,10 +210,10 @@ docker compose up -d
 | 類別 | 功能 |
 |----------|----------|
 | **AI 智慧** | AI 腳本助手（生成 / 修改 / 差異比對 / 摘要）、AI 任務編排（多步驟計畫、並行執行、分析）、AI 定時巡檢（Cron 定時、AI 輸出分析、智能告警決策、多頻道機器人推送）、AI 對話、巡檢報告、操作審批 |
-| **運維操作** | 腳本庫、批次執行、即時串流日誌、整合檔案管理員的 Web SSH 終端機、**工作流引擎**（視覺化 DAG 畫布、節點傳參、失敗策略、人工核准、執行監控） |
 | **基礎設施** | 主機管理、即時監控、叢集分組、Agent 自動部署 |
 | **系統管理** | 使用者管理、系統設定、AI 模型設定（OpenAI / Gemini / Copilot / 自訂）、風險控制 |
 | **平台特性** | 多語系介面、深色/淺色主題、響應式設計、稽核日誌 |
+| **運維操作** | 腳本庫、批次執行、即時串流日誌、**工作流引擎**（視覺化 DAG 畫布、節點傳參、失敗策略、人工核准、執行監控）、整合檔案管理員的 Web SSH 終端機 |
 
 ---
 
