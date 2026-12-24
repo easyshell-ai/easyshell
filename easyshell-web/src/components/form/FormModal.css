@@ -1,0 +1,202 @@
+.ant-modal.es-form-dialog {
+  --es-form-edge: 24px;
+  top: 0;
+  margin-block: var(--es-form-edge);
+}
+
+.es-form-dialog .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 2 * var(--es-form-edge));
+}
+
+.es-form-dialog :is(.ant-modal-header, .ant-modal-footer) {
+  flex: none;
+  overflow-wrap: anywhere;
+}
+
+.es-form-dialog .ant-modal-close + .ant-modal-header {
+  padding-inline-end: 36px;
+}
+
+.es-form-dialog .ant-modal-close + .ant-modal-body {
+  margin-block-start: 32px;
+}
+
+.es-form-dialog .ant-modal-body {
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scroll-padding-block: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--es-color-border) transparent;
+  /* Leave room for focus rings and keep the scrollbar outside the field edges. */
+  margin-inline: -4px -12px;
+  padding: 4px;
+  padding-inline-end: 12px;
+}
+
+.es-form-dialog .ant-modal-footer:has(> .ant-btn),
+.es-form-discard .ant-modal-confirm-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+:is(.es-form-dialog .ant-modal-footer, .es-form-discard .ant-modal-confirm-btns) > .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+:is(.es-form-dialog, .es-form-discard) :where(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn {
+  min-height: 36px;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.es-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+}
+
+.es-form-grid > *,
+.es-form-section {
+  min-width: 0;
+}
+
+.es-form-dialog :is(.ant-space, .ant-space-item, .ant-select, .ant-input-number, .ant-picker) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.es-form-wide {
+  grid-column: 1 / -1;
+}
+
+.es-form-section {
+  border: 0;
+  padding: 0;
+}
+
+.es-form-section + .es-form-section {
+  border-block-start: 1px solid var(--es-color-border-secondary);
+  padding-block-start: 16px;
+}
+
+.es-form-section > :is(legend, h3, h4) {
+  color: var(--es-color-text-heading);
+  font-size: var(--es-font-size, 14px);
+  font-weight: 600;
+  border: 0;
+  margin-block: 0 12px;
+}
+
+textarea.es-form-code,
+.es-form-code textarea {
+  font-family: var(--es-font-family-code, monospace);
+  tab-size: 2;
+}
+
+/* Keep the label and switch paired, with a full row for validation and help. */
+.es-form-toggle.ant-form-item > .ant-form-item-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.es-form-toggle.ant-form-item > .ant-form-item-row > .ant-form-item-label {
+  text-align: start;
+  white-space: normal;
+  padding: 0;
+}
+
+.es-form-toggle .ant-form-item-label > label {
+  height: auto;
+  overflow-wrap: anywhere;
+}
+
+.es-form-toggle .ant-form-item-label > label::after {
+  display: none;
+}
+
+.es-form-toggle .ant-form-item-row > .ant-form-item-control {
+  display: contents;
+}
+
+.es-form-toggle .ant-form-item-additional {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 767px) {
+  .ant-modal.es-form-dialog {
+    --es-form-edge: 8px;
+  }
+
+  .es-form-dialog .ant-modal-container {
+    padding: 16px;
+  }
+
+  .es-form-dialog .ant-modal-close {
+    top: 6px;
+    inset-inline-end: 6px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .es-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .es-form-dialog :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker, .ant-btn),
+  .es-form-discard .ant-modal-confirm-btns .ant-btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .es-form-dialog .ant-input-affix-wrapper > input.ant-input {
+    min-height: 0;
+  }
+
+  .es-form-dialog .ant-input-number-input {
+    min-height: 42px;
+  }
+
+  .es-form-dialog .ant-select {
+    --ant-select-height: 44px;
+    --ant-select-font-size: 16px;
+    --ant-select-font-height: 25px;
+  }
+
+  .es-form-dialog .ant-picker-input > input {
+    font-size: 16px;
+  }
+
+  .es-form-dialog .ant-modal-footer > .ant-btn {
+    flex: 1 1 auto;
+  }
+
+  .es-form-dialog .ant-btn-icon-only {
+    min-width: 44px;
+  }
+
+  .es-form-dialog :is(.ant-checkbox-wrapper, .ant-radio-wrapper),
+  .es-form-toggle .ant-form-item-control-input {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .es-form-dialog .ant-switch::before {
+    content: '';
+    position: absolute;
+    inset: 50% 0 auto;
+    transform: translateY(-50%);
+    min-width: 44px;
+    height: 44px;
+  }
+}

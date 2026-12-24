@@ -252,11 +252,6 @@ body {
   background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg));
 }
 
-/* Buttons are controls, not headings; filled/bordered states carry prominence. */
-.ant-btn {
-  font-weight: 400;
-}
-
 /* ─── Better tag styling ─── */
 .ant-tag {
   border-radius: 6px;
@@ -266,15 +261,22 @@ body {
 }
 
 /* Readability floor for the dense operational surfaces. */
-.ant-table-tbody > tr > td {
-  font-size: 0.75rem;
-}
-.ant-form-item-extra,
-.ant-form-item-explain,
+.ant-table-tbody > tr > td,
 .ant-table-thead > tr > th {
   font-size: 0.75rem;
 }
 
+.ant-form-item .ant-form-item-extra {
+  font-size: var(--es-font-size-sm, 13px);
+}
+
+.ant-form-item .ant-form-item-explain-error {
+  color: var(--es-color-error-text, var(--ant-color-error));
+  font-size: var(--es-font-size, 14px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding-block: 2px 4px;
+}
 
 /* ─── Pro Table toolbar refinement ─── */
 /* Specificity 0,2,0 takes precedence over the pro-components rule at 0,1,0 without !important (§4.10.1, line 166). */
@@ -601,16 +603,6 @@ b {
 
   .ant-pagination-options {
     display: none;
-  }
-}
-
-/* ─── Responsive Modal Styles ─── */
-/* Ant Design 6 media queries set modal max-width and margins (§4.10.1, lines 511–512).
-   Keep card radius and padding consistent across breakpoints using borderRadiusLG:10
-   and Card.bodyPadding (lines 500 and 504). */
-@media (max-width: 767px) {
-  .ant-modal-content {
-    padding: 16px !important;
   }
 
   .ant-drawer-content-wrapper {
