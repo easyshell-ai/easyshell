@@ -1,4 +1,4 @@
-import { useState, useEffect, useEffectEvent, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import {
   Card,
@@ -31,7 +31,8 @@ import { useResponsive } from '../../hooks/useResponsive';
 import { getRiskRules, saveRiskRules, assessRisk } from '../../api/ai';
 import { riskLevelMap } from '../../utils/status';
 import type { RiskLevel, RiskAssessment } from '../../types';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
+import '../../components/form/FormModal.css';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -42,6 +43,7 @@ const RiskConfig: React.FC = () => {
   const { isMobile } = useResponsive();
   const current = useSessionOwner();
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const assessmentId = useRef(0);
   const [saving, setSaving] = useState(false);
@@ -64,9 +66,14 @@ const RiskConfig: React.FC = () => {
   const [dirty, setDirty] = useState(false);
 
   const [scriptContent, setScriptContent] = useState('');
+  const [scriptRequired, setScriptRequired] = useState(false);
   const [assessment, setAssessment] = useState<RiskAssessment | null>(null);
 
-  const showLoadError = useEffectEvent(() => message.error(t('risk.fetchError')));
+  const reload = () => {
+    setLoading(true);
+    setLoadFailed(false);
+    setRevision(value => value + 1);
+  };
   useEffect(() => {
     let active = true;
     getRiskRules()
@@ -83,15 +90,15 @@ const RiskConfig: React.FC = () => {
           setDefaultLowCompound(res.data.defaultLowCompoundCommands || []);
           setBuiltinFromDeployment(res.data.builtinFromDeployment === true);
           setDirty(false);
-        } else showLoadError();
+        } else setLoadFailed(true);
       })
-      .catch(() => { if (active && current()) showLoadError(); })
+      .catch(() => { if (active && current()) setLoadFailed(true); })
       .finally(() => { if (active && current()) setLoading(false); });
     return () => { active = false; };
   }, [current, revision]);
 
   const handleSave = async () => {
-    if (!current() || saving) return;
+    if (!current() || saving || loading || loadFailed) return;
     setSaving(true);
     try {
       const res = await saveRiskRules({
@@ -103,8 +110,7 @@ const RiskConfig: React.FC = () => {
       if (!current()) return;
       if (res.code === 200) {
         message.success(t('risk.saveSuccess'));
-        setLoading(true);
-        setRevision(value => value + 1);
+        reload();
       } else {
         message.error(res.message || t('risk.saveError'));
       }
@@ -117,7 +123,7 @@ const RiskConfig: React.FC = () => {
 
   const handleAssess = async () => {
     if (!scriptContent.trim()) {
-      message.warning(t('risk.scriptRequired'));
+      setScriptRequired(true);
       return;
     }
     const id = ++assessmentId.current;
@@ -181,7 +187,7 @@ const RiskConfig: React.FC = () => {
         {icon}
         <Text strong style={{ fontSize: 15, color: token.colorText }}>{title}</Text>
         <Tag color={color}>{commands.length}</Tag>
-        <HelpTip text={description} />
+        <HelpTip interactive title={description} ariaLabel={`${title} · ${t('header.help')}`} />
       </div>
 
       <div
@@ -205,7 +211,7 @@ const RiskConfig: React.FC = () => {
                 color={color}
                 closable={!saving}
                 onClose={() => removeCommand(commands, setCommands, cmd)}
-                style={{ marginBottom: 4 }}
+                style={{ marginBottom: 4, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
               >
                 <code>{cmd}</code>
               </Tag>
@@ -216,17 +222,18 @@ const RiskConfig: React.FC = () => {
 
       <Space.Compact style={{ width: '100%' }}>
         <Input
+          aria-label={title}
           value={newValue}
           disabled={saving}
           onChange={(e) => setNewValue(e.target.value)}
           onPressEnter={() => addCommand(commands, setCommands, newValue, setNewValue)}
           placeholder={placeholder}
-          style={{ flex: 1 }}
+          style={{ flex: 1, minWidth: 0 }}
         />
         <Button
           type="primary"
           icon={<PlusOutlined />}
-          disabled={saving}
+          disabled={saving || !newValue.trim()}
           onClick={() => addCommand(commands, setCommands, newValue, setNewValue)}
         >
           {t('common.add')}
@@ -250,18 +257,11 @@ const RiskConfig: React.FC = () => {
 
   return (
     <div>
-      {dirty && <div className="risk-dirty-banner" role="status">
+      {dirty && !loadFailed && <div className="risk-dirty-banner" role="status" style={{ flexWrap: 'wrap' }}>
         <span>{t('risk.behavior.dirty')}</span>
         <Button type="primary" size="small" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>{t('risk.saveRules')}</Button>
       </div>}
-      <div style={{ 
-        marginBottom: 16, 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center',
-        flexWrap: isMobile ? 'wrap' : 'nowrap',
-        gap: 8,
-      }}>
+      <div className="settings-inline-head">
         <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('risk.title')}
         </Title>
@@ -269,6 +269,7 @@ const RiskConfig: React.FC = () => {
           type="primary"
           icon={<SaveOutlined />}
           loading={saving}
+          disabled={loadFailed}
           onClick={handleSave}
           size={isMobile ? 'small' : 'middle'}
         >
@@ -277,7 +278,8 @@ const RiskConfig: React.FC = () => {
       </div>
 
       <div className="risk-behavior-strip">
-        <Text strong>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Text>
+        <Text strong>{t('risk.behavior.title')}<HelpTip interactive title={t('risk.behavior.coverage')}
+          ariaLabel={`${t('risk.behavior.title')} · ${t('header.help')}`} /></Text>
         <Steps size="small" items={[
           { title: t('risk.behavior.low'), status: 'finish' },
           { title: t('risk.behavior.confirm'), status: 'process' },
@@ -287,7 +289,8 @@ const RiskConfig: React.FC = () => {
           title={t('risk.behavior.conflict', { rules: conflicts.join(', ') })} />}
       </div>
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+      {loadFailed ? <Alert type="error" showIcon title={t('risk.fetchError')} style={{ marginBottom: 16 }}
+        action={<Button onClick={reload}>{t('common.retry')}</Button>} /> : <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.bannedCommands'),
@@ -348,16 +351,16 @@ const RiskConfig: React.FC = () => {
             t('risk.lowCompoundPlaceholder'),
           )}
         </Col>
-      </Row>
+      </Row>}
 
-      <Collapse style={{ marginBottom: 16 }} items={[{
+      {!loadFailed && <Collapse style={{ marginBottom: 16 }} items={[{
         key: 'builtin',
-        label: <Space>{t('risk.builtin.title')}
-          <HelpTip text={t('risk.builtin.help')} />
+        label: <Space wrap>{t('risk.builtin.title')}
           <Tag color={builtinFromDeployment ? 'blue' : 'default'}>{builtinFromDeployment
             ? t('risk.builtin.deployment')
             : t('risk.builtin.code')}</Tag></Space>,
         children: <Row gutter={[16, 16]}>
+          <Col span={24}><Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{t('risk.builtin.help')}</Text></Col>
           {([
             [t('risk.bannedCommands'), defaultBanned, 'purple'],
             [t('risk.highCommands'), defaultHigh, 'red'],
@@ -366,29 +369,38 @@ const RiskConfig: React.FC = () => {
           ] as const).map(([label, items, color]) => <Col xs={24} md={12} key={label}>
             <Text strong>{label}</Text>
             <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {items.map(item => <Tag key={item} color={color}><code>{item}</code></Tag>)}
+              {items.map(item => <Tag key={item} color={color} style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}><code>{item}</code></Tag>)}
             </div>
           </Col>)}
         </Row>,
-      }]} />
+      }]} />}
 
       <Card style={{ marginBottom: 16 }}>
         <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
-          {t('risk.scriptAssess.title')}<HelpTip text={t('risk.scriptAssess.description')} />
+          <label htmlFor="risk-script">{t('risk.scriptAssess.title')}</label>
+          <HelpTip interactive title={t('risk.scriptAssess.description')} ariaLabel={`${t('risk.scriptAssess.title')} · ${t('header.help')}`} />
         </Title>
 
         <TextArea
+          id="risk-script"
+          className="es-form-code"
+          spellCheck={false}
+          status={scriptRequired ? 'error' : undefined}
+          aria-invalid={scriptRequired}
+          aria-describedby={scriptRequired ? 'risk-script-error' : undefined}
           value={scriptContent}
           onChange={(e) => {
             assessmentId.current++;
             setAssessing(false);
             setAssessment(null);
+            setScriptRequired(false);
             setScriptContent(e.target.value);
           }}
           rows={8}
           placeholder={t('risk.scriptAssess.placeholder')}
-          style={{ marginBottom: 12, fontFamily: 'monospace' }}
+          style={{ marginBottom: 12 }}
         />
+        {scriptRequired && <Typography.Paragraph id="risk-script-error" role="alert" type="danger">{t('risk.scriptRequired')}</Typography.Paragraph>}
 
         <Button
           type="primary"
@@ -421,7 +433,7 @@ const RiskConfig: React.FC = () => {
                 }`,
               }}
             >
-              <Space>
+              <Space wrap>
                 <Text strong style={{ color: token.colorText }}>{t('risk.scriptAssess.overallRisk')}</Text>
                 <Tag color={riskLevelMap[assessment.overallRisk]?.color} style={{ fontSize: 14, padding: '2px 12px' }}>
                   {t(riskLevelMap[assessment.overallRisk]?.text)}
@@ -444,6 +456,7 @@ const RiskConfig: React.FC = () => {
 
             {assessment.commandRisks && assessment.commandRisks.length > 0 && (
               <Table
+                scroll={{ x: 500 }}
                 dataSource={assessment.commandRisks.map((r, i) => ({ ...r, key: i }))}
                 columns={[
                   {

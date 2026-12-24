@@ -18,7 +18,9 @@ import {
   ApiOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
+import '../../components/form/FormModal.css';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
 import type { AiChannelConfig, AiConfigSaveRequest, SettingDefinitionVO } from '../../types';
@@ -106,6 +108,7 @@ function writableChannels(forms: ChannelForms, catalog: SettingDefinitionVO[]) {
 }
 
 const BotConfig: React.FC = () => {
+  const current = useSessionOwner();
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
@@ -168,12 +171,13 @@ const BotConfig: React.FC = () => {
   }, [configAttempt]);
 
   const handleSave = async () => {
-    if (savePending.current || !configReady || catalogError || catalogLoading || !catalog.length) return;
+    if (!current() || savePending.current || !configReady || catalogError || catalogLoading || !catalog.length) return;
     savePending.current = true;
     setSaving(true);
     try {
       // The save endpoint requires the current global enable flag.
       const currentRes = await getAiConfig();
+      if (!current()) return;
       if (currentRes.code !== 200 || typeof currentRes.data?.enabled !== 'boolean') {
         message.error(t('aiConfig.fetchError'));
         return;
@@ -183,7 +187,7 @@ const BotConfig: React.FC = () => {
         enabled: currentRes.data.enabled,
         channels: writableChannels(channelForms, catalog),
       });
-
+      if (!current()) return;
       if (res.code === 200) {
         dirty.current = false;
         message.success(t('aiConfig.saveSuccess'));
@@ -192,10 +196,10 @@ const BotConfig: React.FC = () => {
         message.error(res.message || t('aiConfig.saveError'));
       }
     } catch {
-      message.error(t('aiConfig.saveError'));
+      if (current()) message.error(t('aiConfig.saveError'));
     } finally {
       savePending.current = false;
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
@@ -243,13 +247,14 @@ const BotConfig: React.FC = () => {
     const form = channelForms[channel] || { enabled: false, settings: {} };
     const meta = CHANNEL_SETTINGS_META[channel] || [];
     const currentMode = form.settings?.mode || 'webhook';
+    const enabledId = `channel-${channel}-enabled`;
 
     return (
       <div>
         {renderDirectApiTips(channel, currentMode)}
         <Form disabled={saving} layout="vertical" style={{ maxWidth: 600 }}>
-          <Form.Item label={t('aiConfig.channel.enabled')}>
-            <Switch disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.enabled`, 'AI_CONFIG')} checked={form.enabled} onChange={(v) => updateChannelEnabled(channel, v)} />
+          <Form.Item layout="horizontal" className="es-form-toggle" htmlFor={enabledId} label={t('aiConfig.channel.enabled')}>
+            <Switch id={enabledId} disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.enabled`, 'AI_CONFIG')} checked={form.enabled} onChange={(v) => updateChannelEnabled(channel, v)} />
           </Form.Item>
           {meta.map((field) => {
             // Handle visibleWhen conditional display
@@ -257,25 +262,33 @@ const BotConfig: React.FC = () => {
               const depValue = field.visibleWhen.key === 'mode' ? currentMode : form.settings?.[field.visibleWhen.key];
               if (depValue !== field.visibleWhen.value) return null;
             }
+            const id = `channel-${channel}-${field.key}`;
+            const storedSecret = field.sensitive && form.settings?.[field.key] === '***';
+            const hint = field.extraKey ? t(field.extraKey) : storedSecret ? t('config.secretConfigured') : undefined;
+            const control = {
+              id, 'aria-describedby': hint ? `${id}-hint` : undefined,
+              disabled: saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG'),
+            };
             return (
-              <Form.Item key={field.key} label={t(field.labelKey)} extra={field.extraKey ? t(field.extraKey) : undefined}>
+              <Form.Item key={field.key} htmlFor={id} label={t(field.labelKey)} extra={hint && <span id={`${id}-hint`}>{hint}</span>}>
                 {field.type === 'select' && field.optionKeys ? (
                   <Select
-                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
+                    {...control}
                     value={form.settings?.[field.key] || (field.optionKeys[0]?.value ?? '')}
                     onChange={(v) => updateChannelSetting(channel, field.key, v)}
                     options={field.optionKeys.map((o) => ({ label: t(o.labelKey), value: o.value }))}
                   />
                 ) : field.sensitive ? (
                   <Input.Password
-                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
-                    value={form.settings?.[field.key] === '***' ? '' : form.settings?.[field.key] || ''}
+                    {...control}
+                    autoComplete="new-password"
+                    value={storedSecret ? '' : form.settings?.[field.key] || ''}
                     onChange={(e) => updateChannelSetting(channel, field.key, e.target.value)}
                     placeholder={field.placeholderKey ? t(field.placeholderKey) : ''}
                   />
                 ) : (
                   <Input
-                    disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.${field.key}`, 'AI_CONFIG')}
+                    {...control}
                     value={form.settings?.[field.key] || ''}
                     onChange={(e) => updateChannelSetting(channel, field.key, e.target.value)}
                     placeholder={field.placeholderKey ? t(field.placeholderKey) : ''}
@@ -300,7 +313,7 @@ const BotConfig: React.FC = () => {
           <Space>
             <ApiOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
             <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>{t('aiConfig.channel.title')}
-              <HelpTip text={t('aiConfig.channel.description')} />
+              <HelpTip title={t('aiConfig.channel.description')} ariaLabel={t('header.help')} />
             </Title>
           </Space>
           <Button disabled={saving || !configReady || catalogError || catalogLoading || !catalog.length} type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>
@@ -319,4 +332,6 @@ const BotConfig: React.FC = () => {
   );
 };
 
-export default BotConfig;
+export default function ChannelSettings() {
+  return <BotConfig key={useSessionEpoch()} />;
+}

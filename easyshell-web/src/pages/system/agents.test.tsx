@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { message } from 'antd';
+import { ConfigProvider, message } from 'antd';
 import AgentConfig from './agents';
 import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentSettings } from '../../api/agent';
@@ -95,6 +95,21 @@ it('blocks duplicate save and editing during an unresolved request', async () =>
   fireEvent.click(save);
   expect(saveAgentDefault).toHaveBeenCalledOnce();
   await act(async () => resolve({ code: 200, data: settings.slots[0] } as never));
+});
+
+it('requires confirmation before leaving a changed agent and isolates the next role', async () => {
+  render(<ConfigProvider theme={{ token: { motion: false } }}><AgentConfig /></ConfigProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit expert' }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Unsaved' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Edit operations' }));
+  const next = within(await screen.findByRole('dialog'));
+  expect((next.getByLabelText('Name') as HTMLInputElement).value).toBe('operations');
+  expect((next.getByLabelText('Responsibility prompt') as HTMLTextAreaElement).value).toBe('operations responsibilities');
+  expect(saveAgentDefault).not.toHaveBeenCalled();
 });
 
 it('saves an explicit provider/model pair using the fixed slot key', async () => {

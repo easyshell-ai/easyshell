@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, theme } from 'antd';
 import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getActualUsage, type UsageGroupBy, type UsageMetrics, type UsageQuery, type UsageReport } from '../../api/usage';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
@@ -79,7 +79,7 @@ function UsageContent({ epoch }: { epoch: number }) {
     setQuery(previous => ({ ...previous, from: from.toISOString(), to: to.toISOString(), page: 0 }));
   };
   return <main style={{ maxWidth: 1200, margin: '0 auto', color: token.colorText }}>
-    <Typography.Title level={3} className="settings-page-title" aria-label={text('title')}>{text('title')}<HelpTip text={text('description')} label={text('description')} /></Typography.Title>
+    <Typography.Title level={3} className="settings-page-title" aria-label={text('title')}>{text('title')}<HelpTip interactive title={text('description')} ariaLabel={text('description')} /></Typography.Title>
     <Space wrap size={8} style={{ marginBottom: token.marginSM }}>
       <Segmented size="small" value={relativeDays(draft)}
         options={([1, 7, 30] as const).map(days => ({ value: days, label: text(`last${days}`) }))}
@@ -87,42 +87,46 @@ function UsageContent({ epoch }: { epoch: number }) {
       <Button size="small" onClick={() => setReload(value => value + 1)}>{text('refresh')}</Button>
     </Space>
     <form onSubmit={event => { event.preventDefault(); apply(); }}>
-      <Space wrap align="end" style={{ marginBottom: token.marginMD }}>
-        <label style={{ display: 'grid', gap: 4 }}>{text('from')} – {text('to')}
-          <span data-testid="usage-range">
-            <DatePicker.RangePicker
-              style={{ maxWidth: '100%' }}
-              showTime={{ format: 'HH:mm' }}
-              format="YYYY-MM-DD HH:mm"
-              value={[dayjs(draft.from), dayjs(draft.to)]}
-              onChange={dates => {
-                if (!dates?.[0] || !dates[1]) return;
-                setDraft({ from: dates[0].format('YYYY-MM-DDTHH:mm'), to: dates[1].format('YYYY-MM-DDTHH:mm') });
-              }}
-            />
-          </span>
-        </label>
-        <label style={{ display: 'grid', gap: 4 }}>{text('groupBy')}
-          <Select aria-label={text('groupBy')} style={{ minWidth: 150 }} value={query.groupBy}
+      <Flex wrap align="end" gap="small" style={{ marginBottom: token.marginMD }}>
+        <div data-testid="usage-range" style={{ display: 'grid', gap: 4, minWidth: 0, maxWidth: '100%' }}>
+          <span><label htmlFor="usage-from">{text('from')}</label> – <label htmlFor="usage-to">{text('to')}</label></span>
+          <DatePicker.RangePicker
+            id={{ start: 'usage-from', end: 'usage-to' }}
+            status={invalid ? 'error' : undefined}
+            aria-describedby={invalid ? 'usage-range-error' : undefined}
+            style={{ width: '100%', minWidth: 0 }}
+            showTime={{ format: 'HH:mm' }}
+            format="YYYY-MM-DD HH:mm"
+            value={[dayjs(draft.from), dayjs(draft.to)]}
+            onChange={dates => {
+              if (!dates?.[0] || !dates[1]) return;
+              setInvalid(false);
+              setDraft({ from: dates[0].format('YYYY-MM-DDTHH:mm'), to: dates[1].format('YYYY-MM-DDTHH:mm') });
+            }}
+          />
+        </div>
+        <div style={{ display: 'grid', gap: 4 }}>
+          <label htmlFor="usage-group">{text('groupBy')}</label>
+          <Select id="usage-group" style={{ minWidth: 150 }} value={query.groupBy}
             options={(['DAY', 'MODEL', 'AGENT', 'SESSION'] as const).map(group => ({ value: group, label: text(group) }))}
             onChange={value => { reset(); setQuery(previous => ({ ...previous, groupBy: value as UsageGroupBy, page: 0 })); }} />
-        </label>
+        </div>
         <Button htmlType="submit" size="small" type="primary">{text('apply')}</Button>
         {button}
-      </Space>
+      </Flex>
     </form>
-    {invalid && <Alert type="warning" title={text('invalidRange')} showIcon style={{ marginBottom: token.marginSM }} />}
+    {invalid && <Alert id="usage-range-error" type="warning" title={text('invalidRange')} showIcon style={{ marginBottom: token.marginSM }} />}
     {active?.error && <Alert type="error" showIcon title={text(active.error)} action={<Button size="small" onClick={() => setReload(value => value + 1)}>{text('retry')}</Button>} />}
     {!active && <div role="status" aria-label={text('loading')} style={{ padding: token.paddingLG, textAlign: 'center' }}><Spin /></div>}
     {report && <>
       <Space wrap style={{ marginBottom: token.marginSM }}>
         <Tag color={report.totals.complete ? 'success' : 'warning'}>{text(report.totals.complete ? 'complete' : 'incomplete')}</Tag>
-        <HelpTip text={text('tokenHelp')} label={text('tokenHelp')} />
-        <Typography.Text type="secondary">UTC · [{report.from}, {report.to})</Typography.Text>
+        <HelpTip interactive title={text('tokenHelp')} ariaLabel={text('tokenHelp')} />
+        <Typography.Text type="secondary" style={{ overflowWrap: 'anywhere' }}>UTC · [{report.from}, {report.to})</Typography.Text>
       </Space>
       <Row gutter={[16, 16]} style={{ marginBottom: token.marginMD }}>
         <Col xs={24} xl={12}>
-          <Card size="small" title={<Space>{text('inputOutputTrend')}<HelpTip text={text('chartHint')} label={text('chartHint')} /></Space>}>
+          <Card size="small" title={<Space>{text('inputOutputTrend')}<HelpTip interactive title={text('chartHint')} ariaLabel={text('chartHint')} /></Space>}>
             {tokenChart.length ? <Line data={tokenChart} xField="label" yField="value" colorField="series" height={210}
               smooth axis={{ x: { title: false, labelAutoRotate: true }, y: { title: false } }}
               scale={{ color: { range: [token.colorPrimary, token.colorSuccess] } }} style={{ lineWidth: 2 }} /> : <Empty description={text('empty')} />}

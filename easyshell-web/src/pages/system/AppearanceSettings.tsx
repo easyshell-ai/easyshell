@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
 import { Button, Input, Select, Space, theme } from 'antd';
 import { CheckOutlined, DesktopOutlined, MoonOutlined, SunOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -63,7 +63,7 @@ function AppearanceContent() {
 
   return <main className="appearance-settings" style={{ maxWidth: 760, margin: '0 auto', color: token.colorText }}>
     <h2 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 600, lineHeight: 1.4 }}>
-      {t('appearance.title')}<HelpTip text={t('appearance.description')} />
+      {t('appearance.title')}<HelpTip interactive title={t('appearance.description')} />
     </h2>
     <section aria-labelledby="appearance-language" style={sectionStyle}>
       <h3 id="appearance-language" style={sectionTitleStyle}>{t('header.language')}</h3>

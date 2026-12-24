@@ -4,6 +4,7 @@ import { message } from 'antd';
 import BotConfig from './bot';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
+import { clearSession } from '../../api/request';
 vi.mock('../../api/ai', () => ({ getAiConfig: vi.fn(), saveAiConfig: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSettingCatalog: vi.fn() }));
 const translation = vi.hoisted(() => ({ t: (key: string) => key }));
@@ -48,6 +49,24 @@ it('freezes controls during deferred save and sends no unrelated provider payloa
   await act(async () => resolve({ code: 200 } as never));
   await waitFor(() => expect((screen.getByRole('button', { name: /common.save$/ }) as HTMLButtonElement).disabled).toBe(false));
 });
+it('does not send a draft credential if the account changes during the pre-save read', async () => {
+  let finish!: (value: never) => void;
+  vi.mocked(getAiConfig).mockResolvedValueOnce({ code: 200, data: config } as never)
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue({ code: 200, data: config } as never);
+  render(<BotConfig />);
+  const token = await screen.findByLabelText('aiConfig.channel.botToken') as HTMLInputElement;
+  await waitFor(() => expect(token.disabled).toBe(false));
+  expect(token.value).toBe('');
+  expect(token.getAttribute('aria-describedby')).toBe(screen.getByText('config.secretConfigured').id);
+  fireEvent.change(token, { target: { value: 'previous-draft' } });
+  fireEvent.click(screen.getByRole('button', { name: /common.save$/ }));
+  await waitFor(() => expect(getAiConfig).toHaveBeenCalledTimes(2));
+  await act(async () => { clearSession(); });
+  await act(async () => finish({ code: 200, data: config } as never));
+  expect(saveAiConfig).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue('previous-draft')).toBeNull();
+});
 it('saves only supported writable channel fields even with old catalog and configuration echoes', async () => {
   const channels = {
     telegram: { enabled: true, settings: { 'bot-token': '***', 'allowed-chat-ids': '1,2', provider: 'old' } },
@@ -71,7 +90,7 @@ it('saves only supported writable channel fields even with old catalog and confi
   render(<BotConfig />);
   const save = screen.getByRole('button', { name: /common.save$/ });
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.mouseEnter(screen.getByLabelText('Help'));
+  fireEvent.mouseEnter(screen.getByLabelText('header.help'));
   expect(await screen.findByText('aiConfig.channel.description')).toBeTruthy();
   expect((screen.getByDisplayValue('1,2') as HTMLInputElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('tab', { name: 'aiConfig.channel.discord' }));

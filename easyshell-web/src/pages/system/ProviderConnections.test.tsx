@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProviderConnections from './ProviderConnections';
 import { clearSession } from '../../api/request';
-import { getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults, updateProviderConnection, syncProviderModels } from '../../api/ai';
+import { createProviderConnection, getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults, updateProviderConnection, syncProviderModels } from '../../api/ai';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -27,6 +27,7 @@ describe('credential edit isolation', () => {
   const second = { ...first, id: 'two', displayName: 'Second gateway', revision: 8, baseUrl: 'https://two.test' };
 
   async function setup() {
+    vi.mocked(createProviderConnection).mockReset();
     vi.mocked(updateProviderConnection).mockReset();
     vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [first, second] } as never);
     vi.mocked(getModelDefaults).mockResolvedValue({ code: 200, data: { chat: '', embedding: '' } } as never);
@@ -34,6 +35,74 @@ describe('credential edit isolation', () => {
     render(<ProviderConnections />);
     await screen.findByText(first.displayName);
   }
+
+  it('keeps embedding help outside the selector label and dismisses it with Escape', async () => {
+    await setup();
+    const hint = screen.getByRole('button', { name: 'Embedding · Help' });
+    expect(hint.closest('label')).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Embedding' })).toBeTruthy();
+    fireEvent.click(hint);
+    expect(hint.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(hint, { key: 'Escape' });
+    expect(hint.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps add validation inline and locks a pending create until the request settles', async () => {
+    await setup();
+    let resolve!: (value: never) => void;
+    vi.mocked(createProviderConnection).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    fireEvent.click(screen.getByRole('button', { name: /Add connection$/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const name = dialog.getByLabelText('Connection name') as HTMLInputElement;
+    const save = dialog.getByRole('button', { name: 'OK' });
+    fireEvent.click(save);
+    expect(await dialog.findByText('Please enter provider name')).toBeTruthy();
+    expect(createProviderConnection).not.toHaveBeenCalled();
+    fireEvent.change(name, { target: { value: 'Local gateway' } });
+    fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Protocol' }));
+    fireEvent.click(await screen.findByText('Ollama'));
+    fireEvent.click(save);
+    fireEvent.click(save);
+    await waitFor(() => expect(createProviderConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      displayName: 'Local gateway', protocol: 'OLLAMA', baseUrl: 'http://localhost:11434', authType: 'NONE',
+    })));
+    expect(name.disabled).toBe(true);
+    expect((dialog.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => resolve({ code: 503 } as never));
+    expect(name.disabled).toBe(false);
+    expect(name.value).toBe('Local gateway');
+  });
+
+  it('keeps an edit locked across a parallel sync and separates key replacement from removal', async () => {
+    await setup();
+    let finishSync!: (value: never) => void;
+    let finishEdit!: (value: never) => void;
+    vi.mocked(syncProviderModels).mockReturnValueOnce(new Promise(done => { finishSync = done; }));
+    vi.mocked(updateProviderConnection).mockReturnValueOnce(new Promise(done => { finishEdit = done; }))
+      .mockResolvedValueOnce({ code: 200, data: first } as never);
+    fireEvent.click(screen.getAllByRole('button', { name: /Sync/i })[0]);
+    const draft = await edit(0);
+    fireEvent.change(draft.key, { target: { value: 'replacement' } });
+    fireEvent.click(draft.clear);
+    await waitFor(() => expect(draft.key.disabled).toBe(true));
+    fireEvent.click(draft.save);
+    await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledExactlyOnceWith('one', expect.objectContaining({
+      clearCredential: true, replaceApiKey: false, apiKey: undefined, revision: 1,
+    })));
+    await act(async () => finishSync({ code: 200 } as never));
+    expect((draft.cancel as HTMLButtonElement).disabled).toBe(true);
+    expect((draft.clear as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(draft.cancel);
+    fireEvent.click(draft.save);
+    expect(updateProviderConnection).toHaveBeenCalledOnce();
+    await act(async () => finishEdit({ code: 500 } as never));
+    fireEvent.click(draft.clear);
+    expect(draft.key.value).toBe('replacement');
+    fireEvent.click(draft.save);
+    await waitFor(() => expect(updateProviderConnection).toHaveBeenLastCalledWith('one', expect.objectContaining({
+      clearCredential: false, replaceApiKey: true, apiKey: 'replacement', revision: 1,
+    })));
+  });
 
   async function edit(index: number) {
     fireEvent.click(screen.getAllByRole('button', { name: /Manage$/ })[index]);

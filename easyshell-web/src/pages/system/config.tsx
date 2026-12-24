@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Spin, Typography, message } from 'antd';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getSettingCatalog, getSystemConfigList, saveSystemConfig } from '../../api/system';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
@@ -13,6 +13,18 @@ interface Props {
   highlightKey?: string;
   keys?: string[];
   compact?: boolean;
+}
+
+function matchesCatalog(definition: SettingDefinitionVO, value: string) {
+  if (definition.type === 'integer' || definition.type === 'number') {
+    const numeric = Number(value);
+    if (!value.trim() || !Number.isFinite(numeric)
+      || definition.type === 'integer' && !Number.isInteger(numeric)
+      || definition.minimum != null && numeric < definition.minimum
+      || definition.maximum != null && numeric > definition.maximum) return false;
+  }
+  if (definition.allowedValues?.length && !definition.allowedValues.includes(value)) return false;
+  return definition.type !== 'boolean' || ['true', 'false'].includes(value);
 }
 
 /** Catalog-driven settings page. A persisted row is not needed for a supported default. */
@@ -99,16 +111,7 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
     if (pending.current || !writable(key) || !Object.hasOwn(drafts, key)) return;
     const definition = catalog.find(item => item.key === key)!;
     const value = drafts[key];
-    const numeric = Number(value);
-    const isNumeric = ['integer', 'number'].includes(definition.type);
-    if ((isNumeric && (!value.trim() || !Number.isFinite(numeric)
-      || definition.type === 'integer' && !Number.isInteger(numeric)
-      || definition.minimum != null && numeric < definition.minimum
-      || definition.maximum != null && numeric > definition.maximum))
-      || (definition.allowedValues?.length > 0 && !definition.allowedValues.includes(value))
-      || (definition.type === 'boolean' && !['true', 'false'].includes(value))) {
-      message.error(t('config.constraintFailed')); return;
-    }
+    if (!matchesCatalog(definition, value)) return;
     const operation = Symbol();
     const epoch = getSessionEpoch();
     const request = generation.current;
@@ -138,11 +141,11 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
     : t('config.title');
 
   return <div>
-    {!compact && <Typography.Title level={4} className="settings-page-title">{title}<HelpTip text={t('config.sections.intro')} /></Typography.Title>}
+    {!compact && <Typography.Title level={4} className="settings-page-title">{title}<HelpTip interactive title={t('config.sections.intro')} /></Typography.Title>}
     {fetchError && <Alert type="error" title={t('config.catalogFailed')}
       action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry')}</Button>} />}
     <Spin spinning={loading}>
-      <SettingsSections configs={ownedConfigs} catalog={ownedCatalog} drafts={drafts} writable={writable}
+      <SettingsSections configs={ownedConfigs} catalog={ownedCatalog} drafts={drafts} writable={writable} matchesCatalog={matchesCatalog}
         savingKey={savingKey} highlightKey={highlightKey}
         onChange={(key, value) => setDrafts(previous => ({ ...previous, [key]: value }))} onSave={save} />
     </Spin>

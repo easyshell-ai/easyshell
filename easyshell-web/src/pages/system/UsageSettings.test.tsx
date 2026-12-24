@@ -87,6 +87,8 @@ it('uses Ant Design range controls and sends the exclusive end unchanged for pre
   render(<UsageSettings />);
   await screen.findByText('2026-11-01');
   expect(screen.getByTestId('usage-range')).toBeTruthy();
+  expect(screen.getByLabelText('From (UTC)').tagName).toBe('INPUT');
+  expect(screen.getByLabelText('To (UTC)').tagName).toBe('INPUT');
   expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
   fireEvent.click(screen.getByRole('radio', { name: 'Last 1 day' }));
   await waitFor(() => {

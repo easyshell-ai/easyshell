@@ -71,6 +71,9 @@ describe('sectioned system settings', () => {
     fireEvent.change(input, { target: { value: '1.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Host heartbeat interval' }));
     await screen.findByText('This value does not meet the catalog type, range or allowed-value constraints.');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    expect((screen.getByRole('button', { name: 'Save Host heartbeat interval' }) as HTMLButtonElement).disabled).toBe(true);
     expect(saveSystemConfig).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Host heartbeat interval' }));
@@ -78,6 +81,9 @@ describe('sectioned system settings', () => {
     fireEvent.change(input, { target: { value: '3601' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Host heartbeat interval' }));
     expect(saveSystemConfig).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '20' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save Host heartbeat interval' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('keeps secrets on dedicated pages, unknown keys uneditable, and legacy limits hidden', async () => {

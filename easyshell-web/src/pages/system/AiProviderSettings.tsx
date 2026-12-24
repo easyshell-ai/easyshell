@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import { Alert, Button, Card, Space, Switch, Tag, Typography, message } from 'antd';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
 import { useTranslation } from 'react-i18next';
 import { getAiConfig, getAiReadiness, isAiReadiness, saveAiConfig } from '../../api/ai';
 import type { AiReadiness } from '../../api/ai';
@@ -95,7 +95,7 @@ function ProviderPanel({ highlightKey }: { highlightKey?: string }) {
   const chatUnavailable = enabled === true && readiness !== null && !readiness.chatReady;
 
   return <div>
-    <Typography.Title level={4} className="settings-page-title">{t('aiConfig.title')}<HelpTip text={t('aiConfig.pageHint')} /></Typography.Title>
+    <Typography.Title level={4} className="settings-page-title">{t('aiConfig.title')}<HelpTip interactive title={t('aiConfig.pageHint')} /></Typography.Title>
     {loadError && <Alert
       type="error"
       showIcon
@@ -116,7 +116,7 @@ function ProviderPanel({ highlightKey }: { highlightKey?: string }) {
         {enabled !== null && (enabled
           ? <Tag color="green">{t('aiConfig.providerEnabled')}</Tag>
           : <Tag>{t('aiConfig.providerDisabled')}</Tag>)}
-        <Typography.Text type="secondary">{t('aiConfig.masterSwitchHint')}</Typography.Text>
+        {enabled !== false && <Typography.Text type="secondary">{t('aiConfig.masterSwitchHint')}</Typography.Text>}
       </Space>
       {enabled === false && <Alert
         style={{ marginTop: 12 }}

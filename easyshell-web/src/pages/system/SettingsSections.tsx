@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useId } from 'react';
 import { Button, Empty, Input, InputNumber, Select, Switch, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
-import HelpTip from '../../components/HelpTip';
+import HelpTip from '../../components/common/HelpTip';
 import { requestSettings } from '../../utils/settingsNavigation';
 import './SettingsSections.css';
 
@@ -27,14 +27,16 @@ interface Props {
   catalog: SettingDefinitionVO[];
   drafts: Record<string, string>;
   writable: (key: string) => boolean;
+  matchesCatalog: (definition: SettingDefinitionVO, value: string) => boolean;
   savingKey: string | null;
   highlightKey?: string;
   onChange: (key: string, value: string) => void;
   onSave: (config: SystemConfigVO) => void;
 }
 
-export default function SettingsSections({ configs, catalog, drafts, writable, savingKey, highlightKey, onChange, onSave }: Props) {
+export default function SettingsSections({ configs, catalog, drafts, writable, matchesCatalog, savingKey, highlightKey, onChange, onSave }: Props) {
   const { t, i18n } = useTranslation();
+  const id = useId();
   const text = (key: string, options?: Record<string, unknown>) => t(`config.sections.${key}`, options);
   const labels: Record<string, string> = { 'server.external-url': 'externalUrl', 'agent.heartbeat.interval': 'heartbeatLabel', 'ai.enabled': 'aiEnabled', 'ai.default.provider': 'defaultProvider' };
 
@@ -70,15 +72,17 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
         ? translatedDescription
         : key.split('.').slice(-2).join(' · ').replace(/-/g, ' '));
     const disabled = !editable || !!savingKey;
-    const controlProps = { 'aria-label': label, disabled };
     const timing = definition?.applicationTiming;
     const usingDefault = config.id === 0 && !Object.hasOwn(drafts, key);
     const dirty = Object.hasOwn(drafts, key) && value !== config.configValue;
+    const invalid = dirty && definition && !matchesCatalog(definition, value);
+    const errorId = invalid ? `${id}-${key}-error` : undefined;
+    const controlProps = { 'aria-label': label, disabled, 'aria-invalid': invalid, 'aria-describedby': errorId };
     return <div className="settings-row" key={key} data-setting-key={key}>
       <div className="settings-row-description">
         <Typography.Text strong>{label}</Typography.Text>
-        <HelpTip
-          text={<>
+        <HelpTip interactive ariaLabel={`${label} · ${t('header.help')}`}
+          title={<>
             {translatedLabel && translatedDescription && translatedLabel !== translatedDescription && <div>{translatedDescription}</div>}
             {secret && <div>{text('secret')}</div>}
             {!secret && !editable && <div>{text('readOnly')}</div>}
@@ -100,10 +104,14 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
                 : ['integer', 'number'].includes(definition?.type ?? '') ? <InputNumber {...controlProps} value={value === '' ? null : Number(value)} min={definition?.minimum ?? undefined} max={definition?.maximum ?? undefined} step={definition?.type === 'integer' ? 1 : 0.1} onChange={next => onChange(key, next == null ? '' : String(next))} />
                   : <Input {...controlProps} value={value} onChange={event => onChange(key, event.target.value)} />}
             {dirty && <div className="settings-row-actions">
-              <Button size="small" onClick={() => onChange(key, config.configValue)}>{t('common.reset')}</Button>
-              <Button type="primary" size="small" loading={savingKey === key} disabled={disabled}
+              <Button size="small" disabled={disabled} onClick={() => onChange(key, config.configValue)}>{t('common.reset')}</Button>
+              <Button type="primary" size="small" loading={savingKey === key} disabled={disabled || invalid}
                 onClick={() => onSave(config)} aria-label={`${text('save')} ${label}`}>{text('save')}</Button>
             </div>}
+            {invalid && <Typography.Text type="danger" role="alert" id={errorId} style={{ width: '100%' }}>
+              <span>{t('config.constraintFailed')}</span>
+              {definition.minimum != null && definition.maximum != null && ` (${definition.minimum} – ${definition.maximum})`}
+            </Typography.Text>}
           </>}
       </div>
     </div>;
