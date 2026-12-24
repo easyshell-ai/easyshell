@@ -55,7 +55,9 @@ describe('knowledge documents', () => {
       .mockResolvedValueOnce(preview('v1', 'Updated')).mockResolvedValueOnce(ok(entry));
     const onSaved = vi.fn();
     render(<DocumentEditor target={{ kind: 'edit', base, entryId: entry.id }} bases={[base]} onClose={vi.fn()} onSaved={onSaved} />);
-    await screen.findByText('Guide / Heading');
+    // Loading the document mounts the editor before the debounced preview starts.
+    await screen.findByDisplayValue(entry.title);
+    await screen.findByText('Guide / Heading', {}, { timeout: 5000 });
     expect(screen.getByText('Removed: 1')).toBeTruthy();
     expect(screen.getByText(labels.longPreview)).toBeTruthy();
     expect(api.get.mock.calls[0][0]).toBe('/v1/knowledge/bases/kb_1/documents/d1');
@@ -68,7 +70,7 @@ describe('knowledge documents', () => {
     fireEvent.click(screen.getByRole('button', { name: labels.latest }));
     await screen.findByText('New body');
     fireEvent.click(screen.getByRole('button', { name: labels.rebase }));
-    await screen.findByText('Guide / Updated');
+    await screen.findByText('Guide / Updated', {}, { timeout: 5000 });
     fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(base.id));
     expect(api.post).toHaveBeenLastCalledWith('/v1/knowledge/bases/kb_1/documents',
