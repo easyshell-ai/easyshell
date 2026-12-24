@@ -44,7 +44,7 @@ test('navigation: cancelling a route change restores the selected item and the u
   test.skip(info.project.name !== 'dark-1440', 'One desktop draft guard scenario');
   await bootstrap(page, 'dark');
   await page.goto('/script/new');
-  const name = page.getByPlaceholder('脚本名称', { exact: true });
+  const name = page.getByRole('textbox', { name: '脚本名称', exact: true });
   await name.fill('Unsaved draft');
   const nav = page.locator('.workspace-menu');
   await nav.getByRole('button', { name: 'AI 运维', exact: true }).click();
