@@ -1,3 +1,4 @@
+import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -115,11 +116,22 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
-    // The current MySQL migration fixtures still require the behavior of H2 2.3.
     testRuntimeOnly("com.h2database:h2:2.5.252")
 }
 
+// Keep templates across recycled JVMs, but never reuse a schema from a previous build.
+abstract class H2Templates : BuildService<BuildServiceParameters.None>, AutoCloseable {
+    val directory = Files.createTempDirectory("easyshell-h2-templates-").toFile()
+
+    override fun close() {
+        check(directory.deleteRecursively()) { "Cannot remove $directory" }
+    }
+}
+
+val templates = gradle.sharedServices.registerIfAbsent("h2Templates", H2Templates::class) {}
+
 tasks.withType<Test> {
+    usesService(templates)
     useJUnitPlatform()
     // Tests bypass the application entry point. Give JDBC and JPA the same storage clock as production.
     systemProperty("user.timezone", "GMT" + (System.getenv("EASYSHELL_STORAGE_OFFSET") ?: "+00:00"))
@@ -143,6 +155,7 @@ tasks.withType<Test> {
         it.name.startsWith("h2-") || it.name.startsWith("flyway-core-")
     }
     doFirst {
+        systemProperty("easyshell.test.h2Templates", templates.get().directory.absolutePath)
         systemProperty("env.class.path", triggerClasspath.asPath)
         // The workflow executor reads the process environment on its own threads.
         // Always override any deployment key with a fresh test-only signing key.

@@ -3,8 +3,13 @@ package com.easyshell.server.support;
 import org.flywaydb.core.Flyway;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.HexFormat;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -24,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class TemplateH2Database {
     private static final Path ROOT = createRoot();
-    private static final AtomicInteger TEMPLATE_IDS = new AtomicInteger();
+    private static final Path TEMPLATE_ROOT = Path.of(System.getProperty("easyshell.test.h2Templates", ROOT.toString()));
     private static final AtomicInteger DATABASE_IDS = new AtomicInteger();
     private static final ConcurrentHashMap<String, Path> TEMPLATES = new ConcurrentHashMap<>();
 
@@ -44,23 +49,37 @@ public final class TemplateH2Database {
      */
     public static String newUrl(String options) {
         String normalized = normalize(options);
-        Path template = template(normalized);
+        Path template = TEMPLATES.computeIfAbsent(normalized, TemplateH2Database::template);
         Path target = ROOT.resolve("db-" + DATABASE_IDS.incrementAndGet());
         try {
-            Files.copy(template.resolveSibling(template.getFileName() + ".mv.db"),
-                    target.resolveSibling(target.getFileName() + ".mv.db"));
+            Files.copy(template, databaseFile(target));
         } catch (IOException failure) {
             throw new IllegalStateException("Cannot clone the migrated H2 template", failure);
         }
-        target.toFile().deleteOnExit();
-        target.resolveSibling(target.getFileName() + ".mv.db").toFile().deleteOnExit();
+        databaseFile(target).toFile().deleteOnExit();
         return "jdbc:h2:file:" + target + normalized + ";DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE";
     }
 
+    private static Path databaseFile(Path path) {
+        return path.resolveSibling(path.getFileName() + ".mv.db");
+    }
+
     private static Path template(String options) {
-        return TEMPLATES.computeIfAbsent(options, key -> {
-            Path path = ROOT.resolve("template-" + TEMPLATE_IDS.incrementAndGet());
-            String url = "jdbc:h2:file:" + path + key + ";DB_CLOSE_ON_EXIT=FALSE";
+        String id = HexFormat.of().formatHex(options.getBytes(StandardCharsets.UTF_8));
+        Path template = TEMPLATE_ROOT.resolve(id + ".mv.db");
+        Path lock = TEMPLATE_ROOT.resolve(id + ".lock");
+        if (TEMPLATE_ROOT.equals(ROOT)) {
+            lock.toFile().deleteOnExit();
+            template.toFile().deleteOnExit();
+        }
+        // The JVM cache serializes local callers. The file lock coordinates separate Gradle workers.
+        try (FileChannel channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var ignored = channel.lock()) {
+            if (Files.isRegularFile(template)) return template;
+            Path path = TEMPLATE_ROOT.resolve("template-" + id);
+            Path pending = databaseFile(path);
+            Files.deleteIfExists(pending);
+            String url = "jdbc:h2:file:" + path + options + ";DB_CLOSE_ON_EXIT=FALSE";
             Flyway.configure()
                     .dataSource(url, "sa", "")
                     .locations("classpath:db/migration")
@@ -68,10 +87,11 @@ public final class TemplateH2Database {
                     .validateOnMigrate(true)
                     .load()
                     .migrate();
-            path.toFile().deleteOnExit();
-            path.resolveSibling(path.getFileName() + ".mv.db").toFile().deleteOnExit();
-            return path;
-        });
+            // Publish only after Flyway closes the migrated database.
+            return Files.move(pending, template, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot prepare the migrated H2 template", failure);
+        }
     }
 
     private static String normalize(String options) {
