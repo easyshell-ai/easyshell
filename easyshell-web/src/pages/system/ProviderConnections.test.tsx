@@ -186,6 +186,21 @@ describe('provider model bulk controls', () => {
 });
 
 describe('provider defaults', () => {
+  it('shows the server-selected automatic model without saving a default', async () => {
+    vi.mocked(saveModelDefaults).mockClear();
+    vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [{
+      id: 'conn_a', displayName: 'Gateway', enabled: true, archived: false, protocol: 'OLLAMA',
+    }] } as never);
+    vi.mocked(getModelDefaults).mockResolvedValue({ code: 200, data: {
+      chat: '', embedding: '', automaticChat: 'conn_a|second',
+    } } as never);
+    vi.mocked(getConnectionModels).mockResolvedValue({ code: 200, data: ['first', 'second'].map((modelId, id) =>
+      ({ id, modelId, displayName: modelId, connectionId: 'conn_a', enabled: true, missing: false })) } as never);
+    render(<ProviderConnections />);
+    expect(await screen.findByText('Automatic · second · Gateway')).toBeTruthy();
+    expect(saveModelDefaults).not.toHaveBeenCalled();
+  });
+
   it('warns about a default that points to a missing model and can clear it', async () => {
     vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [{
       id: 'conn_a', displayName: 'Company gateway', preset: 'openai', protocol: 'OPENAI_CHAT_COMPATIBLE',
@@ -218,6 +233,7 @@ describe('provider defaults', () => {
     render(<ProviderConnections />);
 
     expect(await screen.findByText('No additional connections yet')).toBeTruthy();
+    expect(screen.queryByText('Saved default is unavailable')).toBeNull();
     expect(screen.getAllByText('Add a connection to choose a model').length).toBe(2);
   });
 });

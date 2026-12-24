@@ -148,6 +148,7 @@ export interface AiProviderCatalog {
 export interface AiModelDefaults {
   chat: string;
   embedding: string;
+  automaticChat?: string;
 }
 
 export interface AiProviderDraft {
@@ -182,6 +183,8 @@ export function getProviderCatalog(): Promise<ApiResponse<AiProviderCatalog[]>> 
 
 export interface ChatModelCatalog {
   legacyDiscovery: boolean;
+  systemDefault?: { connectionId: string; modelId: string } | null;
+  automatic?: boolean;
   groups: Array<{
     provider: string;
     label: string;

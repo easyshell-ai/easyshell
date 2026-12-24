@@ -41,6 +41,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
   const { t } = useTranslation();
   const current = useSessionOwner();
   const latest = useRef<symbol | null>(null);
+  const pendingDefaults = useRef<symbol | null>(null);
   const editor = useRef<{ connection?: AiProviderConnection } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -66,18 +67,21 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
     const valid = () => current() && latest.current === request;
     return Promise.all([getProviderConnections(true), getModelDefaults()]).then(async ([response, defaultResponse]) => {
       if (!valid()) return;
-      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('connections');
+      if (response.code !== 200 || !Array.isArray(response.data) || defaultResponse.code !== 200 || !defaultResponse.data) {
+        throw new Error('connections');
+      }
       const active = response.data.filter(item => !item.archived);
       const target = editor.current?.connection;
       if (target && !active.some(item => item.id === target.id && item.revision === target.revision)) closeEditor();
       const loaded: Record<string, AiProviderModel[]> = {};
       await Promise.all(active.map(async connection => {
-        const result = await getConnectionModels(connection.id, true).catch(() => null);
-        if (result?.code === 200 && Array.isArray(result.data)) loaded[connection.id] = result.data;
+        const result = await getConnectionModels(connection.id, true);
+        if (result.code !== 200 || !Array.isArray(result.data)) throw new Error('models');
+        loaded[connection.id] = result.data;
       }));
       if (!valid()) return;
       setConnections(response.data);
-      if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
+      setDefaults(defaultResponse.data);
       setModels(loaded);
     }).catch(() => { if (valid()) setError(true); }).finally(() => { if (valid()) setLoading(false); });
   }, [current, closeEditor]);
@@ -208,14 +212,30 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
     const response = await saveModelDefaults(kind === 'chat' ? { chat: value } : { embedding: value });
     if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
-    else { setDefaults(response.data || defaults); message.success(t('aiConfig.connections.defaultSaved')); notifyAiReadinessChanged(); }
+    else {
+      pendingDefaults.current = null;
+      setDefaults(response.data || defaults);
+      message.success(t('aiConfig.connections.defaultSaved'));
+      notifyAiReadinessChanged();
+    }
+  };
+
+  const refreshModelDefaults = async () => {
+    notifyAiReadinessChanged();
+    const request = Symbol();
+    pendingDefaults.current = request;
+    const catalog = latest.current;
+    const result = await getModelDefaults().catch(() => null);
+    if (!current() || latest.current !== catalog || pendingDefaults.current !== request) return;
+    if (result?.code === 200 && result.data) setDefaults(result.data);
+    else setError(true);
   };
 
   const toggleModel = async (connection: AiProviderConnection, model: AiProviderModel, enabled: boolean) => {
     const response = await patchProviderModel(connection.id, model.id, { enabled });
     if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelUpdateFailed'));
-    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) })); notifyAiReadinessChanged(); }
+    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) })); await refreshModelDefaults(); }
   };
 
   const toggleAllModels = async (connection: AiProviderConnection, enabled: boolean) => {
@@ -239,7 +259,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
           ...previous,
           [connection.id]: (previous[connection.id] || []).map(item => updated.get(item.id) ?? item),
         }));
-        notifyAiReadinessChanged();
+        await refreshModelDefaults();
       }
       if (updated.size !== candidates.length) {
         message.error(t('aiConfig.connections.modelBulkFailed'));
@@ -255,7 +275,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
     const response = await deleteProviderModel(connection.id, model.id);
     if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelDeleteFailed'));
-    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).filter(item => item.id !== model.id) })); notifyAiReadinessChanged(); }
+    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).filter(item => item.id !== model.id) })); await refreshModelDefaults(); }
   };
 
   const activeConnections = connections.filter(item => !item.archived);
@@ -272,6 +292,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
     }))), [activeConnections, models]);
   const chatOptions = useMemo(() => modelOptions.filter(option => option.chat !== false), [modelOptions]);
   const chatDefaultValue = chatOptions.some(option => option.value === defaults.chat) ? defaults.chat : undefined;
+  const automaticChat = !defaults.chat && chatOptions.find(option => option.value === defaults.automaticChat);
   const embeddingDefaultValue = modelOptions.some(option => option.value === defaults.embedding) ? defaults.embedding : undefined;
   const invalidChatDefault = !!defaults.chat && !chatDefaultValue;
   const invalidEmbeddingDefault = !!defaults.embedding && !embeddingDefaultValue;
@@ -287,6 +308,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
       if (!current()) return;
       if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
       else {
+        pendingDefaults.current = null;
         setDefaults(response.data || defaults);
         message.success(t('aiConfig.connections.invalidDefaultCleared'));
         notifyAiReadinessChanged();
@@ -306,6 +328,7 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
       const response = await saveModelDefaults(kind === 'chat' ? { chat: '' } : { embedding: '' });
       if (!current()) return;
       if (response.code === 200) {
+        pendingDefaults.current = null;
         setDefaults(response.data || { ...defaults, [kind]: '' });
         notifyAiReadinessChanged();
       }
@@ -327,7 +350,8 @@ function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
               allowClear
               loading={setDefaultBusy}
               value={chatDefaultValue}
-              placeholder={chatOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
+              placeholder={automaticChat ? `${t('workspaceModels.automatic')} · ${automaticChat.label}`
+                : chatOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
               options={chatOptions}
               style={{ minWidth: 220 }}
               onChange={value => void saveDefaultRef(value, 'chat')}

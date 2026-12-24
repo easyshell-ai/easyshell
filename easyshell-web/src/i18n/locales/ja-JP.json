@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "選択中：チャット {{chat}} · ツール上限 {{tools}} · コンテキスト {{window}} · 出力上限 {{output}} · 画像 {{image}} · ネイティブ PDF {{pdf}}",
     "formLabel": "AI モデル",
+    "automatic": "自動",
     "formInherit": "デフォルトのモデルを使用",
     "label": "モデル:",
     "inheritance": "デフォルト",
@@ -874,7 +875,7 @@
     "unavailable": "過去の選考",
     "previousSelection": "{{provider}}/{{model}} (利用できるモデルでであって下さい)",
     "error": "モデル構成は読み込められません。 デフォルト継承が可能です。",
-    "empty": "設定したモデルはありません。 デフォルトでは、または設定でAI接続を設定できます。",
+    "empty": "接続を追加し、チャットモデルを有効にしてください。既定のモデルが未設定の場合は、最初の利用可能なチャットモデルを使用します。",
     "partial": "いくつかのモデルリストは読み込められなかった: {{providers}}. 検証済みの構成のみを表示",
     "configuration": "接続構成",
     "retry": "再試行"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "AI 機能はオフです",
     "aiDisabledDescription": "「設定 → AI プロバイダー」で AI を有効にすると、チャット、ツール、Embedding を利用できます。",
     "aiNotConfiguredTitle": "チャットモデルの準備ができていません",
-    "aiNotConfiguredDescription": "「設定 → AI プロバイダー」で接続を追加し、モデルを同期して既定のチャットモデルを選択してください。",
+    "aiNotConfiguredDescription": "「設定 → AI プロバイダー」で接続を追加し、チャットモデルを少なくとも1つ有効にしてください。",
     "aiOpenSettings": "AI 設定を開く",
     "aiBlockedPlaceholder": "AI プロバイダーを設定してチャットを開始",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "接続を追加してモデルを選択してください",
       "missingModel": "欠落",
       "chatUnavailableTitle": "チャットモデルの準備ができていません",
-      "chatUnavailableDescription": "プロバイダー接続を追加し、モデルを同期して既定のチャットモデルを選択してください。",
+      "chatUnavailableDescription": "接続を追加し、チャットモデルを有効にしてください。既定のモデルが未設定の場合は、最初の利用可能なチャットモデルを使用します。",
       "readinessUnavailable": "モデルの準備状態を確認できませんでした。AI プロバイダー画面で再試行してください。",
       "chooseDefault": "既定モデルを選択",
       "embeddingHint": "Embedding に対応したモデルを選択してください。チャット専用モデルでは Embedding 呼び出しが失敗します。"

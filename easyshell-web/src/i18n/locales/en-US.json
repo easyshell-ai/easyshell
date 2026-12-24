@@ -950,6 +950,7 @@
   "workspaceModels": {
     "capabilities": "Selected model: chat {{chat}} · tool limit {{tools}} · context {{window}} · max output {{output}} · images {{image}} · native PDF {{pdf}}",
     "formLabel": "AI model",
+    "automatic": "Automatic",
     "formInherit": "Use default model",
     "label": "Model",
     "inheritance": "Defaults",
@@ -957,7 +958,7 @@
     "unavailable": "Previous selection",
     "previousSelection": "{{provider}} / {{model}} (not in available models)",
     "error": "Model configuration could not be loaded. Default inheritance is available.",
-    "empty": "No configured models. Inherit defaults or configure an AI connection in Settings.",
+    "empty": "Add a connection and enable a chat model. If no default is set, the first available chat model is used.",
     "partial": "Some model lists could not be loaded: {{providers}}. Showing verified configuration only.",
     "configuration": "connection configuration",
     "retry": "Retry"
@@ -1535,7 +1536,7 @@
     "aiDisabledTitle": "AI is turned off",
     "aiDisabledDescription": "Turn on AI features in Settings → AI providers to chat, use tools, or run embeddings.",
     "aiNotConfiguredTitle": "No chat model is ready",
-    "aiNotConfiguredDescription": "Add a provider connection, sync its models, and choose a default chat model in Settings → AI providers.",
+    "aiNotConfiguredDescription": "In Settings → AI providers, add a connection and enable at least one chat model.",
     "aiOpenSettings": "Open AI settings",
     "aiBlockedPlaceholder": "Configure AI providers to start chatting",
     "composer": {
@@ -3801,7 +3802,7 @@
       "noConnections": "Add a connection to choose a model",
       "missingModel": "missing",
       "chatUnavailableTitle": "Chat model not ready",
-      "chatUnavailableDescription": "Add a provider connection, sync its models, and choose a default chat model.",
+      "chatUnavailableDescription": "Add a connection and enable a chat model. If no default is set, the first available chat model is used.",
       "readinessUnavailable": "Could not check model readiness. Retry from AI providers.",
       "chooseDefault": "Choose a default model",
       "embeddingHint": "Choose a model that supports embeddings. Chat-only models will fail embedding calls."

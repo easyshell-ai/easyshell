@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "Modelo elegido: chat {{chat}} · límite de herramientas {{tools}} · contexto {{window}} · salida máx. {{output}} · imágenes {{image}} · PDF nativo {{pdf}}",
     "formLabel": "Modelo de IA",
+    "automatic": "Automático",
     "formInherit": "Usar el modelo predeterminado",
     "label": "Modelo",
     "inheritance": "Por defecto",
@@ -874,7 +875,7 @@
     "unavailable": "Selección anterior",
     "previousSelection": "{{provider}} / {{model}} (no en modelos disponibles)",
     "error": "No se puede cargar la configuración modelo. La herencia predeterminada está disponible.",
-    "empty": "No hay modelos configurados. Inhered predetermina o configura una conexión AI en Ajustes.",
+    "empty": "Añade una conexión y habilita un modelo de chat. Si no eliges uno predeterminado, se usará el primero disponible.",
     "partial": "Algunas listas de modelos no se pueden cargar: {{providers}}. Mostrando configuración verificada solamente.",
     "configuration": "configuración de conexión",
     "retry": "Reintentar"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "La AI está desactivada",
     "aiDisabledDescription": "Activa la AI en Ajustes → Proveedores de AI para chatear, usar herramientas o ejecutar embeddings.",
     "aiNotConfiguredTitle": "No hay un modelo de chat listo",
-    "aiNotConfiguredDescription": "Añade una conexión de proveedor, sincroniza sus modelos y elige un modelo de chat predeterminado en Ajustes → Proveedores de AI.",
+    "aiNotConfiguredDescription": "En Ajustes → Proveedores de AI, añade una conexión y habilita al menos un modelo de chat.",
     "aiOpenSettings": "Abrir ajustes de AI",
     "aiBlockedPlaceholder": "Configura los proveedores de AI para empezar a chatear",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "Añade una conexión para elegir un modelo",
       "missingModel": "ausente",
       "chatUnavailableTitle": "Modelo de chat no disponible",
-      "chatUnavailableDescription": "Añade una conexión de proveedor, sincroniza sus modelos y elige un modelo de chat predeterminado.",
+      "chatUnavailableDescription": "Añade una conexión y habilita un modelo de chat. Si no eliges uno predeterminado, se usará el primero disponible.",
       "readinessUnavailable": "No se pudo comprobar la disponibilidad del modelo. Reintenta en Proveedores de AI.",
       "chooseDefault": "Elegir un modelo predeterminado",
       "embeddingHint": "Elige un modelo compatible con embeddings. Los modelos solo de chat fallarán en las llamadas de embedding."

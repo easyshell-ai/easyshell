@@ -22,6 +22,7 @@ const EffortBarsIcon: React.FC<{ level: ReasoningEffort }> = ({ level }) => {
 };
 
 export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
+  agentBinding?: { provider: string; model: string };
   provider: string;
   model: string;
   onChange: (provider: string, model: string) => void;
@@ -36,18 +37,30 @@ export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
 
 /** Empty strings deliberately delegate provider/model resolution to the selected agent. */
 export default function WorkspaceModelSelect({
-  provider, model, onChange, reasoningEffort = '', onReasoningEffortChange,
+  provider, model, onChange, reasoningEffort = '', onReasoningEffortChange, agentBinding, systemDefault,
   groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false, inForm = false, id,
 }: WorkspaceModelSelectProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const value = JSON.stringify([provider, model]);
+  const inherited = inForm ? undefined : agentBinding ?? systemDefault;
+  const following = !provider && !model;
+  const inheritedGroup = groups.find(group => group.provider === inherited?.provider);
+  const inheritedOption = inheritedGroup?.models.find(item => item.model === inherited?.model);
+  const selected = following ? inheritedOption
+    : groups.find(group => group.provider === provider)?.models.find(item => item.model === model);
+  const value = JSON.stringify(selected ? [selected.provider, selected.model] : [provider, model]);
+  const source = agentBinding ? t('workspace.agent')
+    : systemDefault?.automatic ? t('workspaceModels.automatic') : t('workspaceModels.inheritance');
+  const inheritedLabel = inForm ? t('workspaceModels.formInherit')
+    : inherited?.model ? `${source} · ${inheritedOption?.label || inherited.model} · ${inheritedGroup?.label || inherited.provider}`
+    : status === 'empty' && !agentBinding ? t('aiConfig.notConfigured') : t('workspaceModels.inherit');
+  const title = following && inherited?.model ? inheritedLabel : undefined;
   const options = [
-    { key: 'inherit', label: t('workspaceModels.inheritance'), options: [
-      { value: JSON.stringify(['', '']), label: inForm ? t('workspaceModels.formInherit') : t('workspaceModels.inherit'),
+    ...(!following || !inheritedOption ? [{ key: 'inherit', label: t('workspaceModels.inheritance'), options: [
+      { value: JSON.stringify(['', '']), label: inheritedLabel,
         search: '', disabled: false },
-    ] },
+    ] }] : []),
     ...groups.filter(group => group.models.length).map(group => ({
       key: `provider:${group.provider}`,
       label: group.label || PROVIDER_LABELS[group.provider] || group.provider,
@@ -55,8 +68,7 @@ export default function WorkspaceModelSelect({
         label: item.label, search: `${item.provider} ${item.model} ${item.label}`, disabled: false })),
     })),
   ];
-  const selected = groups.find(group => group.provider === provider)?.models.find(item => item.model === model);
-  const known = (!provider && !model) || !!selected;
+  const known = following || !!selected;
   const limits = selected?.capabilities;
   const unknown = t('common.unknown');
   const support = (flag?: boolean | null) => flag == null ? unknown : t(flag ? 'common.yes' : 'common.no');
@@ -146,13 +158,15 @@ export default function WorkspaceModelSelect({
         type="button"
         className="workspace-codex-trigger workspace-mobile-model"
         aria-label={t('workspaceModels.label')}
-        aria-description={current?.label}
+        aria-description={title ?? current?.label}
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
         onClick={() => { setSearch(''); setOpen(true); }}
       >
-        <span className="workspace-model-trigger-name">{!provider && !model ? t('workspaceModels.inheritance') : current?.label}</span>
+        <span className="workspace-model-trigger-name">{following && inherited?.model
+          ? inheritedOption?.label || inherited.model
+          : following && status !== 'empty' ? t('workspaceModels.inheritance') : current?.label}</span>
         {onReasoningEffortChange && reasoningEffort && <EffortBarsIcon level={reasoningEffort} />}
         <DownOutlined className="workspace-codex-chevron" aria-hidden />
       </button>
@@ -166,6 +180,7 @@ export default function WorkspaceModelSelect({
           onChange={event => setSearch(event.target.value)}
           allowClear
         />
+        {title && <p className="workspace-model-capabilities">{title}</p>}
         {capabilities}
         {effortPicker}
         {hint && <Alert type="warning" showIcon title={hint} />}
@@ -197,10 +212,11 @@ export default function WorkspaceModelSelect({
       disabled={disabled}
       showSearch
       filterOption={matchModel}
-      onChange={chooseModel}
+      onSelect={chooseModel}
       labelRender={({ label }) => (
         <span className="workspace-model-trigger-label">
-          <span className="workspace-model-trigger-name">{label}</span>
+          <span className="workspace-model-trigger-name" title={title}>{following && inherited?.model
+            ? inheritedOption?.label || inherited.model : label}</span>
           {onReasoningEffortChange && (
             <span className="workspace-model-trigger-effort" data-effort={reasoningEffort || 'default'}>
               <EffortBarsIcon level={reasoningEffort} />
@@ -212,6 +228,7 @@ export default function WorkspaceModelSelect({
       popupRender={menu => (
         <div className="workspace-model-popover">
           {hint && <Alert banner type="warning" showIcon title={hint} className="workspace-model-popover-alert" />}
+          {title && <p className="workspace-model-capabilities">{title}</p>}
           {menu}
           {capabilities}
           {effortPicker}

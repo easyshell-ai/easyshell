@@ -588,7 +588,9 @@ export function useAiChat(options?: {
   }, [isCurrentEditor, accountId]);
   const [selectedAgentKey, setSelectedAgentKey] = useState<WorkspaceAgentKey>();
   const [defaultAgentKey, setDefaultAgentKey] = useState<WorkspaceAgentKey>();
-  const [agentOptions, setAgentOptions] = useState<Array<{ value: WorkspaceAgentKey; label: string; isDefault: boolean }>>([]);
+  const [agentOptions, setAgentOptions] = useState<Array<{
+    value: WorkspaceAgentKey; label: string; isDefault: boolean; binding?: { provider: string; model: string };
+  }>>([]);
   const [agentSettingsStatus, setAgentSettingsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const agentKey = selectedAgentKey ?? defaultAgentKey;
   const setAgentKey = useCallback((key: WorkspaceAgentKey | undefined) => {
@@ -1152,10 +1154,13 @@ export function useAiChat(options?: {
           throw new Error('Invalid agent defaults');
         }
         setDefaultAgentKey(settings.defaultAgentKey);
-        setAgentOptions(keys.map(key => ({
-          value: key, label: settings.slots.find(slot => slot.key === key)!.displayName,
-          isDefault: key === settings.defaultAgentKey,
-        })));
+        setAgentOptions(keys.map(key => {
+          const slot = settings.slots.find(item => item.key === key)!;
+          return {
+            value: key, label: slot.displayName, isDefault: key === settings.defaultAgentKey,
+            binding: slot.modelProvider ? { provider: slot.modelProvider, model: slot.modelName ?? '' } : undefined,
+          };
+        }));
         setAgentSettingsStatus('ready');
       } catch {
         if (valid()) setAgentSettingsStatus('error');

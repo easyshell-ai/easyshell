@@ -41,7 +41,8 @@ describe('workspace model configuration', () => {
   });
 
   it('adds catalog connections as independent provider groups', async () => {
-    mocks.catalog.mockResolvedValue({ code: 200, data: { legacyDiscovery: false, groups: [{
+    mocks.catalog.mockResolvedValue({ code: 200, data: { legacyDiscovery: false,
+      systemDefault: { connectionId: 'conn_a', modelId: 'embed-chat' }, automatic: true, groups: [{
       provider: 'conn_a', label: 'Company gateway',
       models: [
         { model: 'model-a', label: 'Model A' },
@@ -50,6 +51,7 @@ describe('workspace model configuration', () => {
     }] } });
     const { result } = renderHook(useWorkspaceModels);
     await act(async () => {});
+    expect(result.current.systemDefault).toEqual({ provider: 'conn_a', model: 'embed-chat', automatic: true });
     expect(result.current.groups).toEqual([{
       provider: 'conn_a', label: 'Company gateway', models: [
         { provider: 'conn_a', model: 'model-a', label: 'Model A' },

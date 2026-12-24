@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "目前模型：對話 {{chat}} · 工具上限 {{tools}} · 上下文 {{window}} · 輸出上限 {{output}} · 圖片 {{image}} · 原生 PDF {{pdf}}",
     "formLabel": "AI 模型",
+    "automatic": "自動",
     "formInherit": "使用預設模型",
     "label": "型號",
     "inheritance": "預設",
@@ -874,7 +875,7 @@
     "unavailable": "上一個選擇",
     "previousSelection": "{{provider}} / {{model}}(在現有的型號中沒有)",
     "error": "無法裝入模型配置 。 預設繼承是可用的。",
-    "empty": "沒有配置模型 。 在設定中繼承預設或配置一個AI連線 。",
+    "empty": "請新增連線並啟用對話模型。未設定預設模型時，系統會使用第一個可用的對話模型。",
     "partial": "一些模型列表無法裝入: {{providers}}. 只顯示已驗證的配置 。",
     "configuration": "連線配置",
     "retry": "重試"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "AI 功能已關閉",
     "aiDisabledDescription": "請在「設定 → AI 供應商」中開啟 AI 功能，才能對話、使用工具或執行 Embedding。",
     "aiNotConfiguredTitle": "尚無可用的對話模型",
-    "aiNotConfiguredDescription": "請在「設定 → AI 供應商」中新增連線、同步模型，並選擇預設對話模型。",
+    "aiNotConfiguredDescription": "請在「設定 → AI 供應商」中新增連線，並啟用至少一個對話模型。",
     "aiOpenSettings": "開啟 AI 設定",
     "aiBlockedPlaceholder": "設定 AI 供應商後開始對話",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "請先新增連線，再選擇模型",
       "missingModel": "缺失",
       "chatUnavailableTitle": "對話模型尚未就緒",
-      "chatUnavailableDescription": "請先新增供應商連線、同步模型並選擇預設對話模型。",
+      "chatUnavailableDescription": "請新增連線並啟用對話模型。未設定預設模型時，系統會使用第一個可用的對話模型。",
       "readinessUnavailable": "無法檢查模型就緒狀態，請在 AI 供應商頁面重試。",
       "chooseDefault": "選擇預設模型",
       "embeddingHint": "請選擇支援 Embedding 的模型；僅支援對話的模型會導致 Embedding 呼叫失敗。"

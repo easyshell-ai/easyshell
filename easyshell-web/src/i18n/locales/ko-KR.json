@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "선택한 모델: 채팅 {{chat}} · 도구 한도 {{tools}} · 컨텍스트 {{window}} · 최대 출력 {{output}} · 이미지 {{image}} · PDF 직접 입력 {{pdf}}",
     "formLabel": "AI 모델",
+    "automatic": "자동",
     "formInherit": "기본 모델 사용",
     "label": "모형:",
     "inheritance": "기본값",
@@ -874,7 +875,7 @@
     "unavailable": "이전 선택",
     "previousSelection": "{{provider}}/{{model}} (유효한 모형에서 아닙니다)",
     "error": "모형 윤곽은 적재될 수 없었습니다. 기본 상속은 가능합니다.",
-    "empty": "설정된 모델이 없습니다. Inherit defaults 또는 설정에서 AI 연결을 구성합니다.",
+    "empty": "연결을 추가하고 채팅 모델을 활성화하세요. 기본 모델을 지정하지 않으면 사용 가능한 첫 번째 채팅 모델을 사용합니다.",
     "partial": "몇몇 모형 명부는 적재될 수 없었습니다: {{providers}}. 확인된 구성만 표시.",
     "configuration": "연결 설정",
     "retry": "다시 시도"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "AI 기능이 꺼져 있습니다",
     "aiDisabledDescription": "설정 → AI 공급자에서 AI 기능을 켜야 채팅, 도구, Embedding을 사용할 수 있습니다.",
     "aiNotConfiguredTitle": "사용 가능한 채팅 모델이 없습니다",
-    "aiNotConfiguredDescription": "설정 → AI 공급자에서 연결을 추가하고 모델을 동기화한 뒤 기본 채팅 모델을 선택하세요.",
+    "aiNotConfiguredDescription": "설정 → AI 공급자에서 연결을 추가하고 채팅 모델을 하나 이상 활성화하세요.",
     "aiOpenSettings": "AI 설정 열기",
     "aiBlockedPlaceholder": "AI 공급자를 구성한 후 대화를 시작하세요",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "연결을 추가한 뒤 모델을 선택하세요",
       "missingModel": "누락",
       "chatUnavailableTitle": "채팅 모델이 준비되지 않았습니다",
-      "chatUnavailableDescription": "공급자 연결을 추가하고 모델을 동기화한 뒤 기본 채팅 모델을 선택하세요.",
+      "chatUnavailableDescription": "연결을 추가하고 채팅 모델을 활성화하세요. 기본 모델을 지정하지 않으면 사용 가능한 첫 번째 채팅 모델을 사용합니다.",
       "readinessUnavailable": "모델 준비 상태를 확인할 수 없습니다. AI 공급자 페이지에서 다시 시도하세요.",
       "chooseDefault": "기본 모델 선택",
       "embeddingHint": "Embedding을 지원하는 모델을 선택하세요. 채팅 전용 모델은 Embedding 호출에 실패합니다."

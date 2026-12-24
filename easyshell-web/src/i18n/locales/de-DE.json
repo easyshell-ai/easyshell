@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "Gewähltes Modell: Chat {{chat}} · Tool-Limit {{tools}} · Kontext {{window}} · max. Ausgabe {{output}} · Bilder {{image}} · natives PDF {{pdf}}",
     "formLabel": "KI-Modell",
+    "automatic": "Automatisch",
     "formInherit": "Standardmodell verwenden",
     "label": "Modell",
     "inheritance": "Standard",
@@ -874,7 +875,7 @@
     "unavailable": "Vorherige Auswahl",
     "previousSelection": "{{provider}} / {{model}} (nicht in verfügbaren Modellen)",
     "error": "Die Modellkonfiguration konnte nicht geladen werden. Standardvererbung ist verfügbar.",
-    "empty": "Keine konfigurierten Modelle. Vererbt standardmäßig oder konfiguriert eine AI-Verbindung in Einstellungen.",
+    "empty": "Füge eine Verbindung hinzu und aktiviere ein Chatmodell. Ohne feste Auswahl wird das erste verfügbare Chatmodell verwendet.",
     "partial": "Einige Modelllisten konnten nicht geladen werden: {{providers}}. Nur verifizierte Konfiguration anzeigen.",
     "configuration": "Anschlusskonfiguration",
     "retry": "Erneut versuchen"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "AI ist ausgeschaltet",
     "aiDisabledDescription": "Aktiviere AI unter Einstellungen → AI-Anbieter, um Chat, Tools oder Embeddings zu nutzen.",
     "aiNotConfiguredTitle": "Kein Chat-Modell bereit",
-    "aiNotConfiguredDescription": "Füge unter Einstellungen → AI-Anbieter eine Verbindung hinzu, synchronisiere die Modelle und wähle ein Standard-Chatmodell.",
+    "aiNotConfiguredDescription": "Füge unter Einstellungen → AI-Anbieter eine Verbindung hinzu und aktiviere mindestens ein Chatmodell.",
     "aiOpenSettings": "AI-Einstellungen öffnen",
     "aiBlockedPlaceholder": "AI-Anbieter konfigurieren, um zu chatten",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "Verbindung hinzufügen, um ein Modell zu wählen",
       "missingModel": "fehlt",
       "chatUnavailableTitle": "Chat-Modell nicht bereit",
-      "chatUnavailableDescription": "Füge eine Anbieterverbindung hinzu, synchronisiere die Modelle und wähle ein Standard-Chatmodell.",
+      "chatUnavailableDescription": "Füge eine Verbindung hinzu und aktiviere ein Chatmodell. Ohne feste Auswahl wird das erste verfügbare Chatmodell verwendet.",
       "readinessUnavailable": "Modellbereitschaft konnte nicht geprüft werden. Erneut unter AI-Anbieter versuchen.",
       "chooseDefault": "Standardmodell wählen",
       "embeddingHint": "Wähle ein Modell mit Embedding-Unterstützung. Reine Chat-Modelle lassen Embedding-Aufrufe scheitern."

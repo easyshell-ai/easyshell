@@ -953,11 +953,12 @@
     "formLabel": "AI 模型",
     "inheritance": "默认配置",
     "inherit": "继承 Agent / 系统默认模型",
+    "automatic": "自动",
     "formInherit": "使用默认模型",
     "unavailable": "历史选择",
     "previousSelection": "{{provider}} / {{model}}（不在可用模型列表中）",
     "error": "模型配置加载失败，仍可选择默认继承。",
-    "empty": "暂无已配置模型，可继承默认配置或在设置中配置 AI 连接。",
+    "empty": "请添加连接并启用对话模型。未设置默认模型时，系统会使用第一个可用的对话模型。",
     "partial": "部分模型列表加载失败：{{providers}}，仅显示已确认配置。",
     "configuration": "连接配置",
     "retry": "重试"
@@ -1535,7 +1536,7 @@
     "aiDisabledTitle": "AI 功能已关闭",
     "aiDisabledDescription": "请在“设置 → AI 提供商”中开启 AI 功能，才能对话、使用工具或执行 Embedding。",
     "aiNotConfiguredTitle": "还没有可用的对话模型",
-    "aiNotConfiguredDescription": "请在“设置 → AI 提供商”中添加连接、同步模型，并选择默认对话模型。",
+    "aiNotConfiguredDescription": "请在“设置 → AI 提供商”中添加连接，并启用至少一个对话模型。",
     "aiOpenSettings": "打开 AI 设置",
     "aiBlockedPlaceholder": "配置 AI 提供商后开始对话",
     "composer": {
@@ -3801,7 +3802,7 @@
       "noConnections": "请先添加连接，再选择模型",
       "missingModel": "缺失",
       "chatUnavailableTitle": "对话模型尚未就绪",
-      "chatUnavailableDescription": "请先添加提供商连接、同步模型并选择默认对话模型。",
+      "chatUnavailableDescription": "请添加连接并启用对话模型。未设置默认模型时，系统会使用第一个可用的对话模型。",
       "readinessUnavailable": "无法检查模型就绪状态，请在 AI 提供商页面重试。",
       "chooseDefault": "选择默认模型",
       "embeddingHint": "请选择支持 Embedding 的模型；仅支持对话的模型会导致 Embedding 调用失败。"

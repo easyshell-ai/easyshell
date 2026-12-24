@@ -93,7 +93,7 @@ interface ChatInputProps {
   onReuseAttachments?: (files: LibraryUpload[]) => void;
   onRemoveAttachment?: (key: string) => void;
   agentKey?: string;
-  agentOptions?: { value: string; label: string }[];
+  agentOptions?: { value: string; label: string; binding?: { provider: string; model: string } }[];
   onAgentChange?: (key: string) => void;
   executionMode?: 'PLAN' | 'BUILD';
   onExecutionModeChange?: (mode: 'PLAN' | 'BUILD') => void;
@@ -715,6 +715,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               </ComposerPopup>
             )}
             <WorkspaceModelSelect {...workspaceModels}
+              agentBinding={agentOptions?.find(option => option.value === agentKey)?.binding}
               mobile={isMobile}
               provider={provider === 'default' ? '' : provider} model={model}
               reasoningEffort={reasoningEffort}

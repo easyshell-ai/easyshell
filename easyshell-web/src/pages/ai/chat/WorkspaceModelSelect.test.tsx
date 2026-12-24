@@ -20,6 +20,21 @@ const props: WorkspaceModelSelectProps = {
 };
 
 describe('workspace model selector', () => {
+  it('selects the actual default row and shows the model name, with the agent taking priority', async () => {
+    const systemDefault = { provider: 'private-gateway', model: 'internal/v2', automatic: true };
+    const onChange = vi.fn();
+    const { rerender } = render(<WorkspaceModelSelect {...props} systemDefault={systemDefault} onChange={onChange} />);
+    expect(screen.getByText('Internal model').title).toBe('Automatic · Internal model · private-gateway');
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole('combobox'));
+    const selected = await screen.findByRole('option', { selected: true, name: 'Internal model' });
+    fireEvent.click(selected);
+    expect(onChange).toHaveBeenCalledWith('private-gateway', 'internal/v2');
+    rerender(<WorkspaceModelSelect {...props} mobile systemDefault={systemDefault}
+      agentBinding={{ provider: 'agent-gateway', model: 'pinned' }} />);
+    expect(screen.getByText('pinned')).toBeTruthy();
+  });
+
   it('searches provider and model ID, then sends the exact pair from the connection', async () => {
     const onChange = vi.fn();
     render(<WorkspaceModelSelect {...props} onChange={onChange} />);

@@ -867,6 +867,7 @@
   "workspaceModels": {
     "capabilities": "Modèle choisi : chat {{chat}} · limite d’outils {{tools}} · contexte {{window}} · sortie max. {{output}} · images {{image}} · PDF natif {{pdf}}",
     "formLabel": "Modèle d’IA",
+    "automatic": "Automatique",
     "formInherit": "Utiliser le modèle par défaut",
     "label": "Modèle",
     "inheritance": "Par défaut",
@@ -874,7 +875,7 @@
     "unavailable": "Sélection précédente",
     "previousSelection": "{{provider}} / {{model}} (pas dans les modèles disponibles)",
     "error": "La configuration du modèle n'a pas pu être chargée. L'héritage par défaut est disponible.",
-    "empty": "Aucun modèle configuré. Héritage par défaut ou configuration d'une connexion AI dans Paramètres.",
+    "empty": "Ajoutez une connexion et activez un modèle de discussion. Sans modèle par défaut, le premier modèle de discussion disponible sera utilisé.",
     "partial": "Certaines listes de modèles n'ont pas pu être chargées : {{providers}}. Affichage de la configuration vérifiée seulement.",
     "configuration": "configuration de connexion",
     "retry": "Réessayer"
@@ -1452,7 +1453,7 @@
     "aiDisabledTitle": "L’AI est désactivée",
     "aiDisabledDescription": "Activez l’AI dans Réglages → Fournisseurs AI pour discuter, utiliser des outils ou lancer des embeddings.",
     "aiNotConfiguredTitle": "Aucun modèle de chat prêt",
-    "aiNotConfiguredDescription": "Ajoutez une connexion de fournisseur, synchronisez ses modèles et choisissez un modèle de chat par défaut dans Réglages → Fournisseurs AI.",
+    "aiNotConfiguredDescription": "Dans Réglages → Fournisseurs AI, ajoutez une connexion et activez au moins un modèle de discussion.",
     "aiOpenSettings": "Ouvrir les réglages AI",
     "aiBlockedPlaceholder": "Configurez les fournisseurs AI pour commencer",
     "composer": {
@@ -3718,7 +3719,7 @@
       "noConnections": "Ajoutez une connexion pour choisir un modèle",
       "missingModel": "absent",
       "chatUnavailableTitle": "Modèle de chat non prêt",
-      "chatUnavailableDescription": "Ajoutez une connexion de fournisseur, synchronisez ses modèles et choisissez un modèle de chat par défaut.",
+      "chatUnavailableDescription": "Ajoutez une connexion et activez un modèle de discussion. Sans modèle par défaut, le premier modèle de discussion disponible sera utilisé.",
       "readinessUnavailable": "Impossible de vérifier la disponibilité du modèle. Réessayez dans Fournisseurs AI.",
       "chooseDefault": "Choisir un modèle par défaut",
       "embeddingHint": "Choisissez un modèle compatible avec les embeddings. Les modèles de chat uniquement échoueront."

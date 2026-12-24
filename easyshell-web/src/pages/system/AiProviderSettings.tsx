@@ -134,12 +134,10 @@ function ProviderPanel({ highlightKey }: { highlightKey?: string }) {
     />}
     {enabled === true && !loadError && !readinessError && chatUnavailable && <Alert
       style={{ marginBottom: 16 }}
-      type="warning"
+      type="info"
       showIcon
       title={t('aiConfig.connections.chatUnavailableTitle')}
-      description={readinessError
-        ? t('aiConfig.connections.readinessUnavailable')
-        : t('aiConfig.connections.chatUnavailableDescription')}
+      description={t('aiConfig.connections.chatUnavailableDescription')}
     />}
     <BuiltInPromptCatalog />
     <ProviderConnections highlightKey={highlightKey} />

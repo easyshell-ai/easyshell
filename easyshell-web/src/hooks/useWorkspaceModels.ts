@@ -18,6 +18,7 @@ export interface WorkspaceModelGroup {
 }
 
 export interface WorkspaceModelsState {
+  systemDefault?: { provider: string; model: string; automatic: boolean };
   status: 'loading' | 'ready' | 'empty' | 'partial' | 'error';
   groups: WorkspaceModelGroup[];
   failedProviders: string[];
@@ -67,7 +68,11 @@ export function useWorkspaceModels(enabled = true) {
         const groups = response.data.groups.map(({ provider, label, models }) => ({
           provider, label, models: models.map(model => ({ ...model, provider })),
         }));
-        setState({ ...initialState, groups, status: groups.length ? 'ready' : 'empty' });
+        const ref = response.data.systemDefault;
+        const systemDefault = ref && groups.some(group => group.provider === ref.connectionId
+          && group.models.some(item => item.model === ref.modelId))
+          ? { provider: ref.connectionId, model: ref.modelId, automatic: response.data.automatic === true } : undefined;
+        setState({ ...initialState, groups, systemDefault, status: groups.length ? 'ready' : 'empty' });
         return;
       }
       const [availableResult, configResult] = await Promise.allSettled([getAvailableProviders(), getAiConfig()]);

@@ -177,7 +177,7 @@ describe('AI provider settings', () => {
     expect(screen.getByText('Chat model not ready')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
-  it('shows an actionable warning when AI is enabled but no chat model is ready', async () => {
+  it('explains automatic selection when AI is enabled but no chat model is ready', async () => {
     vi.mocked(getAiReadiness).mockResolvedValue({ code: 200, data: {
       aiEnabled: true, chatProvider: '', chatModel: '', chatReady: false,
       embeddingProvider: '', embeddingModel: '', embeddingReady: false, sopReady: false,
@@ -185,7 +185,7 @@ describe('AI provider settings', () => {
     } } as never);
     render(<AiProviderSettings />);
     expect(await screen.findByText('Chat model not ready')).toBeTruthy();
-    expect(screen.getByText('Add a provider connection, sync its models, and choose a default chat model.')).toBeTruthy();
+    expect(screen.getByText(/If no default is set, the first available chat model is used/)).toBeTruthy();
     expect(screen.getByText('provider connections')).toBeTruthy();
   });
 
