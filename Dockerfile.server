@@ -35,7 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhe
     rm -rf /var/lib/apt/lists/*
 
 # ---- Stage 3: Build Java Server jar ----
-FROM --platform=$BUILDPLATFORM gradle:8-jdk17@sha256:a9ead09d1462d8c4ae77554f63200a0088c687e2edb628071537bb84ceaf71fe AS server-builder
+FROM --platform=$BUILDPLATFORM gradle:8-jdk17@sha256:523c2793f62ee933073ae8858dbf9f05264d8de004a583c04d550b554ace9b29 AS server-builder
 
 COPY --from=cjk-fonts /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
     /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
