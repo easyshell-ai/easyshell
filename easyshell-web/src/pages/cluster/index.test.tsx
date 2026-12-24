@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ConfigProvider } from 'antd';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import en from '../../i18n/locales/en-US.json';
 import ClusterPage from './index';
+import ClusterFormModal from './ClusterFormModal';
 import { confirmClusterDelete, createCluster, getClusterDeletePreview, getClusterList } from '../../api/cluster';
 import { inventoryAuditFor } from '../../i18n/inventoryAudit';
 import { getSessionEpoch } from '../../api/request';
@@ -37,6 +39,32 @@ it('locks create against duplicate submit and close/reopen until failure is visi
   expect(createCluster).toHaveBeenCalledOnce();
   expect(await screen.findByText(en.common.operationFailed)).toBeTruthy();
   expect(screen.getByDisplayValue('Draft A')).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }));
+  fireEvent.click(await screen.findByRole('button', { name: en.script.discard }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('keeps new field definitions through validation and a cancelled discard', async () => {
+  const onClose = vi.fn();
+  render(<I18nextProvider i18n={i18n}><ConfigProvider theme={{ token: { motion: false } }}>
+    <ClusterFormModal open cluster={null} onClose={onClose} onSaved={vi.fn()} />
+  </ConfigProvider></I18nextProvider>);
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.click(dialog.getByRole('button', { name: new RegExp(en.cluster.customFields.addField) }));
+  const label = dialog.getByLabelText(en.cluster.customFields.label);
+  fireEvent.change(label, { target: { value: '   ' } });
+  fireEvent.click(dialog.getByRole('button', { name: en.common.confirm }));
+  expect(await dialog.findByText(en.cluster.customFields.labelRequired)).toBeTruthy();
+  expect(createCluster).not.toHaveBeenCalled();
+  fireEvent.change(label, { target: { value: 'Environment' } });
+  fireEvent.click(dialog.getByRole('checkbox', { name: en.cluster.customFields.required }));
+  fireEvent.click(dialog.getByRole('button', { name: en.common.cancel }));
+  const discard = await screen.findByRole('button', { name: en.script.discard });
+  fireEvent.click(within(discard.closest<HTMLElement>('[role="dialog"]')!).getByRole('button', { name: en.common.cancel }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: en.script.discard })).toBeNull());
+  expect(onClose).not.toHaveBeenCalled();
+  expect(dialog.getByDisplayValue('Environment')).toBeTruthy();
+  expect(dialog.getByRole('checkbox', { name: en.cluster.customFields.required, checked: true })).toBeTruthy();
 });
 it('shows online and offline counts in both views of a rule cluster', async () => {
   vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1, name: 'First', agentCount: 7,

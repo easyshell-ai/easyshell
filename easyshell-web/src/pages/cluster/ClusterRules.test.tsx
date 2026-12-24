@@ -104,6 +104,29 @@ function show(path: string) {
   </Routes></MemoryRouter></I18nextProvider>);
 }
 
+it('carries manual fields into a new rule and keeps them in preview after collapsing advanced settings', async () => {
+  vi.mocked(getClusterList).mockResolvedValue(ok([]));
+  vi.mocked(previewClusterRule).mockResolvedValueOnce(ok(preview()));
+  show('/cluster');
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(en.cluster.create) }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText(en.cluster.field.name), { target: { value: 'Fleet' } });
+  fireEvent.click(dialog.getByRole('button', { name: new RegExp(en.cluster.customFields.addField) }));
+  fireEvent.change(dialog.getByLabelText(en.cluster.customFields.label), { target: { value: 'Environment' } });
+  fireEvent.mouseDown(dialog.getByRole('combobox', { name: text.type.label }));
+  fireEvent.click(await screen.findByText(text.type.RULE, { selector: '.ant-select-item-option-content' }));
+  fireEvent.click(dialog.getByRole('button', { name: text.configure }));
+  expect(await screen.findByDisplayValue('Environment')).toBeTruthy();
+  fireEvent.click(screen.getByText(en.clusterCustomRule.advanced));
+  fireEvent.click(screen.getByRole('button', { name: text.addCondition }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: conditions.OPERATING_SYSTEM }));
+  fireEvent.change(screen.getByRole('textbox', { name: conditions.containsText }), { target: { value: 'Ubuntu' } });
+  fireEvent.click(screen.getByRole('button', { name: text.preview }));
+  await waitFor(() => expect(previewClusterRule).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    name: 'Fleet', customFields: [expect.objectContaining({ key: 'field-1', label: 'Environment', type: 'text' })],
+  }), expect.any(AbortSignal)));
+});
+
 it('creates a rule from the type picker, preserves a stale draft and publishes only the new preview ID', async () => {
   vi.mocked(getClusterList).mockResolvedValue(ok([]));
   vi.mocked(previewClusterRule).mockResolvedValueOnce(ok(preview())).mockResolvedValueOnce(ok(preview('preview-2')));

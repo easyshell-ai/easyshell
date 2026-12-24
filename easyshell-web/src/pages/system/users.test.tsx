@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Users from './users';
 import { createUser, deleteUser, getUserList, resetUserPassword, updateUser } from '../../api/system';
 
@@ -71,6 +71,24 @@ describe('account administration setup-token gate', () => {
     expect(screen.queryByText('Existing')).toBeNull();
   });
 
+  it('locks the installation credential during verification, including repeated Enter presses', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof getUserList>>) => void;
+    vi.mocked(getUserList).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<Users />);
+    const input = screen.getByPlaceholderText<HTMLInputElement>('请输入安装凭据');
+    fireEvent.change(input, { target: { value: TOKEN } });
+    act(() => {
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    });
+    expect(getUserList).toHaveBeenCalledTimes(1);
+    expect(input.disabled).toBe(true);
+    await act(async () => finish({ code: 403, data: [], message: '' }));
+    expect(input.disabled).toBe(false);
+    expect(input.value).toBe(TOKEN);
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toContain('安装凭据无效');
+  });
+
   it('loads the list after verification without persisting the token', async () => {
     vi.mocked(getUserList).mockResolvedValue(list() as never);
     render(<Users />);
@@ -124,6 +142,51 @@ describe('account administration setup-token gate', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /删除/ })[0]);
     fireEvent.click(await screen.findByRole('button', { name: /确\s*定/ }));
     await waitFor(() => expect(deleteUser).toHaveBeenCalledWith(1, TOKEN));
+  });
+
+  it('links invalid email feedback, excludes duplicate updates and keeps a failed edit retryable', async () => {
+    vi.mocked(getUserList).mockResolvedValue(list() as never);
+    let finish!: (value: Awaited<ReturnType<typeof updateUser>>) => void;
+    vi.mocked(updateUser).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ code: 200, message: '', data: existing });
+    render(<Users />);
+    await verify();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const email = dialog.getByRole<HTMLInputElement>('textbox', { name: '邮箱' });
+    const save = dialog.getByRole('button', { name: /保\s*存/ });
+    const cancel = dialog.getByRole<HTMLButtonElement>('button', { name: /取\s*消/ });
+    fireEvent.change(email, { target: { value: 'invalid' } });
+    fireEvent.click(save);
+    await dialog.findByText('请输入有效的邮箱地址');
+    expect(email.getAttribute('aria-invalid')).toBe('true');
+    expect(updateUser).not.toHaveBeenCalled();
+    fireEvent.change(email, { target: { value: 'first@example.test' } });
+    act(() => { fireEvent.click(save); fireEvent.click(save); });
+    await waitFor(() => expect(email.disabled).toBe(true));
+    expect(cancel.disabled).toBe(true);
+    fireEvent.click(cancel);
+    expect(updateUser).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ code: 409, message: '', data: existing }));
+    expect(email.disabled).toBe(false);
+    expect(email.value).toBe('first@example.test');
+    fireEvent.change(email, { target: { value: 'second@example.test' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(updateUser).toHaveBeenLastCalledWith(
+      existing.id, { email: 'second@example.test', status: 1 }, TOKEN));
+  });
+
+  it('allows an existing legacy address to pass through an account edit unchanged', async () => {
+    const legacy = { ...existing, email: 'ops@internal' };
+    vi.mocked(getUserList).mockResolvedValue(list([legacy]) as never);
+    vi.mocked(updateUser).mockResolvedValue({ code: 200, message: '', data: legacy });
+    render(<Users />);
+    await verify();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    fireEvent.click(await screen.findByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => expect(updateUser).toHaveBeenCalledWith(legacy.id, {
+      email: legacy.email, status: legacy.status,
+    }, TOKEN));
   });
 
   it.each([401, 403])('clears the token and returns to the gate after a %s admin response', async (code) => {

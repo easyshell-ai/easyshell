@@ -17,7 +17,7 @@ import { viewerZone } from '../../utils/timeZone';
 import PageShell from '../../layouts/PageShell';
 import HelpTip from '../../components/common/HelpTip';
 import { AssetAppearanceEditButton, AssetAppearanceEditor, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
-import type { ClusterDetailVO, ClusterFieldValue } from '../../types';
+import type { ClusterCustomFieldRequest, ClusterDetailVO, ClusterFieldValue } from '../../types';
 import type { ClusterRule, RuleDraft, RuleGroup, RulePreview, RuleSchedule } from '../../types/clusterRules';
 import { normalizeAssetAppearance } from '../../types/inventoryAppearance';
 import ClassificationGuide from './ClassificationGuide';
@@ -83,6 +83,12 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
   const { state } = useLocation();
   const incomingName = id === undefined && typeof state?.draft?.name === 'string' ? state.draft.name : '';
   const incomingDescription = id === undefined && typeof state?.draft?.description === 'string' ? state.draft.description : '';
+  const [initialFields] = useState(() => {
+    if (initialBase) return (initialBase.detail.customFields ?? []).map(field => ({ ...field, key: String(field.id) }));
+    const fields: ClusterCustomFieldRequest[] = Array.isArray(state?.draft?.customFields) ? state.draft.customFields : [];
+    return fields.map(({ label, type, required, options }, index) =>
+      ({ label, type, required, options, key: `field-${index + 1}` }));
+  });
   const [searchParams] = useSearchParams();
   const [initialTemplate] = useState(() => id === undefined
     ? getOfficialRuleTemplate(searchParams.get('template')) : undefined);
@@ -102,14 +108,14 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
   const [values, setValues] = useState(initialBase?.rule.autoAddFieldValues ?? {});
   const [takeOver, setTakeOver] = useState(false);
   const [editFields, setEditFields] = useState(id === undefined);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(id === undefined && initialFields.length > 0);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>();
   const [expired, setExpired] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const fieldNumber = useRef(0);
+  const fieldNumber = useRef(initialFields.length);
   const heading = useRef<HTMLSpanElement>(null);
   const previewButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
   const fields = Form.useWatch('customFields', form);
@@ -167,6 +173,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
       ? (customFields ?? []).map(field => ({ key: field.key, required: field.required }))
       : currentFields.map(field => ({ key: String(field.id), required: field.required }));
     if (definitionKeys.some(field => field.required && isEmptyClusterFieldValue(values[field.key]))) {
+      setAdvancedOpen(true);
       setError('RULE_FIELDS_INVALID');
       return;
     }
@@ -302,8 +309,15 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
           onBack={backToDraft} onPublish={() => void publish()} />
       </> : (
         <Form form={form} layout="vertical" onFinish={requestPreview} disabled={pending !== null}
+          onFinishFailed={({ errorFields }) => {
+            const first = errorFields[0];
+            if (first?.name[0] === 'customFields') setAdvancedOpen(true);
+            if (first) requestAnimationFrame(() => {
+              if (current()) form.scrollToField(first.name, { focus: true });
+            });
+          }}
           initialValues={{ name: initialBase?.detail.name ?? incomingName, description: initialBase?.detail.description ?? incomingDescription,
-            customFields: initialBase?.detail.customFields?.map(field => ({ ...field, key: String(field.id) })) ?? [] }}>
+            customFields: initialFields }}>
           <div className="cluster-rule-stack">
             <section className="cluster-rule-section-card">
               <div className="cluster-rule-section-head">
@@ -402,34 +416,32 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
                 </Space>
                 {advancedOpen ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
               </button>
-              {advancedOpen && (
-                <div className="cluster-rule-advanced-body">
-                  {id !== undefined && (
-                    <Checkbox checked={editFields} onChange={event => setEditFields(event.target.checked)}>
-                      {t('ruleCluster.editFieldDefinitions')}
+              <div className="cluster-rule-advanced-body" hidden={!advancedOpen}>
+                {id !== undefined && (
+                  <Checkbox checked={editFields} onChange={event => setEditFields(event.target.checked)}>
+                    {t('ruleCluster.editFieldDefinitions')}
+                  </Checkbox>
+                )}
+                {editFields && <ClusterCustomFieldDefinitionList newFieldKey={() => `field-${++fieldNumber.current}`} />}
+                {defaults.length > 0 && (
+                  <div className="cluster-rule-sub-stack">
+                    <Space size={6}>
+                      <Typography.Text strong>{t('ruleCluster.joinDefaults')}</Typography.Text>
+                      <HelpTip title={t('ruleCluster.joinDefaultsHint')} />
+                    </Space>
+                    <ClusterCustomFieldInputs fields={defaults.filter(field => field.label && field.id)} values={values}
+                      onChange={(updated: Record<string, ClusterFieldValue>) => setValues(updated)} disabled={pending !== null} />
+                  </div>
+                )}
+                {base && (
+                  <div className="cluster-rule-sub-stack" style={{ paddingTop: 14, borderTop: '1px solid var(--es-color-border-secondary)' }}>
+                    <Typography.Text strong>{t('ruleCluster.executor')} · #{base.rule.executorId}</Typography.Text>
+                    <Checkbox checked={takeOver} onChange={event => setTakeOver(event.target.checked)}>
+                      {t('ruleCluster.takeOver')}
                     </Checkbox>
-                  )}
-                  {editFields && <ClusterCustomFieldDefinitionList newFieldKey={() => `field-${++fieldNumber.current}`} />}
-                  {defaults.length > 0 && (
-                    <div className="cluster-rule-sub-stack">
-                      <Space size={6}>
-                        <Typography.Text strong>{t('ruleCluster.joinDefaults')}</Typography.Text>
-                        <HelpTip title={t('ruleCluster.joinDefaultsHint')} />
-                      </Space>
-                      <ClusterCustomFieldInputs fields={defaults.filter(field => field.label && field.id)} values={values}
-                        onChange={(updated: Record<string, ClusterFieldValue>) => setValues(updated)} disabled={pending !== null} />
-                    </div>
-                  )}
-                  {base && (
-                    <div className="cluster-rule-sub-stack" style={{ paddingTop: 14, borderTop: '1px solid var(--es-color-border-secondary)' }}>
-                      <Typography.Text strong>{t('ruleCluster.executor')} · #{base.rule.executorId}</Typography.Text>
-                      <Checkbox checked={takeOver} onChange={event => setTakeOver(event.target.checked)}>
-                        {t('ruleCluster.takeOver')}
-                      </Checkbox>
-                    </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
             </section>
 
             <div className="cluster-rule-action-bar">

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { businessErrorCode, visibleError } from '../../i18n/visibleError';
 import {
   Tag, Progress, Space, Button, message, theme, Alert,
-  Modal, Form, Input, InputNumber, Typography, Empty,
+  Modal, Input, Typography, Empty,
   Radio, Checkbox, Tooltip, Upload, Card, Segmented, Row, Col, Select, Dropdown, Grid,
 } from 'antd';
 import type { UploadFile } from 'antd';
@@ -27,7 +27,7 @@ import {
 } from '../../api/provision';
 import { hostStatusMap, provisionStatusMap, getResourceColor } from '../../utils/status';
 import { formatBytes } from '../../utils/format';
-import type { TagVO, HostCredentialVO, HostBootstrapSession, MetricSnapshot } from '../../types';
+import type { TagVO, HostCredentialVO, HostBootstrapSession, HostProvisionRequest, MetricSnapshot } from '../../types';
 import { useVersion } from '../../hooks/useVersion';
 import { useClusterFilter } from '../../hooks/useClusterFilter';
 import { Sparkline } from '../../components/common/MiniCharts';
@@ -35,6 +35,7 @@ import { buildFleetTrend, currentFleetAverage } from './hostTrend';
 import { buildHostInventory, failedUninstall, hasHostRegistrationEvidence, hostNeedsAttention,
   isRegisteredHost, liveHostMetric, liveMetricThresholds, type InventoryMetric } from './hostInventory';
 import ConnectionActions from './ConnectionActions';
+import AddHostModal from './AddHostModal';
 import TagSuggestionReview from './TagSuggestionReview';
 import BatchHostTagModal, { type BatchTagHost } from './BatchHostTagModal';
 import ProvisionHistory from './ProvisionHistory';
@@ -48,7 +49,8 @@ import { lifecycleHostFromRecord } from './lifecycle/actionAvailability';
 import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
-import { AssetAppearanceEditor, AssetAppearanceEditModal, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
+import { AssetAppearanceEditModal, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
+import FormModal from '../../components/form/FormModal';
 import { useHostAppearances } from '../../hooks/useInventoryAppearance';
 import type { AssetTarget } from '../../types/inventoryAppearance';
 import { downloadInventoryCSV } from '../../components/common/downloadInventoryCSV';
@@ -99,6 +101,13 @@ const PROVISION_MESSAGE_KEYS: Record<string, string> = {
   SERVER_URL_NOT_CONFIGURED: 'host.provisionMessages.serverUrlNotConfigured',
   TARGET_NOT_FOUND: 'host.provisionMessages.targetNotFound',
   TAKEOVER_NOT_ELIGIBLE: 'host.provisionMessages.takeoverNotEligible',
+};
+
+const CSV_ROW_KEYS: Record<string, string> = {
+  INVALID_COLUMNS: 'host.csvInvalidColumns',
+  INVALID_ROW: 'host.csvInvalidRow',
+  INVALID_SSH_PORT: 'host.invalidSshPort',
+  TARGET_ALREADY_SAVED: PROVISION_MESSAGE_KEYS.TARGET_ALREADY_SAVED,
 };
 
 function provisionSummaryLabel(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string {
@@ -387,17 +396,12 @@ const HostInventory: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const pollingTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const pollingAttempts = useRef<Record<number, string>>({});
-  const [form] = Form.useForm();
 
   // Import states
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [importFileList, setImportFileList] = useState<UploadFile[]>([]);
   const [importing, setImporting] = useState(false);
 
-  // Watch form fields
-  const authType = Form.useWatch('authType', form);
-  const authMode = Form.useWatch('authMode', form);
-  const deployNow = Form.useWatch('deployNow', form);
   const mergeRecord = useCallback((record: HostCredentialVO) => {
     if (record.id != null) recordRevisions.current.set(record.id, (recordRevisions.current.get(record.id) || 0) + 1);
     recordsRef.current = [record, ...recordsRef.current.filter(item => item.id !== record.id)];
@@ -593,27 +597,12 @@ const HostInventory: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [refreshInventory]);
 
-  const handleAddServer = useCallback(async () => {
-    if (createPending.current || writeUncertain) return;
+  const handleAddServer = useCallback(async (values: HostProvisionRequest) => {
+    if (createPending.current || writeUncertain || !currentOwner()) return;
     createPending.current = true;
     setSubmitting(true);
-    let posted = false;
     try {
-      const values = await form.validateFields();
-      if (!currentOwner()) return;
-      posted = true;
-      const res = await provisionHost({
-        ip: values.ip,
-        sshPort: values.sshPort,
-        sshUsername: values.sshUsername,
-        sshPassword: values.authType === 'key' ? undefined : values.sshPassword,
-        authType: values.authType,
-        sshPrivateKey: values.authType === 'key' ? values.sshPrivateKey : undefined,
-        hostName: values.hostName,
-        appearance: values.appearance,
-        authMode: values.authMode === 'bound' ? 'bound' : 'legacy',
-        deployNow: values.deployNow === true,
-      });
+      const res = await provisionHost(values);
       if (!currentOwner()) return;
       if (res.code === 200 && res.data) {
         message.info(res.data.queueErrorCode ? `${t('host.addHostSuccess')} · ${res.data.queueErrorCode}` : values.deployNow && res.data.latestAttemptId ? t('host.deployTaskSubmitted') : t('host.addHostSuccess'));
@@ -625,7 +614,6 @@ const HostInventory: React.FC = () => {
         setResetPosition(previous => previous + 1);
         // A successful create must never remain a resubmittable creation draft.
         setAddModalVisible(false);
-        form.resetFields();
         if (values.deployNow && res.data.id) {
           const current = await getProvisionById(res.data.id);
           if (!currentOwner()) return;
@@ -639,12 +627,12 @@ const HostInventory: React.FC = () => {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('common.submitFailed'));
       }
     } catch {
-      if (posted && currentOwner()) { setWriteUncertain(true); message.error(t('host.writeUncertain')); await loadProvisionHistory(); }
+      if (currentOwner()) { setWriteUncertain(true); message.error(t('host.writeUncertain')); await loadProvisionHistory(); }
     } finally {
       createPending.current = false;
       setSubmitting(false);
     }
-  }, [form, pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory, loadAgents, reloadAppearances, setHostFilter, setHostSearch, setClusterScope, currentOwner]);
+  }, [pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory, loadAgents, reloadAppearances, setHostFilter, setHostSearch, setClusterScope, currentOwner]);
 
   const handleRetry = useCallback(async (id: number) => {
     if (!currentOwner() || pendingWrites.current.has(id)) return;
@@ -773,7 +761,7 @@ const HostInventory: React.FC = () => {
   }, [pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents, currentOwner]);
 
   const handleImportCsv = useCallback(async () => {
-    if (importPending.current || writeUncertain || importFileList.length === 0 || !importFileList[0].originFileObj) return;
+    if (importPending.current || writeUncertain || !currentOwner() || !importFileList[0]?.originFileObj) return;
     importPending.current = true;
     setImporting(true);
     try {
@@ -783,13 +771,13 @@ const HostInventory: React.FC = () => {
         res.data.saved.forEach(mergeRecord);
         setImportErrors(res.data.errors);
         setImportSavedCount(res.data.saved.length);
-        setImportFileList([]);
+        if (res.data.saved.length || !res.data.errors.length) setImportFileList([]);
         setHistoryState('success');
         setHostFilter('setup');
         setHostSearch('');
         setResetPosition(previous => previous + 1);
         message.info(t('host.importSaved', { count: res.data.saved.length, errors: res.data.errors.length }));
-        if (!res.data.errors.length) { setImportModalVisible(false); setImportFileList([]); }
+        if (!res.data.errors.length) setImportModalVisible(false);
         void loadAgents();
       } else {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('host.importFailed'));
@@ -1304,6 +1292,9 @@ const HostInventory: React.FC = () => {
     },
   });
 
+  const writeRecovery = writeUncertain && <Alert type="warning" title={t('host.writeUncertain')}
+    action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />;
+
   return (
     <PageShell
       title={t('host.management')}
@@ -1312,8 +1303,8 @@ const HostInventory: React.FC = () => {
         <Space wrap>
           <HelpTip title={t('host.summaryHint')} ariaLabel={t('host.summaryHintAria')} />
           <Button icon={<KeyOutlined />} onClick={() => setManualInstallVisible(true)}>{t('hostLifecycle.manualInstall.button')}</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button>
-          <Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
+          <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => setAddModalVisible(true)}>{t('host.addServer')}</Button>
+          <Button icon={<ImportOutlined aria-hidden />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
           <Dropdown trigger={['click']} menu={{
             items: [
              { key: 'all', icon: <DownloadOutlined />, label: t('inventoryAudit.exportAll', { count: visibleInventory.length }),
@@ -1438,7 +1429,7 @@ const HostInventory: React.FC = () => {
       {tagsError && <Alert type="warning" title={copy.tagsUnavailable} action={<Button onClick={() => void loadAgents()}>{t('common.retry')}</Button>} />}
       {historyState === 'error' && <Alert type="warning" title={t('host.loadHistoryFailed')} description={staleDescription(connectionsReadAt)} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
       {clusterFilter.error && <Alert type="error" title={t('inventoryAudit.membersUnavailable')} action={<Button onClick={clusterFilter.retry}>{t('common.retry')}</Button>} />}
-      {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
+      {!addModalVisible && !importModalVisible && writeRecovery}
       {pollUnknown && <Alert type="warning" message={t('host.pollUnknown')} action={<Button onClick={() => { setPollUnknown(false); void loadProvisionHistory(); }}>{t('common.refresh')}</Button>} />}
       {!serverUrlConfigured && !manualInstallVisible && (
         <Alert
@@ -1648,111 +1639,11 @@ const HostInventory: React.FC = () => {
       </>}
       {historyCredential != null && <ProvisionHistory credentialId={historyCredential} initialAttemptId={attemptParam} onClose={closeHistory} />}
 
-      {/* Add Server Modal */}
-      <Modal
-        title={t('host.addServer')}
-        open={addModalVisible}
-        onOk={handleAddServer}
-        onCancel={() => {
-          if (createPending.current) return;
-          setAddModalVisible(false);
-          form.resetFields();
-        }}
-        confirmLoading={submitting}
-        closable={!submitting} keyboard={!submitting} mask={{ closable: !submitting }} cancelButtonProps={{ disabled: submitting }} okButtonProps={{ disabled: writeUncertain }}
-        okText={deployNow ? t('host.addAndDeploy') : t('host.addOnly')}
-        cancelText={t('common.cancel')}
-        destroyOnClose
-      >
-        <Form
-          form={form}
-          disabled={submitting}
-          layout="vertical"
-          initialValues={{ sshPort: 22, sshUsername: 'root', authType: 'password', authMode: 'legacy', deployNow: false }}
-        >
-          <Form.Item
-            name="ip"
-            label={t('host.ipAddress')}
-            rules={[
-              { required: true, message: t('host.pleaseInputIP') },
-              { pattern: /^(\d{1,3}\.){3}\d{1,3}$/, message: t('host.invalidIP') },
-            ]}
-          >
-            <Input placeholder={t('host.ipPlaceholder')} />
-          </Form.Item>
-          <Form.Item
-            name="hostName"
-            label={t('host.hostName')}
-          >
-            <Input placeholder={t('host.hostNamePlaceholder')} />
-          </Form.Item>
-          <Form.Item
-            name="sshPort"
-            label={t('host.sshPort')}
-            rules={[{ required: true, message: t('host.pleaseInputPort') }]}
-          >
-            <InputNumber min={1} max={65535} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item
-            name="sshUsername"
-            label={t('host.username')}
-            rules={[{ required: true, message: t('host.pleaseInputUsername') }]}
-          >
-            <Input placeholder="root" />
-          </Form.Item>
-          <Form.Item
-            name="authType"
-            label={t('host.authType')}
-          >
-            <Radio.Group>
-              <Radio value="password">{t('host.authTypePassword')}</Radio>
-              <Radio value="key">{t('host.authTypeKey')}</Radio>
-            </Radio.Group>
-          </Form.Item>
-          {authType !== 'key' && (
-            <Form.Item
-              name="sshPassword"
-              label={t('host.password')}
-              rules={[{ required: authType !== 'key', message: t('host.pleaseInputPassword') }]}
-            >
-              <Input.Password placeholder={t('host.passwordPlaceholder')} />
-            </Form.Item>
-          )}
-          {authType === 'key' && (
-            <Form.Item
-              name="sshPrivateKey"
-              label={t('host.sshPrivateKey')}
-              rules={[{ required: authType === 'key', message: t('host.pleaseInputPrivateKey') }]}
-            >
-              <Input.TextArea rows={6} placeholder={t('host.privateKeyPlaceholder')} />
-            </Form.Item>
-          )}
-          <Form.Item name="authMode" label={t('hostLifecycle.manualInstall.mode')} extra={authMode === 'bound' ? t('hostLifecycle.manualInstall.modeBoundHint') : t('hostLifecycle.manualInstall.modeLegacyHint')}>
-            <Radio.Group>
-              <Radio value="legacy">{t('hostLifecycle.manualInstall.modeLegacy')}</Radio>
-              <Radio value="bound">{t('hostLifecycle.manualInstall.modeBound')}</Radio>
-            </Radio.Group>
-          </Form.Item>
-           <Form.Item name="appearance" noStyle><AssetAppearanceEditor kind="host" /></Form.Item>
-           <Form.Item name="deployNow" valuePropName="checked">
-            <Checkbox>
-              <Tooltip title={t('host.deployNowTip')}>{t('host.deployNow')}</Tooltip>
-            </Checkbox>
-          </Form.Item>
-          {deployNow && (
-            <Alert
-              type="info"
-              showIcon
-              style={{ marginTop: -4, marginBottom: 8 }}
-              message={t('host.tofuHint')}
-              description={t('host.tofuHintDetail')}
-            />
-          )}
-        </Form>
-      </Modal>
+      {addModalVisible && <AddHostModal busy={submitting} recovery={writeRecovery} onSubmit={handleAddServer}
+        onClose={() => { if (!createPending.current) setAddModalVisible(false); }} />}
 
       {/* CSV Import Modal */}
-      <Modal
+      <FormModal
         title={t('host.importTitle')}
         open={importModalVisible}
         onOk={handleImportCsv}
@@ -1762,19 +1653,19 @@ const HostInventory: React.FC = () => {
           setImportFileList([]);
           setImportErrors([]); setImportSavedCount(0);
         }}
-        confirmLoading={importing}
-        closable={!importing} keyboard={!importing} mask={{ closable: !importing }} cancelButtonProps={{ disabled: importing }}
+        busy={importing}
+        dirty={importFileList.length > 0}
         okText={t('host.importCSV')}
         cancelText={t('common.cancel')}
         okButtonProps={{ disabled: importFileList.length === 0 || writeUncertain }}
       >
-        <p style={{ marginBottom: 16 }}>{t('host.importDescription')}</p>
-        {importErrors.length > 0 && <Alert type="warning" message={t('host.importSaved', { count: importSavedCount, errors: importErrors.length })} description={importErrors.map(error => `${error.row}: ${error.code}`).join(' · ')} />}
-        <Space direction="vertical" style={{ width: '100%' }} size={16}>
-          <Button icon={<DownloadOutlined />} onClick={() => downloadTemplate()}>
+        <div className="host-import-form">
+          {writeRecovery}
+          <span>{t('host.importDescription')}</span>
+          <Button icon={<DownloadOutlined aria-hidden />} onClick={() => downloadTemplate().catch(() => message.error(t('common.requestFailed')))}>
             {t('host.downloadTemplate')}
           </Button>
-          <Upload
+          <Upload.Dragger
             disabled={importing}
             accept=".csv"
             maxCount={1}
@@ -1782,10 +1673,25 @@ const HostInventory: React.FC = () => {
             beforeUpload={() => false}
             onChange={({ fileList }) => { setImportFileList(fileList); setImportErrors([]); setImportSavedCount(0); }}
           >
-            <Button icon={<CloudUploadOutlined />}>{t('host.selectCsvFile')}</Button>
-          </Upload>
-        </Space>
-      </Modal>
+            <Space><CloudUploadOutlined aria-hidden />{t('host.selectCsvFile')}</Space>
+          </Upload.Dragger>
+          {importErrors.length > 0 && <>
+            <Alert type="warning" showIcon title={t('host.importSaved', { count: importSavedCount, errors: importErrors.length })} />
+            <table className="host-import-errors">
+              <thead><tr><th scope="col">{t('host.csvRow')}</th><th scope="col">{t('host.csvError')}</th></tr></thead>
+              <tbody>
+                {importErrors.map(({ row, code }) => <tr key={row}>
+                  <th scope="row">{row}</th>
+                  <td>
+                    <code>{code}</code>
+                    {Object.hasOwn(CSV_ROW_KEYS, code) && <div>{t(CSV_ROW_KEYS[code])}</div>}
+                  </td>
+                </tr>)}
+              </tbody>
+            </table>
+          </>}
+        </div>
+      </FormModal>
 
       {/* Manual installation command */}
       <ManualInstallModal

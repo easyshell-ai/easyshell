@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import Host from './index';
 import { getAgentMetrics, getHostInventoryTags, getHostList } from '../../api/host';
 import { prepareHostRecovery } from '../../api/agentLifecycle';
-import { getProvisionList } from '../../api/provision';
+import { getProvisionList, importCsv, provisionHost } from '../../api/provision';
 import { getServerInfo } from '../../api/system';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { applyTagSuggestions, generateTagSuggestions, readTagApplication, retryTagApplication } from '../../api/tagSuggestions';
@@ -60,6 +60,71 @@ Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: str
 }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 describe('connection records', () => {
+  it('validates the target and port, posts only the selected credential and protects a rejected draft', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    let finish!: (response: never) => void;
+    vi.mocked(provisionHost).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<Host />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'host.addServer' })[0]);
+    const dialog = within(await screen.findByRole('dialog'));
+    const target = dialog.getByLabelText('host.targetAddress');
+    const port = dialog.getByLabelText('host.sshPort');
+    fireEvent.change(target, { target: { value: '999.999.999.999' } });
+    fireEvent.change(port, { target: { value: '22.5' } });
+    fireEvent.change(dialog.getByLabelText('host.password'), { target: { value: 'inactive' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'host.addOnly' }));
+    expect(await dialog.findByText('host.invalidTargetAddress')).toBeTruthy();
+    expect(await dialog.findByText('host.invalidSshPort')).toBeTruthy();
+    expect(provisionHost).not.toHaveBeenCalled();
+    fireEvent.change(target, { target: { value: ' 2001:db8::1 ' } });
+    fireEvent.change(port, { target: { value: '2222' } });
+    fireEvent.click(dialog.getByRole('radio', { name: 'host.sshPrivateKey' }));
+    const key = await dialog.findByRole('textbox', { name: 'host.sshPrivateKey' });
+    fireEvent.change(key, { target: { value: 'synthetic\nkey\n' } });
+    fireEvent.click(dialog.getByRole('switch', { name: 'host.deployNow' }));
+    expect(await dialog.findByText('host.tofuHint')).toBeTruthy();
+    const submit = dialog.getByRole('button', { name: 'host.addAndDeploy' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    await waitFor(() => expect(provisionHost).toHaveBeenCalledExactlyOnceWith({
+      ip: '2001:db8::1', sshPort: 2222, sshUsername: 'root', authType: 'key',
+      sshPrivateKey: 'synthetic\nkey\n', authMode: 'legacy', deployNow: true,
+    }));
+    const cancel = dialog.getByRole('button', { name: 'common.cancel' }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    await act(async () => finish({ code: 409, message: 'TARGET_ALREADY_SAVED' } as never));
+    expect((key as HTMLTextAreaElement).value).toBe('synthetic\nkey\n');
+    fireEvent.click(cancel);
+    fireEvent.click(await screen.findByRole('button', { name: 'script.discard' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getAllByRole('button', { name: 'host.addServer' })[0]);
+    const fresh = within(await screen.findByRole('dialog'));
+    expect((fresh.getByLabelText('host.targetAddress') as HTMLInputElement).value).toBe('');
+    expect((fresh.getByLabelText('host.password') as HTMLInputElement).value).toBe('');
+  });
+
+  it('waits for explicit CSV submission and lists partial failures without replaying saved rows', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    vi.mocked(importCsv).mockResolvedValueOnce({ code: 200, data: {
+      saved: [{ id: 12, ip: '192.0.2.1', provisionStatus: 'SAVED' }],
+      errors: [{ row: 3, code: 'INVALID_SSH_PORT' }, { row: 7, code: 'INVALID_COLUMNS' }],
+    } } as never);
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'host.importCSV' }));
+    const dialog = await screen.findByRole('dialog');
+    const file = new File(['synthetic'], 'hosts.csv', { type: 'text/csv' });
+    fireEvent.change(dialog.querySelector('input[type=file]')!, { target: { files: [file] } });
+    await within(dialog).findByText(file.name);
+    expect(importCsv).not.toHaveBeenCalled();
+    const submit = within(dialog).getByRole('button', { name: 'host.importCSV' }) as HTMLButtonElement;
+    fireEvent.click(submit);
+    const table = within(await within(dialog).findByRole('table'));
+    expect(table.getByRole('row', { name: /3 INVALID_SSH_PORT/ })).toBeTruthy();
+    expect(table.getByRole('row', { name: /7 INVALID_COLUMNS/ })).toBeTruthy();
+    expect(importCsv).toHaveBeenCalledExactlyOnceWith(file);
+    expect(submit.disabled).toBe(true);
+  });
+
   it('polls opaque metric identities once while pending and aborts a pending list on unmount', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const row = { id: 'host,with,commas', hostname: 'Comma host', status: 1, generation: 2 };

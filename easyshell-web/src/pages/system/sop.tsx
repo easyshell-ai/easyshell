@@ -10,7 +10,6 @@ import {
   Space,
   Tag,
   Collapse,
-  Modal,
   Form,
   Input,
   Switch,
@@ -31,6 +30,7 @@ import { formatTime } from '../../utils/format';
 import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
+import FormModal from '../../components/form/FormModal';
 import SystemConfig from './config';
 import { requestSettings } from '../../utils/settingsNavigation';
 
@@ -53,15 +53,14 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
       { key: 'enabled', label: t('sop.col.enabled'), options: [{ value: '1', label: t('common.enabled') }, { value: '0', label: t('common.disabled') }] },
       { key: 'totalCount', label: t('sop.col.usageCount') }, { key: 'createdAt', label: t('sop.col.createdAt'), date: true },
     ]);
-  const [modalOpen, setModalOpen] = useState(false);
   const [editingSop, setEditingSop] = useState<AiSopTemplate | null>(null);
-  const [form] = Form.useForm();
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
   const [paramsOpen, setParamsOpen] = useHighlightedSetting(
     highlightKey?.startsWith('ai.sop.') ? highlightKey : undefined, true, false);
-  const editAttempt = useRef(0);
   const closeEdit = () => {
-    editAttempt.current++;
-    setModalOpen(false);
+    setDirty(false);
     setEditingSop(null);
   };
 
@@ -81,26 +80,13 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
     return () => { active = false; };
   }, [current]);
 
-  const openEdit = (sop: AiSopTemplate) => {
-    editAttempt.current++;
-    setEditingSop(sop);
-    form.setFieldsValue({
-      title: sop.title,
-      description: sop.description,
-      stepsJson: sop.stepsJson,
-      triggerPattern: sop.triggerPattern,
-      category: sop.category,
-      enabled: sop.enabled,
-    });
-    setModalOpen(true);
-  };
-
   const handleSubmit = async (values: AiSopTemplateRequest) => {
-    if (!editingSop || !current()) return;
-    const attempt = ++editAttempt.current;
+    if (!editingSop || !current() || submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
     try {
       const res = await updateSop(editingSop.id, values);
-      if (!current() || editAttempt.current !== attempt) return;
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('sop.updateSuccess'));
         closeEdit();
@@ -109,7 +95,10 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
         message.error(res.message || t('sop.updateError'));
       }
     } catch {
-      if (current() && editAttempt.current === attempt) message.error(t('sop.updateError'));
+      if (current()) message.error(t('sop.updateError'));
+    } finally {
+      submitting.current = false;
+      if (current()) setSaving(false);
     }
   };
 
@@ -199,6 +188,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
       width: 80,
       render: (enabled: boolean, record: AiSopTemplate) => (
         <Switch
+          aria-label={`${t('sop.col.enabled')}: ${record.title}`}
           checked={enabled}
           size="small"
           onChange={() => handleToggle(record)}
@@ -230,7 +220,8 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
               type="link"
               size="small"
               icon={<EditOutlined />}
-              onClick={() => openEdit(record)}
+              aria-label={t('common.edit')}
+              onClick={() => { if (!submitting.current) setEditingSop(record); }}
             />
           </Tooltip>
           <Popconfirm
@@ -240,7 +231,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
             cancelText={t('common.cancel')}
           >
             <Tooltip title={t('common.delete')}>
-              <Button type="link" size="small" danger icon={<DeleteOutlined />} />
+              <Button type="link" size="small" danger icon={<DeleteOutlined />} aria-label={t('common.delete')} />
             </Tooltip>
           </Popconfirm>
         </Space>
@@ -278,7 +269,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message={t('sop.embeddingWarning')}
+          title={t('sop.embeddingWarning')}
           description={readinessMissing.length
             ? t('sop.readinessMissing', { keys: readinessMissing.join(', ') })
             : undefined}
@@ -309,54 +300,74 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
         />
       </Card>
 
-      <Modal
+      <FormModal
         title={t('sop.editTitle')}
-        open={modalOpen}
-        onCancel={closeEdit}
-        footer={null}
-        destroyOnClose
+        open={!!editingSop}
+        busy={saving}
+        dirty={dirty}
+        onCancel={() => { if (!submitting.current) closeEdit(); }}
+        okText={t('common.save')}
+        okButtonProps={{ htmlType: 'submit', form: 'sop-editor' }}
+        cancelText={t('common.cancel')}
+        destroyOnHidden
         width={640}
       >
-        <Form form={form} layout="vertical" onFinish={handleSubmit}>
+        <Form<AiSopTemplateRequest>
+          key={editingSop?.id}
+          name="sop-editor"
+          layout="vertical"
+          className="es-form-grid"
+          initialValues={editingSop ?? undefined}
+          disabled={saving}
+          scrollToFirstError={{ focus: true }}
+          onValuesChange={() => setDirty(true)}
+          onFinish={handleSubmit}
+        >
           <Form.Item
             name="title"
             label={t('sop.field.title')}
-            rules={[{ required: true, message: t('sop.field.titleRequired') }]}
+            rules={[{ required: true, whitespace: true, message: t('sop.field.titleRequired') }]}
           >
-            <Input />
+            <Input maxLength={200} />
           </Form.Item>
 
-          <Form.Item name="description" label={t('sop.field.description')}>
+          <Form.Item name="category" label={t('sop.field.category')}>
+            <Input maxLength={50} placeholder={t('sop.field.categoryPlaceholder')} />
+          </Form.Item>
+
+          <Form.Item className="es-form-wide" name="description" label={t('sop.field.description')}>
             <TextArea rows={3} />
           </Form.Item>
 
-          <Form.Item name="stepsJson" label={t('sop.field.stepsJson')}>
-            <TextArea rows={5} placeholder={t('sop.field.stepsJsonPlaceholder')} style={{ fontFamily: 'monospace' }} />
+          <Form.Item
+            className="es-form-wide"
+            name="stepsJson"
+            label={t('sop.field.stepsJson')}
+            validateTrigger="onBlur"
+            rules={[{
+              async validator(_, value?: string) {
+                // Preserve legacy plain text on unrelated edits. New steps may use arrays or envelopes.
+                if (value === editingSop?.stepsJson) return;
+                try {
+                  JSON.parse(value ?? '');
+                } catch {
+                  throw new Error(t('sop.field.stepsJsonInvalid'));
+                }
+              },
+            }]}
+          >
+            <TextArea className="es-form-code" rows={5} spellCheck={false} placeholder={t('sop.field.stepsJsonPlaceholder')} />
           </Form.Item>
 
-          <Form.Item name="triggerPattern" label={t('sop.field.triggerPattern')}>
-            <Input placeholder={t('sop.field.triggerPatternPlaceholder')} />
+          <Form.Item className="es-form-wide" name="triggerPattern" label={t('sop.field.triggerPattern')}>
+            <Input maxLength={500} placeholder={t('sop.field.triggerPatternPlaceholder')} />
           </Form.Item>
 
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item name="category" label={t('sop.field.category')} style={{ flex: 1 }}>
-              <Input placeholder={t('sop.field.categoryPlaceholder')} />
-            </Form.Item>
-            <Form.Item name="enabled" label={t('sop.field.enabled')} valuePropName="checked">
-              <Switch />
-            </Form.Item>
-          </Space>
-
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={closeEdit}>{t('common.cancel')}</Button>
-              <Button type="primary" htmlType="submit">
-                {t('common.save')}
-              </Button>
-            </Space>
+          <Form.Item className="es-form-wide es-form-toggle" name="enabled" label={t('sop.field.enabled')} valuePropName="checked">
+            <Switch />
           </Form.Item>
         </Form>
-      </Modal>
+      </FormModal>
     </div>
   );
 };

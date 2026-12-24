@@ -1,10 +1,9 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import {
   Card,
   Table,
   Button,
   Space,
-  Modal,
   Form,
   Input,
   Select,
@@ -34,10 +33,13 @@ import {
   deleteUser,
   resetUserPassword,
 } from '../../api/system';
-import type { UserVO } from '../../types';
+import type { ApiResponse, PasswordResetRequest, UserCreateRequest, UserUpdateRequest, UserVO } from '../../types';
 import { useListTools } from '../../components/common/useListTools';
+import FormModal from '../../components/form/FormModal';
 
 const { Title, Text } = Typography;
+
+type UserEditor = { kind: 'create' } | { kind: 'edit' | 'reset'; user: UserVO };
 
 const Users: React.FC = () => {
   const { token } = theme.useToken();
@@ -57,15 +59,13 @@ const Users: React.FC = () => {
   const [setupToken, setSetupToken] = useState('');
   const [tokenInput, setTokenInput] = useState('');
   const [tokenVerified, setTokenVerified] = useState(false);
+  const verifying = useRef(false);
   const [gateLoading, setGateLoading] = useState(false);
   const [gateError, setGateError] = useState('');
-  const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [editModalOpen, setEditModalOpen] = useState(false);
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
-  const [currentUser, setCurrentUser] = useState<UserVO | null>(null);
-  const [createForm] = Form.useForm();
-  const [editForm] = Form.useForm();
-  const [passwordForm] = Form.useForm();
+  const [editor, setEditor] = useState<UserEditor | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
 
   /**
    * The setup token lives in React state only. A refresh or leaving the page discards it,
@@ -76,17 +76,16 @@ const Users: React.FC = () => {
     setSetupToken('');
     setTokenVerified(false);
     setUsers([]);
-    setCreateModalOpen(false);
-    setEditModalOpen(false);
-    setPasswordModalOpen(false);
-    setCurrentUser(null);
+    setEditor(null);
+    setDirty(false);
     setGateError(t(code === 503 ? 'users.setupToken.notConfigured' : 'users.setupToken.invalid'));
     return true;
   }, [t]);
 
   const verifyToken = useCallback(async () => {
     const candidate = tokenInput.trim();
-    if (!candidate) return;
+    if (!candidate || verifying.current) return;
+    verifying.current = true;
     setGateLoading(true);
     setGateError('');
     try {
@@ -107,6 +106,7 @@ const Users: React.FC = () => {
     } catch {
       setGateError(t('users.fetchError'));
     } finally {
+      verifying.current = false;
       setGateLoading(false);
     }
   }, [tokenInput, t]);
@@ -127,37 +127,26 @@ const Users: React.FC = () => {
       .finally(() => setLoading(false));
   }, [setupToken, returnToGate, t]);
 
-  const handleCreate = async (values: { username: string; password: string; email?: string }) => {
+  const save = async (request: () => Promise<ApiResponse<unknown>>) => {
+    if (!editor || submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
+    const action = editor.kind === 'edit' ? 'update' : editor.kind;
     try {
-      const res = await createUser(values, setupToken);
+      const res = await request();
       if (res.code === 200) {
-        message.success(t('users.createSuccess'));
-        setCreateModalOpen(false);
-        createForm.resetFields();
-        fetchUsers();
+        message.success(t(`users.${action}Success`));
+        setEditor(null);
+        setDirty(false);
+        if (editor.kind !== 'reset') fetchUsers();
       } else if (!returnToGate(res.code)) {
-        message.error(res.message || t('users.createError'));
+        message.error(res.message || t(`users.${action}Error`));
       }
     } catch {
-      message.error(t('users.createError'));
-    }
-  };
-
-  const handleEdit = async (values: { email?: string; status?: number }) => {
-    if (!currentUser) return;
-    try {
-      const res = await updateUser(currentUser.id, values, setupToken);
-      if (res.code === 200) {
-        message.success(t('users.updateSuccess'));
-        setEditModalOpen(false);
-        editForm.resetFields();
-        setCurrentUser(null);
-        fetchUsers();
-      } else if (!returnToGate(res.code)) {
-        message.error(res.message || t('users.updateError'));
-      }
-    } catch {
-      message.error(t('users.updateError'));
+      message.error(t(`users.${action}Error`));
+    } finally {
+      submitting.current = false;
+      setSaving(false);
     }
   };
 
@@ -173,38 +162,6 @@ const Users: React.FC = () => {
     } catch {
       message.error(t('users.deleteError'));
     }
-  };
-
-  const handleResetPassword = async (values: { newPassword: string }) => {
-    if (!currentUser) return;
-    try {
-      const res = await resetUserPassword(currentUser.id, values, setupToken);
-      if (res.code === 200) {
-        message.success(t('users.resetSuccess'));
-        setPasswordModalOpen(false);
-        passwordForm.resetFields();
-        setCurrentUser(null);
-      } else if (!returnToGate(res.code)) {
-        message.error(res.message || t('users.resetError'));
-      }
-    } catch {
-      message.error(t('users.resetError'));
-    }
-  };
-
-  const openEdit = (user: UserVO) => {
-    setCurrentUser(user);
-    editForm.setFieldsValue({
-      email: user.email,
-      status: user.status,
-    });
-    setEditModalOpen(true);
-  };
-
-  const openResetPassword = (user: UserVO) => {
-    setCurrentUser(user);
-    passwordForm.resetFields();
-    setPasswordModalOpen(true);
   };
 
   const columns: ColumnsType<UserVO> = [
@@ -266,7 +223,8 @@ const Users: React.FC = () => {
               type="link"
               size="small"
               icon={<EditOutlined />}
-              onClick={() => openEdit(record)}
+              aria-label={t('common.edit')}
+              onClick={() => setEditor({ kind: 'edit', user: record })}
             >
               {!isMobile && t('common.edit')}
             </Button>
@@ -276,7 +234,8 @@ const Users: React.FC = () => {
               type="link"
               size="small"
               icon={<KeyOutlined />}
-              onClick={() => openResetPassword(record)}
+              aria-label={t('users.resetPassword')}
+              onClick={() => setEditor({ kind: 'reset', user: record })}
             >
               {!isMobile && t('users.resetPassword')}
             </Button>
@@ -288,7 +247,7 @@ const Users: React.FC = () => {
             cancelText={t('common.cancel')}
           >
             <Tooltip title={isMobile ? t('common.delete') : undefined}>
-              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+              <Button type="link" size="small" danger icon={<DeleteOutlined />} aria-label={t('common.delete')}>
                 {!isMobile && t('common.delete')}
               </Button>
             </Tooltip>
@@ -312,16 +271,19 @@ const Users: React.FC = () => {
           <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
             <Input.Password
               value={tokenInput}
-              onChange={(event) => setTokenInput(event.target.value)}
+              disabled={gateLoading}
+              onChange={(event) => { setTokenInput(event.target.value); setGateError(''); }}
               onPressEnter={() => { void verifyToken(); }}
               placeholder={t('users.setupToken.placeholder')}
               autoComplete="off"
               aria-label={t('users.setupToken.placeholder')}
+              aria-invalid={!!gateError}
+              aria-describedby={gateError ? 'setup-token-error' : undefined}
             />
             <Button
               type="primary"
               loading={gateLoading}
-              disabled={!tokenInput.trim()}
+              disabled={gateLoading || !tokenInput.trim()}
               onClick={() => { void verifyToken(); }}
             >
               {t('users.setupToken.verify')}
@@ -329,16 +291,41 @@ const Users: React.FC = () => {
           </div>
           {gateError && (
             <Alert
+              id="setup-token-error"
               style={{ marginTop: 16 }}
               type="error"
               showIcon
-              message={gateError}
+              title={gateError}
             />
           )}
         </Card>
       </div>
     );
   }
+
+  const formProps = {
+    name: 'user-editor',
+    layout: 'vertical' as const,
+    disabled: saving,
+    scrollToFirstError: { focus: true },
+    onValuesChange: () => setDirty(true),
+  };
+  const emailField = (
+    <Form.Item
+      name="email"
+      label={t('users.field.email')}
+      rules={[
+        {
+          type: 'email', message: t('setup.emailInvalid'),
+          // Status changes must still work for accounts with legacy addresses.
+          transform: value => editor?.kind === 'edit' && value === editor.user.email ? undefined : value,
+        },
+        { max: 128, message: t('setup.emailLength') },
+      ]}
+    >
+      <Input inputMode="email" autoComplete="email" placeholder={t('users.field.emailPlaceholder')} />
+    </Form.Item>
+  );
 
   return (
     <div>
@@ -357,10 +344,7 @@ const Users: React.FC = () => {
           type="primary"
           size={isMobile ? 'small' : 'middle'}
           icon={<PlusOutlined />}
-          onClick={() => {
-            createForm.resetFields();
-            setCreateModalOpen(true);
-          }}
+          onClick={() => setEditor({ kind: 'create' })}
         >
           {t('users.createUser')}
         </Button>
@@ -384,119 +368,81 @@ const Users: React.FC = () => {
         />
       </Card>
 
-      <Modal
-        title={t('users.createUser')}
-        open={createModalOpen}
-        onCancel={() => setCreateModalOpen(false)}
-        footer={null}
-        destroyOnClose
-      >
-        <Form form={createForm} layout="vertical" onFinish={handleCreate}>
-          <Form.Item
-            name="username"
-            label={t('users.field.username')}
-            rules={[
-              { required: true, message: t('users.field.usernameRequired') },
-              { min: 3, max: 50, message: t('users.field.usernameLength') },
-            ]}
-          >
-            <Input placeholder={t('users.field.usernamePlaceholder')} />
-          </Form.Item>
-          <Form.Item
-            name="password"
-            label={t('users.field.password')}
-            rules={[
-              { required: true, message: t('users.field.passwordRequired') },
-              { min: 6, message: t('users.field.passwordMin') },
-            ]}
-          >
-            <Input.Password placeholder={t('users.field.passwordPlaceholder')} />
-          </Form.Item>
-          <Form.Item name="email" label={t('users.field.email')}>
-            <Input placeholder={t('users.field.emailPlaceholder')} />
-          </Form.Item>
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setCreateModalOpen(false)}>{t('common.cancel')}</Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-                >
-                {t('common.create')}
-              </Button>
-            </Space>
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={t('users.editUser')}
-        open={editModalOpen}
+      <FormModal
+        title={editor?.kind === 'reset' ? t('users.resetPasswordTitle', { username: editor.user.username })
+          : t(editor?.kind === 'edit' ? 'users.editUser' : 'users.createUser')}
+        width={520}
+        open={!!editor}
+        busy={saving}
+        dirty={dirty}
         onCancel={() => {
-          setEditModalOpen(false);
-          setCurrentUser(null);
+          if (submitting.current) return;
+          setEditor(null);
+          setDirty(false);
         }}
-        footer={null}
-        destroyOnClose
+        okText={t(editor?.kind === 'reset' ? 'users.resetPassword' : editor?.kind === 'edit' ? 'common.save' : 'common.create')}
+        okButtonProps={{ htmlType: 'submit', form: formProps.name }}
+        cancelText={t('common.cancel')}
+        destroyOnHidden
       >
-        <Form form={editForm} layout="vertical" onFinish={handleEdit}>
-          <Form.Item name="email" label={t('users.field.email')}>
-            <Input placeholder={t('users.field.emailPlaceholder')} />
-          </Form.Item>
-          <Form.Item name="status" label={t('users.field.status')}>
-            <Select placeholder={t('users.field.statusPlaceholder')}>
-              <Select.Option value={1}>{t('users.status.enabled')}</Select.Option>
-              <Select.Option value={0}>{t('users.status.disabled')}</Select.Option>
-            </Select>
-          </Form.Item>
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setEditModalOpen(false)}>{t('common.cancel')}</Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-                >
-                {t('common.save')}
-              </Button>
-            </Space>
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={t('users.resetPasswordTitle', { username: currentUser?.username ?? '' })}
-        open={passwordModalOpen}
-        onCancel={() => {
-          setPasswordModalOpen(false);
-          setCurrentUser(null);
-        }}
-        footer={null}
-        destroyOnClose
-      >
-        <Form form={passwordForm} layout="vertical" onFinish={handleResetPassword}>
-          <Form.Item
-            name="newPassword"
-            label={t('users.field.newPassword')}
-            rules={[
-              { required: true, message: t('users.field.newPasswordRequired') },
-              { min: 6, message: t('users.field.passwordMin') },
-            ]}
+        {editor?.kind === 'create' && (
+          <Form<UserCreateRequest> {...formProps} onFinish={values => save(() => createUser(values, setupToken))}>
+            <Form.Item
+              name="username"
+              label={t('users.field.username')}
+              rules={[
+                { required: true, whitespace: true, message: t('users.field.usernameRequired') },
+                { min: 3, max: 50, message: t('users.field.usernameLength') },
+              ]}
+            >
+              <Input placeholder={t('users.field.usernamePlaceholder')} />
+            </Form.Item>
+            <Form.Item
+              name="password"
+              label={t('users.field.password')}
+              rules={[
+                { required: true, message: t('users.field.passwordRequired') },
+                { min: 6, message: t('users.field.passwordMin') },
+              ]}
+            >
+              <Input.Password autoComplete="new-password" placeholder={t('users.field.passwordPlaceholder')} />
+            </Form.Item>
+            {emailField}
+          </Form>
+        )}
+        {editor?.kind === 'edit' && (
+          <Form<UserUpdateRequest>
+            {...formProps}
+            initialValues={{ email: editor.user.email, status: editor.user.status }}
+            onFinish={values => save(() => updateUser(editor.user.id, values, setupToken))}
           >
-            <Input.Password placeholder={t('users.field.newPasswordPlaceholder')} />
-          </Form.Item>
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setPasswordModalOpen(false)}>{t('common.cancel')}</Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-                >
-                {t('users.resetPassword')}
-              </Button>
-            </Space>
-          </Form.Item>
-        </Form>
-      </Modal>
+            {emailField}
+            <Form.Item name="status" label={t('users.field.status')}>
+              <Select placeholder={t('users.field.statusPlaceholder')}>
+                <Select.Option value={1}>{t('users.status.enabled')}</Select.Option>
+                <Select.Option value={0}>{t('users.status.disabled')}</Select.Option>
+              </Select>
+            </Form.Item>
+          </Form>
+        )}
+        {editor?.kind === 'reset' && (
+          <Form<PasswordResetRequest>
+            {...formProps}
+            onFinish={values => save(() => resetUserPassword(editor.user.id, values, setupToken))}
+          >
+            <Form.Item
+              name="newPassword"
+              label={t('users.field.newPassword')}
+              rules={[
+                { required: true, message: t('users.field.newPasswordRequired') },
+                { min: 6, message: t('users.field.passwordMin') },
+              ]}
+            >
+              <Input.Password autoComplete="new-password" placeholder={t('users.field.newPasswordPlaceholder')} />
+            </Form.Item>
+          </Form>
+        )}
+      </FormModal>
     </div>
   );
 };

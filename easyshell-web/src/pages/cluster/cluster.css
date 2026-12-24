@@ -236,7 +236,7 @@
   font-size: 14px;
   color: var(--es-color-text);
 }
-.cluster-mode-banner-select { min-inline-size: 180px; }
+.cluster-mode-banner-select { min-inline-size: min(180px, 100%); max-inline-size: 100%; }
 .cluster-mode-banner-desc {
   margin: 0;
   font-size: 13px;
@@ -829,14 +829,31 @@
   margin: 4px 0 8px;
   flex-wrap: wrap;
 }
-.cluster-custom-field-definition { border-color: var(--es-color-border); }
+.cluster-custom-field-definitions,
+.cluster-custom-field-definition {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.cluster-custom-field-definition {
+  padding: 12px;
+  background: var(--es-color-fill-quaternary);
+  border-radius: var(--es-border-radius);
+  overflow-wrap: anywhere;
+}
 .cluster-custom-field-definition-grid {
   display: grid;
-  grid-template-columns: minmax(140px, 1.4fr) minmax(120px, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
   gap: 12px;
-  align-items: end;
 }
-.cluster-custom-field-definition-grid .ant-form-item { margin-bottom: 0; }
+.cluster-custom-field-definition .ant-form-item { min-inline-size: 0; margin-bottom: 0; }
+.cluster-custom-field-actions {
+  display: flex;
+  align-self: end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
 .cluster-custom-field-inputs { display: grid; gap: 14px; }
 .cluster-custom-field-input-row { display: grid; gap: 6px; }
 .cluster-custom-field-required { color: var(--es-color-error); }
@@ -1155,7 +1172,9 @@
   border-top: 1px solid var(--es-color-border-secondary);
   display: grid;
   gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
 }
+.cluster-rule-advanced-body[hidden] { display: none; }
 
 /* Clean Bottom Action Bar */
 .cluster-rule-action-bar {
@@ -1328,8 +1347,11 @@
   .cluster-rule-advanced-trigger,
   .cluster-rule-advanced-body { padding-inline: 16px; }
 }
+@media (max-width: 767px) {
+  .cluster-custom-field-definition-grid { grid-template-columns: minmax(0, 1fr); }
+  .cluster-mode-banner-select { width: 100%; }
+}
 @media (max-width: 640px) {
-  .cluster-custom-field-definition-grid,
   .cluster-shell-source-grid,
   .cluster-shell-comparison { grid-template-columns: 1fr; }
   .cluster-rule-condition-top,

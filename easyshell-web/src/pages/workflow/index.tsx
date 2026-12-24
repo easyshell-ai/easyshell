@@ -7,6 +7,7 @@ import {
   Form,
   Input,
   Modal,
+  Radio,
   Select,
   Space,
   Table,
@@ -39,6 +40,7 @@ import {
   publishWorkflow,
   saveWorkflowDraft,
   validateWorkflow,
+  type WorkflowCreateRequest,
   type WorkflowPageResult,
   type PublishRequest,
 } from './api';
@@ -48,13 +50,16 @@ import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { useWorkflowOwner } from './useWorkflowOwner';
 import { useWorkflowTrigger } from './useWorkflowTrigger';
 import { createStartAndEndNodes } from './graph';
-import { templateById, WORKFLOW_TEMPLATES } from './editor/templates';
+import { templateById, WORKFLOW_TEMPLATES, type WorkflowTemplateId } from './editor/templates';
 import { formatDateTime } from '../../utils/format';
 import PageShell from '../../layouts/PageShell';
 import { usePagedList } from '../../components/common/useListTools';
+import FormModal from '../../components/form/FormModal';
 import './workflow.css';
 
 const { Text } = Typography;
+
+type CreateValues = WorkflowCreateRequest & { template: WorkflowTemplateId | '' };
 
 interface PublishTarget {
   id: number;
@@ -88,22 +93,19 @@ const WorkflowList: React.FC = () => {
   };
   const refresh = useCallback(() => setQuery(previous => ({ ...previous })), []);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createDirty, setCreateDirty] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [createForm] = Form.useForm<{
-    name: string;
-    description?: string;
-    category?: string;
-    visibility?: 'private' | 'public';
-    template?: string;
-  }>();
+  const [createForm] = Form.useForm<CreateValues>();
+  const selectedTemplate = Form.useWatch('template', createForm);
 
   const { target: triggerTarget, loading: triggerLoading, open: openTrigger, close: closeTrigger, submit: handleTrigger } = useWorkflowTrigger();
   const [publishTarget, setPublishTarget] = useState<PublishTarget | null>(null);
   const [publishIssues, setPublishIssues] = useState<ValidationIssue[]>([]);
+  const publishErrors = publishIssues.filter(issue => issue.severity === 'ERROR');
   const [publishLoading, setPublishLoading] = useState(false);
   const publishGeneration = useRef(0);
 
-  const createRequest = useRef<AbortController | null>(null);
+  const createPending = useRef(false);
   const publishing = useRef(false);
   const [modal, modalContext] = Modal.useModal();
 
@@ -132,19 +134,15 @@ const WorkflowList: React.FC = () => {
     return () => request.abort();
   }, [ownsAccount, query, grid]);
 
-  const handleCreate = useCallback(async () => {
-    if (createRequest.current || !ownsAccount()) return;
-    const request = new AbortController();
-    createRequest.current = request;
-    const current = () => ownsAccount() && !request.signal.aborted;
+  const handleCreate = async (values: CreateValues) => {
+    if (createPending.current || !ownsAccount()) return;
+    createPending.current = true;
     setCreating(true);
     try {
-      const values = await createForm.validateFields().catch(() => null);
-      if (!current() || !values) return;
       // Keep the template selection on the client. The create DTO does not accept a template field.
       const { template: templateId, ...payload } = values;
       const res = await createWorkflow(payload);
-      if (!current()) return;
+      if (!ownsAccount()) return;
       if (res.code === 200 && res.data) {
         const workflow = res.data;
         // Create an initial draft immediately using Start and End or the selected template.
@@ -166,27 +164,28 @@ const WorkflowList: React.FC = () => {
             };
         try {
           const seeded = await saveWorkflowDraft(workflow.id, { definition, expectedAbsent: true, baseVersion: 0 });
-          if (!current()) return;
+          if (!ownsAccount()) return;
           if (seeded.code !== 200) message.warning(t('workflow.list.seedFailed'));
         } catch {
-          if (!current()) return;
+          if (!ownsAccount()) return;
           message.warning(t('workflow.list.seedFailed'));
         }
         message.success(t('workflow.list.created'));
         setCreateOpen(false);
-        createForm.resetFields();
+        setCreateDirty(false);
         navigate(`/workflow/editor/${workflow.id}`);
       } else {
         message.error(res.message || t('workflow.list.createFailed'));
       }
     } catch {
-      if (current()) message.error(t('workflow.list.createFailed'));
+      if (ownsAccount()) message.error(t('workflow.list.createFailed'));
     } finally {
-      if (current()) { createRequest.current = null; setCreating(false); }
+      createPending.current = false;
+      if (ownsAccount()) setCreating(false);
     }
-  }, [createForm, navigate, ownsAccount, t]);
+  };
 
-  const openPublish = useCallback(async (workflow: WorkflowSummary) => {
+  const openPublish = useCallback(async (workflow: Pick<WorkflowSummary, 'id' | 'name'>) => {
     if (!ownsAccount() || publishing.current) return;
     const generation = ++publishGeneration.current;
     const current = () => ownsAccount() && generation === publishGeneration.current;
@@ -272,7 +271,7 @@ const WorkflowList: React.FC = () => {
         width: 300,
         ellipsis: true,
         render: (name: string, record) => (
-          <Space direction="vertical" size={0}>
+          <Space orientation="vertical" size={0}>
             <Text strong style={{ color: token.colorText }}>{name}</Text>
             {record.description && (
               <Text type="secondary" style={{ fontSize: 12 }}>{record.description}</Text>
@@ -441,43 +440,72 @@ const WorkflowList: React.FC = () => {
         />
       </Card>
 
-      <Modal
+      <FormModal
         title={t('workflow.list.create')}
         open={createOpen}
+        busy={creating}
+        dirty={createDirty}
+        destroyOnHidden
         onCancel={() => {
-          createRequest.current?.abort();
-          createRequest.current = null;
-          setCreating(false);
+          if (createPending.current) return;
           setCreateOpen(false);
+          setCreateDirty(false);
+          createForm.resetFields();
         }}
-        onOk={() => void handleCreate()}
-        confirmLoading={creating}
+        okButtonProps={{ htmlType: 'submit', form: 'workflow-create' }}
         okText={t('common.create')}
         cancelText={t('common.cancel')}
       >
-        <Form form={createForm} layout="vertical" initialValues={{ template: '' }}>
-          <Form.Item name="name" label={t('workflow.list.col.name')} rules={[{ required: true, message: t('workflow.list.nameRequired') }]}>
-            <Input />
+        <Form
+          form={createForm}
+          name="workflow-create"
+          layout="vertical"
+          disabled={creating}
+          initialValues={{ template: '' }}
+          clearOnDestroy
+          scrollToFirstError={{ focus: true }}
+          onValuesChange={() => setCreateDirty(true)}
+          onFinish={handleCreate}
+        >
+          <Form.Item
+            name="template"
+            label={t('workflow.list.template')}
+            extra={<span aria-live="polite">{selectedTemplate
+              ? t(`workflow.template.${selectedTemplate}.safeDesc`)
+              : t('workflow.list.templateHint')}</span>}
+          >
+            <Radio.Group aria-label={t('workflow.list.template')} style={{ width: '100%' }}>
+              <div className="es-form-grid" style={{ rowGap: 8 }}>
+                <Radio className="es-form-wide" value="">{t('workflow.list.templateNone')}</Radio>
+                {WORKFLOW_TEMPLATES.map(({ id }) => (
+                  <Radio key={id} value={id}>{t(`workflow.template.${id}.safeName`)}</Radio>
+                ))}
+              </div>
+            </Radio.Group>
           </Form.Item>
+          {(selectedTemplate === 'restart' || selectedTemplate === 'aiReview') && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              title={t(selectedTemplate === 'restart'
+                ? 'workflow.template.restart.executionWarning'
+                : 'workflow.template.aiReview.externalInputWarning')}
+            />
+          )}
+          <div className="es-form-grid">
+            <Form.Item name="name" label={t('workflow.list.col.name')} rules={[{ required: true, whitespace: true, message: t('workflow.list.nameRequired') }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item name="category" label={t('workflow.list.col.category')}>
+              <Input />
+            </Form.Item>
+          </div>
           <Form.Item name="description" label={t('workflow.list.description')}>
             <Input.TextArea rows={3} />
           </Form.Item>
-          <Form.Item name="category" label={t('workflow.list.col.category')}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="template" label={t('workflow.list.template')} extra={t('workflow.list.templateHint')}>
-            <Select
-              options={[
-                { value: '', label: t('workflow.list.templateNone') },
-                ...WORKFLOW_TEMPLATES.map((template) => ({
-                  value: template.id,
-                  label: t(`workflow.template.${template.id}.name`),
-                })),
-              ]}
-            />
-          </Form.Item>
         </Form>
-      </Modal>
+      </FormModal>
 
       {triggerTarget && (
         <TriggerModal
@@ -492,25 +520,37 @@ const WorkflowList: React.FC = () => {
       )}
 
       {publishTarget && (
-        <Modal
+        <FormModal
           open={!!publishTarget}
           title={t('workflow.publish.title')}
-          onCancel={closePublish}
+          busy={publishLoading && !!publishTarget.token}
+          onCancel={() => { if (!publishing.current) closePublish(); }}
           width={640}
-          footer={<Space>
-            <Button onClick={closePublish}>{t('common.cancel')}</Button>
-            <Button icon={<ReloadOutlined />} onClick={() => void openPublish({ id: publishTarget.id, name: publishTarget.name } as WorkflowSummary)} loading={publishLoading}>{t('workflow.publish.revalidate')}</Button>
-            <Button type="primary" danger={publishIssues.some((issue) => issue.severity === 'ERROR')} onClick={() => void confirmPublish()} loading={publishLoading} disabled={!publishTarget.token || publishIssues.some((issue) => issue.severity === 'ERROR')}>
-              {t(publishIssues.some((issue) => issue.severity === 'ERROR') ? 'workflow.publish.blocked' : 'workflow.publish.confirm')}
-            </Button>
-          </Space>}
+          cancelText={t('common.cancel')}
+          okText={t(publishErrors.length ? 'workflow.publish.blocked' : 'workflow.publish.confirm')}
+          okButtonProps={{ danger: !!publishErrors.length, disabled: !publishTarget.token || !!publishErrors.length }}
+          onOk={() => void confirmPublish()}
+          footer={(_, { CancelBtn, OkBtn }) => (
+            <>
+              <CancelBtn />
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => void openPublish(publishTarget)}
+                loading={publishLoading && !publishTarget.token}
+                disabled={publishLoading}
+              >
+                {t('workflow.publish.revalidate')}
+              </Button>
+              <OkBtn />
+            </>
+          )}
         >
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
             <Text>{t('workflow.list.col.name')}: <Text strong>{publishTarget.name}</Text></Text>
-            {publishTarget.token && publishIssues.length === 0 && <Alert type="success" showIcon message={t('workflow.publish.noIssues')} />}
-            {publishIssues.some((issue) => issue.severity === 'ERROR') && <Alert type="error" showIcon message={t('workflow.publish.errorCount', { count: publishIssues.filter((issue) => issue.severity === 'ERROR').length })} description={<Text type="secondary">{t('workflow.publish.errorHint')}</Text>} />}
+            {publishTarget.token && publishIssues.length === 0 && <Alert type="success" showIcon title={t('workflow.publish.noIssues')} />}
+            {publishErrors.length > 0 && <Alert type="error" showIcon title={t('workflow.publish.errorCount', { count: publishErrors.length })} description={<Text type="secondary">{t('workflow.publish.errorHint')}</Text>} />}
             <div className="wf-issue-list">
-              {[...publishIssues.filter((issue) => issue.severity === 'ERROR'), ...publishIssues.filter((issue) => issue.severity === 'WARNING')].map((issue, index) => (
+              {[...publishErrors, ...publishIssues.filter((issue) => issue.severity === 'WARNING')].map((issue, index) => (
                 <div key={`${issue.code}-${issue.nodeKey || 'definition'}-${index}`} className={`wf-issue wf-issue-${issue.severity.toLowerCase()}`}>
                    <Space size={8} wrap><Tag color={issue.severity === 'ERROR' ? 'red' : 'orange'}>
                      {t(issue.severity === 'ERROR' ? 'common.error' : 'workflow.run.inspector.warning')}
@@ -520,11 +560,11 @@ const WorkflowList: React.FC = () => {
               ))}
             </div>
           </Space>
-        </Modal>
+        </FormModal>
       )}
 
       {page.content.length === 0 && !loading && (
-        <Alert style={{ marginTop: 16 }} type="info" showIcon message={t('workflow.list.emptyHint')} />
+        <Alert style={{ marginTop: 16 }} type="info" showIcon title={t('workflow.list.emptyHint')} />
       )}
     </PageShell>
   );

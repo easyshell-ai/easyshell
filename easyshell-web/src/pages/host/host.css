@@ -2,6 +2,40 @@
    Host Management — Clean Multi-Facet Filter Bar, Cards & Resource Metrics
    ========================================================================== */
 
+@media (min-width: 768px) {
+  .es-form-grid.host-target-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+}
+
+.host-import-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.host-import-form > .ant-btn {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.host-import-errors {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.host-import-errors :is(th, td) {
+  padding: 8px;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--es-color-border-secondary);
+}
+
+.host-import-errors thead th:first-child { width: 24%; }
+.host-import-errors thead { background: var(--es-color-fill-quaternary); }
+.host-import-errors code { overflow-wrap: anywhere; }
+
 .host-filter-panel {
   display: grid;
   gap: 12px;
