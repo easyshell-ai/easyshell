@@ -49,8 +49,14 @@ public class ExtensionController {
     private record Prepared(Long actor, SkillImportService.Snapshot snapshot) { }
 
     @GetMapping
-    public R<List<ExtensionService.Extension>> list(Authentication auth) {
-        return R.ok(extensions.list(users.requireActive(auth).getId()));
+    public R<List<ExtensionService.Extension>> list(Authentication auth, @RequestParam(defaultValue = "false") boolean summary) {
+        Long actor = users.requireActive(auth).getId();
+        return R.ok(summary ? extensions.summaries(actor) : extensions.list(actor));
+    }
+
+    @GetMapping("/chat-skills")
+    public R<List<ExtensionService.ChatConnection>> chatSkills(Authentication auth) {
+        return R.ok(extensions.chatSkills(users.requireActive(auth).getId()));
     }
 
     @GetMapping("/chat-mcp")

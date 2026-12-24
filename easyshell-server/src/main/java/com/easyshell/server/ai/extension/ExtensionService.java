@@ -10,6 +10,7 @@ import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -123,10 +124,39 @@ public class ExtensionService {
         return query(VISIBLE + " ORDER BY e.kind,e.name,e.id LIMIT 200");
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record SkillSummary(String description, String version) { }
+
+    /** Skip the body and resource values while reading each row. Editors fetch a single pinned snapshot. */
+    public List<Extension> summaries(Long actor) {
+        users.requireActive(actor);
+        return jdbc.query(VISIBLE + " ORDER BY e.kind,e.name,e.id LIMIT 200", (rs, row) -> {
+            if (!"SKILL".equals(rs.getString("kind"))) return extension(rs, rs.getString("definition_json"));
+            try (var reader = rs.getCharacterStream("definition_json")) {
+                return extension(rs, encode(json.readValue(reader, SkillSummary.class)));
+            } catch (java.io.IOException invalid) {
+                throw new BusinessException(500, "EXTENSION_DEFINITION_INVALID");
+            }
+        });
+    }
+
+    public List<ChatConnection> chatSkills(Long actor) {
+        users.requireActive(actor);
+        return jdbc.query("""
+                SELECT e.id,e.name FROM ai_extension e JOIN ai_extension_revision r
+                  ON r.extension_id=e.id AND r.revision=e.revision
+                WHERE e.kind='SKILL' AND e.enabled=TRUE ORDER BY e.name,e.id LIMIT 200
+                """, (rs, row) -> new ChatConnection(rs.getString("id"), rs.getString("name")));
+    }
+
     private List<Extension> query(String sql, Object... args) {
-        return jdbc.query(sql, (rs, row) -> new Extension(rs.getString("id"), rs.getString("kind"),
+        return jdbc.query(sql, (rs, row) -> extension(rs, rs.getString("definition_json")), args);
+    }
+
+    private static Extension extension(java.sql.ResultSet rs, String definition) throws java.sql.SQLException {
+        return new Extension(rs.getString("id"), rs.getString("kind"),
                 rs.getString("name"), rs.getString("source_url"), rs.getBoolean("enabled"),
-                rs.getString("approval_mode"), rs.getLong("revision"), rs.getString("definition_json")), args);
+                rs.getString("approval_mode"), rs.getLong("revision"), definition);
     }
 
     private Extension get(String id) {

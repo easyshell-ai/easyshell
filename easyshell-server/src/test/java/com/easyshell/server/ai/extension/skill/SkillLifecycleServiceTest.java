@@ -173,8 +173,14 @@ class SkillLifecycleServiceTest {
         assertThat(json.readTree(installed.definitionJson())).isEqualTo(json.valueToTree(preview.skill()));
         assertThat(installed.enabled()).isFalse();
         assertThat(installed.approvalMode()).isEqualTo("EACH_CALL");
+        assertThat(registry.chatSkills(READER)).isEmpty();
+        var summary = registry.summaries(ADMIN).get(0);
+        assertThat(summary.revision()).isEqualTo(installed.revision());
+        assertThat(json.readTree(summary.definitionJson())).isEqualTo(json.valueToTree(Map.of("description", "Review", "version", "1")));
+        assertThat(registry.list(ADMIN).get(0).definitionJson()).isEqualTo(installed.definitionJson());
         assertCode(400, () -> registry.updateManualSkill(ADMIN, installed.id(), 1, manual("Edited", "2")));
         registry.setSkillPublished(ADMIN, installed.id(), 1, true);
+        assertThat(registry.chatSkills(READER)).containsExactly(new ExtensionService.ChatConnection(installed.id(), NAME));
         assertThat(registry.loadSkill(READER, installed.id(), SCRIPT)).isEqualTo(CODE);
         verify(imports).preview(SOURCE, NAME);
     }
