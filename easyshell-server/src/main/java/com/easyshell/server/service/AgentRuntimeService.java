@@ -45,6 +45,24 @@ public class AgentRuntimeService {
         return inventory(actor, id).stream().filter(agent -> id.equals(agent.getId())).findFirst();
     }
 
+    // A saved SSH target represents its own unregistered allocation. This is not a
+    // managed binding: standalone installs and registered hosts remain independent.
+    private static final String INVENTORY_FILTER = """
+            WHERE NOT EXISTS (
+                SELECT 1 FROM agent_bootstrap_session s
+                JOIN host_credential c ON c.bootstrap_session_id=s.id
+                  AND OCTET_LENGTH(c.bootstrap_session_id)=OCTET_LENGTH(s.id)
+                  AND CAST(c.bootstrap_session_id AS BINARY(36))=CAST(s.id AS BINARY(36))
+                WHERE a.status=0 AND a.registered_at IS NULL AND a.registered_epoch_ms IS NULL
+                  AND a.last_heartbeat IS NULL AND a.last_heartbeat_epoch_ms IS NULL
+                  AND NULLIF(TRIM(a.agent_version),'') IS NULL
+                  AND s.agent_id=a.id AND s.generation=i.generation
+                  AND OCTET_LENGTH(s.agent_id)=OCTET_LENGTH(a.id)
+                  AND CAST(s.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
+                  AND s.mode='bound' AND s.operation='INSTALL' AND s.status='WAITING'
+            ) ORDER BY a.id
+            """;
+
     private List<Agent> inventory(long actor, String id) {
         if (actor <= 0) return List.of();
         var now = com.easyshell.server.common.time.StorageTime.now();
@@ -66,7 +84,7 @@ public class AgentRuntimeService {
                   AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
                   AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
                 JOIN sys_user u ON u.id=? AND u.status=1
-                """ + (id == null ? " ORDER BY a.id" : " WHERE a.id=?");
+                """ + (id == null ? INVENTORY_FILTER : " WHERE a.id=?");
         var expiresAfter = Timestamp.from(Instant.now());
         return jdbc.query(sql, (row, index) -> {
             var agent = new Agent();

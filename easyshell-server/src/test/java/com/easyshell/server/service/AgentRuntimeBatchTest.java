@@ -22,6 +22,32 @@ class AgentRuntimeBatchTest {
     private final AgentRuntimeService runtime = new AgentRuntimeService(new ObjectMapper(), jdbc);
 
     @Test
+    void onlySavedSshAllocationsAreHiddenUntilRegistration() {
+        jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(7,'operator','hash','USER',1)");
+        var now = Instant.now();
+        for (String id : List.of("saved", "manual", "old-generation", "registered")) {
+            jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,'same-name','0.0.0.0',0)", id);
+            jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,1,1)", id);
+            session(id, id, "WAITING", "bound", now, now.plusSeconds(120));
+        }
+        jdbc.update("UPDATE agent_bootstrap_session SET generation=1");
+        jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='old-generation'");
+        jdbc.update("UPDATE agent SET agent_version='2.0.7' WHERE id='registered'");
+        jdbc.update("""
+                INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status,bootstrap_session_id)
+                SELECT id,22,'root','key','FAILED',id FROM agent WHERE id<>'manual'
+                """);
+        assertThat(runtime.inventory(7L)).extracting(Agent::getId)
+                .containsExactlyInAnyOrder("manual", "old-generation", "registered");
+        assertThat(runtime.detail(7L, "saved")).isPresent();
+        var targets = new com.easyshell.server.service.impl.SavedHostTargets(jdbc, runtime).list();
+        assertThat(targets).filteredOn(t -> "saved".equals(t.getBootstrapSessionId()))
+                .singleElement().satisfies(t -> assertThat(t.getAgentId()).isNull());
+        jdbc.update("UPDATE agent SET registered_at=CURRENT_TIMESTAMP WHERE id='saved'");
+        assertThat(runtime.inventory(7L)).extracting(Agent::getId).contains("saved");
+    }
+
+    @Test
     void inventoryJoinsCurrentAccountAndGenerationInOneReadWithoutReturningStaleSamples() {
         jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(7,'operator','hash','USER',1)");
         var now = com.easyshell.server.common.time.StorageTime.now().minusSeconds(1);
