@@ -308,6 +308,17 @@ class SecurityWorkflowTests(unittest.TestCase):
 
         bundle = self.publish["jobs"]["deploy-bundle"]
         self.assertEqual(bundle["environment"], self.publish["jobs"]["publish"]["environment"])
+        steps = bundle["steps"]
+        smoke_name = "Verify the packaged installer and ownership lifecycle"
+        smoke = named_step(steps, smoke_name)
+        self.assertIn('bash .github/scripts/verify-installer-bundle.sh "$RUNNER_TEMP" "$VERSION"', smoke["run"])
+        self.assertEqual(smoke["env"]["VERSION"], "${{ needs.prepare.outputs.version }}")
+        self.assertNotIn("if", smoke)
+        self.assertNotIn("continue-on-error", smoke)
+        self.assertLess(step_index(steps, "Package release assets"), step_index(steps, smoke_name))
+        for name in ("Upload deployment bundle", "Publish deployment bundle to the GitHub release"):
+            self.assertLess(step_index(steps, smoke_name), step_index(steps, name))
+            self.assertNotIn("if", named_step(steps, name))
         finalize = named_step(bundle["steps"], "Publish deployment bundle to the GitHub release")
         self.assertIn("scripts/release-images.py publish-bundle", finalize["run"])
 
