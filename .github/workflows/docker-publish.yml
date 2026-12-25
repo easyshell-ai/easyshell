@@ -544,6 +544,10 @@ jobs:
           tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
             -C "$RUNNER_TEMP" -cf - easyshell | gzip -n > "$RUNNER_TEMP/easyshell-deploy.tar.gz"
           (cd "$RUNNER_TEMP" && sha256sum easyshell-deploy.tar.gz install.sh > SHA256SUMS)
+      - name: Verify the packaged installer and ownership lifecycle
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: bash .github/scripts/verify-installer-bundle.sh "$RUNNER_TEMP" "$VERSION"
       - name: Upload deployment bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
