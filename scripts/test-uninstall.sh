@@ -147,7 +147,7 @@ fixture() {
   rm -rf -- "$MOCK_ROOT" "$ENGINE" "$STATE_DIR" "$work/bin/easyshell"
   mkdir -p "$ROOT/scripts" "$ENGINE"
   if [[ ${1:-} == system ]]; then printf '%s\n' "$ROOT" > "$SYSTEM_STATE_FILE"; fi
-  cp "$root/scripts/easyshell-cli.sh" "$ROOT/scripts/"
+  cp "$root"/scripts/*.sh "$root/scripts/upgrade_clock.py" "$ROOT/scripts/"
   cp "$root/install.sh" "$ROOT/"
   printf 'COMPOSE_PROJECT_NAME=example\nEASHELL_VERSION=2.0.2\n' > "$ROOT/.env"
   cp "$root/docker-compose.yml" "$ROOT/"
@@ -205,6 +205,12 @@ instance_resources update "$EASHELL_CLI_TARGET" || fail 'scoped legacy update un
 fixture
 for FAULT in query other-root nonce; do refuse_install; done
 printf 'PASS pre-mutation refusal for failed inventory, unlabelled, legacy and foreign projects\n'
+
+fixture
+printf '\n' >> "$ROOT/scripts/upgrade_clock.py"
+attempt failure
+[[ -e $ENGINE/container && -e $ENGINE/volume ]] || fail 'modified upgrade helper allowed removal'
+printf 'PASS tracked clock helper cannot be replaced before uninstall\n'
 
 fixture empty
 FAULT=interrupt

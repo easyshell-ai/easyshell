@@ -140,7 +140,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 script = root / 'install.sh'
 stamp = [script.stat().st_dev, script.stat().st_ino, hashlib.sha256(script.read_bytes()).hexdigest()]
-(root / '.easyshell-ownership.json').write_text(json.dumps({'directory': str(root), 'files': {'install.sh': stamp}}))
+(root / '.easyshell-ownership.json').write_text(json.dumps({'phase': 'installed', 'directory': str(root), 'files': {'install.sh': stamp}}))
 PY
 EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" uninstall --keep-data --yes
 printf '\n' >> "$work/cli-root/install.sh"

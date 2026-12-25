@@ -759,8 +759,28 @@ active_compose() {
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
 
 prepare_install() {
-  instance_resources prepare "$(cli_target)" || die "无法核实项目归属，拒绝安装。" \
+  local recovery=""
+  if [[ -f "$ROOT/.easyshell-ownership.json" && ! -L "$ROOT/.easyshell-ownership.json" \
+        && ! -L "$ROOT/install.sh" && -f "$ROOT/install.sh" ]] \
+      && [[ "$(sha256sum < "$ROOT/install.sh" | cut -d' ' -f1)" == 45ab16867a0ccc1ae959722ceafd4463a43a4bf86da72765bfd68c287712b437 ]] \
+      && python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin).get("phase") != "pending")' < "$ROOT/.easyshell-ownership.json"; then
+    # Recover the two affected bundles without changing the selected application version.
+    recovery=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-resume.XXXXXX")
+    ( PRODUCT_VERSION=2.0.9; download_bundle_to "$recovery" ) || {
+      rm -rf -- "$recovery"
+      die "无法下载修复后的安装包。" "Cannot download the corrected installer."
+    }
+  fi
+  local rc=0
+  EASHELL_RESUME_BUNDLE="$recovery" instance_resources prepare "$(cli_target)" || rc=$?
+  if [[ -n "$recovery" ]]; then rm -rf -- "$recovery"; fi
+  (( rc == 0 )) || die "无法核实项目归属，拒绝安装。" \
     "Cannot verify project ownership; refusing installation. For a legacy installation use the guarded update path."
+  if [[ -n "$recovery" ]]; then
+    PRODUCT_VERSION=$(env_get EASHELL_VERSION)
+    validate_product_version
+    export EASHELL_VERSION="$PRODUCT_VERSION"
+  fi
   COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE" -f "$ROOT/.easyshell-instance.json")
 }
 
@@ -2111,7 +2131,7 @@ def bundle_files(recording=False):
                'mysql84-entrypoint', 'server-entrypoint', 'upgrade-db-app-user', 'upgrade',
                'test-docker-upgrade', 'test-install-os', 'test-install-resume', 'test-release-discovery',
                'test-sandbox-runtime', 'test-sandbox-secrets', 'test-uninstall'}
-    scripts = {s + '.sh' for s in scripts}
+    scripts = {s + '.sh' for s in scripts} | {'upgrade_clock.py'}
     files = {}
     for path in root.iterdir():
         if path == backups or (recording and path == receipt):
@@ -2192,6 +2212,64 @@ def check_names():
         name, key = row.split()
         require(name not in declared['services'] or containers.get(name) == key, 'unattributed container ' + name)
 
+def implicit_mysql_volume(item, actual):
+    # The stock MySQL image created a scratch volume even for the exited SQL client.
+    # Never adopt a user mount, a named project volume or a shared volume.
+    dest = '/var/lib/mysql'
+    name, = [key for key, path in actual.items() if path == dest]
+    config = item['Config']
+    host = item['HostConfig']
+    require(config['Image'] == declared['services']['easyshell-db-user']['image']
+            and config['Image'].startswith('mysql:') and dest in config['Volumes']
+            and re.fullmatch('[a-f0-9]{64}', name) and not host.get('VolumesFrom')
+            and not any(m.get('Target') == dest for m in host.get('Mounts') or [])
+            and not any(dest in bind.split(':') for bind in host.get('Binds') or []), 'MySQL client mount')
+    volume = inspect('volume', name)
+    require(volume['Driver'] == 'local' and not volume.get('Options')
+            and volume['Labels'] == {'com.docker.volume.anonymous': ''}
+            and docker('ps', '-aq', '--no-trunc', '--filter', 'volume=' + name).splitlines() == [item['Id']],
+            'MySQL client scratch volume')
+    return name
+
+def restore_pending_installer():
+    # Only migrate unmodified 2.0.8/9 deployment bundles with a matching pending receipt.
+    version = regular(root / 'VERSION').read_text().strip()
+    require(version in ('2.0.8', '2.0.9') and
+            [line for line in regular(root / '.env').read_text().splitlines() if line.startswith('EASHELL_VERSION=')]
+            == ['EASHELL_VERSION=' + version]
+            and fingerprint(root / 'install.sh')[2] == '45ab16867a0ccc1ae959722ceafd4463a43a4bf86da72765bfd68c287712b437',
+            'original release bundle')
+    fixed = Path(resume) / 'out'
+    require(fingerprint(fixed / 'docker-compose.yml')[2] == '6bc485d99e20250d7bf247380afde94837b388cf9f693bd67e598cca1b7a33c1'
+            and regular(fixed / 'VERSION').read_text().strip() == '2.0.9', 'corrected release bundle')
+    installer = regular(fixed / 'install.sh').read_bytes()
+    corrected = (fixed / 'docker-compose.yml').read_bytes().replace(b'2.0.9', version.encode())
+    original = {'2.0.8': 'f213bafeb8f8e6b2d1f4191e21aea09e8fcd3100d036632ee9fca672165e41f4',
+                '2.0.9': '333150db243699996dadcaf416dcb2b20bf8b8924fac21079968d1f9d75717a7'}
+    current = fingerprint(compose)
+    require(current == saved['compose'] and current[2] == original[version]
+            or compose.read_bytes() == corrected and saved['compose'][2] in (original[version], current[2]),
+            'changed Compose file')
+    bundle_files(recording=True)
+    if scratch:
+        cid = containers['easyshell-db-user']
+        _, item = owned_container(cid)
+        require(item['State']['Status'] == 'exited' and item['State']['ExitCode'] == 0
+                and implicit_mysql_volume(item, {m['Name']: m['Destination'] for m in item['Mounts']
+                                                 if m['Type'] == 'volume'}) == scratch, 'completed database client')
+        docker('rm', '-v', cid)
+    def replace_file(path, content, permissions):
+        with tempfile.NamedTemporaryFile(mode='wb', dir=root, delete=False) as out:
+            out.write(content)
+            os.fchmod(out.fileno(), permissions)
+        os.replace(out.name, path)
+    if compose.read_bytes() != corrected:
+        require(fingerprint(compose) == saved['compose'], 'changed Compose file')
+        replace_file(compose, corrected, 0o644)
+    write_receipt(dict(saved, compose=fingerprint(compose)))
+    replace_file(root / 'install.sh', installer, 0o755)
+    print('Recovered the pending installation; application data and credentials retained.')
+
 def prepare():
     # Use the verified inventory: a failed volume lookup must not be interpreted
     # as a fresh database. Check only services declared by this installation.
@@ -2204,12 +2282,15 @@ def prepare():
         if os.path.lexists(path):
             require(state_bytes(path) == os.fsencode(directory + '\n'), 'conflicting installation records')
     if saved is not None:
-        require(saved['compose'] == fingerprint(compose), 'changed Compose file')
         if saved['phase'] == 'installed' or os.path.lexists(target):
             cli_files(saved)
             require(saved['marker'] == fingerprint(marker), 'changed installation marker')
         else:
             require(saved['cli'] == target, 'pending command path')
+        if resume:
+            restore_pending_installer()
+        else:
+            require(saved['compose'] == fingerprint(compose), 'changed Compose file')
         return
     require(not (container_ids or networks or volumes or os.path.lexists(marker)
                  or os.path.lexists(overlay) or os.path.lexists(target)), 'existing project without ownership proof')
@@ -2316,6 +2397,8 @@ try:
             and set(declared['services']) <= set(services)
             and all(s == spec['container_name'] for s, spec in declared['services'].items()), 'Compose project')
     saved = None
+    resume = os.getenv('EASHELL_RESUME_BUNDLE', '') if mode == 'prepare' else ''
+    scratch = None
     owner = None
     configurations = {str(compose)}
     observed = set()
@@ -2325,6 +2408,7 @@ try:
         require(all(saved[k] == v for k, v in instance.items()), 'installation identity')
         require(saved['phase'] == 'installed' or (saved['phase'] == 'pending' and mode in ('prepare', 'stage', 'record')),
                 'unfinished installation; rerun install')
+        require(not resume or saved['phase'] == 'pending', 'pending installation')
         owner = saved['owner']
         require(re.fullmatch('[a-f0-9]{48}', owner) and saved['overlay'] == fingerprint(overlay)
                 and json.loads(overlay.read_text()) == owner_config(owner), 'instance labels')
@@ -2366,6 +2450,10 @@ try:
         expected = {declared['volumes'][m['source']]['name']: m['target']
                     for m in spec.get('volumes', []) if m['type'] == 'volume'}
         actual = {m['Name']: m['Destination'] for m in item['Mounts'] if m['Type'] == 'volume'}
+        if (service == 'easyshell-db-user' and '/var/lib/mysql' in actual.values()
+                and (resume or saved is None and mode in ('legacy', 'update', 'lifecycle'))):
+            scratch = implicit_mysql_volume(item, actual)
+            del actual[scratch]
         if mode == 'legacy' or (mode in ('update', 'lifecycle') and saved is None):
             # The refreshed bundle may introduce new mounts for a future
             # recreation. The updater used the old project's Compose file.

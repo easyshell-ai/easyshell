@@ -4,7 +4,6 @@
 set -eu
 
 PROGRAM=easyshell
-COMMANDS="install update upgrade start stop restart status logs url token uninstall version help"
 
 find_dir() {
   if [ -n "${EASHELL_DIR:-}" ]; then
@@ -265,7 +264,10 @@ saved = json.loads((root / '.easyshell-ownership.json').read_text())
 script = root / 'install.sh'
 st = script.stat()
 stamp = [st.st_dev, st.st_ino, hashlib.sha256(script.read_bytes()).hexdigest()]
-if saved['directory'] != str(root) or saved['files']['install.sh'] != stamp:
+if not isinstance(saved, dict) or saved.get('phase') != 'installed':
+    sys.exit('Incomplete installation; review installation records before uninstalling.')
+if (saved.get('directory') != str(root) or not isinstance(saved.get('files'), dict)
+        or saved['files'].get('install.sh') != stamp):
     sys.exit('Unverified installer; review installation records.')
 PY
     export EASHELL_UNINSTALL_DIR="$dir"

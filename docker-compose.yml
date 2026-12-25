@@ -92,6 +92,9 @@ services:
     image: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
     container_name: easyshell-db-user
     entrypoint: ["/bin/sh", "/scripts/upgrade-db-app-user.sh"]
+    # The client shares no database files. Mask the image's implicit data volume.
+    tmpfs:
+      - /var/lib/mysql:rw,noexec,nosuid,nodev,size=1m
     environment:
       MYSQL_HOST: easyshell-mysql
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
