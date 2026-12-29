@@ -369,7 +369,7 @@ class AiOpsRepairIntegrationTest {
         assertThat(jdbc.queryForList("""
                 SELECT result FROM audit_log WHERE resource_id=? AND action IN
                     ('DISPATCH_CONFIRMATION_APPROVE','DISPATCH_CONFIRMATION_AUTO_APPROVE')
-                """, String.class, pending)).containsExactly("failure");
+                """, String.class, pending)).containsExactly("failed");
         assertThat(sent).isEmpty();
         assertThat(jdbc.update("UPDATE ai_chat_continuation SET payload_version=? WHERE id=?", payload.payloadVersion(), wait)).isOne();
         approvals.confirmForOpsPlan(pending, actor);

@@ -450,7 +450,9 @@ class AiOpsRules {
     private CollectorTrial trialProjection(PlanRow plan, RuleRow row, List<InstanceState> visible,
                                           CollectorAuthorization authorization,
                                           boolean completeScope, LocalDateTime now) {
-        if (row.deleted() || !plan.enabled()) return null;
+        if (row.deleted()) return null;
+        // A pause suspends enabled rules, but pending draft approvals still expire with the plan revision.
+        if (!plan.enabled()) return row.enabled() ? null : authorization.blocked();
         if (!authorization.permitsTrial()) return authorization.blocked();
         var paused = visible.stream().filter(state -> !state.probeEnabled()).toList();
         // Once enabled, the probe version changes and regular readings no longer describe the draft trial.

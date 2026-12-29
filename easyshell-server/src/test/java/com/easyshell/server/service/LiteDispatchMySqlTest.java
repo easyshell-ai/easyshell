@@ -159,12 +159,12 @@ class LiteDispatchMySqlTest {
                 assertEquals(403, confirm(tasks, pending.getId(), 102L));
                 assertEquals(0, sends.get());
                 assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='DISPATCH_CONFIRMATION_APPROVE' "
-                        + "AND user_id=102 AND username='bob' AND result='failure'", Integer.class));
+                        + "AND user_id=102 AND username='bob' AND result='failed'", Integer.class));
                 var results = race(() -> confirm(tasks, pending.getId(), 101L), () -> confirm(tasks, pending.getId(), 101L));
                 assertEquals(1, Collections.frequency(results, 200)); assertEquals(1, Collections.frequency(results, 409));
                 awaitSends(sends, 1);
                 assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE resource_id=? "
-                        + "AND action='DISPATCH_CONFIRMATION_APPROVE' AND user_id=101 AND username='alice' AND result='failure'",
+                        + "AND action='DISPATCH_CONFIRMATION_APPROVE' AND user_id=101 AND username='alice' AND result='failed'",
                         Integer.class, pending.getId()));
                 String actual = jdbc.queryForObject("SELECT dispatched_task_id FROM dispatch_confirmation WHERE pending_task_id=?", String.class, pending.getId());
                 assertNotNull(actual);

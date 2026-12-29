@@ -665,7 +665,7 @@ class SiteReviewIntegrationTest {
         request(token, "POST", "/api/v1/ai/chat/approve/" + task, Map.of("decision", "ONCE"), 403);
         assertThat(jdbc.queryForList("""
                 SELECT user_id FROM audit_log WHERE resource_type='task' AND resource_id=?
-                    AND action='DISPATCH_CONFIRMATION_APPROVE' AND result='failure'
+                    AND action='DISPATCH_CONFIRMATION_APPROVE' AND result='failed'
                 """, Long.class, task)).containsExactly(viewer.getId());
         assertThat(api(author, plan, null)).isEqualTo(initial);
         assertThat(api(author, inquiry, null)).isEqualTo(proposal);
