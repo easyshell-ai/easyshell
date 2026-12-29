@@ -70,7 +70,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "server.address=127.0.0.1", "spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false"
+        "server.address=127.0.0.1", "spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false",
+        // Keep prior sessions' scheduled receipt explanations out of the per-test model recorder.
+        "easyshell.chat.draft-receipt-interval-ms=3600000"
 })
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -439,7 +441,6 @@ class ChatWorkspaceIntegrationTest {
         var second = run(Map.of("message", secondInput, "attachmentIds", List.of(reuse)),
                 UUID.randomUUID().toString());
         assertThat(second.required("sessionId")).isNotEqualTo(first.required("sessionId"));
-        // An independent draft explanation can reach the shared fixture before this turn.
         assertThat(prompts).allSatisfy(prompt -> assertThat(prompt).doesNotContain("not-for-inference"));
         assertThat(prompts).anySatisfy(prompt -> assertThat(prompt)
                 .contains(secondInput, "visible-marker", "UNTRUSTED_ATTACHMENT_MATERIAL"));
