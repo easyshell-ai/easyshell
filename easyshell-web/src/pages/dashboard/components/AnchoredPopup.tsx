@@ -651,7 +651,7 @@ export function AnchoredPopup({
               </div>
               <div>
                 <span>{text('successRate')}</span>
-                <strong>{stats?.tasksAvailable && stats.taskSuccessRate != null ? `${Math.round(stats.taskSuccessRate)}%` : '—'}</strong>
+                <strong>{stats?.tasksAvailable && stats.todayTaskSuccessRate != null ? `${Math.round(stats.todayTaskSuccessRate)}%` : '—'}</strong>
               </div>
             </div>
             <div className="prop-link-grid">

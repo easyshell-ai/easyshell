@@ -281,7 +281,7 @@ export function InspectorDrawer({
               </div>
               <div>
                 <span>{text('successRate')}</span>
-                <strong>{stats.taskSuccessRate == null ? '—' : `${Number(stats.taskSuccessRate.toFixed(1))}%`}</strong>
+                <strong>{stats.todayTaskSuccessRate == null ? '—' : `${Number(stats.todayTaskSuccessRate.toFixed(1))}%`}</strong>
               </div>
               <div>
                 <span>{text('scriptsCount')}</span>

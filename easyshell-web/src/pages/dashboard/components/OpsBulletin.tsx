@@ -55,6 +55,8 @@ export function OpsBulletin({
   text,
 }: OpsBulletinProps) {
   const [taskFilter, setTaskFilter] = useState<'all' | 'running' | 'failed'>('all');
+  const todayRate = missionStats?.todayTaskSuccessRate;
+  const rateLabel = todayRate == null ? null : `${Number(todayRate.toFixed(1))}%`;
 
   const taskMoment = (value: string) => {
     const parsed = Date.parse(value);
@@ -135,8 +137,8 @@ export function OpsBulletin({
               </Button>
             </span>
           )}
-          {missionStats && recentTasks && missionStats.taskSuccessRate != null && (
-            <span className="studio-bulletin-bar-rate">{Number(missionStats.taskSuccessRate.toFixed(1))}%</span>
+          {recentTasks && rateLabel && (
+            <span className="studio-bulletin-bar-rate">{rateLabel}</span>
           )}
           <a className="studio-bulletin-all" href="/task">
             <span>{text('allEvents')}</span>
@@ -172,7 +174,7 @@ export function OpsBulletin({
               <span>{text('todayMissions')}: <strong>{missionStats.todayTasks ?? '—'}</strong></span>
               <span>
                 {text('successRate')}:{' '}
-                <strong>{missionStats.taskSuccessRate == null ? '—' : `${Number(missionStats.taskSuccessRate.toFixed(1))}%`}</strong>
+                <strong>{rateLabel ?? '—'}</strong>
               </span>
             </div>
           )}

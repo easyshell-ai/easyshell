@@ -145,14 +145,15 @@ describe('office dashboard', () => {
   it('retries task activity after a stats failure and renders the live mission feed', async () => {
     vi.mocked(getDashboardStats)
       .mockRejectedValueOnce(new Error('Stats unavailable'))
-      .mockResolvedValueOnce(response({ tasksAvailable: true, todayTasks: 3, taskSuccessRate: 67.5, recentTasks: [{ id: 't1', name: 'Restored mission', status: 1, createdAt: new Date().toISOString() }] }) as never);
+      .mockResolvedValueOnce(response({ tasksAvailable: true, todayTasks: 3, taskSuccessRate: 75, todayTaskSuccessRate: 50, recentTasks: [{ id: 't1', name: 'Restored mission', status: 1, createdAt: new Date().toISOString() }] }) as never);
     mount();
     const card = await screen.findByTestId('recent-tasks-card');
     await waitFor(() => expect(within(card).getByText('office.eventsFailed')).toBeTruthy());
     fireEvent.click(within(card).getByTestId('task-activity-retry'));
     expect(await screen.findByRole('link', { name: 'Restored mission' })).toBeTruthy();
     expect(within(card).getByText('office.taskRunning')).toBeTruthy();
-    expect(within(card).getByText('67.5%')).toBeTruthy();
+    expect(within(card).getByText('50%')).toBeTruthy();
+    expect(within(card).queryByText('75%')).toBeNull();
     expect(within(card).queryByText('office.eventsFailed')).toBeNull();
     expect(getDashboardStats).toHaveBeenCalledTimes(2);
   });

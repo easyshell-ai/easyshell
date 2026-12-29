@@ -658,7 +658,7 @@ function drawBossOfficeRoom(
   ctx.font = '600 7.5px ui-monospace, monospace';
   const taskLine =
     stats?.tasksAvailable && stats.todayTasks != null
-      ? `TASKS ${stats.todayTasks} · OK ${stats.taskSuccessRate != null ? `${Math.round(stats.taskSuccessRate)}%` : '—'}`
+      ? `TASKS ${stats.todayTasks} · OK ${stats.todayTaskSuccessRate != null ? `${Math.round(stats.todayTaskSuccessRate)}%` : '—'}`
       : 'SYNC LIVE · 10S';
   ctx.fillText(taskLine, wallX + 10, wallY + wallH - 8);
   ctx.restore();
