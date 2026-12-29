@@ -37,6 +37,7 @@ class HostSecurityPdfRendererTest {
         assertThat(sha256(pdf)).hasSize(64);
         try (PDDocument document = PDDocument.load(new ByteArrayInputStream(pdf))) {
             String text = new PDFTextStripper().getText(document);
+            assertThat(text.lines().map(String::strip).toList()).anyMatch(line -> line.startsWith("host-a"));
             assertThat(text).contains("EasyShell 主机安全报告")
                     .contains("扫描 #42")
                     .contains("一、执行摘要")

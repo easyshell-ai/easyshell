@@ -41,7 +41,7 @@ import java.util.Map;
 @Component
 public class HostSecurityReportSnapshotBuilder {
     /** Renderer identity is stored even if rendering later fails; retry never changes it. */
-    public static final String RENDERER_VERSION = "h4-pdfbox-2.0.37-2";
+    public static final String RENDERER_VERSION = "h4-pdfbox-2.0.37-3";
     public static final int SCHEMA_VERSION = 1;
 
     static final int MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;

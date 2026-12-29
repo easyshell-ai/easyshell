@@ -619,7 +619,13 @@ public class HostSecurityPdfRenderer {
         }
 
         void bullet(String text, float size, float indent) throws IOException {
-            paragraph("• " + blankIfNull(text, ""), size, indent);
+            if (text == null || text.isBlank()) return;
+            ensure(size + 2);
+            // Draw the marker independently of the report font's glyph coverage.
+            float side = size * 0.28f;
+            content.addRect(MARGIN + indent, y + size * 0.2f, side, side);
+            content.fill();
+            paragraph(text.stripLeading(), size, indent + size * 0.8f);
         }
 
         void findingTitle(int index, String severity, String title) throws IOException {
