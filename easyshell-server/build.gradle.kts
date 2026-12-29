@@ -146,7 +146,8 @@ tasks.withType<Test> {
     // Short-lived test workers spend more time optimizing Spring startup than reusing it.
     // Leave the opt-in latency benchmark on the production JVM compilation policy.
     if (System.getenv("EASYSHELL_CHAT_DELIVERY_PERF") != "1") {
-        jvmArgs("-XX:TieredStopAtLevel=1")
+        // JDK 17 defaults to 48 MiB with C1 alone, which can starve method-handle intrinsics.
+        jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=128m")
     }
     // H2 creates a fresh JDK compiler file manager for every inline trigger. Only
     // javac needs this smaller lookup path; the test runtime keeps its full classpath.
