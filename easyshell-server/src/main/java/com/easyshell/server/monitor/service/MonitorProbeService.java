@@ -275,10 +275,19 @@ public class MonitorProbeService {
         retire(requireManaged(locked(id)));
     }
 
+    @Transactional
+    public void suspendManaged(Long id) {
+        stop(requireManaged(activeLocked(id)));
+    }
+
     private void retire(MonitorProbe probe) {
         if (probe.getRetiredAt() != null) return;
-        changes.requireUnshared(probe);
         probe.setRetiredAt(LocalDateTime.now());
+        stop(probe);
+    }
+
+    private void stop(MonitorProbe probe) {
+        changes.requireUnshared(probe);
         probe.setEnabled(false);
         probe.setNextRunAt(null);
         probe.setAlertState(null);

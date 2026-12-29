@@ -509,7 +509,7 @@ class AiOpsPipelineTest {
     }
 
     @Test
-    void batchSwitchRetiresManagedHostsAndRestoresOnlyCurrentInstancesWithoutChangingWakeConsent() {
+    void batchSwitchSuspendsManagedHostsAndRestoresOnlyCurrentInstancesWithoutChangingWakeConsent() {
         var plan = managedPlan();
         var commands = new MonitorTriggerCommands(store, targets);
         tx.executeWithoutResult(s -> commands.wake(ACTOR, plan.id(), plan.wakeVersion(), false));
@@ -517,13 +517,17 @@ class AiOpsPipelineTest {
         assertThat(rule.instances()).hasSize(2);
         var current = api.plan(plan.id(), USER).getData();
         var paused = tx.execute(s -> api.setEnabled(new PlanSwitch(false, List.of(revision(current))), USER).getData().get(0));
-        for (var instance : rule.instances()) verify(monitor).retireManaged(instance.probeId());
+        for (var instance : rule.instances()) verify(monitor).suspendManaged(instance.probeId());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_rule_instance WHERE status='ACTIVE'", Integer.class)).isZero();
+        jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='b'");
         var resumed = tx.execute(s -> api.setEnabled(new PlanSwitch(true, List.of(revision(paused))), USER).getData().get(0));
         assertThat(resumed.wakeEnabled()).isFalse();
         assertThat(resumed.wakeVersion()).isEqualTo(current.wakeVersion());
-        assertThat(api.rule(plan.id(), rule.id(), USER).getData().instances()).extracting(Instance::agentId)
-                .containsExactlyInAnyOrder("a", "b");
+        var instances = api.rule(plan.id(), rule.id(), USER).getData().instances();
+        assertThat(instances).extracting(Instance::agentId).containsExactly("a", "b");
+        assertThat(instances.get(0).probeId()).isEqualTo(rule.instances().get(0).probeId());
+        assertThat(instances.get(1).probeId()).isNotEqualTo(rule.instances().get(1).probeId());
+        verify(monitor).retireManaged(rule.instances().get(1).probeId());
     }
 
     @Test

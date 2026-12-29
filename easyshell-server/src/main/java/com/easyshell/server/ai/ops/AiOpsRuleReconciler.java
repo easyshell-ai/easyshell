@@ -97,10 +97,11 @@ class AiOpsRuleReconciler {
     private void apply(PlanRow plan) {
         Map<String, Long> hosts = Map.of();
         String error = null;
+        boolean paused = !plan.enabled() && !plan.deleted();
         boolean active = plan.enabled() && targets.actorActive(plan.actorId());
         if (plan.enabled() && !active) {
             error = "AI_OPS_ACTOR_INACTIVE";
-        } else if (active) {
+        } else if (active || paused) {
             try {
                 hosts = targets.generations(plan.definition(), plan.actorId());
             } catch (BusinessException limit) {
@@ -117,7 +118,7 @@ class AiOpsRuleReconciler {
         if (!rules.isEmpty()) {
             var instances = store.reconciliationInstances(plan.id(), hosts.keySet());
             var replaced = replacedMembers(plan.id(), membership);
-            var trials = validTrials(rules, instances);
+            var trials = active ? validTrials(rules, instances) : Set.<Long>of();
             for (RuleRow rule : rules) {
                 reconcileRule(plan, rule, hosts, instances.getOrDefault(rule.id(), Map.of()), retirements, replaced, trials);
             }
@@ -189,8 +190,16 @@ class AiOpsRuleReconciler {
             if (departed || !desired.containsKey(instance.agentId())) {
                 retire(plan, rule.id(), instance);
                 retirements.add(new Retirement(instance, departed));
+            } else if (!plan.enabled() && "ACTIVE".equals(instance.status())) {
+                // Preserve identity and the fact that this instance already passed its trial.
+                // Stopping the probe advances its version, fencing outstanding samples.
+                monitors.getObject().suspendManaged(instance.probeId());
+                store.jdbc.update("""
+                        UPDATE ai_ops_rule_instance SET status='SUSPENDED' WHERE rule_id=? AND agent_id=?
+                        """, rule.id(), instance.agentId());
             }
         }
+        if (!plan.enabled()) return;
         for (var target : desired.entrySet()) {
             Instance instance = existing.get(target.getKey());
             syncInstance(plan, rule, target.getKey(), target.getValue(), instance, retirements, replaced, trials);
@@ -211,6 +220,7 @@ class AiOpsRuleReconciler {
                 || replaced.contains(old.probeId());
         boolean custom = AiOpsCollectors.custom(rule.definition());
         boolean enabled = rule.enabled() && (!custom || !create && ("ACTIVE".equals(old.status())
+                || "SUSPENDED".equals(old.status()) && old.ruleVersion() == rule.probeRevision()
                 || trials.contains(old.probeId())));
         String status = enabled ? "ACTIVE" : "PAUSED";
         if (!create && old.ruleVersion() == rule.probeRevision() && status.equals(old.status())) return;

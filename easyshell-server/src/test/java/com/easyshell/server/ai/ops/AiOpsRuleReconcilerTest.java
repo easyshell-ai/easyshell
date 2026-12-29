@@ -599,6 +599,35 @@ class AiOpsRuleReconcilerTest {
         assertThat(approvals.permits(collector, RiskLevel.MEDIUM)).isFalse();
         assertThat(approvals.needsApprovalBeforeTrial(plan, rule)).isTrue();
         approval.setTargetsJson(store.json(scope));
+        var enabled = new AiOpsModels.RuleInput(input.name(), input.collector(), input.comparator(),
+                input.threshold(), input.intervalSeconds(), input.timeoutSeconds(), true, null, null, null,
+                input.scriptContent(), input.metricUnit());
+        jdbc.update("UPDATE ai_ops_rule SET enabled=TRUE,definition_json=? WHERE id=?", store.json(enabled), rule.id());
+        jdbc.update("UPDATE ai_ops_rule_instance SET status='ACTIVE' WHERE rule_id=?", rule.id());
+        jdbc.update("UPDATE monitor_probe SET enabled=TRUE,script_content=? WHERE id=?", script, probe);
+        doAnswer(call -> jdbc.update("UPDATE monitor_probe SET enabled=FALSE,version=version+1 WHERE id=?", probe))
+                .when(monitors).suspendManaged(probe);
+        when(monitors.updateManaged(eq(probe), any())).thenAnswer(call -> {
+            MonitorProbeService.ProbeInput config = call.getArgument(1);
+            jdbc.update("UPDATE monitor_probe SET enabled=?,version=version+1 WHERE id=?", config.enabled(), probe);
+            return collector;
+        });
+        var access = new AiOpsManagedProbeAccess(store, targets);
+        switchPlan(plan, false);
+        assertThat(access.permits(probe, 1, OWNER, "worker", 7)).isFalse();
+        assertThat(approvals.permits(collector, RiskLevel.MEDIUM)).isFalse();
+        switchPlan(plan, true);
+        var resumed = store.plan(plan.id(), false);
+        var current = store.rule(plan.id(), rule.id());
+        assertThat(access.permits(probe, 0, OWNER, "worker", 7)).isFalse();
+        assertThat(access.permits(probe, 2, OWNER, "worker", 7)).isTrue();
+        assertThat(approvals.permits(collector, RiskLevel.MEDIUM)).isTrue();
+        assertThat(approvals.permits(collector, RiskLevel.HIGH)).isFalse();
+        var activity = AiOpsRuleActivity.evaluate(approvals, resumed, current, Map.of("worker", 7L),
+                store.ruleInstanceStates(resumed, rule.id()), now(), null);
+        assertThat(activity.authorization().status()).isEqualTo("approved");
+        assertThat(activity.current()).singleElement().matches(activity::active);
+        verify(monitors, never()).retireManaged(probe);
         rejoin();
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> approvals.confirm(approval, OWNER)))
                 .hasMessage("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
@@ -613,6 +642,14 @@ class AiOpsRuleReconcilerTest {
         assertThat(approvals.grants(plan, rule)).singleElement().satisfies(grant -> {
             assertThat(grant.probeId()).isNotEqualTo(probe);
             assertThat(grant.generation()).isEqualTo(7);
+        });
+    }
+
+    private void switchPlan(AiOpsStore.PlanRow plan, boolean enabled) {
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE ai_ops_plan SET enabled=?,definition_json=?,version=version+1 WHERE id=?",
+                    enabled, store.json(plan.definition().withEnabled(enabled)), plan.id());
+            reconciler.reconcile(plan.id());
         });
     }
 
