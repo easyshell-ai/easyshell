@@ -167,6 +167,15 @@ public class Agent extends BaseEntity {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private Boolean connected;
 
+    /** A live transport observation takes precedence over a stale heartbeat on inventory reads. */
+    public Integer getStatus() {
+        return observedStatus(status, connected);
+    }
+
+    public static Integer observedStatus(Integer heartbeat, Boolean connected) {
+        return Boolean.FALSE.equals(connected) ? Integer.valueOf(0) : heartbeat;
+    }
+
     /** DELETING while a managed uninstall ticket is still being finalized. */
     @Column(name = "lifecycle_state", length = 32)
     private String lifecycleState;

@@ -496,7 +496,7 @@ export function AnchoredPopup({
                   today: stats.todayTasks,
                   success: stats.todaySuccessTasks ?? 0,
                   failed: stats.todayFailedTasks ?? 0,
-                  rate: stats.taskSuccessRate == null ? '—' : Number(stats.taskSuccessRate.toFixed(1)),
+                  rate: stats.todayTaskSuccessRate == null ? '—' : Number(stats.todayTaskSuccessRate.toFixed(1)),
                 })}
               </p>
             )}

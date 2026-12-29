@@ -77,7 +77,6 @@ export default function DashboardOverview({
   const unresolved = securityOverview?.unresolvedFindings ?? 0;
   const severity = securityOverview?.bySeverity ?? {};
   const severityTotal = Object.values(severity).reduce((sum, value) => sum + value, 0) || 1;
-  const taskTotal = (stats?.todaySuccessTasks ?? 0) + (stats?.todayFailedTasks ?? 0);
 
   const clusterByHost = new Map<string, string>();
   for (const cluster of clusters) {
@@ -126,7 +125,8 @@ export default function DashboardOverview({
     {
       key: 'success', label: t('dashboard.charts.successRate'),
       value: successRate == null ? '—' : `${successRate.toFixed(1)}%`,
-      sub: taskTotal ? `${stats?.todaySuccessTasks ?? 0} / ${taskTotal}` : t('dashboard.charts.noTaskData'),
+      sub: stats?.terminalTasks && stats.successfulTasks != null
+        ? `${stats.successfulTasks} / ${stats.terminalTasks}` : t('dashboard.charts.noTaskData'),
       icon: <CheckCircleOutlined />, tone: successRate != null && successRate < 80 ? 'warning' : 'success',
     },
     {
@@ -230,7 +230,7 @@ export default function DashboardOverview({
           <div className="dash-task-summary">
             <div data-tone="success"><span>{t('dashboard.charts.success')}</span><b>{stats?.todaySuccessTasks ?? 0}</b></div>
             <div data-tone="error"><span>{t('dashboard.charts.failed')}</span><b>{stats?.todayFailedTasks ?? 0}</b></div>
-            <div data-tone="muted"><span>{t('dashboard.charts.successRate')}</span><b>{successRate == null ? '—' : `${successRate.toFixed(1)}%`}</b></div>
+            <div data-tone="muted"><span>{t('dashboard.charts.successRate')}</span><b>{stats?.todayTaskSuccessRate == null ? '—' : `${stats.todayTaskSuccessRate.toFixed(1)}%`}</b></div>
           </div>
           {statsError ? <Typography.Text type="warning">{t('dashboard.charts.statsUnavailable')}</Typography.Text>
             : recentTasks.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('dashboard.charts.noTasks')} /> : (

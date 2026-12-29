@@ -31,6 +31,14 @@ function show(snapshot: DashboardStats | null, hosts = [host], statsError = fals
 afterEach(cleanup);
 
 describe('DashboardOverview measurements', () => {
+  it('uses the same execution window as the rate even when today has different outcomes', () => {
+    show({ ...stats, todaySuccessTasks: 2, todayFailedTasks: 1, todayTaskSuccessRate: 200 / 3,
+      taskSuccessRate: 75, successfulTasks: 6, terminalTasks: 8 });
+    expect(screen.getByText('66.7%')).toBeTruthy();
+    expect(screen.getByText('75.0%')).toBeTruthy();
+    expect(screen.getByText('6 / 8')).toBeTruthy();
+  });
+
   it('never applies earlier generation measurements to the new host card', () => {
     show({ ...stats, onlineAgentDetails: [host] }, [{ ...host, generation: 5 }]);
     expect(within(screen.getByTestId('dash-host-card-slow')).getAllByText('—')).toHaveLength(3);

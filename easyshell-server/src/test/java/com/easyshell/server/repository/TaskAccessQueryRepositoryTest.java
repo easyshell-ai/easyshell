@@ -130,18 +130,30 @@ class TaskAccessQueryRepositoryTest extends MigratedH2TestSupport {
     @Test
     void aggregatesAndRecentRowsUseTheSameVisiblePopulation() {
         assertThat(reads.stats(42, DAY)).isEqualTo(new TaskAccessQueryRepository.TaskStats(
-                4, 0, 0, 2, 0, 1, 0, 1, 0, 3, 200.0 / 3));
+                4, 0, 0, 2, 0, 1, 0, 1, 0, 3));
         assertThat(reads.stats(41, DAY)).isEqualTo(new TaskAccessQueryRepository.TaskStats(
-                7, 1, 0, 2, 0, 1, 1, 2, 0, 6, 50));
+                5, 0, 0, 2, 0, 1, 0, 2, 0, 4));
         var dashboard = reads.dashboard(42, DAY);
-        assertThat(dashboard.total()).isEqualTo(4);
-        assertThat(dashboard.today()).isEqualTo(3);
-        assertThat(dashboard.todaySucceeded()).isOne();
-        assertThat(dashboard.todayFailed()).isOne();
-        assertThat(dashboard.successRate()).isEqualTo(50);
+        assertThat(dashboard.stats()).isEqualTo(reads.stats(42, DAY));
+        assertThat(dashboard.today().success()).isOne();
+        assertThat(dashboard.today().failed()).isOne();
+        assertThat(dashboard.today().successRate()).isEqualTo(50);
+        assertThat(dashboard.stats().successRate()).isEqualTo(200.0 / 3);
         assertThat(dashboard.recent()).extracting(Task::getId).containsExactly("bob-pending", "failed", "actual", "old");
         assertThat(dashboard.recent()).allMatch(task -> task.getScriptContent() == null);
-        assertThat(reads.dashboard(41, DAY).total()).isEqualTo(7);
+        assertThat(reads.dashboard(41, DAY).stats().total()).isEqualTo(5);
+        assertThat(reads.page(41, null, 0, 10).getTotalElements()).isEqualTo(7);
+    }
+
+    @Test
+    void terminalRateIncludesPartialAndCancelledExecutionsButNotOpenWorkOrApprovalRows() {
+        task("partial", 41L, 3, 7);
+        task("cancelled", 41L, 5, 8);
+        task("running", 41L, 1, 9);
+        var stats = reads.dashboard(41, DAY).stats();
+        assertThat(stats.terminal()).isEqualTo(5);
+        assertThat(stats.successRate()).isEqualTo(40);
+        assertThat(stats).isEqualTo(reads.stats(41, DAY));
     }
 
     @Test

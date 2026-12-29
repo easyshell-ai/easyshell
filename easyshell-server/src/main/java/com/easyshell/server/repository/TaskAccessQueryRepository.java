@@ -37,8 +37,8 @@ public class TaskAccessQueryRepository {
             """;
 
     // Execution history is shared independently of current hosts and generations.
-    private static final String ACCESS = " JOIN sys_user u ON u.id = :actor "
-            + "AND u.status = 1 WHERE (t.created_by = u.id OR (" + EXECUTION + ")) ";
+    private static final String ACTOR = " JOIN sys_user u ON u.id = :actor AND u.status = 1 WHERE ";
+    private static final String ACCESS = ACTOR + "(t.created_by = u.id OR (" + EXECUTION + ")) ";
     private static final String VISIBLE = " FROM task t" + ACCESS;
 
     /**
@@ -77,23 +77,16 @@ public class TaskAccessQueryRepository {
                 .setParameter("task", taskId).getResultList();
     }
 
-    public record Dashboard(long total, long today, long todaySucceeded, long todayFailed,
-                            double successRate, List<Task> recent) { }
+    // Decided requests remain readable in history, but are neither queued nor cancelled executions.
+    private static final String COUNTED = " FROM task t" + ACTOR + "((t.created_by=u.id AND t.status=6) OR (" + EXECUTION + ")) ";
 
-    private static final String DASHBOARD_SELECT = "SELECT COUNT(*), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end THEN 1 ELSE 0 END),0), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end AND t.status = 2 THEN 1 ELSE 0 END),0), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end AND t.status = 4 THEN 1 ELSE 0 END),0), "
-            + "COALESCE(SUM(CASE WHEN t.status = 2 THEN 1 ELSE 0 END),0)" + VISIBLE;
+    public record Dashboard(TaskStats stats, TaskStats today, List<Task> recent) { }
 
-    /** Exactly the task-list visibility policy, with database-side bounded aggregation. */
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Dashboard dashboard(long actor, Day day) {
-        Object[] row = (Object[]) bind(em.createNativeQuery(DASHBOARD_SELECT), actor)
-                .setParameter("day", day.start()).setParameter("end", day.end()).getSingleResult();
-        long total = ((Number) row[0]).longValue();
-        List<Task> tasks = bind(em.createNativeQuery("SELECT t.*" + VISIBLE
+        var counts = aggregate(actor, day);
+        List<Task> tasks = bind(em.createNativeQuery("SELECT t.*" + COUNTED
                 + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor).setMaxResults(10).getResultList();
         // Dashboard only needs a summary; do not serialize scripts or dispatch evidence.
         List<Task> summaries = tasks.stream().map(task -> {
@@ -104,39 +97,45 @@ public class TaskAccessQueryRepository {
             summary.setCreatedAt(task.getCreatedAt());
             return summary;
         }).toList();
-        return new Dashboard(total, ((Number) row[1]).longValue(), ((Number) row[2]).longValue(),
-                ((Number) row[3]).longValue(), total == 0 ? 0 : ((Number) row[4]).doubleValue() * 100 / total,
-                summaries);
+        return new Dashboard(counts.stats(), counts.today(), summaries);
     }
 
     public record TaskStats(long total, long pending, long running, long success, long partial,
                             long failed, long cancelled, long pendingApproval, long unknown,
-                            long today, double successRate) { }
+                            long today) {
+        public long terminal() { return success + partial + failed + cancelled; }
 
-    /** Same visibility boundary as the task list, aggregated in the database. */
-    @SuppressWarnings("unchecked")
+        @com.fasterxml.jackson.annotation.JsonProperty("successRate")
+        public double successRate() { return terminal() == 0 ? 0 : success * 100.0 / terminal(); }
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TaskStats stats(long actor, Day day) {
-        Object[] row = (Object[]) bind(em.createNativeQuery(
-                "SELECT COUNT(*), "
-                + "COALESCE(SUM(CASE WHEN t.status = 0 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 1 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 2 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 3 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 4 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 5 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 6 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.status = 7 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end THEN 1 ELSE 0 END),0)"
-                + VISIBLE), actor).setParameter("day", day.start()).setParameter("end", day.end()).getSingleResult();
-        long total = ((Number) row[0]).longValue();
-        long success = ((Number) row[3]).longValue();
-        long failed = ((Number) row[5]).longValue();
-        long terminal = success + failed + ((Number) row[4]).longValue() + ((Number) row[6]).longValue();
-        return new TaskStats(total, ((Number) row[1]).longValue(), ((Number) row[2]).longValue(),
-                success, ((Number) row[4]).longValue(), failed, ((Number) row[6]).longValue(),
-                ((Number) row[7]).longValue(), ((Number) row[8]).longValue(),
-                ((Number) row[9]).longValue(), terminal == 0 ? 0 : success * 100.0 / terminal);
+        return aggregate(actor, day).stats();
+    }
+
+    private record Counts(TaskStats stats, TaskStats today) {}
+
+    @SuppressWarnings("unchecked")
+    private Counts aggregate(long actor, Day day) {
+        List<Object[]> rows = bind(em.createNativeQuery("""
+                SELECT t.status, COUNT(*), COUNT(CASE WHEN t.created_at >= :day AND t.created_at < :end THEN 1 END)
+                """ + COUNTED + "GROUP BY t.status"), actor)
+                .setParameter("day", day.start()).setParameter("end", day.end()).getResultList();
+        long[] all = new long[8], today = new long[8];
+        for (var row : rows) {
+            int status = ((Number) row[0]).intValue();
+            if (status < 0 || status >= all.length) status = 7;
+            all[status] += ((Number) row[1]).longValue();
+            today[status] += ((Number) row[2]).longValue();
+        }
+        long daily = java.util.Arrays.stream(today).sum();
+        return new Counts(stats(all, daily), stats(today, daily));
+    }
+
+    private static TaskStats stats(long[] counts, long today) {
+        return new TaskStats(java.util.Arrays.stream(counts).sum(), counts[0], counts[1], counts[2],
+                counts[3], counts[4], counts[5], counts[6], counts[7], today);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

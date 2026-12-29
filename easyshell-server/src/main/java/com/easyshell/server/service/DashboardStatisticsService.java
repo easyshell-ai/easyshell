@@ -2,10 +2,12 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.common.time.ViewerTime;
+import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -36,6 +38,7 @@ public class DashboardStatisticsService {
     private final TaskAccessQueryRepository tasks;
     private final ScriptRepository scripts;
     private final JdbcTemplate jdbc;
+    private final AgentWebSocketHandler sockets;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DashboardStatsVO dashboard(Long actor) {
@@ -62,16 +65,19 @@ public class DashboardStatisticsService {
                 .scriptsAvailable(true)
                 .totalScripts(scripts.countByIsTemplateFalse())
                 .tasksAvailable(true)
-                .totalTasks(summary.total())
-                .todayTasks(summary.today())
-                .todaySuccessTasks(summary.todaySucceeded())
-                .todayFailedTasks(summary.todayFailed())
-                .taskSuccessRate(summary.successRate())
+                .totalTasks(summary.stats().total())
+                .todayTasks(summary.stats().today())
+                .todaySuccessTasks(summary.today().success())
+                .todayFailedTasks(summary.today().failed())
+                .todayTaskSuccessRate(summary.today().terminal() == 0 ? null : summary.today().successRate())
+                .taskSuccessRate(summary.stats().successRate())
+                .successfulTasks(summary.stats().success())
+                .terminalTasks(summary.stats().terminal())
                 .recentTasks(summary.recent())
                 .build();
     }
 
-    private static final class Fleet {
+    private final class Fleet {
         final List<AgentBriefVO> online = new ArrayList<>();
         final Metric cpu = new Metric(80);
         final Metric mem = new Metric(80);
@@ -81,14 +87,16 @@ public class DashboardStatisticsService {
 
         void accept(ResultSet row, LocalDateTime now) throws SQLException {
             total++;
-            int status = row.getInt("status");
+            String id = row.getString("id");
+            long generation = row.getLong("generation");
+            int status = Agent.observedStatus(row.getInt("status"), sockets.isAgentConnected(id, generation));
             if (status == 2) unstable++;
             if (status != 1) return;
 
             String reported = row.getString("reported_ip");
             var detail = AgentBriefVO.builder()
-                    .id(row.getString("id"))
-                    .generation(row.getLong("generation"))
+                    .id(id)
+                    .generation(generation)
                     .hostname(row.getString("hostname"))
                     .ip(reported == null || reported.isBlank() ? row.getString("ip") : reported)
                     .reportedIp(reported)

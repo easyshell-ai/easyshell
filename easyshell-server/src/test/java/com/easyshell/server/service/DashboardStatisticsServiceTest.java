@@ -7,6 +7,7 @@ import com.easyshell.server.model.vo.DashboardStatsVO;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,12 +26,15 @@ class DashboardStatisticsServiceTest {
     private final JdbcTemplate db = new JdbcTemplate(new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
     private final TaskAccessQueryRepository tasks = mock(TaskAccessQueryRepository.class);
     private final ScriptRepository scripts = mock(ScriptRepository.class);
-    private final DashboardStatisticsService service = new DashboardStatisticsService(tasks, scripts, db);
+    private final AgentWebSocketHandler sockets = mock(AgentWebSocketHandler.class);
+    private final DashboardStatisticsService service = new DashboardStatisticsService(tasks, scripts, db, sockets);
 
     @BeforeEach
     void setUp() {
+        when(sockets.isAgentConnected(anyString(), eq(3L))).thenReturn(true);
         db.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(7,'operator','hash','USER',1)");
-        when(tasks.dashboard(anyLong(), any())).thenReturn(new TaskAccessQueryRepository.Dashboard(0, 0, 0, 0, 0, List.of()));
+        var empty = new TaskAccessQueryRepository.TaskStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        when(tasks.dashboard(anyLong(), any())).thenReturn(new TaskAccessQueryRepository.Dashboard(empty, empty, List.of()));
     }
 
     @Test
@@ -49,6 +53,18 @@ class DashboardStatisticsServiceTest {
     }
 
     @Test
+    void disconnectedGenerationCannotContributeOnlineCountsOrMetrics() {
+        host("just-lost", 1, 98., 98., 98.);
+        when(sockets.isAgentConnected("just-lost", 3L)).thenReturn(false);
+        when(sockets.isAgentConnected("just-lost", 2L)).thenReturn(true);
+        var stats = service.dashboardAt(7L, NOW);
+        assertThat(stats.getOfflineAgents()).isOne();
+        assertThat(stats.getOnlineAgents()).isZero();
+        assertThat(stats.getOnlineAgentDetails()).isEmpty();
+        assertNoMetrics(stats);
+    }
+
+    @Test
     void aggregatesOnlyVisibleAgentsAndKeepsOfflineArithmetic() {
         host("visible", 1, 50., null, null);
         host("offline", 0, 99., 99., 99.);
@@ -62,7 +78,9 @@ class DashboardStatisticsServiceTest {
         db.update("DELETE FROM host_identity WHERE agent_id='missing'");
         db.update("UPDATE host_identity SET generation=0 WHERE agent_id='zero'");
         var recent = new Task();
-        when(tasks.dashboard(eq(7L), any())).thenReturn(new TaskAccessQueryRepository.Dashboard(8, 3, 2, 1, 75, List.of(recent)));
+        when(tasks.dashboard(eq(7L), any())).thenReturn(new TaskAccessQueryRepository.Dashboard(
+                new TaskAccessQueryRepository.TaskStats(8, 0, 0, 6, 0, 2, 0, 0, 0, 3),
+                new TaskAccessQueryRepository.TaskStats(3, 0, 0, 2, 0, 1, 0, 0, 0, 3), List.of(recent)));
 
         var stats = service.dashboardAt(7L, NOW);
         assertThat(stats.getTotalAgents()).isEqualTo(3);
@@ -80,6 +98,8 @@ class DashboardStatisticsServiceTest {
         assertThat(stats.getTodaySuccessTasks()).isEqualTo(2);
         assertThat(stats.getTodayFailedTasks()).isOne();
         assertThat(stats.getTaskSuccessRate()).isEqualTo(75.);
+        assertThat(stats.getSuccessfulTasks()).isEqualTo(6);
+        assertThat(stats.getTerminalTasks()).isEqualTo(8);
         assertThat(stats.getRecentTasks()).containsExactly(recent);
     }
 

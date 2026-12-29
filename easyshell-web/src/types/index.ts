@@ -312,6 +312,9 @@ export interface DashboardStats {
   todaySuccessTasks: number | null;
   todayFailedTasks: number | null;
   taskSuccessRate: number | null;
+  todayTaskSuccessRate?: number | null;
+  successfulTasks?: number | null;
+  terminalTasks?: number | null;
   highCpuAgents: number;
   highMemAgents: number;
   highDiskAgents: number;

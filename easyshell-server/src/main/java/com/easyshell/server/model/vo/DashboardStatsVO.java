@@ -33,6 +33,9 @@ public class DashboardStatsVO {
     private Long todaySuccessTasks;
     private Long todayFailedTasks;
     private Double taskSuccessRate;
+    private Double todayTaskSuccessRate;
+    private Long successfulTasks;
+    private Long terminalTasks;
     private long highCpuAgents;
     private long highMemAgents;
     private long highDiskAgents;
