@@ -123,12 +123,29 @@ class TerminalWebSocketTransactionTest {
             var replacement = Fixture.agentSocket(generation);
             fixture.agents.afterConnectionEstablished(replacement);
             assertThat(fixture.agents.terminalConnectionId(HOST, generation)).isNotNull();
+            verify(browser).close(CloseStatus.GOING_AWAY);
 
             fixture.terminals.handleTextMessage(browser, new TextMessage("{\"type\":\"input\",\"data\":\"ignored\"}"));
             fixture.terminals.afterConnectionClosed(browser, CloseStatus.NORMAL);
 
             verify(replacement, never()).sendMessage(any());
             verify(fixture.agent, times(1)).sendMessage(any()); // only the original open
+        }
+    }
+
+    @Test
+    void lossClosesIdleBrowsersAndLateCloseCannotDetachTheReplacement() throws Exception {
+        try (var fixture = new Fixture(1)) {
+            var old = fixture.openBrowser(0);
+            fixture.agents.afterConnectionClosed(fixture.agent, CloseStatus.NORMAL);
+            verify(old).close(CloseStatus.GOING_AWAY);
+            var replacement = Fixture.agentSocket(3);
+            fixture.agents.afterConnectionEstablished(replacement);
+            var fresh = fixture.openBrowser(0);
+            fixture.agents.afterConnectionClosed(fixture.agent, CloseStatus.NORMAL);
+            verify(fresh, never()).close(any(CloseStatus.class));
+            assertThat(fixture.terminals.isSessionOwnedByAgent(terminalId(fresh), HOST, 3,
+                    fixture.agents.terminalConnectionId(HOST, 3))).isTrue();
         }
     }
 

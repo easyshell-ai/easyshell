@@ -31,7 +31,7 @@ import { useClusterFilter } from '../../../hooks/useClusterFilter';
 import { getHostList } from '../../../api/host';
 import type { Agent } from '../../../types';
 import TerminalInstance from '../components/TerminalInstance';
-import type { ConnectionStatus, FileTransferSelection } from '../types';
+import { statusConfig, type ConnectionStatus, type FileTransferSelection } from '../types';
 import FileManager from '../components/FileManager';
 import BatchUploadModal from '../components/BatchUploadModal';
 import TransferModal from '../components/TransferModal';
@@ -382,6 +382,7 @@ function Workspace({ mode }: { mode: MultiHostWorkspaceMode }) {
               {openIds.map((agentId) => {
                 const host = hostById.get(agentId);
                 const online = host?.status === 1;
+                const session = isTerminal && online ? statusConfig[statuses[agentId] ?? 'connecting'] : null;
                 const focused = focusedId === agentId;
                 return (
                   <section
@@ -403,12 +404,10 @@ function Workspace({ mode }: { mode: MultiHostWorkspaceMode }) {
                             : agentId}
                         </span>
                       </div>
-                      <Tag color={!host ? 'default' : online ? 'success' : 'error'}>
+                      <Tag color={session?.color ?? (!host ? 'default' : online ? 'success' : 'error')}>
                         {!host
                           ? t('terminal.workspace.notFound')
-                          : online
-                            ? t('host.online')
-                            : t('terminal.workspace.offline')}
+                          : t(session?.textKey ?? (online ? 'host.online' : 'terminal.workspace.offline'))}
                       </Tag>
                       {isTerminal && online && (
                         <span

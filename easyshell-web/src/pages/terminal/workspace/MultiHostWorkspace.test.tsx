@@ -9,8 +9,8 @@ import type { Agent, ClusterVO } from '../../../types';
 vi.mock('../../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn() }));
 vi.mock('../components/TerminalInstance', () => ({
-  default: ({ agentId }: { agentId: string }) => (
-    <div data-testid={`terminal-instance-${agentId}`}>terminal {agentId}</div>
+  default: ({ agentId, onStatusChange }: { agentId: string; onStatusChange: (id: string, state: string) => void }) => (
+    <div data-testid={`terminal-instance-${agentId}`} onClick={() => onStatusChange(agentId, 'disconnected')}>terminal {agentId}</div>
   ),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -59,6 +59,13 @@ afterEach(() => {
 });
 
 describe('multi-host workspace', () => {
+  it('shows PTY loss before the next inventory refresh', async () => {
+    renderWorkspace([host(1)]);
+    fireEvent.click(await screen.findByTestId('host-workspace-chip-agent-1'));
+    fireEvent.click(await screen.findByTestId('terminal-instance-agent-1'));
+    expect(screen.getByTestId('host-workspace-card-agent-1').textContent).toContain('terminal.disconnected');
+  });
+
   it('aborts superseded reads and ignores late replies even when the transport resolves', async () => {
     let finish!: (result: Awaited<ReturnType<typeof getHostList>>) => void;
     vi.mocked(getHostList).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

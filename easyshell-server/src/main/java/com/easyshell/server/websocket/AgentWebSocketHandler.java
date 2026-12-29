@@ -218,7 +218,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception failure) {
             // Durable lease recovery handles DB outages; never fail another connection's jobs.
             agentSessions.remove(agentId, session);
-            connections.remove(session);
+            endTerminals(agentId, connections.remove(session));
             log.warn("Deferred disconnected send reconciliation for {}", agentId, failure);
         }
         log.info("Agent WebSocket disconnected: {} (status={})", agentId, status);
@@ -711,6 +711,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     private void reconcileAfterDisconnect(String agentId, Connection connection) {
         if (connection == null) return;
+        endTerminals(agentId, connection);
         connectionFence.afterCommitAndRelease(() -> {
             try {
                 sendLedger.disconnected(agentId, connection.id());
@@ -720,6 +721,14 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 log.warn("Deferred disconnected send reconciliation for {}", agentId, failure);
             }
         });
+    }
+
+    private void endTerminals(String agentId, Connection connection) {
+        if (connection != null && terminalHandler != null) {
+            // Transport loss is final even when the identity transaction rolls back.
+            connectionFence.afterRelease(() -> terminalHandler.agentDisconnected(
+                    agentId, connection.generation(), connection.id()));
+        }
     }
 
     private void closeRejected(WebSocketSession session) {

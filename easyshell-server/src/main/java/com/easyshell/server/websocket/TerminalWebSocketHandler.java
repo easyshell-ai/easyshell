@@ -138,16 +138,15 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         String type = node.has("type") ? node.get("type").asText() : "";
 
         Map<String, Object> forwardMsg;
+        String input = null;
         switch (type) {
             case "input" -> {
-                String data = node.has("data") ? node.get("data").asText() : "";
+                input = node.path("data").asText("");
                 forwardMsg = Map.of(
                         "type", "terminal_input",
                         "sessionId", sessionId,
-                        "data", data
+                        "data", input
                 );
-                if (send(binding, forwardMsg)) binding.auditor().accept(data);
-                return;
             }
             case "resize" -> {
                 int cols = node.has("cols") ? node.get("cols").asInt() : 80;
@@ -164,7 +163,11 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             }
         }
 
-        send(binding, forwardMsg);
+        if (!send(binding, forwardMsg)) {
+            if (endSession(binding)) releasePty(binding);
+        } else if (input != null) {
+            binding.auditor().accept(input);
+        }
     }
 
     @Override
@@ -252,6 +255,23 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         return bindings.remove(binding.sessionId(), binding);
     }
 
+    void agentDisconnected(String agentId, long generation, String connectionId) {
+        for (var binding : bindings.values()) {
+            if (binding.generation() == generation && binding.agentId().equals(agentId)
+                    && binding.connectionId().equals(connectionId)) endSession(binding);
+        }
+    }
+
+    private boolean endSession(Binding binding) {
+        if (!detach(binding)) return false;
+        try {
+            binding.browser().close(CloseStatus.GOING_AWAY);
+        } catch (Exception failure) {
+            log.warn("Failed to close detached terminal {}", binding.sessionId(), failure);
+        }
+        return true;
+    }
+
     private boolean send(Binding binding, Map<String, Object> message) throws IOException {
         return agentHandler.sendTerminalFrame(binding.agentId(), binding.generation(), binding.connectionId(),
                 objectMapper.writeValueAsString(message), () -> attached(binding));
@@ -286,7 +306,12 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
 
     @Scheduled(fixedDelay = 10000)
     public void expireIdleSessions() {
-        for (Binding binding : bindings.values()) revalidate(binding);
+        for (Binding binding : bindings.values()) {
+            if (revalidate(binding) && !binding.connectionId().equals(
+                    agentHandler.terminalConnectionId(binding.agentId(), binding.generation()))) {
+                endSession(binding);
+            }
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
