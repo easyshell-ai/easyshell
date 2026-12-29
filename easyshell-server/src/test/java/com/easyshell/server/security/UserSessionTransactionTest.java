@@ -77,7 +77,7 @@ class UserSessionTransactionTest {
             jdbc.update("INSERT INTO login_audit_probe VALUES (?)", invocation.getArgument(5, String.class));
             return null;
         }).when(audit).logSync(isNull(), isNull(), eq("LOGIN"), eq("USER"), isNull(),
-                anyString(), eq("ip"), eq("FAILURE"));
+                anyString(), eq("ip"), eq("failed"));
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
             context.getBean(LoginFailureAudit.class).record("ip", "Invalid credentials");
             throw new IllegalStateException("login rejected");

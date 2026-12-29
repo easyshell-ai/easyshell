@@ -1,6 +1,7 @@
 package com.easyshell.server.service.impl;
 
 import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.model.entity.AuditResult;
 import com.easyshell.server.model.vo.AuditLogStatsVO;
 import com.easyshell.server.repository.AuditLogRepository;
 import com.easyshell.server.service.AuditLogService;
@@ -25,16 +26,7 @@ public class AuditLogServiceImpl implements AuditLogService {
     public void log(Long userId, String username, String action, String resourceType,
                     String resourceId, String detail, String ip, String result) {
         try {
-            AuditLog auditLog = new AuditLog();
-            auditLog.setUserId(userId);
-            auditLog.setUsername(username);
-            auditLog.setAction(action);
-            auditLog.setResourceType(resourceType);
-            auditLog.setResourceId(resourceId);
-            auditLog.setDetail(sensitiveDataFilter.filter(detail));
-            auditLog.setIp(ip);
-            auditLog.setResult(result);
-            auditLogRepository.save(auditLog);
+            logSync(userId, username, action, resourceType, resourceId, detail, ip, result);
         } catch (Exception e) {
             log.error("Failed to write audit log: {}", e.getMessage(), e);
         }
@@ -87,8 +79,8 @@ public class AuditLogServiceImpl implements AuditLogService {
         var top = org.springframework.data.domain.PageRequest.of(0, 8);
         return new AuditLogStatsVO(
                 auditLogRepository.countAll(),
-                auditLogRepository.countByResult("success"),
-                auditLogRepository.countByResult("failed"),
+                auditLogRepository.countByResult(AuditResult.SUCCESS),
+                auditLogRepository.countByResult(AuditResult.FAILED),
                 auditLogRepository.countByCreatedAtGreaterThanEqualAndCreatedAtLessThan(today.start(), today.end()),
                 auditLogRepository.countDistinctUsers(),
                 buckets(auditLogRepository.topActions(top)),

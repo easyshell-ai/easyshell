@@ -98,6 +98,23 @@ class AuditSearchIntegrationTest {
     }
 
     @Test
+    void legacyLoginAndNewAuditOutcomesAgreeAcrossBothFiltersAndTotals(@Autowired JdbcTemplate jdbc) {
+        jdbc.update("INSERT INTO audit_log(action,result) VALUES('LOGIN','FAILURE'),('LOGIN','SUCCESS'),('X','denied')");
+        var audit = new com.easyshell.server.service.impl.AuditLogServiceImpl(repository);
+        new LoginFailureAudit(audit).record("127.0.0.1", "rejected");
+        repository.flush();
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE result='failed'", Integer.class));
+        assertEquals(2, audit.stats().failed());
+        assertEquals(1, audit.stats().success());
+        var page = pages.search(null, null, "LOGIN", "failed", null, null, null,
+                PageRequest.of(0, 10), Map.of("grid.result", "failed"));
+        assertEquals(2, page.getTotalElements());
+        assertTrue(page.getContent().stream().allMatch(row -> "failed".equals(row.getResult())));
+        assertEquals(2, pages.search(null, null, null, "FAILURE", null, null, null,
+                PageRequest.of(0, 1), Map.of()).getTotalElements());
+    }
+
+    @Test
     void aggregateStatisticsCoverTheWholeLog() {
         save(7L, "task", "CREATE");
         save(7L, "task", "CANCEL");

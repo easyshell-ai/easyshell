@@ -1,6 +1,7 @@
 package com.easyshell.server.repository;
 
 import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.model.entity.AuditResult;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -21,7 +22,7 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
     @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a")
     long countAll();
 
-    @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a WHERE a.result = :result")
+    @org.springframework.data.jpa.repository.Query(value = "SELECT COUNT(*) FROM audit_log r WHERE " + AuditResult.SQL + " = :result", nativeQuery = true)
     long countByResult(@org.springframework.data.repository.query.Param("result") String result);
 
     @org.springframework.data.jpa.repository.Query("SELECT COUNT(DISTINCT a.userId) FROM AuditLog a WHERE a.userId IS NOT NULL")

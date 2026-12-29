@@ -64,7 +64,7 @@ class AuthSessionGenerationTest {
         assertThat(jwt.getSessionGeneration(response.getAccessToken())).isEqualTo(3L);
         assertThat(jwt.getSessionGeneration(response.getRefreshToken())).isEqualTo(3L);
         assertThat(jwt.getRoleFromToken(response.getAccessToken())).isNull();
-        verify(audit).logSync(7L, "alice", "LOGIN", "USER", "7", "Login successful", "127.0.0.1", "SUCCESS");
+        verify(audit).logSync(7L, "alice", "LOGIN", "USER", "7", "Login successful", "127.0.0.1", "success");
         verify(users, never()).findByUsername(anyString());
         verify(tokens).store(eq(7L), eq(jwt.getTokenId(response.getRefreshToken())), any());
     }

@@ -3,6 +3,7 @@ package com.easyshell.server.service.impl;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.LoginRequest;
 import com.easyshell.server.model.dto.LoginResponse;
+import com.easyshell.server.model.entity.AuditResult;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.vo.UserVO;
 import com.easyshell.server.repository.UserRepository;
@@ -122,7 +123,7 @@ public class AuthServiceImpl implements AuthService {
 
         LoginResponse response = issueTokens(user);
         audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
-                "Login successful", source, "SUCCESS");
+                "Login successful", source, AuditResult.SUCCESS);
         return response;
     }
 

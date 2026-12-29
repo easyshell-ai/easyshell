@@ -45,6 +45,7 @@ public class AuditLog {
     private String ip;
 
     @Column(length = 16)
+    @Convert(converter = AuditResult.class)
     private String result;
 
     @Column(name = "created_at", updatable = false)

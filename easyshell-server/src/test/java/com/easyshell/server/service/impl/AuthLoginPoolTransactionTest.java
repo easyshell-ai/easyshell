@@ -76,7 +76,7 @@ class AuthLoginPoolTransactionTest {
             jdbc.update("INSERT INTO login_probe VALUES (?)", call.getArgument(5, String.class));
             return null;
         }).when(audit).logSync(isNull(), isNull(), eq("LOGIN"), eq("USER"), isNull(),
-                anyString(), eq("ip"), eq("FAILURE"));
+                anyString(), eq("ip"), eq("failed"));
     }
 
     @AfterEach

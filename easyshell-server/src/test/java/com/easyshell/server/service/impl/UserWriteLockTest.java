@@ -137,7 +137,7 @@ class UserWriteLockTest {
         verify(jwt).generateRefreshToken(1L, 4L);
         verify(jwt, never()).generateAccessToken(anyLong(), anyString(), anyString());
         verify(tokens).store(1L, "token-id", java.time.Duration.ofMillis(604_800_000L));
-        verify(audit).logSync(1L, "alice", "LOGIN", "USER", "1", "Login successful", "ip", "SUCCESS");
+        verify(audit).logSync(1L, "alice", "LOGIN", "USER", "1", "Login successful", "ip", "success");
         verifyNoInteractions(failureAudit);
         verify(users).save(user);
         assertEquals("viewer", user.getRole());
