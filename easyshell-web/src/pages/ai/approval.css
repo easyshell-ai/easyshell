@@ -1,5 +1,13 @@
 .approval-filters .approval-search { width: 260px; }
 .approval-filters .ant-select { width: 150px; }
+.approval-confirm {
+  max-inline-size: min(420px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
+}
+.approval-confirm .ant-popconfirm-description {
+  max-block-size: 50dvh;
+  overflow-y: auto;
+}
 .approval-tasks .ant-table { min-width: 0; }
 .approval-tasks .ant-table-content { scrollbar-gutter: auto; }
 .approval-tasks .ant-table-thead > tr > th,
@@ -10,7 +18,7 @@
   overflow-wrap: anywhere;
 }
 .approval-actions .ant-space-item { min-inline-size: 0; }
-.approval-actions .ant-btn { height: auto; min-block-size: 30px; padding-inline: 8px; }
+.approval-actions .ant-btn { height: auto; min-block-size: 30px; padding-inline: 6px; }
 .approval-tasks code {
   display: block;
   overflow: hidden;

@@ -6791,6 +6791,7 @@
     "workflowRun": "Corrida de flujo de trabajo",
     "workflowRuns": "Flujo de trabajo",
     "tasks": "Tareas",
+    "history": "Historial de tareas",
     "runId": "ID de ejecución",
     "empty": "Sin tareas",
     "noRuns": "No hay flujo de trabajo",
@@ -6799,7 +6800,7 @@
     "nodes": "nodos",
     "stats": {
       "total": "Todas las tareas",
-      "totalHint": "Toda la historia visible a esta cuenta.",
+      "totalHint": "Cuenta las ejecuciones y las solicitudes pendientes. Las solicitudes resueltas permanecen en el historial sin volver a contarse.",
       "running": "En ejecución",
       "runningHint": "Tareas actualmente ejecutando.",
       "success": "Correcto",

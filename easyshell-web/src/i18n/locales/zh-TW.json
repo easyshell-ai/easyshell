@@ -6791,6 +6791,7 @@
     "workflowRun": "工作流程執行",
     "workflowRuns": "工作流程執行",
     "tasks": "任務",
+    "history": "任務記錄",
     "runId": "執行ID",
     "empty": "無任務",
     "noRuns": "沒有工作流程執行",
@@ -6799,7 +6800,7 @@
     "nodes": "節點",
     "stats": {
       "total": "所有任務",
-      "totalHint": "所有歷史都可見於此帳號.",
+      "totalHint": "統計執行任務和待審核的請求。已處理的請求只保留在任務記錄中，不重複計數。",
       "running": "執行中",
       "runningHint": "任務正在執行 。",
       "success": "成功",

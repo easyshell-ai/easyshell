@@ -92,7 +92,7 @@ export default function AiApproval(props: ApprovalProps) {
 function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: ApprovalProps & { session: VerifiedSession }) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const compact = useMediaQuery('(max-width: 1199px)');
+  const compact = useMediaQuery('(max-width: 1279px)');
   const scopedTaskId = scope?.id;
   const [loading, setLoading] = useState(scopedTaskId !== undefined);
   const [loadError, setLoadError] = useState(false);
@@ -227,6 +227,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       <Space wrap className="approval-actions">
         <Button type="link" size="small" onClick={() => preview(record)}>{t('common.detail')}</Button>
         <Popconfirm
+          classNames={{ root: 'approval-confirm' }}
           title={t(collector ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
           description={review ? <Space direction="vertical">
             <strong>{maskChatSecrets(review.ruleName)}</strong>
@@ -246,6 +247,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
           </Button>
         </Popconfirm>
         <Popconfirm
+          classNames={{ root: 'approval-confirm' }}
           title={t('approval.confirmReject')}
           description={t('approval.confirmRejectDesc')}
           onConfirm={() => decide(record, false)}
@@ -290,12 +292,12 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       key: 'name',
       render: (_, record) => reviewName(record),
       ellipsis: true,
-      width: '18%',
+      width: '15%',
     },
     {
       title: t('approval.submittedBy'),
       key: 'submittedBy',
-      width: '9%',
+      width: 128,
       render: (_, record) => submittedBy(record),
     },
     {
@@ -303,28 +305,28 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       dataIndex: 'scriptContent',
       key: 'scriptContent',
       ellipsis: true,
-      width: '18%',
+      width: '16%',
       render: (text: string) => <code>{text || '—'}</code>,
     },
     {
       title: t('approval.col.riskLevel'),
       dataIndex: 'riskLevel',
       key: 'riskLevel',
-      width: '9%',
+      width: 116,
       render: riskTag,
     },
     {
       title: t('approval.col.approvalStatus'),
       dataIndex: 'approvalStatus',
       key: 'approvalStatus',
-      width: '11%',
+      width: 116,
       render: statusTag,
     },
     {
       title: t('common.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: '14%',
+      width: 156,
       render: (text: string) => text ? formatTime(text) : '-',
     },
     {

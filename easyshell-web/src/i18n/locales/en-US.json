@@ -6874,6 +6874,7 @@
     "workflowRun": "Workflow run",
     "workflowRuns": "Workflow runs",
     "tasks": "Tasks",
+    "history": "Task history",
     "runId": "Run ID",
     "empty": "No tasks",
     "noRuns": "No workflow runs",
@@ -6882,7 +6883,7 @@
     "nodes": "nodes",
     "stats": {
       "total": "All tasks",
-      "totalHint": "All history visible to this account.",
+      "totalHint": "Counts task executions and pending requests. Resolved requests remain in task history without being counted again.",
       "running": "Running",
       "runningHint": "Tasks currently executing.",
       "success": "Succeeded",

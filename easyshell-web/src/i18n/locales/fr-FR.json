@@ -6791,6 +6791,7 @@
     "workflowRun": "Flux de travail",
     "workflowRuns": "Exécutions de flux de travail",
     "tasks": "Tâches",
+    "history": "Historique des tâches",
     "runId": "Exécuter l'identifiant",
     "empty": "Aucune tâche",
     "noRuns": "Pas de flux de travail",
@@ -6799,7 +6800,7 @@
     "nodes": "noeuds",
     "stats": {
       "total": "Toutes les tâches",
-      "totalHint": "Toute l'histoire visible sur ce compte.",
+      "totalHint": "Compte les exécutions et les demandes en attente. Les demandes traitées restent dans l’historique sans être comptées deux fois.",
       "running": "En cours",
       "runningHint": "Tâches actuellement exécutées.",
       "success": "Réussi",

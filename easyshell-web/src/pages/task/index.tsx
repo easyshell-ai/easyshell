@@ -124,6 +124,7 @@ const TaskPage: React.FC = () => {
   }, [handoff]);
 
   const [historyTab, setHistoryTab] = useState<'tasks' | 'runs'>('tasks');
+  const compactHistory = useMediaQuery('(max-width: 1199px)');
   const [taskPageIndex, setTaskPageIndex] = useState(0);
   const [statsRevision, setStatsRevision] = useState(0);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -237,52 +238,85 @@ const TaskPage: React.FC = () => {
     finally { if (owns()) { triggerOwner.current = null; setTriggerLoading(false); } }
   };
 
-  const taskColumns: ColumnsType<Task> = [
+  const taskStatus = (record: Task) => {
+    const s = taskStatusEntry(record);
+    return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
+  };
+  const taskProgress = (record: Task) => (
+    <span className="ops-progress" title={t('task.successFailedTotal', { success: record.successCount, failed: record.failedCount, total: record.totalCount })}>
+      <span className="ops-progress-ok">{record.successCount}</span>
+      {record.failedCount > 0 && <span className="ops-progress-fail">/ {record.failedCount}</span>}
+      <span className="ops-progress-total">/ {record.totalCount}</span>
+    </span>
+  );
+  const taskAction = (record: Task) => (
+    <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setLocalTask(record.id)}>
+      {t('task.detail')}
+    </Button>
+  );
+  const taskName = (record: Task) => {
+    const preview = (record.scriptPreview || (record.scriptContent || '').split('\n')[0] || '').slice(0, 80);
+    return (
+      <div className="ops-cell-primary">
+        <span className="ops-cell-name" title={record.name}>{record.name}</span>
+        <span className="ops-cell-sub" title={preview}>{preview || '—'}</span>
+      </div>
+    );
+  };
+  const taskColumns: ColumnsType<Task> = compactHistory ? [{
+    key: 'summary',
+    render: (_, record) => (
+      <article className="task-history-summary">
+        {taskName(record)}
+        <div>{taskStatus(record)}<span>{t('task.col.progress')}: {taskProgress(record)}</span>{taskAction(record)}</div>
+        <footer><time>{taskTime(record.createdAt)}</time><span>{t('task.col.createdBy')}: {record.createdBy || '—'}</span></footer>
+      </article>
+    ),
+  }] : [
     {
       title: t('task.col.name'), dataIndex: 'name', key: 'name', ellipsis: true,
-      render: (name: string, record) => {
-        const preview = (record.scriptPreview || (record.scriptContent || '').split('\n')[0] || '').slice(0, 80);
-        return (
-          <div className="ops-cell-primary">
-            <span className="ops-cell-name" title={name}>{name}</span>
-            <span className="ops-cell-sub" title={preview}>{preview || '—'}</span>
-          </div>
-        );
-      },
+      render: (_, record) => taskName(record),
     },
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 110,
-      render: (_: number, record) => {
-        const s = taskStatusEntry(record);
-        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
-      },
+      render: (_, record) => taskStatus(record),
     },
     {
       title: t('task.col.progress'), key: 'progress', width: 120,
-      render: (_, record) => (
-        <span className="ops-progress" title={t('task.successFailedTotal', { success: record.successCount, failed: record.failedCount, total: record.totalCount })}>
-          <span className="ops-progress-ok">{record.successCount}</span>
-          {record.failedCount > 0 && <span className="ops-progress-fail">/ {record.failedCount}</span>}
-          <span className="ops-progress-total">/ {record.totalCount}</span>
-        </span>
-      ),
+      render: (_, record) => taskProgress(record),
     },
     { title: t('task.col.createdBy'), dataIndex: 'createdBy', key: 'createdBy', width: 110, ellipsis: true, render: (value: string) => value || '—' },
     {
       title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+      render: taskTime,
     },
     {
       title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
-      render: (_, record) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setLocalTask(record.id)}>
-          {t('task.detail')}
-        </Button>
-      ),
+      render: (_, record) => taskAction(record),
     },
   ];
 
-  const runColumns: ColumnsType<WorkflowRunControlSummary> = [
+  const runStatus = (status: string) => {
+    const s = runStatusMap[status] || { color: 'default', text: 'workflow.nodeStatus.pending' };
+    return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: t('common.unknown') })}</Tag>;
+  };
+  const runAction = (run: WorkflowRunControlSummary) => (
+    <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${run.id}`)}>
+      {t('common.view')}
+    </Button>
+  );
+  const runColumns: ColumnsType<WorkflowRunControlSummary> = compactHistory ? [{
+    key: 'summary',
+    render: (_, run) => (
+      <article className="task-history-summary">
+        <div><code>{run.id.slice(0, 8)}</code>{runStatus(run.status)}{runAction(run)}</div>
+        <footer>
+          <time>{taskTime(run.createdAt)}</time>
+          <span>#{run.workflowId}{run.versionNo != null && ` · v${run.versionNo}`}</span>
+        </footer>
+      </article>
+    ),
+  }] : [
     {
       title: t('taskCenter.runId'), dataIndex: 'id', key: 'id', width: 190,
       render: (id: string, run) => (
@@ -294,10 +328,7 @@ const TaskPage: React.FC = () => {
     },
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 120,
-      render: (status: string) => {
-        const s = runStatusMap[status] || { color: 'default', text: 'workflow.nodeStatus.pending' };
-        return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: t('common.unknown') })}</Tag>;
-      },
+      render: runStatus,
     },
     {
       title: t('workflow.list.col.version'), dataIndex: 'versionNo', key: 'versionNo', width: 90,
@@ -305,15 +336,11 @@ const TaskPage: React.FC = () => {
     },
     {
       title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+      render: taskTime,
     },
     {
       title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
-      render: (_, run) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${run.id}`)}>
-          {t('common.view')}
-        </Button>
-      ),
+      render: (_, run) => runAction(run),
     },
   ];
 
@@ -358,7 +385,7 @@ const TaskPage: React.FC = () => {
       }} />}
 
       <Card
-        className="ops-table-shell"
+        className="ops-table-shell task-history"
         size="small"
       >
         <Tabs
@@ -366,16 +393,18 @@ const TaskPage: React.FC = () => {
           onChange={key => setHistoryTab(key as 'tasks' | 'runs')}
           tabBarExtraContent={<Button
             size="small"
+            aria-label={t('common.refreshList')}
+            className="task-history-refresh"
             icon={<ReloadOutlined />}
             loading={historyTab === 'tasks' ? taskLoading : runLoading}
             onClick={refreshActive}
           >
-            {t('common.refreshList')}
+            <span>{t('common.refreshList')}</span>
           </Button>}
           items={[
             {
               key: 'tasks',
-              label: <span>{t('taskCenter.tasks')}{taskPage && <span className="ops-count">{taskPage.totalElements}</span>}</span>,
+              label: t('taskCenter.history'),
               children: historyTab !== 'tasks' ? null : <>
                 <div className="ops-toolbar task-filter-bar" role="search">
                   <div className="ops-toolbar-filters">
@@ -416,17 +445,20 @@ const TaskPage: React.FC = () => {
                 ) : (
                   <Table<Task>
                     className="ops-table"
-                    columns={taskColumns.map(item => ({ ...item, ...column(String(item.key)) }))}
+                    columns={compactHistory ? taskColumns : taskColumns.map(item => ({ ...item, ...column(String(item.key)) }))}
                     dataSource={taskPage?.content ?? []}
                     rowKey="id"
                     size="small"
                     loading={taskLoading}
-                    sticky
-                    scroll={{ x: 820 }}
+                    sticky={!compactHistory}
+                    showHeader={!compactHistory}
+                    tableLayout="fixed"
+                    scroll={compactHistory ? undefined : { x: 820 }}
                     locale={{ emptyText: t('taskCenter.empty') }}
                     pagination={{
                       current: taskPageIndex + 1,
                       pageSize: TASK_PAGE_SIZE,
+                      simple: compactHistory,
                       total: taskPage?.totalElements ?? 0,
                       showSizeChanger: false,
                       showTotal: total => t('common.totalItems', { count: total }),
@@ -451,17 +483,20 @@ const TaskPage: React.FC = () => {
               ) : (
                 <>{runs.toolbar}<Table<WorkflowRunControlSummary>
                   className="ops-table"
-                  columns={runColumns.map(item => ({ ...item, ...runs.column(String(item.key)) }))}
+                  columns={compactHistory ? runColumns : runColumns.map(item => ({ ...item, ...runs.column(String(item.key)) }))}
                   dataSource={runPage?.content ?? []}
                   rowKey="id"
                   size="small"
                   loading={runLoading}
-                  sticky
-                  scroll={{ x: 700 }}
+                  sticky={!compactHistory}
+                  showHeader={!compactHistory}
+                  tableLayout="fixed"
+                  scroll={compactHistory ? undefined : { x: 700 }}
                   locale={{ emptyText: t('taskCenter.noRuns') }}
                   pagination={{
                     current: runPageIndex + 1,
                     pageSize: RUN_PAGE_SIZE,
+                    simple: compactHistory,
                     total: runPage?.totalElements ?? 0,
                     showSizeChanger: false,
                     showTotal: total => t('common.totalItems', { count: total }),

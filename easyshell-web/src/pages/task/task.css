@@ -57,3 +57,30 @@
 .task-execution-nodes .ops-table .ant-table-content {
   scrollbar-gutter: auto;
 }
+.task-history { margin-block-start: var(--es-page-section-gap, 16px); }
+.task-history .ant-table { min-width: 0; }
+.task-history .ant-table-content { scrollbar-gutter: auto; }
+.task-history-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.task-history-summary > div:not(.ops-cell-primary), .task-history-summary footer {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.task-history-summary .ops-cell-name { white-space: normal; }
+.task-history-summary .ant-btn { margin-inline-start: auto; min-height: 36px; }
+.task-history-summary footer {
+  justify-content: space-between;
+  color: var(--es-color-text-secondary);
+}
+@media (max-width: 767px) {
+  .task-history { margin-block-start: 12px; }
+  .task-filter-bar .ant-input-search, .task-filter-bar .ant-picker { flex: 1 1 100%; min-width: 0; }
+  .task-filter-bar .ant-select { flex: 1 1 124px; min-width: 0; }
+}

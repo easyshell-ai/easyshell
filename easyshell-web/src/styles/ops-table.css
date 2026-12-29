@@ -243,6 +243,19 @@
 
 .task-filter-bar { padding: 12px 16px 0; }
 
+@media (max-width: 480px) {
+  .task-history .task-history-refresh.ant-btn { width: 36px; height: 36px; }
+  .task-history-refresh > span:not(.anticon, .ant-btn-icon) { display: none; }
+  .approval-inbox-tabs > .ant-tabs-nav .ant-tabs-tab-btn,
+  .task-history .ant-tabs-nav .ant-tabs-tab-btn {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  .approval-inbox-tabs > .ant-tabs-nav .ant-tabs-tab-btn { max-width: calc(50vw - 32px); }
+  .task-history .ant-tabs-nav .ant-tabs-tab-btn { max-width: calc(50vw - 60px); }
+}
+
 .script-table-wrap { width: 100%; overflow-x: auto; }
 .script-table-wrap .script-table { min-width: 940px; }
 

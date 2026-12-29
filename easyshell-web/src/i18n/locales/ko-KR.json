@@ -6791,6 +6791,7 @@
     "workflowRun": "Workflow 실행",
     "workflowRuns": "Workflow 실행",
     "tasks": "작업",
+    "history": "작업 기록",
     "runId": "런 ID",
     "empty": "작업 없음",
     "noRuns": "작업 흐름 없음",
@@ -6799,7 +6800,7 @@
     "nodes": "노드(node)",
     "stats": {
       "total": "모든 작업",
-      "totalHint": "이 계정에서 모든 역사.",
+      "totalHint": "작업 실행과 승인 대기 중인 요청을 집계합니다. 처리된 요청은 기록에만 남고 중복 집계되지 않습니다.",
       "running": "실행 중",
       "runningHint": "현재 실행중인 작업.",
       "success": "성공",

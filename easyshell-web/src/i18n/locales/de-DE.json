@@ -6791,6 +6791,7 @@
     "workflowRun": "Workflow-Lauf",
     "workflowRuns": "Workflowläufe",
     "tasks": "Aufgaben",
+    "history": "Aufgabenverlauf",
     "runId": "Laufende ID",
     "empty": "Keine Aufgaben",
     "noRuns": "Kein Workflow läuft",
@@ -6799,7 +6800,7 @@
     "nodes": "Knoten",
     "stats": {
       "total": "Alle Aufgaben",
-      "totalHint": "Alle Geschichte sichtbar auf diesem Konto.",
+      "totalHint": "Zählt Ausführungen und offene Anfragen. Bearbeitete Anfragen bleiben im Verlauf, ohne erneut gezählt zu werden.",
       "running": "Läuft",
       "runningHint": "Derzeit ausgeführte Aufgaben.",
       "success": "Erfolgreich",

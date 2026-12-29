@@ -6874,6 +6874,7 @@
     "workflowRun": "工作流运行",
     "workflowRuns": "工作流运行",
     "tasks": "任务",
+    "history": "任务记录",
     "runId": "运行 ID",
     "empty": "暂无任务",
     "noRuns": "暂无工作流运行",
@@ -6882,7 +6883,7 @@
     "nodes": "个节点",
     "stats": {
       "total": "全部任务",
-      "totalHint": "当前账号可见的历史任务总数。",
+      "totalHint": "统计执行任务和待审批请求。已处理的审批只保留在任务记录中，不重复计数。",
       "running": "执行中",
       "runningHint": "状态为执行中的任务。",
       "success": "成功",

@@ -70,6 +70,7 @@ export default function ApprovalCenter() {
         { key: 'rejected', label: t('approval.stats.rejected'), value: stats?.rejected ?? '—', tone: 'error', icon: <CloseCircleOutlined />, hint: t('approval.stats.rejectedHint') },
       ]} />}
       <Tabs
+        className="approval-inbox-tabs"
         key={scope?.id}
         activeKey={active}
         onChange={key => setParams({ kind: key })}
