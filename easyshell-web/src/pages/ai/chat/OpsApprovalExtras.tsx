@@ -163,7 +163,7 @@ function InquiryModal({ sessionId, taskId, scope, close }: InquiryProps & { clos
     const timer = window.setTimeout(() => void load(), 2000);
     return () => window.clearTimeout(timer);
   }, [load, view]);
-  useEffect(() => { if (snapshot?.replyId) latestAnswer.current?.focus(); }, [snapshot?.replyId]);
+  useLayoutEffect(() => { if (snapshot?.replyId) latestAnswer.current?.focus(); }, [snapshot?.replyId]);
 
   const running = snapshot?.state === 'RUNNING';
   const disabled = !snapshot || running || snapshot.state === 'UNKNOWN';
