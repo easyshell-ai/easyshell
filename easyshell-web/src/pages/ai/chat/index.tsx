@@ -43,7 +43,7 @@ import { ReadOnlyEvidence } from './evidenceAccess';
 import { SetupDiscovery } from './setupDiscovery';
 import { ReceiptGuards, receiptGuards } from './receiptGuards';
 import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
-import { parseChatTimestamp } from './timeline';
+import { approvalRequestFromHistory, parseChatTimestamp } from './timeline';
 import type { TerminalChatReply } from './types';
 import {
   deleteChatQueue, editChatQueue, getChatQueue, retryChatQueue,
@@ -790,7 +790,7 @@ const AiChat: React.FC = () => {
     || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
   const { current: chatPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
     !investigation && opsSession === 'INCIDENT', renderEpoch,
-    !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup);
+    !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup, visit);
   const policyAvailable = !passiveView && !opsSession && !opsSetup.sessionId && !resourceScopeLocked && !hasTargetQuery
     && routeSessionId === chat.currentSessionId && (!chat.currentSessionId || (
       !chat.loadingMessages && !!knownContext && !activeContextError && !contextBusy
@@ -830,15 +830,30 @@ const AiChat: React.FC = () => {
   // Give the server decision a chance to reach the transcript before offering a manual override.
   // Refreshes of the same pending task must not restart the fallback timer.
   const planScripts = opsSession === 'INCIDENT' && !passiveView ? chatPolicy?.settings.incidentScriptLevels : undefined;
-  const deferred = useMemo(() => mergedApprovals.filter(a => {
-    if (a.status !== 'pending' || hydrationExpiredIds.has(a.taskId) || resourceScopeLocked) return false;
-    if (planScripts?.length && a.sessionId === readableSessionId) {
-      return !a.riskLevel || (a.source === 'ai_auto' && a.opsSession === 'INCIDENT' && planScripts.some(level => level === a.riskLevel));
+  const deferred = useMemo(() => {
+    const ids = new Set<string>();
+    if (resourceScopeLocked) return ids;
+    const selected = (risk?: string | null) => planScripts?.some(level => level === risk);
+    for (const a of mergedApprovals) {
+      if (a.status !== 'pending' || hydrationExpiredIds.has(a.taskId)) continue;
+      if (planScripts?.length && a.sessionId === readableSessionId) {
+        if (!a.riskLevel || (a.source === 'ai_auto' && a.opsSession === 'INCIDENT' && selected(a.riskLevel))) ids.add(a.taskId);
+      } else if (autoApproveLevels.size > 0 && !autoApproveFailedIds.has(a.taskId) && !isOpsApproval(a)
+        && !isCollectorApproval(a) && !a.riskLevel && (a.awaitingDetails || a.canConfirm === false)) ids.add(a.taskId);
     }
-    return autoApproveLevels.size > 0 && !autoApproveFailedIds.has(a.taskId) && !isOpsApproval(a) && !isCollectorApproval(a) && !a.riskLevel
-      && (a.awaitingDetails || a.canConfirm === false);
-  }).map(a => a.taskId), [autoApproveLevels, autoApproveFailedIds, mergedApprovals, hydrationExpiredIds, planScripts, readableSessionId, resourceScopeLocked]);
-  const deferredKey = deferred.length ? JSON.stringify(deferred) : '';
+    if (planScripts?.length) {
+      const known = new Set(mergedApprovals.map(a => a.taskId));
+      for (const item of snapshotApprovalHistory ?? []) {
+        if (!known.has(item.taskId) && !hydrationExpiredIds.has(item.taskId) && item.source === 'ai_auto'
+            && (!item.riskLevel || selected(item.riskLevel)) && approvalRequestFromHistory(item)?.status === 'pending') {
+          ids.add(item.taskId);
+        }
+      }
+    }
+    return ids;
+  }, [autoApproveLevels, autoApproveFailedIds, mergedApprovals, hydrationExpiredIds, planScripts, readableSessionId,
+    resourceScopeLocked, snapshotApprovalHistory]);
+  const deferredKey = deferred.size ? JSON.stringify([...deferred].sort()) : '';
   useEffect(() => {
     if (!deferredKey) return;
     const ids: string[] = JSON.parse(deferredKey);
@@ -896,9 +911,9 @@ const AiChat: React.FC = () => {
     approvalVersion, policyCurrent, reloadPolicy]);
 
   const visibleApprovals = useMemo(() => {
-    if ((!deferred.length && autoApproveLevels.size === 0) || resourceScopeLocked) return mergedApprovals;
+    if ((!deferred.size && autoApproveLevels.size === 0) || resourceScopeLocked) return mergedApprovals;
     const filtered = mergedApprovals.filter(approval => {
-      if (deferred.includes(approval.taskId)) return false;
+      if (deferred.has(approval.taskId)) return false;
       if (isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending'
         || autoApproveFailedIds.has(approval.taskId)) return true;
       if (autoApproveInFlightIds.has(approval.taskId)) return false;
@@ -906,6 +921,11 @@ const AiChat: React.FC = () => {
     });
     return filtered.length ? filtered : EMPTY_APPROVALS;
   }, [autoApproveLevels, autoCandidates, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, deferred]);
+  const visibleHistory = useMemo(() => deferred.size ? snapshotApprovalHistory?.filter(item =>
+    !deferred.has(item.taskId) || approvalRequestFromHistory(item)?.status !== 'pending') : snapshotApprovalHistory,
+  [deferred, snapshotApprovalHistory]);
+  const shellApprovals = useMemo(() => deferred.size ? snapshotApprovals.filter(item => !deferred.has(item.id))
+    : snapshotApprovals, [deferred, snapshotApprovals]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -1694,7 +1714,7 @@ const AiChat: React.FC = () => {
           pendingQuestions={chatSnapshot.questions.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           questionHistory={chatSnapshot.history.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           runState={chat.runUnavailable ? undefined : chat.runState}
-          approvalHistory={chatSnapshot.approvalHistory}
+          approvalHistory={visibleHistory}
           shellInvocations={chatSnapshot.shellInvocations}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}
@@ -1888,8 +1908,8 @@ const AiChat: React.FC = () => {
             sessions={chat.sessions}
             workspaceStatus={currentWorkspaceStatus?.state === 'ready' ? currentWorkspaceStatus.snapshot : undefined}
             isStreaming={chat.isStreaming}
-            approvals={chatSnapshot.approvals}
-            approvalHistory={chatSnapshot.approvalHistory}
+            approvals={shellApprovals}
+            approvalHistory={visibleHistory}
             invocations={chatSnapshot.shellInvocations}
             messages={transcriptMessages}
             completeMessages={!chat.loadingMessages && !chat.hasOlderMessages}

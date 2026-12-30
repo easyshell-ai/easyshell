@@ -14,7 +14,7 @@ type Policy = Pick<ReturnType<typeof usePlanApprovalSave>, 'save' | 'disabled'> 
 export const OpsChatPolicy = createContext<Policy | undefined>(undefined);
 
 export function useOpsChatPolicy(sessionId: string | null, incident: boolean, epoch: number, disabled: boolean,
-  setup: { context?: OpsConfigurationSession; error: boolean; reload: () => void }) {
+  setup: { context?: OpsConfigurationSession; error: boolean; reload: () => void }, visit: object) {
   const load = useCallback(() => {
     if (!sessionId || getSessionEpoch() !== epoch) throw new Error('Session changed');
     return getOpsIncidentPolicy(sessionId);
@@ -27,6 +27,6 @@ export function useOpsChatPolicy(sessionId: string | null, incident: boolean, ep
     sessionId, planId: data.planId, settings: data.approvals, reload: resource.reload,
     disabled: disabled || resource.error || (incident && policy.refreshing),
   } : undefined;
-  const action = usePlanApprovalSave(plan);
+  const action = usePlanApprovalSave(plan, visit);
   return { current: plan && { ...plan, ...action }, retry: incident && policy.error ? policy.reload : undefined };
 }

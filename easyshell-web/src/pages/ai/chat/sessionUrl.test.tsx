@@ -6,6 +6,9 @@ import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
+import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
+import { mergeTimelineApprovals } from './timeline';
+import type { ApprovalRequest } from './types';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
 import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
 import capabilityLabels from '../../../i18n/capabilityPreview.json';
@@ -27,6 +30,7 @@ const state = vi.hoisted(() => ({
   draft: 'Investigate',
   approve: vi.fn(), reject: vi.fn(),
   approvals: [] as SessionApproval[],
+  approvalHistory: [] as ApprovalHistoryItem[],
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
   opsSetup: vi.fn(),
@@ -37,7 +41,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../hooks/useChatSnapshot', () => ({
   useChatSnapshot: () => ({
     opsSession: state.opsSession,
-    approvals: state.approvals, questions: [], history: [], workStates: {}, answering: null, runEnded: false,
+    approvals: state.approvals, approvalHistory: state.approvalHistory, questions: [], history: [], workStates: {}, answering: null, runEnded: false,
     loading: false, refresh: vi.fn(), approve: state.approve, reject: state.reject, decide: vi.fn(), act: vi.fn(),
   }),
 }));
@@ -107,7 +111,7 @@ vi.mock('../../../hooks/useAiChat', () => ({
       reloadCurrentSessionHistory: state.reloadContext,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
       setEnableTools: state.tools,
-      pendingApprovals: [{ taskId: 'pending-task' }],
+      pendingApprovals: [],
       handleSelectSession: (id: string) => { state.select(id); if (state.rejectSelect) return false; setSession(id); },
       handleNewChat: () => { state.newChat(); setSession(null); },
     };
@@ -120,16 +124,19 @@ vi.mock('./ChatSidebar', () => ({ default: (props: {
   <button onClick={() => props.onSelectSession('beta')}>Beta</button>
   <button onClick={props.onNewChat}>New</button>
 </aside> }));
+vi.mock('./SessionShellInline', () => ({ default: ({ approvals }: { approvals: SessionApproval[] }) =>
+  <output data-testid="shell-approvals">{approvals.map(item => item.id).join(',')}</output> }));
 vi.mock('./ChatMessages', () => ({ default: (props: {
   currentSessionId: string; onSuggestedPrompt: (text: string) => void; onRetry: (index: number) => void;
   onApprove: (taskId: string) => void; onReject: (taskId: string) => void;
   onAlwaysApprove: (taskId: string) => void;
-  pendingApprovals: { taskId: string; eligible?: boolean }[];
+  pendingApprovals: ApprovalRequest[]; approvalHistory: ApprovalHistoryItem[];
   contextActionsDisabled: boolean; onRevertMessage: (id: number) => void;
   onBranchMessage: (id: number, boundary: 'BEFORE' | 'THROUGH') => void;
 }) => <>
   <output data-testid="session">{props.currentSessionId}</output>
-  <output data-testid="approvals">{props.pendingApprovals.map(item => item.taskId).join(',')}</output>
+  <output data-testid="approvals">{mergeTimelineApprovals(props.pendingApprovals, props.approvalHistory)
+    .filter(item => item.status === 'pending').map(item => item.taskId).sort().join(',')}</output>
   <button onClick={() => props.onSuggestedPrompt('Investigate')}>Suggested</button>
   <button onClick={() => props.onRetry(0)}>Retry</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
@@ -266,10 +273,15 @@ it('gives a matching plan script a bounded decision window without delaying unco
   } });
   const script = { sessionId, opsSession: 'INCIDENT' as const, name: 'Read status', source: 'ai_auto', canConfirm: true };
   state.approvals = [{ ...script, id: 'covered', riskLevel: 'MEDIUM' }, { ...script, id: 'manual', riskLevel: 'HIGH' }];
+  state.approvalHistory = ['covered', 'history-only'].map(taskId =>
+    ({ taskId, source: 'ai_auto', state: 'PENDING_CONFIRMATION', riskLevel: 'MEDIUM' }));
   mount(`/ai/chat?session=${sessionId}`);
   const shown = () => screen.getByTestId('approvals').textContent;
-  await waitFor(() => expect(shown()).toBe('pending-task,manual'));
-  await waitFor(() => expect(shown()).toBe('pending-task,covered,manual'), { timeout: 3000 });
+  await waitFor(() => expect(shown()).toBe('manual'));
+  fireEvent.click(screen.getAllByRole('button', { name: 'workspace.shellExecution' })[0]);
+  expect((await screen.findByTestId('shell-approvals')).textContent).toBe('manual');
+  await waitFor(() => expect(shown()).toBe('covered,history-only,manual'), { timeout: 3000 });
+  expect(screen.getByTestId('shell-approvals').textContent).toBe('covered,manual');
   expect(state.approve).not.toHaveBeenCalled();
 });
 
@@ -469,6 +481,7 @@ beforeEach(() => {
   state.opsSession = null;
   state.approve.mockResolvedValue({ ok: true });
   state.approvals = [];
+  state.approvalHistory = [];
   localStorage.removeItem('easyshell-chat-auto-approve:user:1');
   state.reject.mockResolvedValue({ ok: true });
   state.child = false;
@@ -769,6 +782,7 @@ describe('resource session admission', () => {
 
   it('allows pending approval handlers only after verifying legacy and blocks mismatched session or epoch reset', async () => {
     state.restored = 'alpha';
+    state.approvals = [{ id: 'pending-task', sessionId: 'alpha', name: 'Awaiting confirmation', canConfirm: true }];
     mount('/ai/chat?session=alpha');
     await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
     fireEvent.click(screen.getByText('Approve pending task'));

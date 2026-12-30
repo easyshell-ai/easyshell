@@ -14,22 +14,22 @@ export function nextScriptLevels(levels: AutoApproveLevel[], previous: AutoAppro
   return levels.filter(level => !previous.includes(level) || scripts.includes(level));
 }
 
-export function usePlanApprovalSave(policy?: PlanPolicy) {
+export function usePlanApprovalSave(policy?: PlanPolicy, visit?: object) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState<ReadonlySet<number>>(() => new Set());
-  const [disabledHere, setDisabledHere] = useState<{ epoch: number; planId: number; before: OpsApprovalSettings }>();
+  const [disabledHere, setDisabledHere] = useState<{ epoch: number; planId: number; before: OpsApprovalSettings; visit?: object }>();
   const pending = useRef(new Set<number>());
-  const owner = useRef<PlanPolicy | undefined>(undefined);
+  const owner = useRef<{ policy: PlanPolicy; visit?: object } | undefined>(undefined);
   const id = policy?.planId;
   useLayoutEffect(() => {
-    owner.current = policy;
+    owner.current = policy && { policy, visit };
     return () => { owner.current = undefined; };
-  }, [policy]);
+  }, [policy, visit]);
   const blocked = !policy || policy.disabled || !Number.isSafeInteger(policy.settings.approvalRevision)
     || policy.settings.approvalRevision < 0;
   const epoch = getSessionEpoch();
   const save = async (levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) => {
-    const current = () => owner.current?.planId === id && epoch === getSessionEpoch();
+    const current = () => owner.current?.policy.planId === id && owner.current?.visit === visit && epoch === getSessionEpoch();
     if (!policy || !current() || pending.current.has(policy.planId) || blocked) return;
     const { planId, settings: { version, approvalRevision } } = policy;
     pending.current.add(planId);
@@ -44,18 +44,18 @@ export function usePlanApprovalSave(policy?: PlanPolicy) {
       if (response.code !== 200) throw new Error();
       if (current() && levels.length === 0 && response.data?.version === version
           && response.data.approvalRevision === approvalRevision + 1 && response.data.levels.length === 0) {
-        setDisabledHere({ epoch, planId, before: policy.settings });
+        setDisabledHere({ epoch, planId, before: policy.settings, visit });
       }
     } catch {
       if (current()) message.error(t('opsPlanForm.approvalFailed'));
     } finally {
       pending.current.delete(planId);
       setSaving(new Set(pending.current));
-      if (current()) owner.current?.reload();
+      if (current()) owner.current?.policy.reload();
     }
   };
   // Only the exact off revision acknowledged in this view can restore a previous grant.
-  const restore = policy && disabledHere?.epoch === epoch && disabledHere.planId === id
+  const restore = policy && disabledHere?.epoch === epoch && disabledHere.planId === id && disabledHere.visit === visit
     && disabledHere.before.version === policy.settings.version
     && disabledHere.before.approvalRevision + 1 === policy.settings.approvalRevision
     && policy.settings.levels.length === 0 ? disabledHere.before : undefined;
