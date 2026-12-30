@@ -228,7 +228,8 @@ it('filters cluster members across pages without counting retired rules or hosts
   }
   fireEvent.change(query, { target: { value: 'outside' } });
   expect(screen.getByText('host.noMatchingRecords')).toBeTruthy();
-  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.autoApprove.title' }));
+  fireEvent.click(await screen.findByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   await waitFor(() => expect(saveOpsApprovals).toHaveBeenCalledExactlyOnceWith(4, {
     version: 8, approvalRevision: 5, levels: ['LOW', 'MEDIUM'], incidentScriptLevels: ['LOW', 'MEDIUM'],
   }));

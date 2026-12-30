@@ -322,6 +322,52 @@ it('gives a matching plan script a bounded decision window without delaying unco
   expect(state.approve).not.toHaveBeenCalled();
 });
 
+it('preselects only low without granting a pending medium script before the switch is enabled', async () => {
+  const sessionId = 'off-incident';
+  state.opsSession = 'INCIDENT';
+  state.opsSetup.mockResolvedValue({ code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision: 5, levels: [], incidentScriptLevels: [] },
+  } });
+  state.approvals = [{ id: 'script', sessionId, opsSession: 'INCIDENT', name: 'Read status',
+    source: 'ai_auto', canConfirm: true, riskLevel: 'MEDIUM' }];
+  state.saveOpsApprovals.mockResolvedValue({ code: 200 });
+  mount(`/ai/chat?session=${sessionId}`);
+  const toggle = await openApproval();
+  const medium = screen.getByRole<HTMLInputElement>('checkbox', { name: /workspace\.autoApprove\.risk\.medium\.label/ });
+  expect(medium.checked).toBe(true);
+  fireEvent.click(medium);
+  expect(medium.checked).toBe(false);
+  expect(state.saveOpsApprovals).not.toHaveBeenCalled();
+  expect(screen.getByTestId('approvals').textContent).toBe('script');
+  fireEvent.click(toggle);
+  expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/14/auto-approve',
+    { version: 2, approvalRevision: 5, levels: ['LOW'], incidentScriptLevels: ['LOW'] });
+  expect(state.approve).not.toHaveBeenCalled();
+});
+
+it('never extends a partial script grant by selecting another risk and allows independent revocation', async () => {
+  const sessionId = 'partial-incident';
+  state.opsSession = 'INCIDENT';
+  const policy = (approvalRevision: number, levels: string[]) => ({ code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision, levels, incidentScriptLevels: ['LOW'] },
+  } });
+  state.opsSetup.mockResolvedValue(policy(5, ['LOW', 'MEDIUM']));
+  state.saveOpsApprovals.mockResolvedValue({ code: 200 });
+  mount(`/ai/chat?session=${sessionId}`);
+  await openApproval();
+  const levels = ['LOW', 'MEDIUM', 'HIGH'];
+  state.opsSetup.mockResolvedValue(policy(6, levels));
+  const high = screen.getByRole<HTMLInputElement>('checkbox', { name: /workspace\.autoApprove\.risk\.high\.label/ });
+  fireEvent.click(high);
+  const path = '/v1/ai/ops/plans/14/auto-approve';
+  expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith(path,
+    { version: 2, approvalRevision: 5, levels, incidentScriptLevels: ['LOW'] });
+  await waitFor(() => expect(high.checked && !high.disabled).toBe(true));
+  fireEvent.click(screen.getByRole('button', { name: 'opsPlanForm.manualScripts' }));
+  expect(state.saveOpsApprovals).toHaveBeenLastCalledWith(path,
+    { version: 2, approvalRevision: 6, levels, incidentScriptLevels: [] });
+});
+
 it('restores the previous script scope after cycling an older plan and allows explicit extension', async () => {
   state.opsSession = 'INCIDENT';
   const sessionId = 'legacy-incident';
@@ -770,12 +816,15 @@ describe('resource session admission', () => {
     fireEvent.click(screen.getByText('Send'));
     expect(state.send).toHaveBeenCalledOnce();
   });
-  it('keeps the original incident composer as the only place to ask a question', async () => {
+  it('keeps the original incident composer available with its target locked', async () => {
     const sessionId = 'ops_incident_example';
     state.opsSession = 'INCIDENT';
     state.restored = sessionId;
     mount(`/ai/chat?session=${sessionId}`);
-    await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false));
+    expect(screen.getByTestId('scope-locked').textContent).toBe('true');
+    fireEvent.click(screen.getByText('Choose host'));
+    expect(state.selected).not.toHaveBeenCalledWith(['h2']);
     expect(screen.queryByRole('button', { name: 'Ask AI about this incident' })).toBeNull();
     expect(screen.getByTestId('session').textContent).toBe(sessionId);
     fireEvent.click(screen.getByText('Send'));
@@ -793,7 +842,8 @@ describe('resource session admission', () => {
     localStorage.setItem('easyshell-chat-auto-approve:user:1', JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
     state.restored = sessionId;
     mount(`/ai/chat?session=${sessionId}`);
-    await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+    await waitFor(() => expect(screen.queryByText('workspace.resourceSessionLoading')).toBeNull());
+    expect(screen.getByTestId('scope-locked').textContent).toBe('true');
     const always = await screen.findByRole('button', { name: 'Always allow repair' });
     expect(screen.queryByRole('button', { name: 'Always allow once-only' })).toBeNull();
     expect(state.approve).not.toHaveBeenCalled();

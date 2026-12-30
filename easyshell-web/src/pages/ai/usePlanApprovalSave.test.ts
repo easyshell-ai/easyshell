@@ -57,7 +57,7 @@ it('keeps separate in-flight saves and does not add script permission to retaine
   view.rerender(b);
   expect(view.result.current.disabled).toBe(false);
   await act(() => view.result.current.save(['LOW', 'HIGH']));
-  expect(saveOpsApprovals).toHaveBeenLastCalledWith(2, { ...settings, levels: ['LOW', 'HIGH'], incidentScriptLevels: ['LOW'] });
+  expect(saveOpsApprovals).toHaveBeenLastCalledWith(2, { ...settings, levels: ['LOW', 'HIGH'], incidentScriptLevels: [] });
   await act(async () => { done(); await first; });
   expect(b.reload).toHaveBeenCalledOnce();
   expect(a.reload).not.toHaveBeenCalled();

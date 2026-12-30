@@ -1,10 +1,8 @@
 import { createContext, useCallback } from 'react';
-import { useTranslation } from 'react-i18next';
 import { getOpsIncidentPolicy, type OpsApprovalSettings, type OpsConfigurationSession } from '../../../api/aiOps';
 import { getSessionEpoch } from '../../../api/request';
 import { useOpsResource } from '../../../hooks/useOpsResource';
-import { DEFAULT_PLAN_LEVELS, usePlanApprovalSave, usePlanApprovalScope } from '../usePlanApprovalSave';
-import type { ComposerApprovalProps } from './ComposerApproval';
+import { usePlanApprovalControl, type usePlanApprovalSave } from '../usePlanApprovalSave';
 
 type Policy = Pick<ReturnType<typeof usePlanApprovalSave>, 'save' | 'disabled'> & {
   sessionId: string;
@@ -28,28 +26,11 @@ export function useOpsChatPolicy(sessionId: string | null, incident: boolean, ep
     sessionId, planId: data.planId, settings: data.approvals, reload: resource.reload,
     disabled: disabled || resource.error || (incident && policy.refreshing),
   } : undefined;
-  const action = usePlanApprovalSave(plan, visit);
-  const { t } = useTranslation();
-  const levels = plan?.settings.levels ?? [];
-  const scope = usePlanApprovalScope(levels, plan?.settings.incidentScriptLevels ?? []);
+  const { action, approval } = usePlanApprovalControl(plan, visit);
   const retry = incident && policy.error ? policy.reload : undefined;
-  const approval: ComposerApprovalProps | undefined = plan ? {
-    sessionId, disabled: action.disabled, retry,
-    policy: { mode: 'backend', levels, enabled: levels.length > 0 },
-    fixedScope: {
-      label: t('opsPlanForm.thisPlan'), hint: scope.hint, note: scope.scriptScope,
-      action: scope.extend ? { label: scope.extend, onClick: () => action.save(levels, levels) } : undefined,
-    },
-    onChange: next => {
-      if (!next.enabled) return action.save([]);
-      if (levels.length) return action.save(next.levels);
-      if (action.restore) return action.save(action.restore.levels, action.restore.incidentScriptLevels ?? []);
-      return action.save(DEFAULT_PLAN_LEVELS);
-    },
-  } : retry ? { sessionId, retry } : undefined;
   return {
     current: plan && { ...plan, ...action },
     loading: !!sessionId && incident && policy.loading,
-    approval,
+    approval: approval || retry ? { ...approval, sessionId, retry } : undefined,
   };
 }

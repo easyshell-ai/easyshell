@@ -30,7 +30,7 @@ import OpsFormField from './OpsFormField';
 import { draftChanged, useOpsDraft } from './ai-opsDraft';
 import { ModelSettingsControls } from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
-import { DEFAULT_PLAN_LEVELS, nextScriptLevels } from './usePlanApprovalSave';
+import { DEFAULT_PLAN_LEVELS, retainedScripts } from './usePlanApprovalSave';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
 import { planModel, useSimilarPlans } from './opsPlanSuggestions';
@@ -493,8 +493,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       enabled: values.enabled, notifyCompleted: values.notifyCompleted, notifyChannels: values.notifyChannels ?? [],
       ...(!plan || useAi !== (plan.autoConfigure !== false) ? { autoConfigure: useAi } : {}),
       ...(!sameSelection(values.autoApproveLevels ?? [], plan?.autoApproveLevels ?? [])
-        ? { autoApproveLevels: values.autoApproveLevels ?? [], incidentScriptLevels: nextScriptLevels(
-          values.autoApproveLevels ?? [], plan?.autoApproveLevels, plan?.incidentScriptLevels) } : {}),
+        ? { autoApproveLevels: values.autoApproveLevels ?? [], incidentScriptLevels: plan
+          ? retainedScripts(values.autoApproveLevels ?? [], plan.incidentScriptLevels) : values.autoApproveLevels ?? [] } : {}),
       // Omit unchanged mappings so routine edits do not rebind an existing host generation.
       ...(changedBindings ? { networkProbes } : {}),
       ...(modelChanged ? { provider: modelSelection.provider || null, model: modelSelection.model || null } : {
@@ -708,7 +708,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       }} />
       <Form.Item name="autoApproveLevels">
         <OpsApprovalField key={submissionKey} disabled={disabled || approvalBlocked}
-          scriptLevels={nextScriptLevels(approvalLevels, plan?.autoApproveLevels, plan?.incidentScriptLevels)} />
+          scriptLevels={plan ? retainedScripts(approvalLevels, plan.incidentScriptLevels) : approvalLevels} />
       </Form.Item>
       {checkSelection && catalog.status !== 'loading' && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t('opsPlanForm.modelUnavailable')} />}

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { saveOpsApprovals, type OpsApprovalSettings } from '../../api/aiOps';
 import { getSessionEpoch } from '../../api/request';
 import type { AutoApproveLevel } from '../../api/autoApprove';
+import type { ComposerApprovalProps } from './chat/ComposerApproval';
 
 export type PlanPolicy = {
   planId: number; settings: OpsApprovalSettings; reload: () => void; disabled?: boolean;
@@ -11,20 +12,20 @@ export type PlanPolicy = {
 
 export const DEFAULT_PLAN_LEVELS: AutoApproveLevel[] = ['LOW', 'MEDIUM'];
 
-export function usePlanApprovalScope(levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) {
+export function usePlanApprovalScope(levels: AutoApproveLevel[], scripts: AutoApproveLevel[]) {
   const { t } = useTranslation();
-  const missing = scripts ? levels.filter(level => !scripts.includes(level)) : [];
+  const missing = levels.filter(level => !scripts.includes(level));
   const labels = (items: AutoApproveLevel[]) => items.map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`)).join(' / ');
   return {
     hint: t(missing.length ? 'aiOps.collectionRepairScope' : 'aiOps.approvalScope'),
-    scriptScope: missing.length ? `${t('aiOps.incidentScript')}: ${labels(scripts ?? []) || t('workspace.autoApprove.summaryManual')}` : undefined,
+    scriptScope: missing.length ? `${t('aiOps.incidentScript')}: ${labels(scripts) || t('workspace.autoApprove.summaryManual')}` : undefined,
     extend: missing.length ? t('aiOps.includeScripts', { levels: labels(missing) }) : undefined,
   };
 }
 
-// Removing one risk must not extend an older collector/repair grant to scripts at another risk.
-export function nextScriptLevels(levels: AutoApproveLevel[], previous: AutoApproveLevel[] = [], scripts: AutoApproveLevel[] = []) {
-  return levels.filter(level => !previous.includes(level) || scripts.includes(level));
+// Editing an existing policy can narrow script consent, never expand it.
+export function retainedScripts(levels: AutoApproveLevel[], scripts: AutoApproveLevel[] = []) {
+  return levels.filter(level => scripts.includes(level));
 }
 
 export function usePlanApprovalSave(policy?: PlanPolicy, visit?: object) {
@@ -49,7 +50,7 @@ export function usePlanApprovalSave(policy?: PlanPolicy, visit?: object) {
     setSaving(new Set(pending.current));
     try {
       const response = await saveOpsApprovals(planId, { version, approvalRevision, levels,
-        incidentScriptLevels: scripts ?? nextScriptLevels(levels, policy.settings.levels, policy.settings.incidentScriptLevels) });
+        incidentScriptLevels: retainedScripts(levels, scripts ?? policy.settings.incidentScriptLevels) });
       if (response.code === 409 || response.code === 412) {
         if (current()) message.warning(t('opsPlanForm.approvalChanged'));
         return;
@@ -73,4 +74,40 @@ export function usePlanApprovalSave(policy?: PlanPolicy, visit?: object) {
     && disabledHere.before.approvalRevision + 1 === policy.settings.approvalRevision
     && policy.settings.levels.length === 0 ? disabledHere.before : undefined;
   return { save, disabled: blocked || (id != null && saving.has(id)), restore };
+}
+
+export function usePlanApprovalControl(plan?: PlanPolicy, visit?: object) {
+  const { t } = useTranslation();
+  const action = usePlanApprovalSave(plan, visit);
+  const settings = plan?.settings;
+  const enabled = !!settings?.levels.length;
+  const key = JSON.stringify([getSessionEpoch(), plan?.planId, settings?.version, settings?.approvalRevision]);
+  const [draft, setDraft] = useState<{ key: string; visit?: object; levels: AutoApproveLevel[]; scripts: AutoApproveLevel[] }>();
+  const pending = !enabled && draft?.key === key && draft.visit === visit ? draft : undefined;
+  const source = enabled ? settings : action.restore;
+  const levels = pending?.levels ?? source?.levels ?? DEFAULT_PLAN_LEVELS;
+  const scripts = pending?.scripts ?? (source ? source.incidentScriptLevels ?? [] : DEFAULT_PLAN_LEVELS);
+  const scope = usePlanApprovalScope(levels, scripts);
+  const select = (next: AutoApproveLevel[], subset = retainedScripts(next, scripts)) => {
+    if (enabled) return action.save(next, subset);
+    setDraft({ key, visit, levels: next, scripts: subset });
+  };
+  const approval: ComposerApprovalProps | undefined = plan ? {
+    disabled: action.disabled,
+    policy: { mode: 'backend', levels, enabled },
+    fixedScope: {
+      label: t('opsPlanForm.thisPlan'),
+      hint: enabled ? scope.hint : `${t('opsPlanForm.approvalPreview')} ${scope.hint}`,
+      note: scope.scriptScope,
+      actions: [
+        ...(scope.extend ? [{ id: 'extend', label: scope.extend, onClick: () => select(levels, levels) }] : []),
+        ...(scripts.length ? [{ id: 'revoke', label: t('opsPlanForm.manualScripts'), onClick: () => select(levels, []) }] : []),
+      ],
+    },
+    onChange: next => {
+      if (next.enabled === enabled) return select(next.levels);
+      return next.enabled ? action.save(levels, scripts) : action.save([]);
+    },
+  } : undefined;
+  return { action, approval };
 }

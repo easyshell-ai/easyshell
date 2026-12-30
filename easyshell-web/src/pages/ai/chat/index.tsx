@@ -399,6 +399,7 @@ const AiChat: React.FC = () => {
   }, [visit, readableSessionId, canReadContext, contextRetry, historyVersion, chat.stopPending, terminalReply,
     acceptContext, withdrawTranscript, renderEpoch]);
   const resourceScopeLocked = admission.status !== 'legacy';
+  const composerScopeLocked = resourceScopeLocked || !!opsSession || !!opsSetup.sessionId;
   const resourceBlocked = !admission.conversationAvailable;
   const admissionError = admission.reason === 'temporary' ? 'workspace.resourceSessionTemporary'
     : admission.reason === 'denied' ? 'workspace.resourceSessionDenied'
@@ -1030,7 +1031,7 @@ const AiChat: React.FC = () => {
     return () => { approvalActionRef.current = null; };
   });
   const handleTargetChange = (ids: string[]) => {
-    if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
+    if (renderEpoch !== getSessionEpoch() || hasTargetQuery || composerScopeLocked) return;
     chat.setSelectedTargetIds(ids);
     clearTarget();
   };
@@ -1847,10 +1848,11 @@ const AiChat: React.FC = () => {
           onAgentChange={key => {
             if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
           }}
-          resourceScopeLocked={resourceScopeLocked || !!opsSetup.sessionId}
-          lockedTargetLabel={opsSetup.sessionId ? t('opsPlanForm.thisPlan') : undefined}
+          resourceScopeLocked={composerScopeLocked}
+          lockedTargetLabel={opsSession === 'INCIDENT' ? t('opsPlanForm.thisIncident')
+            : opsSetup.sessionId ? t('opsPlanForm.thisPlan') : undefined}
           resourceScopeLoading={admission.status === 'loading' && displayScope.status !== 'bound'}
-            extensionsAllowed={!opsSession && !investigation && chat.activeWorkspaceClusterId == null
+          extensionsAllowed={!opsSession && !investigation && chat.activeWorkspaceClusterId == null
             && chat.targetSelectionMode === 'default'}
           provider={chat.provider}
           model={chat.model}
@@ -1886,7 +1888,7 @@ const AiChat: React.FC = () => {
           targetSelectionMode={chat.targetSelectionMode}
           defaultTargetScope={chat.activeWorkspaceClusterId == null ? 'global' : 'cluster'}
           onResetTargetSelection={() => {
-            if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
+            if (renderEpoch !== getSessionEpoch() || hasTargetQuery || composerScopeLocked) return;
             chat.resetTargetSelection?.();
             clearTarget();
           }}

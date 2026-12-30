@@ -73,25 +73,19 @@
 }
 .ops-approval-field .ops-work-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; font-weight: 500; }
 .ops-approval-field .ops-approval-options { border-block-start: 1px solid var(--es-color-border-secondary); padding-block-start: 8px; }
-.ops-approval-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.ops-plan-intro .workspace-auto-approve-trigger {
   margin-inline-start: auto;
   max-inline-size: 100%;
+  min-height: 44px;
 }
-.ops-approval-control .ant-btn, .ops-plan-card .ant-btn, .ops-plan-recovery .ant-btn {
+.ops-plan-card .ant-btn, .ops-plan-recovery .ant-btn {
   max-inline-size: 100%;
   white-space: normal;
   block-size: auto;
   overflow-wrap: anywhere;
 }
-.ops-approval-control .ant-btn .anticon { font-size: 11px; color: var(--es-color-text-tertiary); }
 .ops-approval-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.ops-approval-options > .ant-btn { white-space: normal; height: auto; min-height: 40px; overflow-wrap: anywhere; }
-.ant-popover .ops-approval-options { width: min(308px, calc(100vw - 56px)); }
 .ops-approval-options p { margin: 0; font-size: 14px; color: var(--es-color-text-secondary); }
-.workspace-composer-sheet .ops-approval-options .ant-checkbox-wrapper { min-height: 44px; align-items: center; }
 .ops-approval-options .ant-checkbox-group { gap: 4px 12px; }
 .ops-risk-enabled { order: 1; color: var(--es-color-text-secondary); font-size: var(--es-font-size-sm); overflow-wrap: anywhere; }
 .ops-script-source .ant-form-item-control-input-content { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }

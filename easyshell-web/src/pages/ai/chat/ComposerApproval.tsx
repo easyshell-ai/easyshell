@@ -8,6 +8,7 @@ import { normalizeLanguage } from '../../../i18n/localeResources';
 import { requestSettings } from '../../../utils/settingsNavigation';
 import { ComposerPopup } from './ComposerSheet';
 import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
+import './chat-workspace.css';
 
 export interface ComposerApprovalProps {
   sessionId?: string | null;
@@ -20,7 +21,7 @@ export interface ComposerApprovalProps {
     label: string;
     hint: string;
     note?: string;
-    action?: { label: string; onClick: () => void };
+    actions?: { id: string; label: string; onClick: () => void }[];
   };
 }
 
@@ -52,7 +53,7 @@ export default function ComposerApproval({
   const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
     const next = checked ? ALL_AUTO_APPROVE_LEVELS.filter(item => item === level || levels.includes(item))
       : levels.filter(item => item !== level);
-    onChange({ ...policy, levels: next, enabled: next.length > 0 });
+    onChange({ ...policy, levels: next, enabled: enabled && next.length > 0 });
   };
   const requestModeChange = (next: AutoApprovePolicy['mode']) => {
     if (fixedScope || next === mode) return;
@@ -75,7 +76,8 @@ export default function ComposerApproval({
         <span>{mobile ? t('workspace.autoApprove.toggle') : title} · {owner}</span>
       </span>
       <Switch size="small" aria-label={t('workspace.autoApprove.toggle')} aria-description={owner}
-        checked={enabled} disabled={disabled} loading={saving} onChange={checked => onChange({ ...policy, enabled: checked })} />
+        checked={enabled} disabled={disabled || (!enabled && !levels.length)} loading={saving}
+        onChange={checked => onChange({ ...policy, enabled: checked })} />
     </div>
     <p className="workspace-auto-approve-hint">
       {fixedScope?.hint ?? <>
@@ -88,10 +90,10 @@ export default function ComposerApproval({
         { value: 'frontend', label: t('workspace.autoApprove.modePage') },
         { value: 'backend', label: t('workspace.autoApprove.modeServer') },
       ]} />}
-    <div className={`workspace-auto-approve-levels${enabled ? '' : ' is-disabled'}`}>
+    <div className={`workspace-auto-approve-levels${enabled || fixedScope ? '' : ' is-disabled'}`}>
       {items.map(item => (
         <label key={item.level} className="workspace-auto-approve-row">
-          <Checkbox value={item.level} checked={levels.includes(item.level)} disabled={!enabled || disabled}
+          <Checkbox value={item.level} checked={levels.includes(item.level)} disabled={(!enabled && !fixedScope) || disabled}
             onChange={e => toggleRiskLevel(item.level, e.target.checked)} />
           <span className="workspace-auto-approve-row-text">
             <span className="workspace-auto-approve-row-head">
@@ -106,7 +108,8 @@ export default function ComposerApproval({
       ))}
     </div>
     {fixedScope?.note && <strong className="workspace-auto-approve-hint">{fixedScope.note}</strong>}
-    {fixedScope?.action && <Button disabled={disabled} onClick={fixedScope.action.onClick}>{fixedScope.action.label}</Button>}
+    {fixedScope?.actions?.map(action =>
+      <Button key={action.id} disabled={disabled} onClick={action.onClick}>{action.label}</Button>)}
     {open && !fixedScope && allowMcp && sessionId && <McpAutoApprovalSwitch sessionId={sessionId} />}
     <div className="workspace-auto-approve-footer">
       <span className="workspace-auto-approve-banned-note">{t('workspace.autoApprove.bannedNote')}</span>

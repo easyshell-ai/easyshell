@@ -27,7 +27,7 @@ it('reviews the plan risk separately from repair reuse and discards the review i
   const repair = vi.fn();
   const view = (sessionId: string, revision: number, riskLevel = 'MEDIUM') =>
     <OpsChatPolicy.Provider value={{ sessionId, planId: 14, save, disabled: false,
-      settings: { version: 1, approvalRevision: revision, levels: ['LOW'] } }}>
+      settings: { version: 1, approvalRevision: revision, levels: ['LOW'], incidentScriptLevels: ['LOW'] } }}>
       <OpsApprovalExtras loading={false} onAlwaysApprove={repair}
         approval={{ opsSession: 'INCIDENT', source: 'ai_auto', riskLevel, sessionId: 'current' }}
         reviewScript={ready => <button onClick={() => ready(true)}>Loaded</button>} />
@@ -48,6 +48,6 @@ it('reviews the plan risk separately from repair reuse and discards the review i
   open();
   fireEvent.click(screen.getByText('Loaded'));
   fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
-  expect(save).toHaveBeenCalledExactlyOnceWith(['LOW', 'MEDIUM']);
+  expect(save).toHaveBeenCalledExactlyOnceWith(['LOW', 'MEDIUM'], ['LOW', 'MEDIUM']);
   expect(repair).not.toHaveBeenCalled();
 });

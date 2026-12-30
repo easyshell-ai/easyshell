@@ -1,6 +1,9 @@
 {
   "en-US": {
     "thisPlan": "This plan",
+    "thisIncident": "This incident",
+    "approvalPreview": "Select risks first. Changes apply only when you turn on auto-approval.",
+    "manualScripts": "Require manual approval for all incident scripts",
     "noTriggers": "Setup chat ended without any trigger rules",
     "approvalScope": "Applies only to AI setup and incident chats for this plan. When off, requests need your approval.",
     "approvalChanged": "The approval settings changed. Reopen the plan to review them.",
@@ -19,6 +22,9 @@
   },
   "zh-CN": {
     "thisPlan": "本计划",
+    "thisIncident": "本次故障",
+    "approvalPreview": "请先选择等级，打开自动审批后才会生效。",
+    "manualScripts": "故障脚本全部改为手动审批",
     "noTriggers": "配置对话已结束，尚未设置触发规则",
     "approvalScope": "仅适用于本计划的 AI 配置会话和后续故障会话。关闭时，审批请求需由你确认。",
     "approvalChanged": "审批设置已变更，请重新打开计划查看。",
@@ -37,6 +43,9 @@
   },
   "zh-TW": {
     "thisPlan": "本計畫",
+    "thisIncident": "本次故障",
+    "approvalPreview": "請先選擇等級，開啟自動核准後才會生效。",
+    "manualScripts": "故障指令碼全部改為手動核准",
     "noTriggers": "設定對話已結束，尚未設定觸發規則",
     "approvalScope": "僅適用於本計畫的 AI 設定對話與後續故障對話。關閉時，核准要求需由你確認。",
     "approvalChanged": "核准設定已變更，請重新開啟計畫查看。",
@@ -55,6 +64,9 @@
   },
   "ja-JP": {
     "thisPlan": "このプラン",
+    "thisIncident": "この障害",
+    "approvalPreview": "先にリスクを選択してください。自動承認をオンにすると反映されます。",
+    "manualScripts": "すべての障害対応スクリプトを手動承認に戻す",
     "noTriggers": "設定の会話は終了しましたが、トリガールールは未設定です",
     "approvalScope": "このプランの AI 設定と障害対応のチャットにのみ適用されます。オフの場合は手動での承認が必要です。",
     "approvalChanged": "承認設定が変更されました。プランを開き直して確認してください。",
@@ -73,6 +85,9 @@
   },
   "ko-KR": {
     "thisPlan": "이 계획",
+    "thisIncident": "현재 장애",
+    "approvalPreview": "위험 등급을 먼저 선택하세요. 자동 승인을 켜면 적용됩니다.",
+    "manualScripts": "모든 장애 대응 스크립트를 수동 승인으로 전환",
     "noTriggers": "설정 대화가 종료되었지만 트리거 규칙이 없습니다",
     "approvalScope": "이 계획의 AI 설정 및 장애 대응 대화에만 적용됩니다. 끄면 직접 승인해야 합니다.",
     "approvalChanged": "승인 설정이 변경되었습니다. 계획을 다시 열어 확인하세요.",
@@ -91,6 +106,9 @@
   },
   "de-DE": {
     "thisPlan": "Dieser Plan",
+    "thisIncident": "Dieser Vorfall",
+    "approvalPreview": "Wählen Sie zuerst die Risikostufen. Die Auswahl gilt erst nach Aktivierung der automatischen Genehmigung.",
+    "manualScripts": "Alle Vorfallskripte manuell genehmigen lassen",
     "noTriggers": "Einrichtungsgespräch beendet, keine Auslöseregeln eingerichtet",
     "approvalScope": "Gilt nur für Chats zur KI-Einrichtung und zu Vorfällen dieses Plans. Ist die Option aus, müssen Sie Anfragen selbst genehmigen.",
     "approvalChanged": "Die Freigaben haben sich geändert. Öffnen Sie den Plan erneut, um sie zu prüfen.",
@@ -109,6 +127,9 @@
   },
   "fr-FR": {
     "thisPlan": "Ce plan",
+    "thisIncident": "Cet incident",
+    "approvalPreview": "Sélectionnez les risques. Vos choix prendront effet à l’activation de l’approbation automatique.",
+    "manualScripts": "Exiger une approbation manuelle pour tous les scripts d’incident",
     "noTriggers": "Conversation terminée, aucune règle de déclenchement configurée",
     "approvalScope": "S’applique uniquement aux conversations de configuration IA et d’incident de ce plan. Si l’option est désactivée, vous devez approuver les demandes.",
     "approvalChanged": "Les paramètres d’approbation ont changé. Rouvrez le plan pour les vérifier.",
@@ -127,6 +148,9 @@
   },
   "es-ES": {
     "thisPlan": "Este plan",
+    "thisIncident": "Este incidente",
+    "approvalPreview": "Elige los niveles de riesgo. Solo se aplicarán al activar la aprobación automática.",
+    "manualScripts": "Requerir aprobación manual para todos los scripts de incidentes",
     "noTriggers": "Conversación finalizada sin reglas de activación",
     "approvalScope": "Solo se aplica a los chats de configuración por IA e incidentes de este plan. Si se desactiva, tendrás que aprobar las solicitudes.",
     "approvalChanged": "La configuración de aprobación ha cambiado. Vuelve a abrir el plan para revisarla.",
@@ -145,6 +169,9 @@
   },
   "pt-BR": {
     "thisPlan": "Este plano",
+    "thisIncident": "Este incidente",
+    "approvalPreview": "Selecione os níveis de risco. Eles só serão aplicados ao ativar a aprovação automática.",
+    "manualScripts": "Exigir aprovação manual para todos os scripts de incidentes",
     "noTriggers": "Conversa de configuração encerrada sem regras de acionamento",
     "approvalScope": "Aplica-se apenas às conversas de configuração por IA e de incidentes deste plano. Se desativado, você precisa aprovar as solicitações.",
     "approvalChanged": "As configurações de aprovação mudaram. Reabra o plano para conferir.",
@@ -163,6 +190,9 @@
   },
   "ru-RU": {
     "thisPlan": "Этот план",
+    "thisIncident": "Этот инцидент",
+    "approvalPreview": "Сначала выберите уровни риска. Изменения вступят в силу при включении автоодобрения.",
+    "manualScripts": "Требовать ручное одобрение всех скриптов для инцидентов",
     "noTriggers": "Диалог настройки завершён, правила срабатывания не заданы",
     "approvalScope": "Только для чатов настройки с ИИ и разбора инцидентов этого плана. Если выключить, запросы нужно одобрять вручную.",
     "approvalChanged": "Параметры одобрения изменились. Откройте план заново, чтобы проверить их.",
