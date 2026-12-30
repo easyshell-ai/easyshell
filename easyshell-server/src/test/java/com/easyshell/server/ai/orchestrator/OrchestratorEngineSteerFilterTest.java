@@ -39,7 +39,7 @@ class OrchestratorEngineSteerFilterTest {
     @ValueSource(booleans = {false, true})
     void claimsMaskModelTextButPreserveOriginalReceiptAfterConfirmation(boolean closing) {
         var steers = mock(ChatSteerService.class);
-        var item = new ChatSteerService.SteerItem(7L, 70L, "please use api_key=" + FAKE_KEY);
+        var item = new ChatSteerService.SteerItem(7L, 70L, "please use api_key=" + FAKE_KEY, null, null);
         var items = List.of(item);
         var claim = new ChatSteerService.ClaimResult(null, items);
         if (closing) when(steers.closeAndClaim(eq("chat_1"), any())).thenReturn(claim);

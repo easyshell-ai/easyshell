@@ -4,6 +4,7 @@ import com.easyshell.server.ai.ModelReply;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.service.ChatSteerService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import org.junit.jupiter.api.Test;
@@ -261,11 +262,33 @@ class LongAgentExecutionTest {
                         verified -> assertThat(verified.getToolResult()).isEqualTo("unit completed"));
     }
 
+    @Test void emptyResponseFinishCannotAuthorizeAnUnfinishedCallOnRetry() throws Exception {
+        var request = new OrchestratorRequest();
+        request.setSessionId("retry");
+        request.setRun(new OrchestrationRun());
+        var callback = callback();
+        var model = mock(ChatModel.class);
+        var fragment = AssistantMessage.builder().content("").toolCalls(List.of(
+                new AssistantMessage.ToolCall("retry-call", "function", "progress", "{}"))).build();
+        when(model.stream(any(Prompt.class)))
+                .thenReturn(Flux.just(ModelReply.completed(new AssistantMessage(""))))
+                .thenReturn(Flux.just(new ChatResponse(List.of(new Generation(fragment)))))
+                .thenReturn(Flux.just(ModelReply.completed(new AssistantMessage("done"))));
+
+        var events = LoopFixture.run(engine(), request, model, "start", callback);
+        verify(callback, never()).call(anyString());
+        assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.TOOL_RESULT)
+                .singleElement().satisfies(event -> assertThat(event.getToolResult()).contains("INVALID_TOOL_BATCH"));
+        assertThat(request.getRun().response()).isEqualTo("done");
+    }
+
     @Test void durableSteerReachesTheNextPromptAndPhaseBRuns() throws Exception {
         var engine = engine();
-        var item = new com.easyshell.server.ai.service.ChatSteerService.SteerItem(
-                7L, 70L, "steer with api_key=sk-abcdefghijklmnopqrstuvwxyz012345");
-        var steers = new FakeSteers(item);
+        var item = new ChatSteerService.SteerItem(
+                7L, 70L, "steer with api_key=sk-abcdefghijklmnopqrstuvwxyz012345", null, null);
+        var steers = mock(ChatSteerService.class);
+        when(steers.claimPending(eq("steer-session"), any())).thenReturn(new ChatSteerService.ClaimResult(null, List.of(item)));
+        when(steers.confirmDelivered(List.of(item))).thenReturn(List.of(item));
         ReflectionTestUtils.setField(engine, "chatSteers", steers);
         var model = mock(ChatModel.class);
         when(model.stream(any(Prompt.class))).thenAnswer(call -> {
@@ -280,16 +303,19 @@ class LongAgentExecutionTest {
         request.setRun(new OrchestrationRun());
         var events = LoopFixture.run(engine, request, model, "start");
 
-        assertThat(steers.claims).isEqualTo(1);
-        assertThat(steers.applied).containsExactly(item);
+        var order = inOrder(steers, model);
+        order.verify(steers).claimPending(eq("steer-session"), any());
+        order.verify(model).stream(any(Prompt.class));
+        order.verify(steers).confirmDelivered(List.of(item));
+        order.verify(steers).closeAndClaim(eq("steer-session"), any());
         assertThat(events).filteredOn(e -> e.getType() == AgentEvent.Type.STEER_APPLIED)
                 .extracting(AgentEvent::getMessageId).containsExactly(70L);
     }
 
     @Test void phaseAFailureDoesNotFailTheModelTurn() throws Exception {
         var engine = engine();
-        var item = new com.easyshell.server.ai.service.ChatSteerService.SteerItem(7L, 70L, "steer");
-        var steers = new FakeSteers(item, new IllegalStateException("phase-a unavailable"));
+        var steers = mock(ChatSteerService.class);
+        when(steers.claimPending(eq("steer-session"), any())).thenThrow(new IllegalStateException("phase-a unavailable"));
         ReflectionTestUtils.setField(engine, "chatSteers", steers);
         var model = mock(ChatModel.class);
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(
@@ -301,13 +327,14 @@ class LongAgentExecutionTest {
 
         assertThat(request.getRun().isFailed()).isFalse();
         assertThat(request.getRun().response()).isEqualTo("done");
-        assertThat(steers.claims).isEqualTo(1);
+        verify(steers).claimPending(eq("steer-session"), any());
+        verify(steers, never()).confirmDelivered(any());
         verify(model).stream(any(Prompt.class));
     }
 
     @Test void delegatedChildNeverConsumesSessionSteers() throws Exception {
         var engine = engine();
-        var steers = mock(com.easyshell.server.ai.service.ChatSteerService.class);
+        var steers = mock(ChatSteerService.class);
         ReflectionTestUtils.setField(engine, "chatSteers", steers);
         var definition = new AgentDefinition();
         definition.setName("expert");
@@ -337,47 +364,4 @@ class LongAgentExecutionTest {
         verify(model).stream(any(Prompt.class));
     }
 
-    private static final class FakeSteers extends com.easyshell.server.ai.service.ChatSteerService {
-        private final SteerItem item;
-        private final RuntimeException claimFailure;
-        private int claims;
-        private List<SteerItem> applied = List.of();
-
-        private FakeSteers(SteerItem item) {
-            this(item, null);
-        }
-
-        private FakeSteers(SteerItem item, RuntimeException claimFailure) {
-            super(null, null, null, null, null, new com.fasterxml.jackson.databind.ObjectMapper());
-            this.item = item;
-            this.claimFailure = claimFailure;
-        }
-
-        @Override public List<SteerItem> claimPending(String sessionId) {
-            claims++;
-            if (claimFailure != null) throw claimFailure;
-            return List.of(item);
-        }
-
-        @Override public ClaimResult claimPending(
-                String sessionId,
-                java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
-            return new ClaimResult(null, claimPending(sessionId));
-        }
-
-        @Override public List<SteerItem> confirmDelivered(List<SteerItem> items) {
-            applied = List.copyOf(items);
-            return List.copyOf(items);
-        }
-
-        @Override public List<SteerItem> closeAndClaim(String sessionId) {
-            return List.of();
-        }
-
-        @Override public ClaimResult closeAndClaim(
-                String sessionId,
-                java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
-            return new ClaimResult(null, closeAndClaim(sessionId));
-        }
-    }
 }

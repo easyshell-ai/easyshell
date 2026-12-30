@@ -68,10 +68,6 @@ public class ChatSteerService {
 
     /** Only the model receives the envelope. History and both event phases show the same body. */
     public record SteerItem(long rowId, long messageId, String text, String createdAt, String reportBody) {
-        public SteerItem(long rowId, long messageId, String text) {
-            this(rowId, messageId, text, null, null);
-        }
-
         public boolean report() { return reportBody != null; }
         public String role() { return report() ? AiChatMessage.BACKGROUND : "user"; }
         public String displayText() { return report() ? reportBody : text; }
@@ -171,19 +167,8 @@ public class ChatSteerService {
     }
 
     /**
-     * Phase A. The caller is the top-level orchestrator and already owns the run's
-     * session mutation lease. A failed transaction rolls everything back so the rows
-     * stay PENDING for the next model call.
-     */
-    @Transactional
-    public List<SteerItem> claimPending(String sessionId) {
-        return claimPending(sessionId, null).steers();
-    }
-
-    /**
-     * Phase A with atomic pre-steer assistant sealing: when at least one valid pending steer
-     * exists, seals the current assistant output BEFORE persisting the steer user row under the
-     * same session lock and transaction.
+     * Phase A runs under the orchestrator's session mutation lease. Seal any assistant output
+     * before writing the first valid steer in the same locked transaction.
      */
     @Transactional
     public ClaimResult claimPending(String sessionId,
@@ -191,21 +176,10 @@ public class ChatSteerService {
         return claimLocked(sessionId, false, preSteerSegment);
     }
 
-    /** Advisory only. Delivery still requires a locked claim against the active run. */
-    public boolean hasPending(String sessionId) {
-        var target = executingTarget(sessionId);
-        return target != null && !queue.pendingSteers(target, false).isEmpty();
-    }
-
     /**
      * Final no-tool turn: atomically close steer admission and claim whatever arrived
      * before CLOSING. After this transaction every new steer falls back to queue.
      */
-    @Transactional
-    public List<SteerItem> closeAndClaim(String sessionId) {
-        return closeAndClaim(sessionId, null).steers();
-    }
-
     @Transactional
     public ClaimResult closeAndClaim(String sessionId,
                                      java.util.function.Supplier<OrchestrationRun.SegmentSnapshot> preSteerSegment) {
@@ -227,7 +201,7 @@ public class ChatSteerService {
         if (session == null || !sessionId.equals(session.id()) || session.generation()) return new ClaimResult(null, List.of());
         var target = executingTarget(sessionId);
         if (target == null || (close && !runs.tryBeginClosing(sessionId))) return new ClaimResult(null, List.of());
-        List<AiChatQueueRepository.Row> rows = queue.pendingSteers(target, true);
+        List<AiChatQueueRepository.Row> rows = queue.lockPendingSteers(target);
         boolean review = rows.stream().anyMatch(row -> !row.reportSteer()) && queue.requiresReview(sessionId);
         record ValidSteer(AiChatQueueRepository.Row row, String text,
                           SubagentTerminalNotificationService.Notification report) { }
@@ -264,20 +238,17 @@ public class ChatSteerService {
         if (valid.isEmpty()) return new ClaimResult(null, List.of());
 
         SealedAssistant sealed = null;
-        if (preSteerSegment != null) {
-            var snapshot = preSteerSegment.get();
-            if (snapshot != null && snapshot.hasOutput()) {
-                String processData = ChatMessageServerSegments.encodeProcessData(snapshot.segments());
-                AiChatMessage assistant = writer.saveRunMessageWithTrustedResults(
-                        sessionId, "assistant", snapshot.content() == null ? "" : snapshot.content(),
-                        null, null, snapshot.trustedResults(), processData);
-                if (chatEvidence != null) {
-                    chatEvidence.bind(sessionId, target.runId(), assistant.getId(), true);
-                }
-                String createdAt = ChatTimestamps.toOffsetIso(assistant.getCreatedAt());
-                sealed = new SealedAssistant(assistant.getId(), snapshot.content() == null ? "" : snapshot.content(),
-                        snapshot.segments(), createdAt);
+        var snapshot = preSteerSegment.get();
+        if (snapshot.hasOutput()) {
+            String processData = ChatMessageServerSegments.encodeProcessData(snapshot.segments());
+            String content = snapshot.content() == null ? "" : snapshot.content();
+            AiChatMessage assistant = writer.saveRunMessageWithTrustedResults(
+                    sessionId, "assistant", content, null, null, snapshot.trustedResults(), processData);
+            if (chatEvidence != null) {
+                chatEvidence.bind(sessionId, target.runId(), assistant.getId(), true);
             }
+            sealed = new SealedAssistant(assistant.getId(), content, snapshot.segments(),
+                    ChatTimestamps.toOffsetIso(assistant.getCreatedAt()));
         }
 
         List<SteerItem> items = new ArrayList<>(valid.size());

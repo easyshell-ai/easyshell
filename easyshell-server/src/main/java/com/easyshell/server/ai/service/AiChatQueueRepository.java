@@ -406,14 +406,14 @@ public class AiChatQueueRepository {
         ChatInputs.report(jdbc, report, null, message, ChatInputs.Delivery.HISTORY);
     }
 
-    List<Row> pendingSteers(SteerTarget target, boolean forUpdate) {
-        boolean reportsOnly = forUpdate ? restrictSteersLocked(target.sessionId()) : investigation(target.sessionId());
+    List<Row> lockPendingSteers(SteerTarget target) {
+        boolean reportsOnly = restrictSteersLocked(target.sessionId());
         return jdbc.query("""
                 SELECT q.*, EXISTS(SELECT 1 FROM ai_chat_subagent_notification n
                     WHERE n.queue_item_id=q.id) AS linked_report
                 FROM ai_chat_queued_message q WHERE q.session_id=? AND q.user_id=?
-                    AND q.delivery='steer' AND q.state='PENDING' ORDER BY q.id
-                """ + (forUpdate ? " FOR UPDATE" : ""), rs -> {
+                    AND q.delivery='steer' AND q.state='PENDING' ORDER BY q.id FOR UPDATE
+                """, rs -> {
             var rows = new java.util.ArrayList<Row>();
             while (rs.next()) {
                 var row = map(rs, rows.size());

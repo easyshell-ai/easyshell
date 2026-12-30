@@ -1,8 +1,9 @@
 package com.easyshell.server.ai.orchestrator;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.part.StreamingPartIndexer;
 import org.springframework.ai.chat.messages.part.ToolCallPart;
@@ -18,12 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("ToolCallAccumulator")
 class ToolCallAccumulatorTest {
 
-    private ToolCallAccumulator accumulator;
-
-    @BeforeEach
-    void setUp() {
-        accumulator = new ToolCallAccumulator();
-    }
+    private final ToolCallAccumulator accumulator = new ToolCallAccumulator();
 
     @Test
     void singleCompleteToolCall() {
@@ -69,7 +65,7 @@ class ToolCallAccumulatorTest {
     }
 
     @Test
-    void onlyGenerationMetadataCanConfirmCallsAndResetCannotReuseIt() {
+    void onlyGenerationMetadataCanConfirmCalls() {
         var call = new AssistantMessage.ToolCall("first", "function", "read", "{}");
         var message = AssistantMessage.builder().content("").toolCalls(List.of(call))
                 .properties(java.util.Map.of("finishReason", "tool_calls")).build();
@@ -82,9 +78,6 @@ class ToolCallAccumulatorTest {
         var finish = ChatGenerationMetadata.builder().finishReason("tool_use").build();
         accumulator.observe(new ChatResponse(List.of(new Generation(new AssistantMessage(""), finish))), null);
         assertThat(accumulator.finish().invalid()).isFalse();
-        accumulator.reset();
-        accumulator.accumulate(List.of(call));
-        assertThat(accumulator.finish().invalid()).isTrue();
     }
 
     @Test
@@ -114,52 +107,25 @@ class ToolCallAccumulatorTest {
     }
 
     @Test
-    void resetClearsState() {
-        accumulator.accumulate(List.of(
-                new AssistantMessage.ToolCall("call_1", "function", "listHosts", "{}")
-        ));
-        assertThat(accumulator.getCompleted()).hasSize(1);
-
-        accumulator.reset();
-        assertThat(accumulator.getCompleted()).isEmpty();
-    }
-
-    @Test
     void nullInput_noEffect() {
         accumulator.accumulate(null);
         assertThat(accumulator.getCompleted()).isEmpty();
     }
 
-    @Test
-    void emptyIdChunks_skipped() {
-        accumulator.accumulate(List.of(
-                new AssistantMessage.ToolCall("", "function", "tool", "{}")
-        ));
-        assertThat(accumulator.getCompleted()).isEmpty();
+    @ParameterizedTest @NullAndEmptySource
+    void missingIdInvalidatesBatch(String id) {
+        accumulator.accumulate(List.of(new AssistantMessage.ToolCall(id, "function", "tool", "{}")));
+        var batch = accumulator.finish();
+        assertThat(batch.calls()).isEmpty();
+        assertThat(batch.invalid()).isTrue();
     }
 
-    @Test
-    void nullIdChunks_skipped() {
-        accumulator.accumulate(List.of(
-                new AssistantMessage.ToolCall(null, "function", "tool", "{}")
-        ));
-        assertThat(accumulator.getCompleted()).isEmpty();
-    }
-
-    @Test
-    void toolCallWithoutName_notInCompleted() {
-        accumulator.accumulate(List.of(
-                new AssistantMessage.ToolCall("call_1", "function", null, "{}")
-        ));
-        assertThat(accumulator.getCompleted()).isEmpty();
-    }
-
-    @Test
-    void toolCallWithEmptyName_notInCompleted() {
-        accumulator.accumulate(List.of(
-                new AssistantMessage.ToolCall("call_1", "function", "", "{}")
-        ));
-        assertThat(accumulator.getCompleted()).isEmpty();
+    @ParameterizedTest @NullAndEmptySource
+    void missingNameInvalidatesBatch(String name) {
+        accumulator.accumulate(List.of(new AssistantMessage.ToolCall("call_1", "function", name, "{}")));
+        var batch = accumulator.finish();
+        assertThat(batch.calls()).isEmpty();
+        assertThat(batch.invalid()).isTrue();
     }
 
     @Test

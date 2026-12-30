@@ -209,7 +209,7 @@ class ChatSteerServiceTest {
         assertThat(promotion.delivery()).isEqualTo("steer");
         assertThatThrownBy(() -> dispatcher.complete(id, USER))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
         assertThat(claimed).extracting(ChatSteerService.SteerItem::rowId).containsExactly(id);
         assertThat(confirm(claimed)).containsExactlyElementsOf(claimed);
         assertThat(confirm(claimed)).isEmpty();
@@ -233,7 +233,7 @@ class ChatSteerServiceTest {
 
         assertThat(queueService.sendNow(id, USER).action()).isEqualTo("REJECTED");
         assertThat(queue.find(id, USER).orElseThrow().delivery()).isEqualTo("queue");
-        assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+        assertThat(claim().steers()).isEmpty();
         verifyNoInteractions(writer);
     }
 
@@ -246,7 +246,6 @@ class ChatSteerServiceTest {
         }
         when(runs.tryBeginClosing(SESSION)).thenReturn(true);
 
-        assertThat(execution.call(() -> service.hasPending(SESSION))).isFalse();
         var closed = execution.call(() -> service.closeAndClaim(SESSION, () -> {
             throw new AssertionError("An unbound steer must not seal assistant history");
         }));
@@ -260,7 +259,6 @@ class ChatSteerServiceTest {
         var offered = service.offer(SESSION, request("owner instruction"), USER, "127.0.0.1");
         jdbc.update("UPDATE ai_chat_turn SET user_id=? WHERE active_run_id=?", OTHER, RUN);
 
-        assertThat(execution.call(() -> service.hasPending(SESSION))).isFalse();
         assertThat(execution.call(() -> service.claimPending(SESSION, () -> {
             throw new AssertionError("A foreign steer must not seal assistant history");
         })).steers()).isEmpty();
@@ -275,12 +273,12 @@ class ChatSteerServiceTest {
         var first = service.offer(SESSION, request("before ambiguity"), USER, "127.0.0.1");
         SteerRunFixture.start(jdbc, SESSION, "run-2", OTHER);
         assertThat(service.offer(SESSION, request("ambiguous"), USER, "127.0.0.1").delivery()).isEqualTo("queue");
-        assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+        assertThat(claim().steers()).isEmpty();
 
         SteerRunFixture.finish(jdbc, "run-2");
         jdbc.update("DELETE FROM ai_chat_run_attempt WHERE run_id=?", RUN);
         assertThat(service.offer(SESSION, request("missing attempt"), USER, "127.0.0.1").delivery()).isEqualTo("queue");
-        assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+        assertThat(claim().steers()).isEmpty();
         assertThat(queue.find(first.id(), USER).orElseThrow().state()).isEqualTo("PENDING");
         verifyNoInteractions(writer);
     }
@@ -297,14 +295,13 @@ class ChatSteerServiceTest {
         long promoted = queue.insert(SESSION, USER, null, json.writeValueAsString(request("new run")), Instant.now());
         assertThat(queue.promoteToSteer(promoted, USER)).isOne();
 
-        assertThat(service.claimPending(SESSION)).isEmpty();
-        assertThat(execution.call(() -> service.closeAndClaim(SESSION))).isEmpty();
+        assertThat(service.claimPending(SESSION, execution::snapshotSegment).steers()).isEmpty();
+        assertThat(execution.call(() -> service.closeAndClaim(SESSION, execution::snapshotSegment)).steers()).isEmpty();
         service.onRunEnded(new ChatRunEndedEvent(SESSION, RUN, "COMPLETED", false, false));
         assertThat(queue.find(stale.id(), USER).orElseThrow().delivery()).isEqualTo("queue");
         verify(runs, never()).tryBeginClosing(SESSION);
         when(runs.tryBeginClosing(SESSION)).thenReturn(true);
-        assertThat(next.call(() -> service.hasPending(SESSION))).isTrue();
-        assertThat(next.call(() -> service.closeAndClaim(SESSION)))
+        assertThat(next.call(() -> service.closeAndClaim(SESSION, next::snapshotSegment)).steers())
                 .extracting(ChatSteerService.SteerItem::rowId).containsExactly(promoted);
         assertThat(queue.find(stale.id(), USER).orElseThrow().state()).isEqualTo("PENDING");
         verify(writer).saveUserMessage(SESSION, "new run", List.of(), USER, null);
@@ -390,7 +387,7 @@ class ChatSteerServiceTest {
         when(writer.saveRunMessageWithTrustedResults(eq(SESSION), eq("background"), eq("original result"),
                 isNull(), isNull(), eq(List.of()), refs.capture())).thenReturn(background);
         assertThat(queue.find(foreign, OTHER).orElseThrow().delivery()).isEqualTo("queue");
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
         assertThat(claimed).extracting(ChatSteerService.SteerItem::rowId).containsExactly(own);
         assertThat(claimed.get(0).report()).isTrue();
         assertThat(claimed.get(0).displayText()).isEqualTo("original result");
@@ -507,8 +504,7 @@ class ChatSteerServiceTest {
         var offered = service.offer(SESSION, request("old promoted report"), USER, "client");
         linkReport(offered.id(), USER);
 
-        assertThat(execution.call(() -> service.hasPending(SESSION))).isFalse();
-        assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+        assertThat(claim().steers()).isEmpty();
         verifyNoInteractions(writer);
     }
 
@@ -566,7 +562,7 @@ class ChatSteerServiceTest {
         assertThat(offer(first)).isEqualTo(accepted);
         var second = offer(request(text));
         assertThat(jdbc.queryForList("SELECT * FROM ai_chat_input")).isEmpty();
-        var claimed = execution.call(() -> tx.execute(status -> service.claimPending(SESSION)));
+        var claimed = claim().steers();
         assertThat(claimed).extracting(ChatSteerService.SteerItem::text).containsExactly(text, text);
         assertThat(jdbc.queryForList("SELECT delivered_digest FROM ai_chat_input", String.class)).containsExactly(null, null);
         var delivered = confirm(claimed);
@@ -713,7 +709,7 @@ class ChatSteerServiceTest {
         assertThat(queue.list(USER, SESSION)).isEmpty();
         long id = queue.insert(SESSION, USER, "ip", json.writeValueAsString(legacy), Instant.now());
         assertThat(queue.promoteToSteer(id, USER)).isOne();
-        assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+        assertThat(claim().steers()).isEmpty();
         assertThat(queue.find(id, USER).orElseThrow().delivery()).isEqualTo("queue");
         verifyNoInteractions(writer);
     }
@@ -735,7 +731,7 @@ class ChatSteerServiceTest {
             dispatcher.sendNow(offered.id(), USER);
             assertThat(queue.find(offered.id(), USER).orElseThrow().delivery()).isEqualTo("queue");
             assertThat(queue.promoteToSteer(offered.id(), USER)).isOne();
-            assertThat(execution.call(() -> service.claimPending(SESSION))).isEmpty();
+            assertThat(claim().steers()).isEmpty();
             var deferred = queue.find(offered.id(), USER).orElseThrow();
             assertThat(deferred.delivery()).isEqualTo("queue");
             assertThat(deferred.state()).isEqualTo("PENDING");
@@ -854,24 +850,36 @@ class ChatSteerServiceTest {
                 .allMatch(text -> text.contains("steer-"));
     }
 
-    @Test
-    void phaseAWritesOneHistoryRowThenPhaseBDeletesIt() {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void phaseASealsAssistantBeforeTheSteerAndPhaseBDeletesOnlyTheQueueRow(boolean closing) {
         openRun(USER);
         var offered = service.offer(SESSION, request("please use token=secret-123"), USER, "127.0.0.1");
-
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        execution.append("partial");
+        var assistant = new AiChatMessage();
+        assistant.setId(99L);
+        when(writer.saveRunMessageWithTrustedResults(eq(SESSION), eq("assistant"), eq("partial"),
+                isNull(), isNull(), eq(List.of()), any())).thenReturn(assistant);
+        if (closing) when(runs.tryBeginClosing(SESSION)).thenReturn(true);
+        var result = closing ? execution.call(() -> tx.execute(status ->
+                service.closeAndClaim(SESSION, execution::snapshotSegment))) : claim();
+        assertThat(result.sealedAssistant().messageId()).isEqualTo(99L);
+        assertThat(result.sealedAssistant().content()).isEqualTo("partial");
+        var claimed = result.steers();
 
         assertThat(claimed).hasSize(1);
         assertThat(claimed.get(0).report()).isFalse();
         assertThat(claimed.get(0).text()).isEqualTo("please use token=secret-123");
         assertThat(queue.find(offered.id(), USER).orElseThrow().state()).isEqualTo("SENDING");
-        verify(writer, times(1)).saveUserMessage(SESSION, "please use token=secret-123",
-                List.of(), USER, null);
+        var order = org.mockito.Mockito.inOrder(writer);
+        order.verify(writer).saveRunMessageWithTrustedResults(eq(SESSION), eq("assistant"), eq("partial"),
+                isNull(), isNull(), eq(List.of()), any());
+        order.verify(writer).saveUserMessage(SESSION, "please use token=secret-123", List.of(), USER, null);
 
         var applied = confirm(claimed);
 
         assertThat(applied).containsExactlyElementsOf(claimed);
         assertThat(queue.find(offered.id(), USER)).isEmpty();
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_message", Long.class)).containsExactly(claimed.get(0).messageId());
         verify(writer, times(1)).saveUserMessage(anyString(), anyString(), any(), anyLong(), any());
     }
 
@@ -879,7 +887,7 @@ class ChatSteerServiceTest {
     void acknowledgementRollsBackWithQueueRemovalAndCannotBeRecreatedAfterDeletion() {
         openRun(USER);
         var offered = offer(request("exact"));
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
         tx.executeWithoutResult(status -> {
             assertThat(confirm(claimed)).containsExactlyElementsOf(claimed);
             assertThat(queue.find(offered.id(), USER)).isEmpty();
@@ -907,7 +915,7 @@ class ChatSteerServiceTest {
     void phaseBDoesNotProveDriftedOrLegacyInputs(String change) {
         openRun(USER);
         offer(request("exact"));
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
         assertThat(jdbc.update(change)).isOne();
         confirm(claimed);
         assertThat(jdbc.queryForObject("SELECT delivered_digest FROM ai_chat_input", String.class)).isNull();
@@ -917,7 +925,7 @@ class ChatSteerServiceTest {
     void anotherExecutionCannotAcknowledgeAClaim() {
         openRun(USER);
         offer(request("exact"));
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
         var other = new OrchestrationRun("other");
         other.bindSession(SESSION, ignored -> { });
         other.call(() -> tx.execute(status -> service.confirmDelivered(claimed)));
@@ -928,7 +936,7 @@ class ChatSteerServiceTest {
     void modelFailureFailsSendingRowsAndNeverResendsThem() {
         openRun(USER);
         var offered = service.offer(SESSION, request("model died"), USER, "127.0.0.1");
-        var claimed = execution.call(() -> service.claimPending(SESSION));
+        var claimed = claim().steers();
 
         completeRun("FAILED", false);
 
@@ -995,6 +1003,10 @@ class ChatSteerServiceTest {
         assertThat(sendingRow.state()).isEqualTo("FAILED");
         assertThat(sendingRow.lastError()).isEqualTo(ChatSteerService.RESTART_SENDING_ERROR);
         verify(writer, never()).saveUserMessage(anyString(), anyString(), any(), anyLong(), any());
+    }
+
+    private ChatSteerService.ClaimResult claim() {
+        return execution.call(() -> tx.execute(status -> service.claimPending(SESSION, execution::snapshotSegment)));
     }
 
     private List<ChatSteerService.SteerItem> confirm(List<ChatSteerService.SteerItem> items) {

@@ -15,7 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-public class ToolCallAccumulator {
+/** Accumulates one provider response; a retry starts with a fresh instance. */
+public final class ToolCallAccumulator {
 
     private static final ObjectMapper ARGUMENTS = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -115,13 +116,6 @@ public class ToolCallAccumulator {
         } catch (JsonProcessingException malformed) {
             return false;
         }
-    }
-
-    public void reset() {
-        partials.clear();
-        responseId = null;
-        invalid = false;
-        finished = false;
     }
 
     private static class PartialToolCall {
