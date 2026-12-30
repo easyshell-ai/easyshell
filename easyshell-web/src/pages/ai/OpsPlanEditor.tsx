@@ -680,6 +680,9 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         if (error) setError(undefined);
         editCard(next);
       }} />
+      <Form.Item name="autoApproveLevels">
+        <OpsApprovalField disabled={disabled || approvalBlocked} />
+      </Form.Item>
       {checkSelection && catalog.status !== 'loading' && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t('opsPlanForm.modelUnavailable')} />}
       {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
@@ -722,9 +725,6 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         <Input.TextArea aria-label={t('aiOps.objective')} placeholder={type === 'network' ? undefined : t('aiOps.objectiveExample')} rows={3} maxLength={4000} />
       </OpsFormField>
       <Form.Item className="ops-switch-field" name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
-      <Form.Item name="autoApproveLevels">
-        <OpsApprovalField disabled={disabled || approvalBlocked} />
-      </Form.Item>
       {invalidChannels && !config.loading && !config.error && <Alert showIcon type="warning" title={t('opsPlanForm.channelsUnavailable')}
         action={<Button size="small" onClick={() => focusField('notifyChannels')}>{t('common.edit')}</Button>} />}
       <details ref={advancedSection} className="ops-raw ops-advanced" onToggle={event => setAdvanced(event.currentTarget.open)}>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, ConfigProvider, Dropdown, Skeleton, Tooltip, Typography } from 'antd';
 import {
-  ArrowLeftOutlined, DeleteOutlined, EllipsisOutlined, RightOutlined,
+  ArrowLeftOutlined, DeleteOutlined, EditOutlined, EllipsisOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -164,18 +164,19 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
       extra={<div className="ops-plan-toolbar-actions">
         {monitorReturn && <Link to={monitorReturn}><ArrowLeftOutlined aria-hidden /> {t('monitor.title')}</Link>}
         <PlanWake plan={plan} disabled={stale || !!sessionBlocked} saved={() => { reload(); sources.reload(); }} />
-        <Button disabled={stale || !!sessionBlocked || plan.version == null} onClick={() => setSwitching(plan)}>
+        <Button icon={plan.enabled ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+          disabled={stale || !!sessionBlocked || plan.version == null} onClick={() => setSwitching(plan)}>
           {t(plan.enabled ? 'listTools.pause' : 'listTools.enable')}
         </Button>
-        <Link to={opsPlanIncidentsPath(plan.id, plansPage, active)}>{t('aiOps.incidents')}</Link>
+        <Link to={opsPlanIncidentsPath(plan.id, plansPage, active)}><HistoryOutlined aria-hidden />{t('aiOps.incidents')}</Link>
         <Tooltip title={editIssue && t(editIssue)}>
-          <Button type="primary" disabled={!!editIssue} onClick={() => editPlan()}>{t('aiOps.editPlan')}</Button>
+          <Button icon={<EditOutlined />} disabled={!!editIssue} onClick={() => editPlan()}>{t('aiOps.editPlan')}</Button>
         </Tooltip>
         <Dropdown trigger={['click']} menu={{ items: [
           { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'),
             disabled: stale || !!sessionBlocked, onClick: () => setRetiring(plan) },
         ] }}>
-          <Button type="text" icon={<EllipsisOutlined />} aria-label={t('workspace.moreActions')} />
+          <Button icon={<EllipsisOutlined />} aria-label={t('workspace.moreActions')} />
         </Dropdown>
       </div>}>
       {error && <Alert showIcon type="error" title={error} />}

@@ -20,7 +20,7 @@
 .ops-plan-page .es-page-body { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .ops-plan-page .es-page-title-icon { flex: none; }
 .ops-plan-page .ant-btn { box-shadow: none; }
-.ops-plan-toolbar-actions { gap: 8px; }
+.ops-plan-toolbar-actions { gap: 8px; max-inline-size: 100%; }
 .ops-plan-toolbar-actions > a,
 .ops-plan-back,
 .ops-plan-list-link,
@@ -32,7 +32,24 @@
   color: var(--es-color-text);
 }
 .ops-plan-back { color: var(--es-color-text-secondary); justify-content: center; min-inline-size: 32px; }
-.ops-plan-toolbar-actions > a { padding-inline: 12px; }
+.ops-plan-toolbar-actions > :is(a, .ant-btn) {
+  min-block-size: 36px;
+  block-size: auto;
+  justify-content: center;
+  padding: 6px 12px;
+  border-radius: var(--es-border-radius);
+  font-size: var(--es-font-size);
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: normal;
+}
+.ops-plan-toolbar-actions > a {
+  border: 1px solid var(--es-color-border);
+  background: var(--es-color-bg-container);
+}
+.ops-plan-toolbar-actions > a:hover { border-color: var(--es-color-primary); }
+.ops-plan-toolbar-actions .ant-btn-icon-only { min-inline-size: 36px; padding-inline: 0; }
+.ops-plan-toolbar-actions .ops-plan-wake { margin-inline-end: 4px; }
 .ops-plan-list-link {
   min-block-size: 24px;
   max-inline-size: 100%;
@@ -157,7 +174,11 @@
 @media (max-width: 767px) {
   .ops-plan-page .es-page-header { gap: 8px; }
   .ops-plan-page .es-page-title { gap: 8px; }
-  .ops-plan-page .es-page-extra { margin-inline-start: auto; }
+  .ops-plan-page .es-page-extra { inline-size: 100%; }
+  .ops-plan-toolbar-actions { inline-size: 100%; }
+  .ops-plan-toolbar-actions .ops-plan-wake { flex-basis: 100%; min-block-size: 36px; }
+  .ops-plan-toolbar-actions > :is(a, .ant-btn) { flex: 1 1 auto; padding-inline: 8px; min-block-size: 44px; }
+  .ops-plan-toolbar-actions .ant-btn-icon-only { flex: 0 0 44px; }
   .ops-plan-page .ant-btn, .ops-plan-toolbar-actions > a, .ops-plan-back,
   .ops-plan-setup-label > a, .ops-plan-list-link { min-block-size: 44px; }
   .ops-plan-sheet { padding-inline: 16px; }

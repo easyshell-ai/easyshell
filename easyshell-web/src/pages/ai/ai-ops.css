@@ -58,12 +58,21 @@
 }
 .ops-stats .anticon { margin-inline-start: 6px; font-size: 11px; }
 .ops-stats strong > small { color: var(--es-color-text-tertiary); font-size: 16px; font-weight: 400; }
-.ops-approval-field { display: grid; gap: 8px; }
+.ops-approval-field {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: var(--es-border-radius);
+  background: var(--es-color-fill-quaternary);
+  line-height: 1.55;
+}
 .ops-approval-field small, .ops-card-setup {
   color: var(--es-color-text-secondary);
   font-size: var(--es-font-size-sm);
 }
-.ops-approval-field .ops-work-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.ops-approval-field .ops-work-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; font-weight: 500; }
+.ops-approval-field .ops-approval-options { border-block-start: 1px solid var(--es-color-border-secondary); padding-block-start: 8px; }
 .ops-approval-control {
   display: inline-flex;
   align-items: center;
@@ -193,7 +202,6 @@
 }
 
 .ops-workspace .ant-btn-primary,
-.ops-plan-toolbar-actions .ant-btn-primary,
 .ops-editor .ant-modal-footer .ant-btn {
   min-block-size: 36px;
   padding-inline: 16px;
