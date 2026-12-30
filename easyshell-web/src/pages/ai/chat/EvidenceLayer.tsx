@@ -1,15 +1,13 @@
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Button } from 'antd';
-import { CommentOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import DetailDrawer from '../../../components/common/DetailDrawer';
-import { getEvidenceBlock, getSiteRecord, incidentForSession, StaleBlockError, type BlockReference } from '../../../api/chatEvidence';
+import { getEvidenceBlock, getSiteRecord, StaleBlockError, type BlockReference } from '../../../api/chatEvidence';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import { useEvidenceLabels } from '../../../i18n/chatEvidence';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { EvidenceError, RecordFacts } from './EvidenceCards';
 import { OpenEvidence, useEvidenceRead, type EvidenceSource } from './evidenceSource';
-import IncidentReview, { type ReviewOptions } from './IncidentReview';
 
 function BlockReader({ block }: { block: BlockReference }) {
   const { t } = useTranslation();
@@ -33,45 +31,20 @@ function BlockReader({ block }: { block: BlockReference }) {
   </section>;
 }
 
-function OriginalIncident({ sessionId, review }: { sessionId: string; review?: ReviewOptions }) {
-  const { t } = useTranslation();
-  const labels = useEvidenceLabels();
-  const [page, setPage] = useState(1);
-  const load = useCallback((signal: AbortSignal) => incidentForSession(sessionId, page, signal), [sessionId, page]);
-  const { data, loading, reload } = useEvidenceRead(load);
-  if (loading) return <span role="status">{t('common.loading')}</span>;
-  if (data?.next) return <Button onClick={() => setPage(page + 1)}>{labels.older}</Button>;
-  if (!data?.incidentRef) return <EvidenceError retry={reload} />;
-  return <SharedIncident source={{ incidentRef: data.incidentRef, reviewSessionId: sessionId }} review={review} />;
-}
-
-export function SharedIncident({ source, review }: {
+export function SharedIncident({ source }: {
   source: Extract<EvidenceSource, { incidentRef: string }>;
-  review?: ReviewOptions;
 }) {
   const { t } = useTranslation();
   const load = useCallback((signal: AbortSignal) => getSiteRecord(source.incidentRef, signal), [source.incidentRef]);
   const { data, loading, reload } = useEvidenceRead(load);
   if (loading) return <span role="status">{t('common.loading')}</span>;
   if (!data) return <EvidenceError retry={reload} />;
-  return <>
-    <RecordFacts record={data} zone={source.zone} />
-    {review && <EvidenceLayer>
-      <IncidentReview key={data.ref} {...review} incidentRef={data.ref} sessionId={source.reviewSessionId} />
-    </EvidenceLayer>}
-  </>;
-}
-
-export function ReviewButton({ source }: { source: Exclude<EvidenceSource, { block: BlockReference }> }) {
-  const open = useContext(OpenEvidence);
-  const labels = useEvidenceLabels();
-  return <Button icon={<CommentOutlined aria-hidden />} aria-haspopup="dialog" className="chat-review-trigger"
-    onClick={event => open?.(source, event.currentTarget)}>{labels.ask}</Button>;
+  return <RecordFacts record={data} zone={source.zone} />;
 }
 
 // Keep the drawer above the transcript: a live row may be replaced by its persisted message while reading.
-export default function EvidenceLayer({ children, review, view }: {
-  children: ReactNode; review?: ReviewOptions; view?: number;
+export default function EvidenceLayer({ children, view }: {
+  children: ReactNode; view?: number;
 }) {
   const labels = useEvidenceLabels();
   const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
@@ -95,8 +68,7 @@ export default function EvidenceLayer({ children, review, view }: {
     {children}
     <DetailDrawer open={!!current} title={labels.sources} onClose={() => setSelection(undefined)}>
       {current && ('block' in current ? <BlockReader block={current.block} />
-        : 'originalSession' in current ? <OriginalIncident sessionId={current.originalSession} review={review} />
-          : <SharedIncident source={current} review={review} />)}
+        : <SharedIncident source={current} />)}
     </DetailDrawer>
   </OpenEvidence.Provider>;
 }

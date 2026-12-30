@@ -8,10 +8,8 @@ import draftCopy from '../../../i18n/businessDrafts.json';
 import { evidenceLabels } from '../../../i18n/chatEvidence';
 import { SUPPORTED_LANGUAGES } from '../../../i18n/localeResources';
 import { siteDomainLabel } from '../../../locales/siteDomains';
-import { viewerZone } from '../../../utils/timeZone';
 import EvidenceCards from './EvidenceCards';
-import EvidenceLayer, { ReviewButton } from './EvidenceLayer';
-import IncidentReview from './IncidentReview';
+import EvidenceLayer from './EvidenceLayer';
 
 vi.mock('../../../i18n', () => ({ default: { language: 'en-US', t: (key: string) => key } }));
 const locale = vi.hoisted(() => ({ language: 'en-US' }));
@@ -44,10 +42,6 @@ const site = {
     initialInvestigationFailedAsOf: 5, initialInvestigationInterruptedAsOf: 2 },
   items: [record, { ...record, title: 'API gateway', ref: 'ops:11' }], coverage: 'COMPLETE', hasMore: true,
 };
-const receipt = (sessionId = 'review/1', runId = 'actual-run') => ok({
-  status: 'ASSOCIATED', sessionId, runId, run: { sessionId, runId, status: 'COMPLETED', content: 'Recorded recovery.' },
-});
-
 beforeEach(() => {
   locale.language = 'en-US';
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -68,7 +62,7 @@ it('shows actual query totals and ordinals in server order and opens only a reva
     repairAttempts: [{ id: 12, status: 'NOT_VERIFIED', operatedBy: 'Pat' }],
   }));
   const send = post();
-  render(<EvidenceLayer review={{}}>
+  render(<EvidenceLayer>
     <EvidenceCards sessionId="chat/A" messageId={29} latest />
   </EvidenceLayer>);
   fireEvent.click(await screen.findByRole('button', { name: /New incidents: 7/ }));
@@ -96,7 +90,7 @@ it('shows actual query totals and ordinals in server order and opens only a reva
   expect(read).toHaveBeenLastCalledWith('/v1/ai/activity/records/ops%3A11', { signal: expect.any(AbortSignal) });
   expect(send).not.toHaveBeenCalled();
   const drawer = screen.getByRole('dialog');
-  expect(within(drawer).getByText(evidenceLabels['en-US'].separateHint)).toBeTruthy();
+  expect(within(drawer).queryByRole('textbox')).toBeNull();
   expect(within(drawer).queryByRole('checkbox')).toBeNull();
   fireEvent.keyDown(drawer, { key: 'Escape', keyCode: 27, which: 27 });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -104,9 +98,12 @@ it('shows actual query totals and ordinals in server order and opens only a reva
 });
 
 it('restores the actual incident trigger when Escape interrupts loading before the drawer remembers it', async () => {
-  get().mockImplementation(() => new Promise(() => {}));
-  render(<EvidenceLayer><ReviewButton source={{ incidentRef: 'ops:15' }} /></EvidenceLayer>);
-  const trigger = screen.getByRole('button');
+  get().mockResolvedValueOnce(ok({ items: [{ kind: 'SITE', value: site }] }))
+    .mockImplementation(() => new Promise(() => {}));
+  render(<EvidenceLayer><EvidenceCards sessionId="s" messageId={29} latest /></EvidenceLayer>);
+  fireEvent.click(await screen.findByRole('button', { name: /New incidents: 7/ }));
+  const trigger = within(screen.getAllByRole('listitem')[0]).getByRole('button');
+  trigger.focus();
   fireEvent.click(trigger);
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -168,7 +165,7 @@ it('shows a current snapshot with host generation and no implied period or incid
     details: 'hidden output', repairAttempts: [{ id: 99 }], command: 'hidden command', url: 'https://invalid.test',
   }));
   const send = post();
-  render(<EvidenceLayer review={{}}><EvidenceCards sessionId="s" messageId={21} latest /></EvidenceLayer>);
+  render(<EvidenceLayer><EvidenceCards sessionId="s" messageId={21} latest /></EvidenceLayer>);
   fireEvent.click(await screen.findByRole('button', { name: /Hosts: 1/ }));
   expect(screen.getByText('Hosts · Current snapshot')).toBeTruthy();
   expect(screen.getByText('Host').nextElementSibling?.textContent).toBe('api-01');
@@ -821,144 +818,6 @@ it('keeps missing knowledge slots and blocks malformed or mixed external referen
   expect(screen.queryByText('Gateway note')).toBeNull();
   expect(screen.getAllByRole('button')).toHaveLength(1);
   expect(read).toHaveBeenCalledOnce();
-});
-
-it.each(['ops:15', null, undefined])('follows only the admitted review with receipt incidentRef %s', async incidentRef => {
-  const read = get().mockResolvedValueOnce(ok({ items: [{ id: 15, sessionId: 'ops_incident_original' }] }))
-    .mockResolvedValueOnce(ok({ ...record, repairAttempts: [] })).mockResolvedValue(ok({ items: [] }));
-  const first = receipt();
-  const send = post().mockResolvedValueOnce(ok({ ...first.data, reviewFork: {
-    fromSessionId: 'ops_incident_original', sessionId: first.data.sessionId, runId: first.data.runId, incidentRef,
-  } })).mockResolvedValueOnce(receipt('review/1', 'next'));
-  const settled = vi.fn();
-  render(<EvidenceLayer review={{ onSettled: settled }}>
-    <input aria-label="Main draft" defaultValue="untouched" />
-    <ReviewButton source={{ originalSession: 'ops_incident_original' }} />
-  </EvidenceLayer>);
-  fireEvent.click(screen.getByRole('button', { name: 'Ask AI about this incident' }));
-  const input = await screen.findByLabelText('aiOps.inquiryQuestion');
-  fireEvent.change(input, { target: { value: 'What happened?' } });
-  const ask = screen.getByRole('button', { name: 'aiOps.inquirySubmit' });
-  fireEvent.click(ask);
-  fireEvent.click(ask);
-  expect(await screen.findByText('Recorded recovery.')).toBeTruthy();
-  expect(send).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs', expect.objectContaining({
-    message: 'What happened?', executionMode: 'PLAN', incidentRef: 'ops:15', viewerZone: viewerZone(),
-    sessionId: 'ops_incident_original',
-  }), expect.objectContaining({ headers: { 'Idempotency-Key': expect.any(String) } }));
-  await waitFor(() => expect(settled).toHaveBeenCalledWith('review/1'));
-  expect(screen.getByRole('link').getAttribute('href')).toBe('/ai/chat?session=review%2F1');
-  expect(screen.getByDisplayValue('untouched')).toBeTruthy();
-  expect(read).toHaveBeenLastCalledWith('/v1/ai/chat/sessions/review%2F1/evidence',
-    expect.objectContaining({ params: { runId: 'actual-run' } }));
-  fireEvent.change(input, { target: { value: 'And then?' } });
-  fireEvent.click(ask);
-  await waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
-  expect(send).toHaveBeenLastCalledWith('/v1/ai/chat/runs',
-    expect.objectContaining({ sessionId: 'review/1', message: 'And then?', incidentRef: 'ops:15' }), expect.anything());
-});
-
-it('keeps the original key and target until a matching incident fork is recovered', async () => {
-  const first = receipt();
-  const fork = (incidentRef: string) => ok({ ...first.data, reviewFork: {
-    fromSessionId: 'original', sessionId: first.data.sessionId, runId: first.data.runId, incidentRef,
-  } });
-  const read = get().mockResolvedValueOnce(fork('ops:16')).mockResolvedValueOnce(first)
-    .mockResolvedValueOnce(fork('ops:15')).mockResolvedValue(ok({ items: [] }));
-  const send = post().mockResolvedValueOnce(fork('ops:150')).mockResolvedValueOnce(receipt('review/1', 'next'));
-  const settled = vi.fn();
-  const view = render(<IncidentReview sessionId="original" incidentRef="ops:15" onSettled={settled} />);
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Details?' } });
-  fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-  const check = await screen.findByRole('button', { name: 'workspace.submission.check' });
-  view.rerender(<IncidentReview sessionId="changed" incidentRef="ops:15" onSettled={settled} />);
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    expect(screen.queryByText('Recorded recovery.')).toBeNull();
-    expect(screen.queryByRole('link')).toBeNull();
-    expect(settled).not.toHaveBeenCalled();
-    await act(async () => fireEvent.click(check));
-    expect(read).toHaveBeenNthCalledWith(attempt, '/v1/ai/chat/runs/submission',
-      expect.objectContaining({ headers: send.mock.calls[0][2]?.headers }));
-  }
-  expect(await screen.findByText('Recorded recovery.')).toBeTruthy();
-  expect(send).toHaveBeenCalledOnce();
-  expect(settled).toHaveBeenCalledExactlyOnceWith('review/1');
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Continue?' } });
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' })));
-  expect(send).toHaveBeenLastCalledWith('/v1/ai/chat/runs',
-    expect.objectContaining({ sessionId: 'review/1', incidentRef: 'ops:15' }), expect.anything());
-});
-
-it('honors an explicit separate conversation and keeps its admitted session for the second question', async () => {
-  get().mockResolvedValue(ok({ items: [] }));
-  const send = post().mockResolvedValueOnce(receipt()).mockResolvedValueOnce(receipt('review/1', 'next'));
-  render(<IncidentReview sessionId="original" incidentRef="ops:15" />);
-  fireEvent.click(screen.getByRole('checkbox'));
-  const input = screen.getByRole('textbox');
-  const ask = screen.getByRole('button', { name: 'aiOps.inquirySubmit' });
-  fireEvent.change(input, { target: { value: 'Explain' } });
-  fireEvent.click(ask);
-  expect(await screen.findByText('Recorded recovery.')).toBeTruthy();
-  expect(send.mock.calls[0][1]).toMatchObject({ incidentRef: 'ops:15', sessionId: undefined });
-  fireEvent.change(input, { target: { value: 'More?' } });
-  await act(async () => fireEvent.click(ask));
-  expect(send.mock.calls[1][1]).toMatchObject({ incidentRef: 'ops:15', sessionId: 'review/1' });
-});
-
-it('can review an incident without an existing chat and recover an uncertain receipt without another POST', async () => {
-  const read = get().mockResolvedValueOnce(receipt()).mockResolvedValue(ok({ items: [] }));
-  const send = post().mockRejectedValueOnce(new Error('offline'));
-  render(<IncidentReview incidentRef="ops:15" />);
-  fireEvent.change(screen.getByLabelText('aiOps.inquiryQuestion'), { target: { value: 'Was it resolved?' } });
-  fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'workspace.submission.check' }));
-  expect(await screen.findByText('Recorded recovery.')).toBeTruthy();
-  expect(send).toHaveBeenCalledOnce();
-  expect(send.mock.calls[0][1]).toMatchObject({ incidentRef: 'ops:15', sessionId: undefined });
-  expect(read).toHaveBeenCalledWith('/v1/ai/chat/runs/submission', expect.objectContaining({
-    headers: send.mock.calls[0][2]?.headers,
-  }));
-});
-
-it('uses the exact original session binding even when it is outside the first incident page', async () => {
-  const read = get().mockResolvedValueOnce(ok({
-    page: 1, counts: { RECOVERED: 101 }, items: [{ id: 99, previousSessionId: 'ops_incident_old' }],
-  })).mockResolvedValueOnce(ok({ page: 2, items: [{ id: 15, sessionId: 'ops_incident_old' }] }))
-    .mockResolvedValueOnce(ok({ ...record, ref: 'ops:14' }));
-  render(<EvidenceLayer review={{}}>
-    <ReviewButton source={{ originalSession: 'ops_incident_old' }} />
-  </EvidenceLayer>);
-  fireEvent.click(screen.getByRole('button'));
-  fireEvent.click(await screen.findByRole('button', { name: 'Search older incidents' }));
-  expect(await screen.findByRole('alert')).toBeTruthy();
-  expect(read).toHaveBeenNthCalledWith(2, '/v1/ai/ops/incidents/page', expect.objectContaining({ params: { page: 2, size: 100 } }));
-  expect(read).toHaveBeenLastCalledWith('/v1/ai/activity/records/ops%3A15', expect.anything());
-  expect(screen.queryByText('Database')).toBeNull();
-  expect(screen.queryByRole('textbox')).toBeNull();
-});
-
-it('polls only the admitted run and detaches without stopping or queuing when the review closes', async () => {
-  const result = receipt('ops_incident_original');
-  const running = { ...result.data.run, status: 'RUNNING', content: '' };
-  const send = post().mockResolvedValueOnce(ok({ ...result.data, run: running }));
-  const read = get().mockImplementation(() => new Promise(() => {}));
-  const settled = vi.fn();
-  const view = render(<IncidentReview sessionId="ops_incident_original" incidentRef="ops:15" onSettled={settled} />);
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Explain' } });
-  vi.useFakeTimers();
-  try {
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' })));
-    await act(async () => vi.advanceTimersByTimeAsync(1500));
-    expect(read).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs/actual-run', {
-      signal: expect.any(AbortSignal), reject4xxEnvelope: true,
-    });
-    view.unmount();
-    expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true);
-    expect(send).toHaveBeenCalledOnce();
-    expect(settled).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 it('covers the supported languages without missing evidence labels', () => {

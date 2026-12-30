@@ -3,11 +3,9 @@ import { isConnectorSelection } from './availableConnectors';
 import { readFailure } from './readFailure';
 import { readBusinessDraft, type BusinessDraft } from './businessDrafts';
 import type { ChatSubmissionResult } from './ai';
-import type { OpsIncidentPage } from './aiOps';
 import type { SecurityScanStatus } from './security';
-import type { AiChatRequest, ApiResponse } from '../types';
+import type { ApiResponse } from '../types';
 import { maskChatSecrets } from '../utils/chatDisplay';
-import { viewerZone } from '../utils/timeZone';
 import { scanEvidencePath } from '../router/paths';
 
 export type EvidenceLocator = { messageId: number; runId?: never } | { runId: string; messageId?: never };
@@ -284,20 +282,6 @@ export async function getSiteRecord(ref: string, signal: AbortSignal, nextRef?: 
   return record;
 }
 
-/** An investigation session ID is opaque. Match the exact binding, never the transcript or a previous session. */
-export async function incidentForSession(sessionId: string, page: number, signal: AbortSignal) {
-  const size = 100;
-  const result = await request.get<never, ApiResponse<OpsIncidentPage>>('/v1/ai/ops/incidents/page', {
-    params: { page, size }, signal,
-  });
-  if (result.code !== 200 || !Array.isArray(result.data?.items)) throw new Error('Incident unavailable');
-  const match = result.data.items.find(row => row.sessionId === sessionId);
-  if (match && Number.isSafeInteger(match.id)) return { incidentRef: `ops:${match.id}` };
-  const total = Object.values(result.data.counts).reduce((sum, n) => sum + n, 0);
-  if (result.data.page === page && page * size < total) return { next: page + 1 };
-  throw new Error('Incident unavailable');
-}
-
 type KnowledgeBlock = BlockReference & {
   content: string; complete: boolean; nextCursor?: string | null;
 };
@@ -346,23 +330,4 @@ export async function getEvidenceBlock(block: BlockReference, cursor: string | u
       content: current.content, complete: current.complete, nextCursor: null };
   }
   return current;
-}
-
-export type ReviewModel = Pick<AiChatRequest, 'provider' | 'model' | 'reasoningEffort' | 'enableTools'>;
-
-// Review has its own receipt. A busy or foreign session can legitimately resolve to a different chat.
-// Do not overwrite the main composer's pending submission, attachments, or recovery locator.
-export function submitIncidentReview(
-  key: string, incidentRef: string, sessionId: string | undefined, message: string, model: ReviewModel, signal: AbortSignal,
-): Promise<ApiResponse<ChatSubmissionResult>> {
-  if (!isIncidentRef(incidentRef)) throw new Error('Invalid incident reference');
-  const body: AiChatRequest = {
-    incidentRef, sessionId, message, viewerZone: viewerZone(), executionMode: 'PLAN',
-    enableTools: model.enableTools ?? true, provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort,
-  };
-  return request.post('/v1/ai/chat/runs', body, { signal, headers: { 'Idempotency-Key': key } });
-}
-
-export function checkIncidentReview(key: string, signal: AbortSignal): Promise<ApiResponse<ChatSubmissionResult>> {
-  return request.get('/v1/ai/chat/runs/submission', { signal, headers: { 'Idempotency-Key': key } });
 }

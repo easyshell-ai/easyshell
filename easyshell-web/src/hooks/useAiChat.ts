@@ -3252,7 +3252,7 @@ export function useAiChat(options?: {
     handleAddAttachments, handleReuseAttachments, handleRemoveAttachment,
     provider, model, setModel, reasoningEffort, setReasoningEffort, enableTools, setEnableTools,
     connectorId: activeConnector?.id, connectorQueryIds: activeConnector?.queryIds,
-    connectorAllowed, setConnectorId, consumeConnector, rememberReviewSession,
+    connectorAllowed, setConnectorId, consumeConnector,
     reviewOnly: !!currentSessionId && (!!session?.reviewOnly || reviewSessions.has(currentSessionId)),
     opsSession, securityInvestigation, findingGeneration,
     executionMode, setExecutionMode,

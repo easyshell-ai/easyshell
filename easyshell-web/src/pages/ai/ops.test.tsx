@@ -1249,7 +1249,7 @@ it('keeps short-lived incident evidence without linking to an unstarted investig
   }));
   render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
   expect(await screen.findByText('aiOps.notStarted')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Ask AI about this incident' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Ask AI about this incident' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'aiOps.sourceSession' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'aiOps.previousSession' })).toBeNull();
 });
@@ -1261,42 +1261,26 @@ it('requests the exact available investigation session even while it is running'
     previousSessionId: 'older', availableSessionIds: ['older', 'current'],
     start: { sessionId: 'current', runId: 'running', status: 'RUNNING' },
   }));
-  const read = vi.spyOn(request, 'get').mockResolvedValue(ok({ ref: 'ops:28', title: 'Recent facts' }));
-  const send = vi.spyOn(request, 'post').mockResolvedValue(ok({ status: 'ASSOCIATED', sessionId: 'own', runId: 'run',
-    reviewFork: { fromSessionId: 'current', sessionId: 'own', runId: 'run', incidentRef: 'ops:28' },
-    run: { sessionId: 'own', runId: 'run', content: 'Independent reply', status: 'COMPLETED' } }));
-  try {
-    render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Ask AI about this incident' }));
-    fireEvent.change(await screen.findByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What happened?' } });
-    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-    expect(await screen.findByText('Independent reply')).toBeTruthy();
-    expect(send).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs',
-      expect.objectContaining({ incidentRef: 'ops:28', sessionId: 'current' }), expect.anything());
-  } finally {
-    read.mockRestore();
-    send.mockRestore();
-  }
+  render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
+  const link = await screen.findByRole('link', { name: 'aiOps.sourceSession' });
+  expect(link.getAttribute('href')).toBe('/ai/chat?session=current');
+  expect(screen.queryByRole('button', { name: 'Ask AI about this incident' })).toBeNull();
 });
 
-it('allows shared replay and independent follow-ups when the original investigation is private', async () => {
+it('allows only shared evidence when the original investigation is private', async () => {
   vi.mocked(listOpsIncidents).mockResolvedValue(ok({ items: [], counts: {}, page: 1 }));
   vi.mocked(getOpsIncident).mockRejectedValue(new Error('Owner only'));
   const read = vi.spyOn(request, 'get').mockResolvedValue(ok({
     ref: 'ops:28', title: 'Shared facts', status: 'RECOVERED', investigationStatus: 'INTERRUPTED', repairAttempts: [],
   }));
-  const send = vi.spyOn(request, 'post').mockResolvedValue(ok({ status: 'ASSOCIATED', sessionId: 'own', runId: 'run',
-    run: { sessionId: 'own', runId: 'run', content: 'Recovered before investigation', status: 'COMPLETED' } }));
+  const send = vi.spyOn(request, 'post');
   try {
     render(<MemoryRouter initialEntries={['/ai/ops?tab=operations&incident=28']}><PlanRoutes /></MemoryRouter>);
     expect(await screen.findByText('Shared facts')).toBeTruthy();
     expect(read).toHaveBeenCalledWith('/v1/ai/activity/records/ops%3A28', expect.anything());
     expect(screen.queryByRole('link', { name: 'aiOps.sourceSession' })).toBeNull();
-    fireEvent.change(screen.getByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What happened?' } });
-    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-    expect(await screen.findByText('Recovered before investigation')).toBeTruthy();
-    expect(send).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs',
-      expect.objectContaining({ incidentRef: 'ops:28', sessionId: undefined }), expect.anything());
+    expect(screen.queryByLabelText('aiOps.inquiryQuestion')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
     expect(askAboutOpsApproval).not.toHaveBeenCalled();
     expect(getOpsRepairDetail).not.toHaveBeenCalled();
   } finally {

@@ -38,7 +38,7 @@ import type { FollowUpDelivery, FollowUpMode } from '../../../hooks/chatDelivery
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatRun } from '../../../api/ai';
 import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
-import EvidenceLayer, { ReviewButton } from './EvidenceLayer';
+import EvidenceLayer from './EvidenceLayer';
 import { ReadOnlyEvidence } from './evidenceAccess';
 import { SetupDiscovery } from './setupDiscovery';
 import { ReceiptGuards, receiptGuards } from './receiptGuards';
@@ -1011,12 +1011,6 @@ const AiChat: React.FC = () => {
   const sourceBlocksSend = !!chat.connectorId && (connectorDisabled || !chat.connectorQueryIds?.length
     || !chat.inputValue.trim() || hasResourceDirective(chat.inputValue));
   const reloadHistory = chat.reloadCurrentSessionHistory;
-  const rememberReviewSession = chat.rememberReviewSession;
-  const reviewSettled = useCallback((actualSession: string) => {
-    if (getSessionEpoch() !== renderEpoch) return;
-    rememberReviewSession(actualSession);
-    if (actualSession === visibleSession.current) void reloadHistory(true);
-  }, [rememberReviewSession, reloadHistory, renderEpoch]);
   const setupIsCurrent = !!opsSetup.sessionId && opsSetup.sessionId === chat.currentSessionId;
   const setupWaiting = opsSetup.status === 'WAITING' || (setupIsCurrent && setupLocked && !setupFailed && (
     currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
@@ -1640,11 +1634,7 @@ const AiChat: React.FC = () => {
               onClick={() => setRetireSubmissionEpoch(renderEpoch)}>{t('workspace.submission.retire')}</Button>}
           </div>}
         />}
-        <EvidenceLayer view={chat.chatView} review={{
-          onSettled: reviewSettled,
-          model: { provider: chat.provider, model: chat.model || undefined,
-            reasoningEffort: chat.reasoningEffort || undefined, enableTools: chat.executionMode === 'PLAN' || chat.enableTools },
-        }}>
+        <EvidenceLayer view={chat.chatView}>
         <SetupDiscovery.Provider value={chat.discoverSetup}>
         <ReceiptGuards.Provider value={receiptVisit}>
         <ReadOnlyEvidence.Provider value={passiveView || investigation || setupLocked || displayScope.status !== 'legacy'
@@ -1737,10 +1727,6 @@ const AiChat: React.FC = () => {
         </div> : canReadContext && !activeContext && !contextBusy && !activeContextError && (
           <div className="workspace-context-inline" role="status">{cardCopy.contextLoading}</div>
         )}
-        {chat.currentSessionId && opsSession === 'INCIDENT' && chat.currentSessionId === routeSessionId &&
-          <div className="workspace-context-inline chat-review-bar">
-            <ReviewButton source={{ originalSession: chat.currentSessionId }} />
-          </div>}
         </EvidenceLayer>
         {investigation ? <div className="workspace-input" style={{ padding: 16 }}>
           <ScanApprovalControl key={chat.currentSessionId} approvals={approvals} />

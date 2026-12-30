@@ -3,9 +3,8 @@ import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import type { BlockReference } from '../../../api/chatEvidence';
 
 export type EvidenceSource =
-  | { incidentRef: string; zone?: string; reviewSessionId?: string }
-  | { block: BlockReference }
-  | { originalSession: string };
+  | { incidentRef: string; zone?: string }
+  | { block: BlockReference };
 
 export const OpenEvidence = createContext<((source: EvidenceSource, opener: HTMLElement) => void) | null>(null);
 

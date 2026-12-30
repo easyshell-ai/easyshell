@@ -1,6 +1,6 @@
 import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import AiChat from './index';
 import type { TreeNode } from './types';
@@ -31,8 +31,6 @@ const state = vi.hoisted(() => ({
   reloadContext: vi.fn(),
   opsSetup: vi.fn(),
   opsSession: null as SessionApproval['opsSession'],
-  review: vi.fn(),
-  rememberReviewSession: vi.fn(),
   saveOpsApprovals: vi.fn(),
   messages: [{ id: 21, sessionId: 'alpha', role: 'user', content: 'Reverted user question', createdAt: '' }],
 }));
@@ -57,10 +55,6 @@ vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id
 vi.mock('../../../api/request', () => ({
   default: {
     get: (url: string) => {
-      if (url.endsWith('/ops/incidents/page')) return Promise.resolve({ code: 200, data: {
-        items: [{ id: 78, sessionId: 'ops_incident_example' }],
-      } });
-      if (url.endsWith('/activity/records/ops%3A78')) return Promise.resolve({ code: 200, data: { ref: 'ops:78', title: 'API' } });
       if (url.includes('/ops/configurations/')) return state.opsSetup(url);
       if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [], version: 0 } });
       if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
@@ -72,7 +66,7 @@ vi.mock('../../../api/request', () => ({
     },
     put: (url: string, data: unknown) => url.includes('/ops/plans/')
       ? state.saveOpsApprovals(url, data) : Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [], version: 1 } }),
-    post: (url: string, body: unknown) => url === '/v1/ai/chat/runs' ? state.review(body) : Promise.resolve({ code: 200, data: {} }),
+    post: () => Promise.resolve({ code: 200, data: {} }),
   },
   getSessionEpoch: () => state.epoch,
   subscribeSessionEpoch: (listener: () => void) => {
@@ -110,7 +104,6 @@ vi.mock('../../../hooks/useAiChat', () => ({
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
       handleSend: state.send, handleKeyDown: state.keyDown,
       reloadCurrentSessionHistory: state.reloadContext,
-      rememberReviewSession: state.rememberReviewSession,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
       setEnableTools: state.tools,
       pendingApprovals: [{ taskId: 'pending-task' }],
@@ -660,35 +653,16 @@ describe('resource session admission', () => {
     fireEvent.click(screen.getByText('Send'));
     expect(state.send).toHaveBeenCalledOnce();
   });
-  it.each([true, false])('reviews in the original UI and refreshes only an appended answer (pending approval: %s)', async (waiting) => {
-    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+  it('keeps the original incident composer as the only place to ask a question', async () => {
     const sessionId = 'ops_incident_example';
     state.opsSession = 'INCIDENT';
-    const actual = waiting ? 'review' : sessionId;
-    state.approvals = waiting ? [{ id: 'repair', sessionId, name: 'Repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true }] : [];
     state.restored = sessionId;
-    state.review.mockResolvedValue({ code: 200, data: { status: 'ASSOCIATED', runId: 'r', sessionId: actual,
-      reviewFork: waiting ? { fromSessionId: sessionId, sessionId: actual, runId: 'r', incidentRef: 'ops:78' } : null,
-      run: { status: 'COMPLETED', runId: 'r', sessionId: actual, content: 'Confirmed facts' } } });
     mount(`/ai/chat?session=${sessionId}`);
     await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
-    if (waiting) await screen.findByRole('button', { name: 'Always allow repair' });
-    fireEvent.click(screen.getByRole('button', { name: 'Ask AI about this incident' }));
-    fireEvent.change(await screen.findByLabelText('aiOps.inquiryQuestion'), { target: { value: 'What failed?' } });
-    fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-    expect(await screen.findByText('Confirmed facts')).toBeTruthy();
-    await waitFor(() => expect(state.rememberReviewSession).toHaveBeenCalledWith(actual));
-    expect(state.review).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      incidentRef: 'ops:78', sessionId, message: 'What failed?', executionMode: 'PLAN',
-    }));
+    expect(screen.queryByRole('button', { name: 'Ask AI about this incident' })).toBeNull();
     expect(screen.getByTestId('session').textContent).toBe(sessionId);
-    expect(screen.getByTestId('composer-value').textContent).toBe('Investigate');
-    expect(state.approve).not.toHaveBeenCalled();
-    expect(state.reject).not.toHaveBeenCalled();
-    expect(state.send).not.toHaveBeenCalled();
-    if (waiting) expect(state.reloadContext).not.toHaveBeenCalled();
-    else expect(state.reloadContext).toHaveBeenCalledExactlyOnceWith(true);
+    fireEvent.click(screen.getByText('Send'));
+    expect(state.send).toHaveBeenCalledOnce();
   });
 
   it('leaves AI operations approvals out of the risk policy and sends ALWAYS only on explicit selection', async () => {

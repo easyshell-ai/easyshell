@@ -19,7 +19,7 @@ import HelpTip from '../../components/common/HelpTip';
 import OpsScriptVersion from './OpsScriptVersion';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import OpsStats from './OpsStats';
-import EvidenceLayer, { ReviewButton, SharedIncident } from './chat/EvidenceLayer';
+import { SharedIncident } from './chat/EvidenceLayer';
 import { opsComparator } from './opsPresentation';
 import { opsNetworkMetricLabels } from './opsProbeWakeup';
 import './ops-plan-detail.css';
@@ -230,7 +230,7 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
     }
   };
 
-  if (!incident && resource.error) return <SharedIncident source={{ incidentRef: `ops:${id}` }} review={{}} />;
+  if (!incident && resource.error) return <SharedIncident source={{ incidentRef: `ops:${id}` }} />;
   return <>
     {resource.error && <Alert type="error" showIcon title={t('aiOps.incidentUnavailable')}
       action={<Button size="small" onClick={resource.reload}>{t('common.retry')}</Button>} />}
@@ -260,17 +260,13 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
         {investigation?.error && <Alert type="warning" showIcon
           title={operationError(t, { message: investigation.error }, 'aiOps.referenceUnavailable')} />}
         <div className="es-detail-actions ops-incident-actions">
-          <EvidenceLayer review={{}}>
-            <ReviewButton source={{ incidentRef: `ops:${id}`,
-              reviewSessionId: incident.id === id && canOpenSession ? currentSession : undefined }} />
-          </EvidenceLayer>
+          {canOpenSession && <DetailActionLink icon={<MessageOutlined />} to={chatSessionPath(currentSession)}>
+            {t('aiOps.sourceSession')}
+          </DetailActionLink>}
           {unknown && executionLink}
           {originalPlanPath && <DetailActionLink icon={<AimOutlined />} to={originalPlanPath}>{t('aiOps.openPlan')}</DetailActionLink>}
           {triggerProbe && <DetailActionLink icon={<LineChartOutlined />} to={monitorProbePath(triggerProbe.id)}>
             {t('aiOps.openTriggerProbe')}
-          </DetailActionLink>}
-          {canOpenSession && <DetailActionLink icon={<MessageOutlined />} to={chatSessionPath(currentSession)}>
-            {t('aiOps.sourceSession')}
           </DetailActionLink>}
           {!unknown && executionLink}
           {previousSession && (available == null || available.includes(previousSession)) && <DetailActionLink icon={<HistoryOutlined />} to={chatSessionPath(previousSession)}>
@@ -395,7 +391,7 @@ export default function OpsIncidents() {
   const targetLabel = (item: OpsIncident) => {
     const clusterId = item.trigger?.passive?.clusterId;
     if (clusterId != null) return t('aiOps.clusterRef', { id: clusterId });
-    if (item.target) return maskChatSecrets(item.target);
+    if (item.target && item.target !== item.hostId) return maskChatSecrets(item.target);
     return item.hostId ? hostLabel(item.hostId, item.generation) : undefined;
   };
   const planName = (item: OpsIncident) => plans.data?.find(plan => plan.id === item.planId)?.name ?? `#${item.planId}`;
