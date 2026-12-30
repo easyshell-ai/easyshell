@@ -34,7 +34,7 @@ export function OpsApprovalField({ value = [], scriptLevels, restore, onChange, 
   const label = (level: AutoApproveLevel) => t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`);
   const missing = scriptLevels ? value.filter(level => !scriptLevels.includes(level)) : [];
   const fields = <div className="ops-approval-options">
-    <p>{t('aiOps.approvalScope')}</p>
+    <p>{t(missing.length ? 'aiOps.collectionRepairScope' : 'aiOps.approvalScope')}</p>
     <Checkbox.Group value={value} disabled={disabled} onChange={levels => onChange?.(levels)}
       options={ALL_AUTO_APPROVE_LEVELS.map(level => ({ label: label(level), value: level }))} />
     {missing.length > 0 && <>

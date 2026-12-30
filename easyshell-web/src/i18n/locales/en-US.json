@@ -93,6 +93,7 @@
     "external_unsafe": "No search terms could be sent. Try a short product name or error code without internal identifiers or logs."
   },
   "aiOps": {
+    "collectionRepairScope": "Automatically approve recurring collection and one-time repairs at the selected risk levels for this plan, including pending requests. Runs even after you close the page.",
     "allIncidents": "All incidents",
     "approvalScope": "Automatically approve pending and future recurring collections, incident scripts and one-time repairs at the selected risk levels for this plan, even after you close the page.",
     "allowPlanRisk": "Always allow {{level}} actions for this plan",

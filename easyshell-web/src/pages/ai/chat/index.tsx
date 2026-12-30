@@ -1075,11 +1075,17 @@ const AiChat: React.FC = () => {
   const question = questionForNewTurn(queueSessionId, chatSnapshot.questions, waitingForInput, protectedWait, waitingRunId);
   const waitBlocked = question === false || (!!question && (!!opsSession || !!opsSetup.sessionId || followUpActive
     || chat.reviewOnly || currentSession?.reviewOnly || !!currentSession?.archivedAt));
+  const resolvedApprovalRunId = opsSession && run?.status === 'WAITING_INPUT' && snapshotApprovalHistory?.some(item => {
+    if (item.runId !== run.runId) return false;
+    const status = approvalRequestFromHistory(item)?.status;
+    return status === 'approved' || status === 'rejected' || status === 'expired';
+  }) ? run.runId : undefined;
   useChatResumeSignals({
     sessionId: chat.currentSessionId,
     isStreaming: chat.isStreaming,
     streamingRunId: chat.streamingRunId,
     settledRunId,
+    resolvedApprovalRunId,
     disabled: lifecycle.execution === 'unverified' || chat.stopPending || routeMismatch
       || admission.status === 'loading' || admission.status === 'blocked',
     hasPendingQueue: currentQueuedMessages.some(item => item.state === 'PENDING'),

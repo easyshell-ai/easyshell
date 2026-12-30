@@ -93,6 +93,7 @@
     "external_unsafe": "No se pudo enviar ningún término de búsqueda. Prueba con un nombre de producto breve o un código de error, sin identificadores internos ni registros."
   },
   "aiOps": {
+    "collectionRepairScope": "Aprobar automáticamente la recopilación periódica y las reparaciones puntuales de este plan para los riesgos seleccionados, incluidas las solicitudes pendientes, incluso después de cerrar la página.",
     "allIncidents": "Todas las incidencias",
     "approvalScope": "Aprobar automáticamente la recopilación periódica, los scripts de incidentes y las reparaciones puntuales de este plan para los riesgos seleccionados, incluidas las solicitudes pendientes, incluso después de cerrar la página.",
     "allowPlanRisk": "Permitir siempre en este plan: {{level}}",

@@ -25,6 +25,21 @@ afterEach(() => {
 });
 
 describe('useChatResumeSignals', () => {
+  it('recovers a fast successor only after the exact suspended approval settles', () => {
+    const props = { sessionId: 'chat', isStreaming: false, hasPendingQueue: false, waitingForInput: true,
+      workspaceStatus: status('successor', 'COMPLETED'), settledRunId: 'origin', resolvedApprovalRunId: 'older' };
+    const view = renderHook(useChatResumeSignals, { initialProps: props });
+    const resolved = { ...props, resolvedApprovalRunId: 'origin' };
+    view.rerender({ ...resolved, isStreaming: true });
+    expect(events).toEqual([]);
+    view.rerender(resolved);
+    view.rerender({ ...resolved, workspaceStatus: status('successor', 'COMPLETED') });
+    expect(events).toEqual([{ sessionId: 'chat', afterRunId: 'origin' }]);
+    view.rerender({ ...resolved, settledRunId: 'successor' });
+    window.dispatchEvent(new Event('online'));
+    expect(events).toHaveLength(1);
+  });
+
   it('reattaches a detached RUNNING run without skipping to a different queued run', () => {
     const props: Parameters<typeof useChatResumeSignals>[0] = {
       sessionId: 'chat', isStreaming: true, hasPendingQueue: true, waitingForInput: false,

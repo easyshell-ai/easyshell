@@ -93,6 +93,7 @@
     "external_unsafe": "Es konnten keine Suchbegriffe gesendet werden. Einen kurzen Produktnamen oder Fehlercode ohne interne Kennungen oder Protokolle verwenden."
   },
   "aiOps": {
+    "collectionRepairScope": "Regelmäßige Erfassungen und einmalige Reparaturen dieses Plans für die gewählten Risikostufen automatisch genehmigen, auch für offene Anfragen und nach Schließen der Seite.",
     "allIncidents": "Alle Störungen",
     "approvalScope": "Regelmäßige Erfassungen, Vorfallskripte und einmalige Reparaturen dieses Plans für die gewählten Risikostufen automatisch genehmigen, auch für offene Anfragen und nach Schließen der Seite.",
     "allowPlanRisk": "Für diesen Plan immer erlauben: {{level}}",
