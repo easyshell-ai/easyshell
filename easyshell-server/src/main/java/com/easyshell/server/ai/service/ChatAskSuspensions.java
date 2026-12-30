@@ -47,26 +47,30 @@ public final class ChatAskSuspensions {
                     (c.state IN ('READY','RESUMING') AND c.successor_run_id IS NULL AND c.payload_json IS NOT NULL)
                     OR (c.state='RESUMED' AND c.successor_run_id IS NOT NULL))))
             """;
-    static final String EXPIRABLE_CHILD_ASK = """
-            c.loop_kind='SUBAGENT' AND c.user_id>0 AND c.answer_json IS NULL AND c.successor_run_id IS NULL
+    static final String EXPIRABLE_ASK = """
+            c.user_id>0 AND c.answer_json IS NULL AND c.successor_run_id IS NULL
             AND q.answer_json IS NULL AND q.resolved_by IS NULL AND q.request_version=1
             AND ((c.state='WAITING' AND c.payload_json IS NOT NULL AND c.resolved_at IS NULL)
               OR (c.state='EXPIRED' AND c.resolved_at IS NOT NULL AND q.state='EXPIRED'))
             AND ((q.state='PENDING' AND q.resolved_at IS NULL)
               OR (q.state='EXPIRED' AND q.resolved_at IS NOT NULL))
-            AND EXISTS (SELECT 1 FROM ai_chat_session s JOIN ai_chat_session ps ON ps.id=s.parent_session_id
-                WHERE s.id=c.session_id AND s.user_id=c.user_id AND s.id<>ps.id
-                  AND (ps.parent_session_id IS NULL OR ps.user_id=c.user_id))
             AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation sibling
                 WHERE sibling.session_id=c.session_id AND sibling.suspended_run_id=c.suspended_run_id
                   AND sibling.id<>c.id)
+            AND ((c.loop_kind='MAIN' AND c.suspended_run_id<>'' AND c.wait_ref<>''
+                  AND EXISTS (SELECT 1 FROM ai_chat_session s
+                      WHERE s.id=c.session_id AND s.user_id=c.user_id AND s.parent_session_id IS NULL))
+              OR (c.loop_kind='SUBAGENT'
+                  AND EXISTS (SELECT 1 FROM ai_chat_session s JOIN ai_chat_session ps ON ps.id=s.parent_session_id
+                      WHERE s.id=c.session_id AND s.user_id=c.user_id AND s.id<>ps.id
+                        AND (ps.parent_session_id IS NULL OR ps.user_id=c.user_id))))
             AND
             """ + ASK_BINDING + " AND " + ASK_LINKED;
     // A question deadline can commit before the run publishes WAITING_INPUT. Recover the
     // exact suspension so expiry can finish it without interpreting the question as an answer.
     private static final String RECOVERABLE_ASK = "((" + ASK_COMMITTED + ") OR ("
             + "q.state='EXPIRED' AND c.expires_at<=? AND c.payload_version IN (1,?) AND "
-            + EXPIRABLE_CHILD_ASK + "))";
+            + EXPIRABLE_ASK + "))";
 
     /** Lock in session -> question -> continuation order. Check expiry only after acquiring the lock. */
     static void lockQuestion(JdbcTemplate jdbc, String sessionId, Long userId, String runId,

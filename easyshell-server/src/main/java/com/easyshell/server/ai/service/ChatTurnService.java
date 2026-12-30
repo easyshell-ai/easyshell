@@ -351,8 +351,8 @@ public class ChatTurnService {
                 if (questionId != null && !questionId.equals(turn.questionId())) return null;
                 if (questionId != null) {
                     Wait wait = waitForRun(sessionId, runId);
-                    if (wait != null && wait.childAsk()) {
-                        // The question clock can expire before a child finishes publishing its wait.
+                    if (wait != null && (wait.childAsk() || wait.mainAsk())) {
+                        // The question clock can expire before the run finishes publishing its wait.
                         if (!questionId.equals(wait.ref()) || !AiChatContinuationService.EXPIRED.equals(wait.state())) {
                             return null;
                         }
@@ -570,6 +570,15 @@ public class ChatTurnService {
             var fact = runFact(turn.sessionId(), turn.activeRunId());
             if (fact == null || !fact.finished() || !"FAILED".equals(fact.status())) return null;
             terminal = "FAILED";
+        } else if (wait != null && wait.mainAsk() && AiChatContinuationService.EXPIRED.equals(wait.state())) {
+            var fact = runFact(turn.sessionId(), turn.activeRunId());
+            // A historical wait can predate snapshots. Otherwise defer to the exact repaired outcome.
+            if (fact != null && (!fact.finished() || "WAITING_INPUT".equals(fact.status()))) return null;
+            if (fact != null && !"CANCELLED".equals(fact.status())) {
+                return applyRunEnd(turn, new ChatRunEndedEvent(turn.sessionId(), turn.activeRunId(),
+                        fact.status(), false, false));
+            }
+            terminal = "CANCELLED";
         } else if (wait != null && "QUESTION".equals(wait.kind()) && "delegateTask".equals(wait.tool())) {
             terminal = "FAILED";
         } else {
@@ -668,6 +677,7 @@ public class ChatTurnService {
 
     private record Wait(String kind, String ref, String state, String loop, String tool, Long userId) {
         boolean childAsk() { return AiChatContinuationService.childAsk(loop, kind, tool); }
+        boolean mainAsk() { return AiChatContinuationService.mainAsk(loop, kind, tool); }
 
         boolean active() {
             return switch (state) {

@@ -34,7 +34,7 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static com.easyshell.server.ai.service.ChatAskSuspensions.EXPIRABLE_CHILD_ASK;
+import static com.easyshell.server.ai.service.ChatAskSuspensions.EXPIRABLE_ASK;
 
 /**
  * Durable suspension record. The table owns the state machine; payload_json is cleared as soon
@@ -421,9 +421,8 @@ public class AiChatContinuationService {
         Row row = findByWaitRef(waitRef);
         if (row == null || !row.waitRef().equals(waitRef) || !supportedVersion(row.payloadVersion())
                 || row.successorRunId() != null || "RISK_CONFIRMATION".equals(row.waitKind())) return;
-        if (childAsk(row)) {
-            if (WAITING.equals(row.state()) || EXPIRED.equals(row.state())) expireChildAsk(row);
-        } else if (WAITING.equals(row.state())) expireWait(row);
+        if (WAITING.equals(row.state())) expireWait(row);
+        else if (EXPIRED.equals(row.state()) && trackedAsk(row)) expireAsk(row);
     }
 
     private static boolean retired(String loopKind, String waitKind, String tool) {
@@ -447,6 +446,7 @@ public class AiChatContinuationService {
     }
 
     private boolean expireWait(Row row) {
+        if (trackedAsk(row)) return expireAsk(row);
         return retired(row) ? interruptClaim(row) : finish(row, EXPIRED, EXPIRED, true);
     }
 
@@ -517,15 +517,19 @@ public class AiChatContinuationService {
     }
 
     private boolean lockOrigin(String sessionId, String runId, boolean allowDraining) {
-        var matches = jdbc.query("""
+        var matches = lockOriginMatches(sessionId, runId, allowDraining);
+        // Legacy waits can predate the snapshot store.
+        return matches.isEmpty() || matches.equals(List.of(true));
+    }
+
+    private List<Boolean> lockOriginMatches(String sessionId, String runId, boolean allowDraining) {
+        return jdbc.query("""
                 SELECT run_id,session_id,status,finished FROM ai_chat_run_snapshot WHERE run_id=? FOR UPDATE
                 """, (rs, n) -> runId.equals(rs.getString("run_id"))
                 && sessionId.equals(rs.getString("session_id"))
                 && (rs.getBoolean("finished") ? "WAITING_INPUT".equals(rs.getString("status"))
                         : allowDraining && "RUNNING".equals(rs.getString("status"))),
                 runId);
-        // Legacy waits can predate the snapshot store.
-        return matches.isEmpty() || matches.equals(List.of(true));
     }
 
     /** Part of the run store's admission transaction, after reserving the session lease. */
@@ -584,13 +588,7 @@ public class AiChatContinuationService {
     }
 
     private boolean lockSuspendedRun(Row wait) {
-        return jdbc.query("""
-                SELECT run_id,session_id,status FROM ai_chat_run_snapshot
-                WHERE run_id=? AND session_id=? AND finished=TRUE AND status='WAITING_INPUT' FOR UPDATE
-                """, (rs, n) -> wait.suspendedRunId().equals(rs.getString("run_id"))
-                        && wait.sessionId().equals(rs.getString("session_id"))
-                        && "WAITING_INPUT".equals(rs.getString("status")),
-                wait.suspendedRunId(), wait.sessionId()).equals(List.of(true));
+        return lockOriginMatches(wait.sessionId(), wait.suspendedRunId(), false).equals(List.of(true));
     }
 
     private boolean failSuspendedRun(Row wait) {
@@ -827,6 +825,8 @@ public class AiChatContinuationService {
 
     /** Interrupt obsolete waits, interrupted origins and uncommitted claims, never committed successors. */
     public int interruptResuming() {
+        // Older writers committed expiry separately from the suspended snapshot.
+        expireAsks("MAIN", EXPIRED, StorageTime.now(), EXPIRY_BATCH);
         record Candidate(Row waitRow, boolean interrupted) {}
         int updated = 0;
         String after = "";
@@ -942,13 +942,16 @@ public class AiChatContinuationService {
         configurationCursor = cancelObsoleteQuestions(null, configurationCursor);
         // Compare in one clock domain: the JVM writes expires_at, the database clock may differ.
         LocalDateTime now = StorageTime.now();
-        // Unsettled children must not exhaust the page for ordinary waits. Risk deadlines
-        // belong to dispatch_confirmation.
+        // Unsettled ASK runs must not exhaust the page for other waits. Legacy main
+        // questions can predate the snapshot store. Risk deadlines belong to dispatch_confirmation.
         List<Row> waiting = jdbc.query("""
                 SELECT c.* FROM ai_chat_continuation c
                 WHERE c.state='WAITING' AND c.payload_version IN (1,?) AND c.expires_at<=?
                   AND c.wait_kind<>'RISK_CONFIRMATION' AND NOT
-                """ + CHILD_ASK + " ORDER BY c.expires_at LIMIT ?",
+                """ + CHILD_ASK + " AND NOT (" + MAIN_ASK + """
+                    AND EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.run_id=c.suspended_run_id))
+                ORDER BY c.expires_at LIMIT ?
+                """,
                 (rs, n) -> row(rs), ContinuationPayload.CURRENT_VERSION, now, EXPIRY_BATCH);
         int expired = 0;
         for (Row row : waiting) {
@@ -960,82 +963,101 @@ public class AiChatContinuationService {
         if (remaining == 0 || jdbc.queryForList("""
                 SELECT c.id FROM ai_chat_continuation c WHERE c.state='WAITING' AND c.expires_at<=?
                   AND c.payload_version IN (1,?) AND
-                """ + CHILD_ASK + " LIMIT 1", String.class, now, ContinuationPayload.CURRENT_VERSION).isEmpty()) {
+                """ + "(" + CHILD_ASK + " OR " + MAIN_ASK + ") LIMIT 1",
+                String.class, now, ContinuationPayload.CURRENT_VERSION).isEmpty()) {
             return expired;
         }
-        return expired + expireChildAsks(WAITING, now, remaining);
+        int main = expireAsks("MAIN", WAITING, now, remaining);
+        return expired + main + expireAsks("SUBAGENT", WAITING, now, remaining - main);
     }
 
-    private static boolean childAsk(Row row) {
-        return childAsk(row.loopKind(), row.waitKind(), row.pendingToolName());
+    private static boolean trackedAsk(Row row) {
+        return childAsk(row.loopKind(), row.waitKind(), row.pendingToolName())
+                || mainAsk(row.loopKind(), row.waitKind(), row.pendingToolName());
     }
 
     static boolean childAsk(String loopKind, String waitKind, String toolName) {
         return "SUBAGENT".equals(loopKind) && "QUESTION".equals(waitKind) && "askUser".equals(toolName);
     }
 
+    static boolean mainAsk(String loopKind, String waitKind, String toolName) {
+        return "MAIN".equals(loopKind) && "QUESTION".equals(waitKind) && "askUser".equals(toolName);
+    }
+
     private static final String CHILD_ASK_EXPIRED = "The subagent's question expired without an answer.";
     private static final String CHILD_ASK = """
             (c.loop_kind='SUBAGENT' AND c.wait_kind='QUESTION' AND c.pending_tool_name='askUser')
             """;
-    private int expireChildAsks(String state, LocalDateTime now, int limit) {
-        var children = jdbc.query("""
+    private static final String MAIN_ASK = """
+            (c.loop_kind='MAIN' AND c.wait_kind='QUESTION' AND c.pending_tool_name='askUser')
+            """;
+
+    private int expireAsks(String loop, String state, LocalDateTime now, int limit) {
+        if (limit <= 0) return 0;
+        var asks = jdbc.query("""
                 SELECT c.* FROM ai_chat_continuation c
                 JOIN ai_chat_question q ON q.id=c.wait_ref
                 JOIN ai_chat_run_snapshot r ON r.run_id=c.suspended_run_id AND r.session_id=c.session_id
-                WHERE r.finished=TRUE AND r.status='WAITING_INPUT' AND c.state=?
+                WHERE r.finished=TRUE AND r.status='WAITING_INPUT' AND c.loop_kind=? AND c.state=?
                   AND c.expires_at<=? AND c.payload_version IN (1,?) AND
-                """ + EXPIRABLE_CHILD_ASK + " ORDER BY c.expires_at,c.id LIMIT ?",
-                (rs, n) -> row(rs), state, now, ContinuationPayload.CURRENT_VERSION, limit);
+                """ + EXPIRABLE_ASK + " ORDER BY c.expires_at,c.id LIMIT ?",
+                (rs, n) -> row(rs), loop, state, now, ContinuationPayload.CURRENT_VERSION, limit);
         int expired = 0;
-        for (Row child : children) {
+        for (Row ask : asks) {
             try {
-                if (expireChildAsk(child)) expired++;
+                if (expireAsk(ask)) expired++;
             } catch (RuntimeException failure) {
                 // One unavailable outbox must not prevent the resumer from draining unrelated READY rows.
-                log.warn("CHILD_ASK_EXPIRY_DEFERRED id={} exception={}", child.id(), failure.getClass().getSimpleName());
+                log.warn("ASK_EXPIRY_DEFERRED id={} exception={}", ask.id(), failure.getClass().getSimpleName());
             }
         }
         return expired;
     }
 
     /** The question worker may have committed EXPIRED independently. The finished suspension,
-     * never an active or uncertain run, is the authority to publish the failure exactly once. */
-    private boolean expireChildAsk(Row child) {
-        if (retired(child) || !childAsk(child) || !supportedVersion(child.payloadVersion()) || child.suspendedRunId().isBlank()
-                || child.expiresAt().isAfter(StorageTime.now())) return false;
+     * never an active or uncertain run, is the authority to publish the outcome exactly once. */
+    private boolean expireAsk(Row ask) {
+        if (!trackedAsk(ask) || retired(ask) || !supportedVersion(ask.payloadVersion())) return false;
+        boolean child = "SUBAGENT".equals(ask.loopKind());
         boolean changed = Boolean.TRUE.equals(transaction.execute(tx -> {
             // Match the terminal writer's snapshot -> question -> continuation order. An
             // unfinished snapshot leaves the wait available for the next pass after settlement.
-            if (!lockSuspendedRun(child) || !lockExpiringAsk(child)) return false;
-            if (WAITING.equals(child.state()) && !finishLocked(child, EXPIRED, EXPIRED, true)) return false;
-            if (!failSuspendedRun(child)) throw new IllegalStateException("Missing suspended child snapshot");
-            if (subagentNotifications.recordForChildSession(child.sessionId(),
-                    child.suspendedRunId(), "FAILED", CHILD_ASK_EXPIRED, child.userId(), null) == null) {
+            var origin = lockOriginMatches(ask.sessionId(), ask.suspendedRunId(), false);
+            if (origin.isEmpty()) {
+                return !child && WAITING.equals(ask.state()) && finishInTransaction(ask, EXPIRED, EXPIRED, true);
+            }
+            if (!origin.equals(List.of(true)) || ask.suspendedRunId().isBlank()
+                    || ask.expiresAt().isAfter(StorageTime.now()) || !lockExpiringAsk(ask)) return false;
+            if (WAITING.equals(ask.state()) && !finishLocked(ask, EXPIRED, EXPIRED, true)) return false;
+            if (!closeSuspendedRun(ask, child ? "FAILED" : CANCELLED)) {
+                throw new IllegalStateException("Missing suspended ASK snapshot");
+            }
+            if (child && subagentNotifications.recordForChildSession(ask.sessionId(),
+                    ask.suspendedRunId(), "FAILED", CHILD_ASK_EXPIRED, ask.userId(), null) == null) {
                 throw new IllegalStateException("Missing child expiry report");
             }
-            if (tx.isRollbackOnly()) throw new IllegalStateException("Child expiry marked rollback-only");
+            if (tx.isRollbackOnly()) throw new IllegalStateException("ASK expiry marked rollback-only");
             // readyIds and the outbox replay worker consume only committed outcomes.
             return true;
         }));
-        if (changed) resolveQuestion(child);
+        if (changed) resolveQuestion(ask);
         return changed;
     }
 
-    private boolean lockExpiringAsk(Row child) {
+    private boolean lockExpiringAsk(Row ask) {
         var question = jdbc.query("""
                 SELECT id,session_id,run_id,request_type FROM ai_chat_question WHERE id=? FOR UPDATE
-                """, (rs, n) -> child.waitRef().equals(rs.getString("id"))
-                        && child.sessionId().equals(rs.getString("session_id"))
-                        && child.suspendedRunId().equals(rs.getString("run_id"))
-                        && "ASK".equals(rs.getString("request_type")), child.waitRef());
+                """, (rs, n) -> ask.waitRef().equals(rs.getString("id"))
+                        && ask.sessionId().equals(rs.getString("session_id"))
+                        && ask.suspendedRunId().equals(rs.getString("run_id"))
+                        && "ASK".equals(rs.getString("request_type")), ask.waitRef());
         if (!question.equals(List.of(true))) return false;
         // Recheck the exact question, decision and version under lock.
         return jdbc.query("""
                 SELECT c.* FROM ai_chat_continuation c JOIN ai_chat_question q ON q.id=c.wait_ref
                 WHERE c.id=? AND c.version=? AND c.state=? AND c.expires_at<=? AND
-                """ + EXPIRABLE_CHILD_ASK + " FOR UPDATE", (rs, n) -> row(rs),
-                child.id(), child.version(), child.state(), StorageTime.now()).equals(List.of(child));
+                """ + EXPIRABLE_ASK + " FOR UPDATE", (rs, n) -> row(rs),
+                ask.id(), ask.version(), ask.state(), StorageTime.now()).equals(List.of(ask));
     }
 
     record ReadyKey(LocalDateTime createdAt, String id) {}
@@ -1068,7 +1090,9 @@ public class AiChatContinuationService {
         try {
             // Older expiry writers could clear the payload before repairing the snapshot.
             // Never infer an outcome from a generic FAILED row or replay a consumed answer.
-            expireChildAsks(EXPIRED, StorageTime.now(), EXPIRY_BATCH);
+            var now = StorageTime.now();
+            expireAsks("MAIN", EXPIRED, now, EXPIRY_BATCH);
+            expireAsks("SUBAGENT", EXPIRED, now, EXPIRY_BATCH);
             int updated = jdbc.update("""
                     UPDATE ai_chat_run_snapshot r SET status='FAILED'
                     WHERE r.status='WAITING_INPUT' AND r.finished=TRUE
@@ -1077,7 +1101,7 @@ public class AiChatContinuationService {
                         WHERE c.session_id=r.session_id AND c.suspended_run_id=r.run_id
                         AND (c.state IN ('WAITING','READY','RESUMING','RESUMED')
                             OR (c.state='EXPIRED' AND
-                    """ + CHILD_ASK + ")))");
+                    """ + "(" + CHILD_ASK + " OR " + MAIN_ASK + "))))");
             if (updated > 0) log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIRED count={}", updated);
         } catch (RuntimeException failure) {
             log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIR_FAILED exception={}",

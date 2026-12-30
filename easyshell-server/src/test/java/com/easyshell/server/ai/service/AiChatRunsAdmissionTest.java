@@ -5,10 +5,12 @@ import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.service.stream.ChatRunRecord;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -154,23 +156,40 @@ class AiChatRunsAdmissionTest {
         assertThat(order).containsExactly("register", "registered");
     }
 
+    private AiChatContinuationService dueMainAsk(String id) {
+        var waits = new AiChatContinuationService(jdbc, new ObjectMapper(), manager);
+        var deadline = StorageTime.now().minusMinutes(1);
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('A',1,'chat',0)");
+        jdbc.update("""
+                INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,
+                    state,request_version,requested_by,expires_at)
+                VALUES('q','A',?,'ASK','Proceed?','{}','PENDING',1,1,?)
+                """, id, deadline);
+        waits.createWaiting("A", 1L, id, "MAIN", "QUESTION", "q", "call", "askUser",
+                QuestionWaitFixture.ask("call"), "fp", deadline);
+        assertThat(waits.expireDue()).isZero();
+        return waits;
+    }
+
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aRepairedWaitSupersedesBothLocalRecoveryPaths(boolean byIdFirst) throws Exception {
+    @CsvSource({"true,FAILED", "false,FAILED", "true,CANCELLED", "false,CANCELLED"})
+    void aRepairedWaitSupersedesBothLocalRecoveryPaths(boolean byIdFirst, String terminal) throws Exception {
         var runs = new AiChatRuns(store);
         var lifetime = new OrchestrationRun();
         lifetime.markWaitingInput();
         String id = runs.start("A", source, finalized, () -> lifetime).runId();
         subscribed.get(3, TimeUnit.SECONDS);
         runs.bindAssistantMessage(id, 12L);
+        var waits = "CANCELLED".equals(terminal) ? dueMainAsk(id) : null;
         finalized.complete(null);
         assertThat(runs.snapshot(id).status()).isEqualTo("WAITING_INPUT");
-        repairWait(id, "FAILED");
-        assertThat((byIdFirst ? runs.snapshot(id) : runs.latest("A")).status()).isEqualTo("FAILED");
-        assertThat(runs.latest("A").status()).isEqualTo("FAILED");
-        assertThat(runs.snapshot(id).status()).isEqualTo("FAILED");
+        if (waits != null) assertThat(waits.expireDue()).isOne();
+        else repairWait(id, terminal);
+        assertThat((byIdFirst ? runs.snapshot(id) : runs.latest("A")).status()).isEqualTo(terminal);
+        assertThat(runs.latest("A").status()).isEqualTo(terminal);
+        assertThat(runs.snapshot(id).status()).isEqualTo(terminal);
         assertThat(runs.finalized("A", List.of(12L))).singleElement().satisfies(snapshot -> {
-            assertThat(snapshot.status()).isEqualTo("FAILED");
+            assertThat(snapshot.status()).isEqualTo(terminal);
             assertThat(snapshot.finalized()).isTrue();
         });
     }

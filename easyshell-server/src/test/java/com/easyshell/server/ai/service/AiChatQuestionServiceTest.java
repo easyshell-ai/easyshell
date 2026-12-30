@@ -147,6 +147,89 @@ class AiChatQuestionServiceTest {
                 "call-1", "askUser", payload(), "fp", q.deadline());
     }
 
+    private Staged dueAsk() {
+        var q = stage();
+        publish(q, q.tx());
+        ReflectionTestUtils.setField(service, "chatTurns", q.turns());
+        var deadline = q.deadline().minusDays(1);
+        jdbc.update("UPDATE ai_chat_question SET expires_at=?", deadline);
+        jdbc.update("UPDATE ai_chat_continuation SET expires_at=?", deadline);
+        return q;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"question", "continuation", "draining", "persisted", "orphan"})
+    void mainAskExpiryCancelsOnlyTheSuspendedRunAcrossWorkerAndRestartOrders(String first) {
+        var q = dueAsk();
+        if ("draining".equals(first)) {
+            service.expirePending();
+            assertThat(continuations.expireDue()).isZero();
+            assertThat(continuations.findByWaitRef(q.id()).state()).isEqualTo("WAITING");
+            assertThat(q.turns().current("chat_1").status()).isEqualTo("RUNNING");
+        }
+        if ("persisted".equals(first) || "orphan".equals(first)) {
+            jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6)");
+            jdbc.update("""
+                    UPDATE ai_chat_continuation SET state='EXPIRED',payload_json=NULL,resolved_at=NOW(6),version=2
+                    """);
+        }
+        restart(q, "WAITING_INPUT");
+        switch (first) {
+            case "question" -> service.expirePending();
+            case "persisted" -> continuations.interruptResuming();
+            case "orphan" -> continuations.repairOrphanedWaitingRuns();
+            default -> assertThat(continuations.expireDue()).isOne();
+        }
+        restart(q, "CANCELLED");
+        var closed = q.turns().current("chat_1");
+        assertThat(closed.status()).isEqualTo("CANCELLED");
+        assertThat(q.turns().attempts(closed.id())).singleElement()
+                .satisfies(attempt -> assertThat(attempt.status()).isEqualTo("CANCELLED"));
+        assertThat(service.history("chat_1", 1L, false)).singleElement()
+                .satisfies(card -> assertThat(card.state()).isEqualTo("EXPIRED"));
+        var wait = continuations.findByWaitRef(q.id());
+        assertThat(wait.state()).isEqualTo("EXPIRED");
+        assertThat(wait.payloadJson()).isNull();
+        assertThat(wait.version()).isEqualTo(2);
+        assertThat(wait.successorRunId()).isNull();
+        continuations.repairOrphanedWaitingRuns();
+        service.expirePending();
+        assertThat(continuations.expireDue()).isZero();
+        restart(q, "CANCELLED");
+        assertThat(continuations.findByWaitRef(q.id())).isEqualTo(wait);
+        assertThat(q.turns().current("chat_1")).isEqualTo(closed);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE ai_chat_question SET requested_by=2",
+            "UPDATE ai_chat_question SET run_id='other'", "UPDATE ai_chat_question SET expires_at=NOW(6)",
+            "UPDATE ai_chat_question SET request_type='SKILL_APPROVAL'",
+            "UPDATE ai_chat_continuation SET successor_run_id='other'",
+            "UPDATE ai_chat_continuation SET answer_json='{}'",
+            "UPDATE ai_chat_session SET user_id=2"})
+    void mainAskRepairRequiresTheOriginalUnansweredBinding(String change) {
+        var q = dueAsk();
+        restart(q, "WAITING_INPUT");
+        jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6)");
+        jdbc.update("UPDATE ai_chat_continuation SET state='EXPIRED',payload_json=NULL,resolved_at=NOW(6)");
+        jdbc.update(change);
+        continuations.markExpiredByWaitRef(q.id());
+        continuations.repairOrphanedWaitingRuns();
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot", String.class))
+                .isEqualTo("WAITING_INPUT");
+    }
+
+    @Test void aPersistedExpiryCannotReplaceAnExistingFailure() {
+        var q = dueAsk();
+        restart(q, "WAITING_INPUT");
+        jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6)");
+        jdbc.update("UPDATE ai_chat_continuation SET state='EXPIRED',payload_json=NULL,resolved_at=NOW(6)");
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='FAILED'");
+        continuations.repairOrphanedWaitingRuns();
+        restart(q, "FAILED");
+        assertThat(q.turns().current("chat_1").status()).isEqualTo("FAILED");
+    }
+
     private Staged configurationQuestion() {
         var q = stage();
         ReflectionTestUtils.setField(continuations, "chatTurns", q.turns());
