@@ -68,3 +68,29 @@ export function monitorMetrics(probe: Pick<ProbeSummary, 'kind' | 'resultContrac
 export function notificationLabel(key: string) {
   return `scheduled.channel.${key === 'wechat-work' ? 'wechatWork' : key}`;
 }
+
+const reasonKeys: Record<string, string> = {
+  PROBE_DISABLED: 'monitorRules.probePaused',
+  RULE_DISABLED: 'aiOps.ruleSwitchOff',
+  SUBSCRIPTION_DISABLED: 'monitorRules.subscriptionPaused',
+  PLAN_DISABLED: 'aiOps.feedback.planPaused',
+  WAKE_PAUSED: 'monitorRules.wakePaused',
+  INSTANCE_PAUSED: 'monitorRules.probePaused',
+  MANAGED: 'aiOps.feedback.managedMonitor',
+  SHADOW: 'monitorRules.shadow',
+  INVALID_CONDITION: 'aiOps.planView.conditionUnavailable',
+  APPROVAL_REQUIRED: 'monitorRules.approvalRequired',
+  OUT_OF_SCOPE: 'aiOps.feedback.scopeChanged',
+  TARGET_CHANGED: 'aiOps.feedback.targetUnavailable',
+  SIGNAL_STALE: 'aiOps.status.STALE',
+  METRIC_NOT_AUTHORIZED: 'monitorRules.metricDenied',
+  SHELL_NOT_AUTHORIZED: 'monitorRules.shellRequired',
+  REVISION_CHANGED: 'monitorRules.revisionChanged',
+  PROBE_PAUSED: 'monitorRules.probePaused',
+  LEGACY_DESTINATION: 'monitorRules.legacyDestination',
+  NO_DESTINATION: 'monitorRules.noDestinations',
+};
+
+export function eligibilityReason(code?: string) {
+  return code && Object.hasOwn(reasonKeys, code) ? reasonKeys[code] : undefined;
+}

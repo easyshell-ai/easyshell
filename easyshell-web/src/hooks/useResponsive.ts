@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, type RefObject } from 'react';
 
 export const breakpoints = {
   xs: 480,
@@ -98,6 +98,21 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
 
   return matches;
+}
+
+/** Account for the space taken by the navigation and resizable side panels. */
+export function useCompactTable(container: RefObject<HTMLElement | null>, minWidth: number) {
+  const narrowScreen = useMediaQuery('(max-width: 991px)');
+  const [narrowTable, setNarrowTable] = useState<boolean>();
+  useEffect(() => {
+    if (!container.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setNarrowTable(entry.contentRect.width < minWidth);
+    });
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, [container, minWidth]);
+  return narrowTable ?? narrowScreen;
 }
 
 export default useResponsive;

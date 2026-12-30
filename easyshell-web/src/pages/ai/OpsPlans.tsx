@@ -1,19 +1,19 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Dropdown, Modal, Space, Switch, Table, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import { useListTools } from '../../components/common/useListTools';
-import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EllipsisOutlined, RightOutlined, WarningOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { listOpsPlans, type OpsPlan } from '../../api/aiOps';
 import OpsListToolbar from './OpsListToolbar';
 import OpsStats from './OpsStats';
 import { useOpsResource } from '../../hooks/useOpsResource';
-import { useMediaQuery } from '../../hooks/useResponsive';
+import { useCompactTable } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
 import PlanLifecycleDialog, { PlanRemovalDialog, PlanSwitchDialog } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
-import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions, usePlanSwitches } from './opsPlanActions';
+import { configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions, usePlanSwitches } from './opsPlanActions';
 import './ops-plan-detail.css';
 
 const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
@@ -21,7 +21,8 @@ const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
 export default function OpsPlans() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const mobile = useMediaQuery('(max-width: 991px)');
+  const list = useRef<HTMLDivElement>(null);
+  const compact = useCompactTable(list, 960);
   const plans = useOpsResource(listOpsPlans, 5000);
   const { saving, toggle } = usePlanSwitches(plans.reload);
   const [removal, setRemoval] = useState<OpsPlan[]>();
@@ -57,9 +58,12 @@ export default function OpsPlans() {
   const tools = useListTools(groups[filter], [
     { key: 'name', label: t('aiOps.plan'), value: plan => plan.name },
     { key: 'objective', label: t('aiOps.objective'), value: plan => plan.objective },
-    { key: 'status', label: t('aiOps.statusLabel'), value: plan => !plan.enabled ? 'off' : plan.wakeEnabled ? 'on' : 'muted', options: [
+    { key: 'incidents', label: t('aiOps.openIncidents'), value: plan => plan.firingIncidents },
+    { key: 'status', label: t('aiOps.statusLabel'), value: plan => plan.enabled ? 'on' : 'off', options: [
       { value: 'on', label: t('security.schedules.enabled') }, { value: 'off', label: t('aiOps.paused') },
-      { value: 'muted', label: t('listTools.muted') },
+    ] },
+    { key: 'wake', label: t('opsControls.wake'), value: plan => plan.enabled && plan.wakeEnabled ? 'on' : 'off', options: [
+      { value: 'on', label: t('common.enabled') }, { value: 'off', label: t('common.disabled') },
     ] },
     { key: 'updatedAt', label: t('common.updateTime'), value: plan => plan.updatedAt, date: true },
   ], resetPage);
@@ -84,41 +88,32 @@ export default function OpsPlans() {
   const planLink = (plan: OpsPlan) => <Link className="ops-plan-list-link" to={opsPlanPath(plan.id, undefined, page)}>
     <span>{plan.name}</span><RightOutlined aria-hidden />
   </Link>;
-  const faultCount = (plan: OpsPlan) => !plans.stale && !!plan.firingIncidents &&
-    <Link className="ops-setup-failed" to={opsOpenIncidentsPath(plan.id, page)}>
-      {t('aiOps.firingCount', { count: plan.firingIncidents })}
+  const faultCount = (plan: OpsPlan) => plans.stale || plan.firingIncidents == null ? '—' : plan.firingIncidents === 0 ? '0' :
+    <Link className="ops-fault-count" to={opsOpenIncidentsPath(plan.id, page)} aria-label={t('aiOps.firingCount', { count: plan.firingIncidents })}>
+      <WarningOutlined aria-hidden />{compact ? t('aiOps.firingCount', { count: plan.firingIncidents }) : plan.firingIncidents}
     </Link>;
-  const enabledState = (plan: OpsPlan) => <span className="ops-plan-state" data-tone={plans.stale ? 'unknown' : plan.enabled ? 'active' : undefined}>
-    {t(plans.stale ? 'common.unknown' : !plan.enabled ? 'aiOps.paused' : plan.wakeEnabled ? 'security.schedules.enabled' : 'listTools.muted')}
-    {!mobile && faultCount(plan)}
-  </span>;
-  const configuration = (plan: OpsPlan) => {
-    const status = configurationStatus(plan);
-    if (plan.autoConfigure === false && status !== 'UNKNOWN' && !activePlanStates.has(status ?? '')) return t('aiOps.manualSetup');
-    if (!status) return t('ai.config.title');
-    return <span className={status === 'FAILED' ? 'ops-setup-failed' : undefined}>
-      {t('ai.config.title')} · {t(`aiOps.status.${status}`, { defaultValue: status })}
-    </span>;
-  };
+  const objective = (plan: OpsPlan) => plan.name.trim() !== plan.objective.trim() &&
+    <p className="ops-record-preview" title={plan.objective}>{plan.objective}</p>;
+  const enabled = (plan: OpsPlan) => <Tooltip title={t(plan.enabled ? 'listTools.pauseNote' : 'listTools.enableNote')}>
+    <label className="ops-plan-toggle">
+      <Switch checked={plan.enabled} disabled={locked(plan)} loading={saving?.id === plan.id && saving.field === 'plan'}
+        aria-label={`${t('opsControls.plan')} · ${plan.name}`} onChange={() => void toggle(plan, 'plan')} />
+      {t(plans.stale ? 'common.unknown' : plan.enabled ? 'security.schedules.enabled' : 'aiOps.paused')}
+    </label>
+  </Tooltip>;
+  const wake = (plan: OpsPlan) => <Tooltip title={t(!plan.enabled ? 'aiOps.planView.pausedTriggers' : plan.wakeEnabled ? 'planRules.pauseHint' : 'planRules.resumeHint')}>
+    <label className="ops-plan-toggle">
+      <Switch checked={plan.enabled && plan.wakeEnabled} disabled={locked(plan) || !plan.enabled}
+        loading={saving?.id === plan.id && saving.field === 'wake'}
+        aria-label={`${t('monitorRules.allowWake')} · ${plan.name}`} onChange={() => void toggle(plan, 'wake')} />
+      {compact && t('opsControls.wake')}
+    </label>
+  </Tooltip>;
   const actions = (plan: OpsPlan) => {
     const { label, blocked } = setupAction(plan);
     const issue = plans.stale ? 'aiOps.plansUnavailable' : blocked;
     const editIssue = plan.autoApproveLevels?.length ? permissionIssue(plan) : undefined;
-    const pending = saving?.id === plan.id ? saving.field : undefined;
-    return <div className="ops-plan-controls">
-      <Tooltip title={t(plan.enabled ? 'listTools.pauseNote' : 'listTools.enableNote')}>
-        <label><span>{t('opsControls.plan')}</span>
-          <Switch size="small" checked={plan.enabled} disabled={locked(plan)} loading={pending === 'plan'}
-            aria-label={`${t('opsControls.plan')} · ${plan.name}`} onChange={() => void toggle(plan, 'plan')} />
-        </label>
-      </Tooltip>
-      <Tooltip title={t(!plan.enabled ? 'aiOps.planView.pausedTriggers' : plan.wakeEnabled ? 'planRules.pauseHint' : 'planRules.resumeHint')}>
-        <label><span>{t('opsControls.wake')}</span>
-          <Switch size="small" checked={plan.enabled && plan.wakeEnabled} disabled={locked(plan) || !plan.enabled} loading={pending === 'wake'}
-            aria-label={`${t('monitorRules.allowWake')} · ${plan.name}`} onChange={() => void toggle(plan, 'wake')} />
-        </label>
-      </Tooltip>
-      <Dropdown trigger={['click']} menu={{ items: [
+    return <Dropdown trigger={['click']} menu={{ items: [
         { key: 'rules', label: <Link to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link> },
         { key: 'setup', label: t(label), title: issue ? t(issue) : undefined, disabled: !!issue || busy, onClick: () => void run(plan) },
         { key: 'edit', label: t('common.edit'), title: editIssue && t(editIssue), disabled: !!editIssue || busy, onClick: () => setEditor({ plan }) },
@@ -127,8 +122,7 @@ export default function OpsPlans() {
           disabled: locked(plan), onClick: () => setRetiring(plan) },
       ] }}>
         <Button type="text" loading={runningId === plan.id} icon={<EllipsisOutlined />} aria-label={`${t('workspace.moreActions')} · ${plan.name}`} />
-      </Dropdown>
-    </div>;
+      </Dropdown>;
   };
   const scope = (plan: OpsPlan) => [
     plan.targetType == null ? null : plan.targetType === 'cluster' ? `${t('aiOps.clusters')} ${plan.targetIds.length}`
@@ -136,7 +130,7 @@ export default function OpsPlans() {
     plan.probeIds.length ? `${t('aiOps.planView.networkChecks')} ${plan.probeIds.length}` : null,
   ].filter(Boolean).join(' · ') || t('aiOps.networkOnly');
 
-  return <div className="ops-stack">
+  return <div className="ops-stack ops-plan-list" ref={list}>
     {change && <PlanSwitchDialog {...change} close={() => setChange(undefined)} saved={() => { select([]); plans.reload(); }} />}
     {removal && <PlanRemovalDialog plans={removal} close={() => setRemoval(undefined)} saved={() => { select([]); plans.reload(); }} />}
     {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={() => { select([]); plans.reload(); }} />}
@@ -161,38 +155,33 @@ export default function OpsPlans() {
     {plans.error && <Alert showIcon type="error" title={t('aiOps.plansUnavailable')}
       action={<Button onClick={plans.reload}>{t('common.retry')}</Button>} />}
     {error && <Alert showIcon type="error" title={error} />}
-    {mobile ? <OpsCompactList items={visiblePlans} loading={plans.loading} empty={empty}
+    {compact ? <OpsCompactList items={visiblePlans} loading={plans.loading} empty={empty}
       page={page} onPageChange={setPage}
       itemKey={plan => plan.id} renderItem={plan => <article className="ops-record">
         <div className="ops-record-main"><Checkbox disabled={locked(plan)} aria-label={plan.name} checked={selection.includes(plan.id)}
           onChange={event => select(event.target.checked ? [...selection, plan.id] : selection.filter(id => id !== plan.id))} />
-          {planLink(plan)}{enabledState(plan)}</div>
-        <div className="ops-record-meta">
-          {plan.updatedAt && <time>{dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm')}</time>}
+          {planLink(plan)}{!plans.stale && !!plan.firingIncidents && faultCount(plan)}</div>
+        {objective(plan)}
+        <div className="ops-plan-facts">
           <span>{scope(plan)}</span>
-          {plan.enabled && <span>{configuration(plan)}</span>}
-          {faultCount(plan)}
+          {plan.updatedAt && <time dateTime={plan.updatedAt}>{dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm')}</time>}
         </div>
-        {plan.name.trim() !== plan.objective.trim() && <p className="ops-record-preview">{plan.objective}</p>}
-        <div className="ops-record-actions">{actions(plan)}</div>
+        <div className="ops-record-actions">{enabled(plan)}{wake(plan)}{actions(plan)}</div>
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<OpsPlan> rowKey="id" loading={plans.loading} dataSource={visiblePlans} tableLayout="fixed"
-        scroll={{ x: 920 }} rowSelection={{ selectedRowKeys: selection, onChange: select,
+        rowSelection={{ selectedRowKeys: selection, onChange: select,
           getCheckboxProps: plan => ({ disabled: locked(plan), 'aria-label': plan.name }) }}
         locale={{ emptyText: empty }}
         pagination={{ current: page, pageSize: opsListPageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: nextPage => setPage(nextPage) }} columns={[
-          { ...tools.column('name'), width: '21%', render: (_, plan) => <div className="ops-cell">
-            {planLink(plan)}<small>{scope(plan)}</small>
+          { ...tools.column('name'), render: (_, plan) => <div className="ops-cell">
+            {planLink(plan)}{objective(plan)}
           </div> },
-          { ...tools.column('objective'), render: (_, plan) => <p className="ops-record-preview" title={plan.objective}>
-            {plan.name.trim() === plan.objective.trim() ? '—' : plan.objective}
-          </p> },
-          { ...tools.column('status'), width: 156, render: (_, plan) => <div className="ops-cell">
-            {enabledState(plan)}
-            {plan.enabled && <small>{configuration(plan)}</small>}
-          </div> },
-          { ...tools.column('updatedAt'), width: 168, render: (_, plan) => plan.updatedAt ? dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
-          { title: t('common.actions'), align: 'right', width: 226, fixed: 'right', render: (_, plan) => actions(plan) },
+          { title: t('aiOps.targetScope'), width: '13%', render: (_, plan) => scope(plan) },
+          { ...tools.column('incidents'), width: '15%', render: (_, plan) => faultCount(plan) },
+          { ...tools.column('status'), width: 146, render: (_, plan) => enabled(plan) },
+          { ...tools.column('wake'), align: 'center', width: 128, render: (_, plan) => wake(plan) },
+          { ...tools.column('updatedAt'), width: 164, render: (_, plan) => plan.updatedAt ? dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
+          { title: t('common.actions'), align: 'center', width: 92, render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
     {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={closeEditor} />}>

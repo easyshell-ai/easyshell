@@ -324,6 +324,30 @@ it('drills from plan 19 into rule 6 and probe 21, preserves history and returns 
   expect(await screen.findByRole('link', { name: 'Actual disk monitor' })).toBeTruthy();
 });
 
+it('shows the firing condition and its measured value separately from paused plan wake-up', async () => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, wakeEnabled: false }));
+  vi.mocked(listOpsRules).mockResolvedValue(ok([{
+    ...rule, instances: [{ probeId: 21, agentId: 'host-1', status: 'ACTIVE' }],
+  }]));
+  const disk = monitorRow(21, rule.name, 'host-1', {
+    source: 'HOST', legacyRuleId: rule.id, firing: true, comparator: 'GT', threshold: rule.threshold,
+    subscriptions: [{ id: null, version: 2, planId: 4, destination: 'PLAN:4', enabled: true, eligible: false,
+      canEdit: false, reason: 'WAKE_PAUSED', incidentId: 16 },
+    { id: null, version: 2, destination: 'NOTIFY:inapp', enabled: true, eligible: true, canEdit: false }],
+  });
+  disk.points = [{ metricKey: 'value', value: 89, unit: '%', recordedAt: disk.sampleAt! }];
+  project(disk);
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4?section=rules&rule=3']}><PlanRoutes /></MemoryRouter>);
+  const trigger = (await screen.findByRole('button', { name: rule.name })).closest('tr')!;
+  expect(await within(trigger).findByText('monitor.summary.alerting')).toBeTruthy();
+  expect(within(trigger).queryByText('aiOps.status.INACTIVE')).toBeNull();
+  const sample = within((await screen.findByText('89%')).closest('dl')!);
+  expect(sample.getByText('monitorRules.wakePaused')).toBeTruthy();
+  expect(sample.getByText('scheduled.channel.inapp').closest('dd')?.textContent).toContain('aiOps.status.ACTIVE');
+  expect(sample.getByRole('link', { name: 'aiOps.incidentTitle 16' })).toBeTruthy();
+  expect(sample.queryByText('monitor.status.HEALTHY')).toBeNull();
+});
+
 it('opens the precise shared subscription on narrow screens and restores only whitelisted monitor filters', async () => {
   compact = true;
   vi.mocked(setSubscriptionEnabled).mockResolvedValue(ok(undefined));
@@ -332,7 +356,7 @@ it('opens the precise shared subscription on narrow screens and restores only wh
   expect(title.getAttribute('aria-expanded')).toBe('true');
   const row = within(title.closest('tr')!);
   expect(row.getByText('aiOps.httpStatus ≥ 500 × 2')).toBeTruthy();
-  expect(row.getByText('monitorRules.subscriptionPaused')).toBeTruthy();
+  expect(screen.getByText('monitorRules.subscriptionPaused').closest('dd')?.previousElementSibling?.textContent).toBe('opsControls.wake');
   expect(row.getByText('aiOps.investigateOnly')).toBeTruthy();
   expect(screen.getByText('aiOps.planView.subscriptionScope')).toBeTruthy();
   expect(screen.queryByText('aiOps.executionHost')).toBeNull();
@@ -406,7 +430,8 @@ it('toggles wake independently and locks both controls until the plan refreshes'
   const wake = await screen.findByRole<HTMLButtonElement>('switch', { name: /monitorRules.allowWake/ });
   fireEvent.click(wake);
   fireEvent.click(wake);
-  await screen.findByText('listTools.muted');
+  await waitFor(() => expect(wake.getAttribute('aria-checked')).toBe('false'));
+  expect(screen.queryByText('listTools.muted')).toBeNull();
   expect(setPlanWake).toHaveBeenCalledExactlyOnceWith(4, 7, false, false);
   fireEvent.click(screen.getByRole('switch', { name: /opsControls.plan/ }));
   await screen.findByText('aiOps.paused');
@@ -1123,7 +1148,7 @@ it('does not describe an enabled collector switch as effective when the trial is
   }]));
   render(<MemoryRouter><OpsRules planId={initialPlan.id} planEnabled /></MemoryRouter>);
   expect(await screen.findByText('aiOps.collectorTrial.UNKNOWN')).toBeTruthy();
-  expect(screen.getByText('aiOps.ruleSwitchOn')).toBeTruthy();
+  expect(screen.getByRole('switch', { name: rule.name }).getAttribute('aria-checked')).toBe('true');
   expect(screen.getByText('aiOps.status.INACTIVE')).toBeTruthy();
   expect(screen.queryByText('monitor.enabled')).toBeNull();
   expect(screen.queryByText('aiOps.monitoringActive')).toBeNull();

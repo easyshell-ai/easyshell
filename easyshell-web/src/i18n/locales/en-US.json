@@ -1686,7 +1686,7 @@
         "clustersLabel": "Cluster shortcut (optional)",
         "clustersHint": "Replace targets with up to 50 online hosts from the selected clusters. You can adjust the list afterwards.",
         "clustersPlaceholder": "Select clusters",
-        "clusterHostCount": "{{count}} hosts",
+        "clusterHostCount": "Hosts: {{count}}",
         "clusterSkipped": "Skipped {{count}} unavailable cluster members or members beyond the selection limit.",
         "clusterLoadFailed": "Could not load cluster members; select hosts manually.",
         "targetsLabel": "Target servers",

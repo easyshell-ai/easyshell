@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Tag, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, LockOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, UnlockOutlined } from '@ant-design/icons';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { Link, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
@@ -17,7 +17,7 @@ import type { ApiResponse } from '../../types';
 import { opsCollectorUnit, opsComparator, opsComparators } from './opsPresentation';
 import OpsFormField from './OpsFormField';
 import { useOpsDraft } from './ai-opsDraft';
-import OpsTriggerTable, { InactiveReason, Sample } from './OpsTriggerTable';
+import OpsTriggerTable, { Sample } from './OpsTriggerTable';
 import OpsSourceEditor from './OpsSourceEditor';
 import { planTriggerRows, type HostTemplate, type PlanBinding, type PlanSources, type PlanTrigger } from './planTriggers';
 import { maskChatSecrets } from '../../utils/chatDisplay';
@@ -239,19 +239,20 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
       && rule.changes.some(change => change.action === 'ENABLE');
     return <div className="ops-stack ops-rule-detail">
           <div className="ops-work-toolbar">
-            <div className="ops-record-meta">
+            <div className="ops-rule-properties">
+              <strong>{t(rule.instances.length ? 'aiOps.instances' : 'monitorRules.rules')}</strong>
               <span>{t('aiOps.version', { version: rule.version })}</span>
-              {rule.agentId && <span>{t('aiOps.executionHost')}: {hostReference(rule.agentId)}</span>}
+              {rule.agentId && !rule.instances.length && <span>{t('aiOps.executionHost')}: {hostReference(rule.agentId)}</span>}
             </div>
             {!rule.deleted && <div className="ops-detail-actions">
-              <Button type="text" disabled={busy || stale} onClick={() => { setUnconfirmed(undefined); setEditor({ rule }); }}>
+              <Button icon={<EditOutlined aria-hidden />} disabled={busy || stale} onClick={() => { setUnconfirmed(undefined); setEditor({ rule }); }}>
                 {t('common.edit')}
               </Button>
-              <Button type="text" disabled={busy || stale} onClick={() => void mutate(() =>
+              <Button icon={rule.locked ? <UnlockOutlined aria-hidden /> : <LockOutlined aria-hidden />} disabled={busy || stale} onClick={() => void mutate(() =>
                 setOpsRuleLocked(planId, rule.id, !rule.locked), 'aiOps.ruleSaveFailed')}>
                 {t(rule.locked ? 'aiOps.unlockRule' : 'aiOps.lockRule')}
               </Button>
-              <Button type="text" disabled={busy || readFailed || trialUnavailable || trialInProgress || rule.approvalStatus === 'pending'}
+              <Button icon={<PlayCircleOutlined aria-hidden />} disabled={busy || readFailed || trialUnavailable || trialInProgress || rule.approvalStatus === 'pending'}
                 onClick={() => {
                   setTrial({ id: rule.id, hosts: trialHosts });
                   setTrialHost(trialHosts.length === 1 ? trialHosts[0] : undefined);
@@ -261,7 +262,7 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
               <Popconfirm title={t('aiOps.deleteRule')} description={maskChatSecrets(rule.name)}
                 okText={t('common.delete')} okButtonProps={{ danger: true }} cancelText={t('common.cancel')}
                 onConfirm={() => mutate(() => deleteOpsRule(planId, rule.id), 'common.deleteFailed')}>
-                <Button type="text" disabled={busy || stale} danger>{t('common.delete')}</Button>
+                <Button icon={<DeleteOutlined aria-hidden />} disabled={busy || stale} danger>{t('common.delete')}</Button>
               </Popconfirm>
             </div>}
           </div>
@@ -274,7 +275,7 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
             <summary>{t('task.scriptContent')}</summary>
             <pre>{maskChatSecrets(rule.scriptContent)}</pre>
           </details>}
-          {!rule.deleted && !stale && rule.approvalStatus && (rule.enabled || rule.approvalStatus === 'pending') && <div className="ops-record-meta">
+          {!rule.deleted && !stale && rule.approvalStatus && (rule.enabled || rule.approvalStatus === 'pending') && <div className="ops-rule-properties">
             {rule.enabled && t(`approval.filter.${rule.approvalStatus}`)}
             {rule.approvalStatus === 'pending' && <Link to="/approvals">{t('approval.title')}</Link>}
           </div>}
@@ -288,21 +289,22 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
                 : stale || sources && (!binding || binding.rule.version !== rule.version) ? 'aiOps.monitoringUnconfirmed'
                   : binding ? (activeCount && binding.sub.eligible ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')
                   : activeInstanceLabel;
-              const host = hostNames?.get(instance.agentId);
               const name = binding ? maskChatSecrets(binding.row.probe.name) : hostLabel(instance.agentId);
-              const showHost = host && instance.agentId !== rule.agentId && name !== host && !name.split(/\s+/).includes(host);
+              const state = <span className="ops-plan-state" data-tone={status === 'aiOps.status.ACTIVE' ? 'active'
+                : status === 'aiOps.monitoringUnconfirmed' ? 'unknown' : undefined}>
+                {t(status, { defaultValue: instance.status })}
+              </span>;
               return <li key={instance.probeId} data-focused-instance={params.get('probeId') === String(instance.probeId)}>
-                <div className="ops-plan-resource-copy">
+                <div className="ops-rule-properties">
                   {instance.status === 'RETIRED' || sources && !binding ? <span>{name}</span>
-                    : <Link to={monitorProbePath(instance.probeId, planId, plansPage, 'rules', rule.id)}>{name}</Link>}
-                  {showHost && <span>{t('monitor.agent')}: {hostReference(instance.agentId)}</span>}
-                  {binding && <><Sample binding={binding} />{!stale && <InactiveReason binding={binding} />}</>}
+                    : <Link className="ops-plan-resource-link" to={monitorProbePath(instance.probeId, planId, plansPage, 'rules', rule.id)}>
+                      {binding && rule.instances.length === 1 && name === rule.name ? t('aiOps.openTriggerProbe') : name}
+                    </Link>}
+                  {binding && <span>{t('aiOps.executionHost')}: {hostReference(instance.agentId)}</span>}
+                  {!binding && state}
                   {sources && !binding && instance.status !== 'RETIRED' && !sources.loading && <span>{t('aiOps.referenceUnavailable')}</span>}
                 </div>
-                <span className="ops-plan-state" data-tone={status === 'aiOps.status.ACTIVE' ? 'active'
-                  : status === 'aiOps.monitoringUnconfirmed' ? 'unknown' : undefined}>
-                  {t(status, { defaultValue: instance.status })}
-                </span>
+                {binding && <Sample binding={binding} stale={stale || binding.rule.version !== rule.version} state={state} />}
               </li>;
             })}
           </ul>}

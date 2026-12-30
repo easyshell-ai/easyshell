@@ -1,0 +1,31 @@
+.monitor-value {
+  display: grid;
+  min-inline-size: 0;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-inline-trend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.monitor-inline-trend strong {
+  font-size: max(22px, 1.4em);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--es-color-text);
+}
+.monitor-spark {
+  color: var(--es-color-primary-text);
+  min-inline-size: 24px;
+  overflow: visible;
+}
+.monitor-meta {
+  color: var(--es-color-text-secondary);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-eligibility[data-active='true'] { color: var(--es-color-success-text); }
+.monitor-eligibility[data-active='false'] { color: var(--es-color-warning-text); }
+.monitor-condition { font-weight: 600; font-variant-numeric: tabular-nums; }

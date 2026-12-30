@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Popconfirm, Space, Table, Tag, message } from 'antd';
-import { RightOutlined } from '@ant-design/icons';
+import { RightOutlined, WarningOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -10,58 +10,74 @@ import {
 import { setSubscriptionEnabled } from '../../api/monitor';
 import { detachSubscription } from '../../api/planRules';
 import { useOpsResource } from '../../hooks/useOpsResource';
-import { useMediaQuery } from '../../hooks/useResponsive';
+import { useCompactTable } from '../../hooks/useResponsive';
 import { useListTools } from '../../components/common/useListTools';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import {
   chatSessionPath, monitorProbePath, monitorTriggerPath, opsIncidentPath, selectPlanRule,
 } from '../../router/paths';
 import { maskChatSecrets } from '../../utils/chatDisplay';
-import { kindLabel, monitorMetrics } from '../monitor/probeFields';
+import { Reading } from '../monitor/RuleFacts';
+import { eligibilityReason, kindLabel, monitorMetrics, monitorStatusKey, notificationLabel } from '../monitor/probeFields';
 import { monitorError } from '../monitor/monitorError';
 import MonitorSwitch from '../monitor/MonitorSwitch';
 import { opsCollectorUnit, opsComparator } from './opsPresentation';
 import { matchesPlanRow, type HostTemplate, type PlanBinding, type PlanTrigger } from './planTriggers';
 
-const reasons: Record<string, string> = {
-  PROBE_DISABLED: 'monitorRules.probePaused', RULE_DISABLED: 'aiOps.ruleSwitchOff',
-  SUBSCRIPTION_DISABLED: 'monitorRules.subscriptionPaused', PLAN_DISABLED: 'aiOps.paused',
-  WAKE_PAUSED: 'monitorRules.wakePaused', INSTANCE_PAUSED: 'monitorRules.probePaused',
-  MANAGED: 'aiOps.feedback.managedMonitor', SHADOW: 'monitorRules.shadow',
-  INVALID_CONDITION: 'aiOps.planView.conditionUnavailable', APPROVAL_REQUIRED: 'monitorRules.approvalRequired',
-  OUT_OF_SCOPE: 'aiOps.feedback.scopeChanged', TARGET_CHANGED: 'aiOps.feedback.targetUnavailable',
-  SIGNAL_STALE: 'aiOps.status.STALE', METRIC_NOT_AUTHORIZED: 'monitorRules.metricDenied',
-  SHELL_NOT_AUTHORIZED: 'monitorRules.shellRequired', REVISION_CHANGED: 'monitorRules.revisionChanged',
-  PROBE_PAUSED: 'monitorRules.probePaused', LEGACY_DESTINATION: 'monitorRules.legacyDestination',
-  NO_DESTINATION: 'monitorRules.noDestinations',
-};
-
 function Timestamp({ at }: { at?: string | null }) {
   return at ? <time dateTime={at}>{dayjs(at).format('YYYY-MM-DD HH:mm:ss')}</time> : <>—</>;
 }
 
-export function Sample({ binding }: { binding: PlanBinding }) {
+export function Sample({ binding, stale, state }: { binding: PlanBinding; stale: boolean; state?: ReactNode }) {
   const { t } = useTranslation();
-  const { row, sub } = binding;
-  const { aggregation, lastStatus } = row.probe;
-  return <>
-    <span>{t(kindLabel(row.probe.kind))} · {t(!row.probe.enabled ? 'monitorRules.probePaused'
-      : lastStatus === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${lastStatus ?? 'UNKNOWN'}`)}</span>
-    {aggregation && aggregation !== 'HOST' && <span>{t(`monitorRules.${aggregation}`)}</span>}
-    {row.expected != null && row.covered != null && <span>{t('monitorRules.reporting', { covered: row.covered, expected: row.expected })}</span>}
-    {row.sampleAt && <span>{t(row.trusted ? 'monitorRules.trusted' : 'monitorRules.unverified')}: <Timestamp at={row.sampleAt} /></span>}
-    {row.probe.lastRunAt && row.probe.lastRunAt !== row.sampleAt && <span>{t('monitor.lastRun')}: <Timestamp at={row.probe.lastRunAt} /></span>}
-    {row.probe.managed && <span>{t('monitorRules.managed')}</span>}
-    {(row.planCount > 1 || row.ruleCount > 1) && <span>{t('monitorRules.shared')}</span>}
-    {sub.incidentId && <Link to={opsIncidentPath(sub.incidentId)}>{t('aiOps.incidentTitle', { id: sub.incidentId })}</Link>}
-  </>;
+  const { row, rule, sub } = binding;
+  const { probe } = row;
+  const reason = !stale && !sub.eligible && eligibilityReason(sub.reason);
+  const channels = rule.subscriptions.filter(item => item.destination.startsWith('NOTIFY:'));
+  return <dl className="ops-sample">
+    <div>
+      <dt>{t('aiOps.latestEvidence')}</dt>
+      <dd><Reading row={row} metricKey={rule.metric} /></dd>
+    </div>
+    <div>
+      <dt>{t('monitorRules.collection')}</dt>
+      <dd>
+        <strong>{t(kindLabel(probe.kind))}</strong>
+        {probe.enabled && probe.lastStatus && probe.lastStatus !== 'HEALTHY' &&
+          <span className="ops-wake-reason">{t(monitorStatusKey(probe.lastStatus), { defaultValue: t('common.unknown') })}</span>}
+        <span>{t(probe.enabled ? 'aiOps.planView.frequency' : 'monitorRules.probePaused', { seconds: probe.intervalSeconds })}</span>
+        {probe.aggregation && probe.aggregation !== 'HOST' && <span>{t(`monitorRules.${probe.aggregation}`)}</span>}
+        {probe.lastRunAt && probe.lastRunAt !== row.sampleAt && <span>{t('monitor.lastRun')}: <Timestamp at={probe.lastRunAt} /></span>}
+      </dd>
+    </div>
+    <div>
+      <dt>{t('opsControls.wake')}</dt>
+      <dd>
+        {reason ? <strong className="ops-wake-reason">{t(reason)}</strong> :
+          state ?? t(stale ? 'aiOps.monitoringUnconfirmed' : sub.eligible ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')}
+        {sub.incidentId && <Link to={opsIncidentPath(sub.incidentId)}>{t('aiOps.incidentTitle', { id: sub.incidentId })} <RightOutlined aria-hidden /></Link>}
+      </dd>
+    </div>
+    {!!channels.length && <div>
+      <dt>{t('monitor.notifyChannels')}</dt>
+      {channels.map(item => {
+        const channel = item.destination.slice('NOTIFY:'.length);
+        return <dd key={item.id ?? item.destination}>
+          <strong>{t(notificationLabel(channel), { defaultValue: maskChatSecrets(channel) })}</strong>
+          <span className="monitor-eligibility" data-active={stale ? undefined : item.eligible}>
+            {t(stale ? 'aiOps.monitoringUnconfirmed' : item.eligible ? 'aiOps.status.ACTIVE' : eligibilityReason(item.reason) ?? 'aiOps.status.INACTIVE')}
+          </span>
+        </dd>;
+      })}
+    </div>}
+  </dl>;
 }
 
-export function InactiveReason({ binding }: { binding: PlanBinding }) {
+function InactiveReason({ binding }: { binding: PlanBinding }) {
   const { t } = useTranslation();
   const code = binding.sub.reason;
   return !binding.sub.eligible && code
-    ? <small>{t(Object.hasOwn(reasons, code) ? reasons[code] : 'aiOps.monitoringUnconfirmed')}</small> : null;
+    ? <span>{t(eligibilityReason(code) ?? 'aiOps.monitoringUnconfirmed')}</span> : null;
 }
 
 function NetworkHistory({ planId, binding, disabled, reload }: {
@@ -152,11 +168,11 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
   reload, reloadHost, edit, hostLabel, hostReference, hostDetail, clusterNames }: Props) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const compact = useMediaQuery('(max-width: 991px)');
   const expanded = rows.filter(row => matchesPlanRow(row, params)).map(row => row.key);
   const current = expanded[0];
   const selected = ['probeId', 'rule', 'subscriptionId', 'triggerId'].some(key => params.has(key));
   const table = useRef<HTMLDivElement>(null);
+  const compact = useCompactTable(table, 790);
   const probeId = params.get('probeId');
   useEffect(() => {
     if (current) {
@@ -189,12 +205,10 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     const bound = plan?.networkProbes?.find(binding => binding.probeId === row.probe.id)?.agentId;
     const shared = item.kind === 'trigger';
     return <div className="ops-stack ops-rule-detail">
-      <div className="ops-plan-resource-copy">
-        {shared && <Link to={monitorTriggerPath(rule.id!, sub.id!, planId, plansPage)}>{maskChatSecrets(row.probe.name)}</Link>}
-        <Sample binding={item.binding} />
-      </div>
+      {shared && <Link className="ops-plan-resource-link" to={monitorTriggerPath(rule.id!, sub.id!, planId, plansPage)}>{maskChatSecrets(row.probe.name)}</Link>}
+      <Sample binding={item.binding} stale={stale} />
       {shared ? <>
-        <div className="ops-record-meta">
+        <div className="ops-rule-properties">
           <span>{t('aiOps.version', { version: rule.version })}</span>
           <span>{t(rule.enabled ? 'aiOps.ruleSwitchOn' : 'aiOps.ruleSwitchOff')}</span>
           {rule.recoveryThreshold != null && <span>{t('monitorRules.recoveryThreshold')}: {rule.recoveryThreshold}</span>}
@@ -233,7 +247,7 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     const label = host ? t(`aiOps.collectors.${host.collector}`, { defaultValue: host.collector })
       : binding?.row.probe.kind === 'HTTP' && binding.rule.metric === 'status_code' ? t('aiOps.httpStatus')
         : metric?.labelKey ? t(metric.labelKey) : binding?.rule.metric;
-    const unit = host ? opsCollectorUnit(host.collector, host.unit) : metric?.unit ?? binding?.rule.unit;
+    const unit = host ? opsCollectorUnit(host.collector, host.unit) : metric?.unit || binding?.rule.unit;
     const condition = host ?? binding!.rule;
     const count = binding?.rule.consecutive ?? 1;
     const valid = label && condition.comparator && condition.comparator !== 'INVALID' && Number.isFinite(condition.threshold)
@@ -244,8 +258,9 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     return <div className="ops-cell">
       <span>{valid ? `${prefix}${opsComparator(condition.comparator)} ${condition.threshold}${suffix}${count > 1 ? ` × ${count}` : ''}`
         : t('aiOps.planView.conditionUnavailable')}</span>
-      <small>{interval === 60 ? t('aiOps.planView.everyMinute') : t('aiOps.planView.frequency', { seconds: interval })}</small>
-      {binding?.rule.windowSeconds != null && <small>{t('monitorRules.latest', { seconds: binding.rule.windowSeconds })}</small>}
+      {(!expanded.includes(item.key) || item.kind === 'host' && !item.instances.size) &&
+        <span className="ops-plan-muted">{interval === 60 ? t('aiOps.planView.everyMinute') : t('aiOps.planView.frequency', { seconds: interval })}</span>}
+      {binding?.rule.windowSeconds != null && <span>{t('monitorRules.latest', { seconds: binding.rule.windowSeconds })}</span>}
     </div>;
   };
   const desired = (item: PlanTrigger) => {
@@ -256,7 +271,6 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
       if (rule.deleted) return;
       return <div className="ops-trigger-setting">
         <SwitchHostRule planId={planId} rule={rule} disabled={disabled} reload={reloadHost} />
-        {!stale && !item.active && <small>{t(rule.enabled ? 'aiOps.ruleSwitchOn' : 'aiOps.ruleSwitchOff')}</small>}
       </div>;
     }
     const { row, sub } = item.binding;
@@ -264,7 +278,7 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
       {sub.canEdit ? <MonitorSwitch label={`${t('monitorRules.subscription')} · ${name(item)}`} enabled={sub.enabled}
         disabled={disabled} change={next => setSubscriptionEnabled(sub.id!, sub.version, next)} saved={reload} />
         : t(sub.enabled ? 'monitor.enabled' : 'aiOps.paused')}
-      <small>{t('aiOps.investigateOnly')}</small>
+      <span>{t('aiOps.investigateOnly')}</span>
     </div>;
     return row.probe.managed ? <MonitorSwitch label={`${t('monitorRules.collection')} · ${name(item)}`}
       enabled={row.probe.enabled} disabled={disabled || !plan?.enabled}
@@ -272,24 +286,31 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
         const result = await setOpsNativeEnabled(planId, row.probe.id, next);
         if (businessErrorCode(result) === 'AI_OPS_NATIVE_MONITOR_TRIAL_REQUIRED' && !expanded.includes(item.key)) select(item);
         return { ...result, data: undefined };
-      }} saved={reload} /> : <small>{t(row.probe.enabled ? 'monitor.enabled' : 'monitorRules.probePaused')}</small>;
+      }} saved={reload} /> : <span>{t(row.probe.enabled ? 'monitor.enabled' : 'monitorRules.probePaused')}</span>;
+  };
+  const statusCode = (item: PlanTrigger) => {
+    if (item.kind === 'missing' || stale) return 'unknown';
+    if (item.kind === 'host' && item.definition.deleted) return 'deleted';
+    if (item.active == null) return 'unknown';
+    const bindings = item.kind === 'host' ? [...item.instances.values()] : [item.binding];
+    if (bindings.some(({ rule }) => rule.firing && !rule.recovering)) return 'firing';
+    if (bindings.some(({ rule }) => rule.recovering)) return 'recovering';
+    return item.active ? 'active' : 'inactive';
   };
   const state = (item: PlanTrigger) => {
-    if (item.kind === 'missing') return item.target ? <small>{t('aiOps.planView.monitorNotConfigured')}</small> : '—';
-    if (item.kind === 'host' && item.definition.deleted) return <Tag>{t('aiOps.removed')}</Tag>;
-    const active = stale ? undefined : item.active;
-    const bindings = item.kind === 'host' ? [...item.instances.values()] : [item.binding];
-    const firing = bindings.some(binding => binding.rule.firing && !binding.rule.recovering);
-    const recovering = bindings.some(binding => binding.rule.recovering);
+    if (item.kind === 'missing') return item.target ? <span>{t('aiOps.planView.monitorNotConfigured')}</span> : '—';
+    const code = statusCode(item);
+    if (code === 'deleted') return <Tag>{t('aiOps.removed')}</Tag>;
+    const active = code === 'unknown' ? undefined : item.active;
+    if (code === 'firing' || code === 'recovering') return <Tag color={code === 'firing' ? 'error' : 'warning'} icon={<WarningOutlined aria-hidden />}>
+      {t(code === 'firing' ? 'monitor.summary.alerting' : 'monitorRules.recovering')}
+    </Tag>;
     return <div className="ops-cell">
       <span className="ops-plan-state" data-tone={active == null ? 'unknown' : active ? 'active' : undefined}>
         {active == null ? t('aiOps.monitoringUnconfirmed')
           : !active ? t('aiOps.status.INACTIVE') : item.kind === 'host' ? t('aiOps.activeInstances', { count: active }) : t('aiOps.status.ACTIVE')}
       </span>
-      {!stale && !active && item.kind !== 'host' && <InactiveReason binding={item.binding} />}
-      {!stale && (firing || recovering) && <div><Tag color={firing ? 'error' : 'warning'}>
-        {t(firing ? 'monitor.alertFiring' : 'monitorRules.recovering')}
-      </Tag></div>}
+      {!stale && !active && item.kind !== 'host' && !expanded.includes(item.key) && <InactiveReason binding={item.binding} />}
     </div>;
   };
   const lastFired = (item: PlanTrigger) => {
@@ -299,7 +320,7 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
   };
   const last = (item: PlanTrigger) => {
     const at = lastFired(item);
-    return compact && !at ? null : <small>{compact && `${t('monitorRules.lastFired')}: `}<Timestamp at={at} /></small>;
+    return compact && !at ? null : <span className="ops-plan-muted">{compact && `${t('monitorRules.lastFired')}: `}<Timestamp at={at} /></span>;
   };
   const heading = (item: PlanTrigger) => {
     if (item.kind === 'missing') return <span className="ops-plan-muted">{name(item)}</span>;
@@ -321,9 +342,9 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
           {name(item)}
         </Link>}
       </div>
-      {target !== name(item) && <small>{target}{count != null && count > 1 && ` · ${count}`}</small>}
+      {target !== name(item) && <span className="ops-plan-muted">{target}{count != null && count > 1 && ` · ${count}`}</span>}
       {rule?.locked && <Tag color="gold">{t('aiOps.locked')}</Tag>}
-      {rule && !rule.deleted && !count && <small>{t('planRules.draft')}</small>}
+      {rule && !rule.deleted && !count && <span>{t('planRules.draft')}</span>}
       {rule && !rule.deleted && !stale && !rule.enabled && rule.approvalStatus && <Tag
         color={rule.approvalStatus === 'approved' ? undefined : 'warning'}>{t(`approval.filter.${rule.approvalStatus}`)}</Tag>}
       {!rule?.deleted && trial && <Tag color={['FAILED', 'UNKNOWN', 'SCOPE_CHANGED'].includes(trial) ? 'warning' : undefined}>
@@ -339,10 +360,11 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     { key: 'setting', label: t('planRules.setting'), value: item => item.kind === 'missing' ? undefined
       : String(item.kind === 'host' ? item.definition.enabled : item.kind === 'trigger' ? item.binding.sub.enabled : item.binding.row.probe.enabled),
       options: [{ value: 'true', label: t('monitor.enabled') }, { value: 'false', label: t('aiOps.paused') }] },
-    { key: 'status', label: t('aiOps.statusLabel'), value: item => item.kind === 'missing' || stale || item.active == null
-      ? 'unknown' : item.active ? 'active' : 'inactive', options: [
+    { key: 'status', label: t('aiOps.statusLabel'), value: statusCode, options: [
+        { value: 'firing', label: t('monitor.summary.alerting') }, { value: 'recovering', label: t('monitorRules.recovering') },
         { value: 'active', label: t('aiOps.status.ACTIVE') }, { value: 'inactive', label: t('aiOps.status.INACTIVE') },
         { value: 'unknown', label: t('aiOps.monitoringUnconfirmed') },
+        { value: 'deleted', label: t('aiOps.removed') },
       ] },
     { key: 'last', label: t('monitorRules.lastFired'), value: lastFired, date: true },
   ]);
@@ -350,17 +372,20 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     {tools.toolbar}
     {!loading && !stale && selected && !current && <Alert showIcon type="warning" title={t('aiOps.referenceUnavailable')}
       action={<Button type="link" onClick={() => select()}>{t('monitorRules.rules')}</Button>} />}
-    <Table<PlanTrigger> size="small" rowKey="key" dataSource={tools.rows} loading={loading} tableLayout="fixed" pagination={false}
+    <Table<PlanTrigger> rowKey="key" dataSource={tools.rows} loading={loading} tableLayout="fixed" pagination={false}
       locale={{ emptyText: stale ? t('aiOps.monitoringUnconfirmed') : t('aiOps.noRules') }}
       rowClassName={item => expanded.includes(item.key) ? 'ops-trigger-focus' : ''}
       expandable={{ expandedRowKeys: expanded, showExpandColumn: false, expandedRowRender: details, rowExpandable: item => item.kind !== 'missing' }}
-      columns={[
+      showHeader={!compact}
+      columns={compact ? [{ key: 'rule', render: (_, item) => <div className="ops-trigger-compact">
+        {heading(item)}
+        <div className="ops-trigger-controls">{state(item)}{desired(item)}</div>
+      </div> }] : [
         { ...tools.column('name'), render: (_, item) => heading(item) },
-        { ...tools.column('threshold'), hidden: compact, width: '27%', render: (_, item) => measurement(item) },
-        { ...tools.column('setting'), hidden: compact, width: '13%', render: (_, item) => desired(item) },
-        { ...tools.column('status'), width: compact ? '38%' : '18%', render: (_, item) =>
-          <div className="ops-cell">{compact && desired(item)}{state(item)}</div> },
-        { ...tools.column('last'), hidden: compact, width: '15%', render: (_, item) => last(item) },
+        { ...tools.column('threshold'), width: '26%', render: (_, item) => measurement(item) },
+        { ...tools.column('status'), width: 136, render: (_, item) => state(item) },
+        { ...tools.column('last'), width: '20%', render: (_, item) => last(item) },
+        { ...tools.column('setting'), width: 122, render: (_, item) => desired(item) },
       ]} />
   </div>;
 }
