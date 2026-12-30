@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
+import type { PluggableList } from 'unified';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { useTranslation } from 'react-i18next';
@@ -11,6 +12,7 @@ interface MarkdownContentProps {
   content: string;
   deferHighlight?: boolean;
   hideImages?: boolean;
+  remarkPlugins?: PluggableList;
 }
 
 interface CodeBlockProps {
@@ -85,12 +87,12 @@ const markdownComponents: Components = {
   p: ({ children }) => <p style={{ margin: '3px 0' }}>{children}</p>,
 };
 
-const remarkPlugins = [remarkGfm];
+const defaultPlugins = [remarkGfm];
 const highlightPlugins = [rehypeHighlight];
 const noHighlightPlugins: [] = [];
 const noImages = ['img'];
 
-const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight, hideImages }) => (
+const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight, hideImages, remarkPlugins = defaultPlugins }) => (
   <div className="markdown-container" style={{ userSelect: 'text', cursor: 'text' }}>
     <ReactMarkdown
       remarkPlugins={remarkPlugins}

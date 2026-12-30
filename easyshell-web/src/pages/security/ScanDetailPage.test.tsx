@@ -80,6 +80,16 @@ function mount(path = evidence, overrides: Record<string, unknown> = {}) {
 }
 
 describe('security scan evidence', () => {
+  it.each([workbench, evidence])('renders report sections and literal command output without loading external images on %s', async path => {
+    const aiSummary = 'Evidence/scope:\n- Ran `df -P /`:\n  Filesystem Used\n  /dev/root 89%\n\nResult: **Verified**\n\n![remote](https://example.org/pixel)';
+    mount(path, { [readScan]: { ...scan, aiSummary } });
+    expect(await screen.findByRole('heading', { name: 'Evidence/scope:' })).toBeTruthy();
+    expect(screen.getByText('df -P /', { selector: 'code' })).toBeTruthy();
+    expect(document.querySelector('.security-investigation-summary pre code')?.textContent).toBe('Filesystem Used\n/dev/root 89%\n');
+    expect(screen.getByText('Verified', { selector: 'strong' })).toBeTruthy();
+    expect(document.querySelector('.security-investigation-summary img')).toBeNull();
+  });
+
   it('shows local expiry and status without interpreting the task name as a result', async () => {
     const expiresAt = '2026-11-22T01:02:03+08:00';
     const local = new Date(expiresAt);

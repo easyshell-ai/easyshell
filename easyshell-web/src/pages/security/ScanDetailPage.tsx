@@ -62,6 +62,7 @@ import FindingList, { type FindingEmptyKind, type FindingSort } from './FindingL
 import HostIdentity from './HostIdentity';
 import SecurityScanReports from './SecurityScanReports';
 import InvestigationEdits from './InvestigationEdits';
+import InvestigationSummary from './InvestigationSummary';
 import {
   buildHostIdentityMap,
   describeTargetSnapshot,
@@ -201,14 +202,8 @@ function ScanEvidence({ scanId, session }: ScanViewProps) {
             </section>
             <ScanMetrics scan={scan} findingsTotal={scan.findingCount} />
             <div className="security-scan-layout">
-              <section className="security-panel">
-                <header className="security-panel-head">
-                  <h2 className="security-panel-title">{t('security.invest.detail.aiSummary')}</h2>
-                </header>
+              <InvestigationSummary text={scan.aiSummary}>
                 <div className="security-panel-body">
-                  <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                    {scan.aiSummary || t('security.invest.detail.noAiSummary')}
-                  </Typography.Paragraph>
                   <dl className="security-scan-facts">
                     <div>
                       <dt>{t('security.invest.detail.scope')}</dt>
@@ -218,7 +213,7 @@ function ScanEvidence({ scanId, session }: ScanViewProps) {
                     <div><dt>{t('security.scans.reportState')}</dt><dd>{t(`security.reports.status.${report}`)}</dd></div>
                   </dl>
                 </div>
-              </section>
+              </InvestigationSummary>
               <ScanTargets scan={scan} />
             </div>
           </>
@@ -771,13 +766,9 @@ function ScanDetail({ scanId: validId, session }: ScanViewProps) {
               </div>
             </section>
 
-            <section className="security-panel">
-              <h2 className="security-panel-title">{t('security.invest.detail.aiSummary')}</h2>
-              <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                {scan.aiSummary || t('security.invest.detail.noAiSummary')}
-              </Typography.Paragraph>
+            <InvestigationSummary text={scan.aiSummary}>
               <InvestigationEdits key={scan.id} scanId={scan.id} version={scan.version} />
-            </section>
+            </InvestigationSummary>
 
             {scan.status === 'WAITING' && visibleApprovals.length === 0 && (
               <Alert
