@@ -573,14 +573,13 @@ function AccountChat() {
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : '', hash: location.hash }, { replace: true });
   }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate]);
 
+  // The URL binds the project. Catalog readiness validates it without reopening the editor.
+  const bindProject = chat.setActiveWorkspaceClusterId;
+  const projectPending = !hasTargetQuery && !routeSessionId && !chat.currentSessionId
+    && !chat.targetPreferencesLoading && chat.activeWorkspaceClusterId !== projectId;
   useEffect(() => {
-    if (renderEpoch !== getSessionEpoch() || hasTargetQuery || routeSessionId || synced.current.resetting) return;
-    // The URL binds the project. Catalog readiness validates it without reopening the editor.
-    if (!chat.currentSessionId && chat.activeWorkspaceClusterId !== projectId && !chat.targetPreferencesLoading) {
-      chat.setActiveWorkspaceClusterId?.(projectId);
-    }
-  }, [renderEpoch, hasTargetQuery, routeSessionId, projectId, chat.currentSessionId, chat.activeWorkspaceClusterId,
-    chat.targetPreferencesLoading, chat.setActiveWorkspaceClusterId]);
+    if (projectPending && renderEpoch === getSessionEpoch() && !synced.current.resetting) bindProject?.(projectId);
+  }, [renderEpoch, projectPending, projectId, bindProject]);
 
   useEffect(() => {
     // Hook cleanup invalidates in-flight recovery during StrictMode replay.
