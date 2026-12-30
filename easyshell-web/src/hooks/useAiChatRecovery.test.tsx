@@ -229,6 +229,36 @@ describe('chat run hook recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['FAILED', 'CANCELLED'] as const)('accepts a finalized %s origin if resume ended without a successor', async status => {
+    vi.useFakeTimers();
+    try {
+      const saved = { id: 12, sessionId: 'session', role: 'assistant', content: 'stored reply', createdAt: '' };
+      const snapshot = (state: string, finalized = true) => ({ code: 200, data: {
+        sessionId: 'session', messages: [saved], responseSource: 'MESSAGE',
+        run: { ...run, status: state, assistantMessageId: saved.id, recoveryScope: 'PERSISTENT', finalized },
+      } });
+      mocks.recovery.mockResolvedValueOnce(snapshot('WAITING_INPUT'))
+        .mockResolvedValueOnce(snapshot('WAITING_INPUT'))
+        .mockResolvedValueOnce(snapshot(status, false))
+        .mockResolvedValue(snapshot(status));
+      const hook = renderHook(() => useAiChat());
+      await act(async () => hook.result.current.handleSelectSession('session'));
+      window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+        detail: { sessionId: 'session', afterRunId: run.runId },
+      }));
+      await act(async () => vi.advanceTimersByTimeAsync(1100));
+      expect(hook.result.current.runState?.status).toBe('WAITING_INPUT');
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(hook.result.current.runState).toMatchObject({ runId: run.runId, status, finalized: true });
+      await act(async () => vi.advanceTimersByTimeAsync(20_000));
+      expect(mocks.recovery).toHaveBeenCalledTimes(4);
+      expect(mocks.send).not.toHaveBeenCalled();
+      act(() => hook.result.current.setInputValue('next'));
+      act(() => hook.result.current.handleSend());
+      expect(mocks.send).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('does not promote a resume GET from an earlier A view after A → B → A', async () => {
     vi.useFakeTimers();
     try {

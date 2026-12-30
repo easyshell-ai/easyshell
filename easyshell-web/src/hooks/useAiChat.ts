@@ -2746,6 +2746,7 @@ export function useAiChat(options?: {
       && viewVersion === viewVersionRef.current && !runUnavailable && !admissionPending) verifyNow.current?.();
   }, [currentSessionId, sessionEpoch, viewVersion, runUnavailable, admissionPending]);
   const settledRunId = runState && settledRun(runState) ? runState.runId : undefined;
+  const waitingSessionId = runState?.status === 'WAITING_INPUT' ? runState.sessionId : undefined;
   useEffect(() => {
     if (runIssue || runUnavailable || stopReceipt) return;
     let timer: number | undefined;
@@ -2775,13 +2776,15 @@ export function useAiChat(options?: {
             return;
           }
           const run = recovery?.data?.run;
-          // afterRunId only attaches to a *new* run. When neither runId nor afterRunId
-          // is known, reject WAITING_INPUT so we do not reattach to the suspended run.
+          // Recovery can close the suspended origin without ever admitting a successor.
+          const closedOrigin = waitingSessionId === targetSessionId && detail.afterRunId === settledRunId
+            && run?.finalized === true && run.runId === settledRunId
+            && (run.status === 'FAILED' || run.status === 'CANCELLED');
           const isNewRun = run != null && run.runId !== settledRunId && (detail.afterRunId
             ? run.runId !== detail.afterRunId
             : !!detail.runId || run.status !== 'WAITING_INPUT');
           if (recovery.code === 200 && verifiedRecovery(targetSessionId, recovery.data)
-              && run?.sessionId === targetSessionId && isNewRun && (!detail.runId || run.runId === detail.runId)) {
+              && run?.sessionId === targetSessionId && (isNewRun || closedOrigin) && (!detail.runId || run.runId === detail.runId)) {
             void loadMessagesRef.current(targetSessionId, undefined, true, recovery.data);
           } else retry();
         }).catch(error => {
@@ -2797,7 +2800,7 @@ export function useAiChat(options?: {
       cancel();
       window.removeEventListener('easyshell:chat-resumed', handler);
     };
-  }, [chatView, sessionEpoch, stopReceipt, runIssue, runUnavailable, settledRunId]);
+  }, [chatView, sessionEpoch, stopReceipt, runIssue, runUnavailable, settledRunId, waitingSessionId]);
 
   useEffect(() => {
     if (currentSessionId && submittedRun?.sessionId === currentSessionId && 'acknowledgeChatSubmission' in aiApi) {
