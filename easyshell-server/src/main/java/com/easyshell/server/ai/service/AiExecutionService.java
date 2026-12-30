@@ -188,7 +188,7 @@ public class AiExecutionService {
         Task task = candidate.task();
         boolean repairTask = AiOpsRepairService.SOURCE.equals(task.getSource());
         boolean canConfirm = confirmation != null && confirmation.confirmable() && "pending".equals(task.getApprovalStatus())
-                && (repairTask ? repair != null : !AiOpsRepairService.SOURCE.equals(confirmation.source()));
+                && (repairTask ? repair != null && repair.canConfirm() : !AiOpsRepairService.SOURCE.equals(confirmation.source()));
         return new PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
                 ChatTimestamps.toOffsetIso(task.getCreatedAt()), candidate.sessionId(),

@@ -84,7 +84,11 @@ public class AiOpsRepairService {
                                     String metric, String operator, double threshold, double measured, String unit,
                                     LocalDateTime observedAt) {}
     public record ApprovalEvidence(String cause, List<ApprovalCondition> prerequisites, List<ApprovalCondition> postconditions) {}
-    public record ApprovalReview(boolean eligible, RepairReuseBlock repairReuseBlock, ApprovalEvidence repairEvidence) {}
+    public record ApprovalReview(boolean canConfirm, RepairReuseBlock repairReuseBlock, ApprovalEvidence repairEvidence) {
+        public boolean eligible() {
+            return canConfirm && repairReuseBlock == null;
+        }
+    }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Admission propose(AiToolContext context, Binding binding, String invocation, Proposal proposal) {
@@ -241,7 +245,7 @@ public class AiOpsRepairService {
                 return;
             }
             var block = request.confirmable() ? reuseBlock(attempt, request.initialRisk()) : null;
-            result.put(task, new ApprovalReview(request.confirmable() && block == null, block, evidence));
+            result.put(task, new ApprovalReview(request.confirmable() && block != RepairReuseBlock.SCOPE_CHANGED, block, evidence));
         });
         return Map.copyOf(result);
     }
@@ -266,18 +270,17 @@ public class AiOpsRepairService {
 
     private RepairReuseBlock reuseBlock(Attempt attempt, String initialRisk) {
         if (!attempt.pending()) return RepairReuseBlock.SCOPE_CHANGED;
+        try {
+            // Both decisions require a current scope. Dispatch rechecks at consumption and send.
+            checkCurrent(attempt);
+        } catch (BusinessException changed) {
+            return RepairReuseBlock.SCOPE_CHANGED;
+        }
         if (initialRisk == null || !REUSABLE_RISKS.contains(initialRisk)
                 || !reusableRisk(risks.assessScript(attempt.intent().execution().script()).getOverallRisk())) {
             return RepairReuseBlock.RISK_NOT_REUSABLE;
         }
-        if (!attempt.intent().evidence().hasIndependentCause()) return RepairReuseBlock.INDEPENDENT_CAUSE_REQUIRED;
-        try {
-            // Validate before inserting consent. Dispatch must still recheck at consumption and send.
-            checkCurrent(attempt);
-            return null;
-        } catch (BusinessException changed) {
-            return RepairReuseBlock.SCOPE_CHANGED;
-        }
+        return attempt.intent().evidence().hasIndependentCause() ? null : RepairReuseBlock.INDEPENDENT_CAUSE_REQUIRED;
     }
 
     private boolean reusableRisk(RiskLevel risk) {

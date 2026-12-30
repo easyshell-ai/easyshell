@@ -773,6 +773,8 @@ class AiOpsRepairIntegrationTest {
         var stale = propose(incident);
         sample(fixture, 60, true, -3, -2);
         assertBlocked(incident, stale, RepairReuseBlock.SCOPE_CHANGED);
+        assertThat(approve(fixture.actor(), stale.admission(), ONCE).statusCode()).isEqualTo(409);
+        assertThat(state(stale)).isEqualTo("PENDING");
         approvals.reject(stale.admission().confirmationTaskId(), fixture.actor().getId());
         assertThat(state(stale)).isEqualTo("REJECTED");
 
@@ -904,7 +906,7 @@ class AiOpsRepairIntegrationTest {
         var actor = incident.fixture().actor();
         var view = approvalRows(actor, incident, "/approvals").required(0);
         assertThat(view.required("id").asText()).isEqualTo(proposal.admission().confirmationTaskId());
-        assertThat(view.required("canConfirm").asBoolean()).isTrue();
+        assertThat(view.required("canConfirm").asBoolean()).isEqualTo(block != RepairReuseBlock.SCOPE_CHANGED);
         assertThat(view.required("eligible").asBoolean()).isFalse();
         assertThat(view.required("repairReuseBlock").asText()).isEqualTo(block.name());
         var denied = approve(actor, proposal.admission(), ALWAYS);
