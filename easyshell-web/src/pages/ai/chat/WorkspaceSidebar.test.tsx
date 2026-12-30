@@ -159,6 +159,41 @@ it('expands and collapses a project conversation list again', () => {
   expect(within(project).getAllByRole('button', { name: /Project \d/ })).toHaveLength(5);
 });
 
+it('keeps conversation order and focus when a view makes the selected work record newest', () => {
+  const input = props();
+  const work = { state: 'IN_WORK' as const, unreadCount: 0, failedRunCount: 0,
+    aggregateUnreadCount: 0, aggregateFailedRunCount: 0, activeDescendantCount: 0 };
+  const global = { ...work, sessionId: 'global' };
+  const direct = { ...work, sessionId: 'direct' };
+  const view = render(<WorkspaceSidebar {...input} workStates={{ global, direct }} />);
+  const recent = screen.getByRole('region', { name: '最近会话' });
+  const rows = () => within(recent).getAllByRole('button', { name: /conversation/ });
+  const original = rows();
+  const selected = original[1];
+  selected.focus();
+  fireEvent.click(selected);
+  view.rerender(<WorkspaceSidebar {...input} currentSessionId="direct"
+    workStates={{ direct: { ...direct, viewedAt: '2026-12-30T05:43:20Z' }, global }} />);
+  expect(rows()).toEqual(original);
+  expect(document.activeElement).toBe(selected);
+  expect(selected.getAttribute('aria-current')).toBe('page');
+  view.rerender(<WorkspaceSidebar {...input} currentSessionId="direct"
+    sessions={[...input.sessions].reverse()} workStates={{ global, direct }} />);
+  expect(rows()[0]).toBe(selected);
+});
+
+it('preserves the expanded window after opening a deep link beyond the first page', () => {
+  const input = props();
+  input.sessions = Array.from({ length: 15 }, (_, i) => ({ ...input.sessions[0], id: `row-${i}`, title: `Row ${i}` }));
+  const view = render(<WorkspaceSidebar {...input} currentSessionId="row-10" />);
+  const row = screen.getByRole('button', { name: 'Row 9' });
+  fireEvent.click(row);
+  view.rerender(<WorkspaceSidebar {...input} currentSessionId="row-9" />);
+  expect(screen.getByRole('button', { name: 'Row 10' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  expect(screen.getByRole('button', { name: 'Row 14' })).toBeTruthy();
+});
+
 it('expands the recent conversation list beyond the first five', () => {
   const input = props();
   for (let index = 0; index < 7; index += 1) {

@@ -202,7 +202,6 @@
 @media (hover: none) { .workspace-session-more, .workspace-session-delete { opacity: 1; } }
 .workspace-sidebar .ai-chat-sidebar-list { padding: 0 12px 16px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .workspace-project-sessions { margin-left: 12px; padding-left: 6px; border-left: 1px solid var(--es-color-border-secondary); }
-.workspace-group-empty { padding: 8px 12px; font-size: 0.75rem; line-height: 1.5; }
 .workspace-project { margin-top: 8px; }
 .workspace-session:hover { background: var(--es-color-fill-tertiary); }
 .workspace-clusters { margin-top: 12px; }
@@ -1787,8 +1786,7 @@
   overflow-wrap: anywhere;
 }
 
-.workspace-clusters-status,
-.workspace-group-empty {
+.workspace-clusters-status {
   padding: 8px 10px;
   font-size: 0.75rem;
 }

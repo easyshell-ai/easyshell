@@ -201,7 +201,7 @@
   .es-workspace-pane { overflow-y: auto; }
   .es-chat-slot, .es-destinations { min-height: 120px; }
   .es-chat-slot .workspace-sidebar { overflow-y: auto; }
-  .es-chat-slot .ai-chat-sidebar-list { flex: none; }
+  .es-chat-slot .workspace-sidebar .ai-chat-sidebar-list { flex: none; overflow: visible; }
   .workspace-sidebar-footer { padding-block: 2px; }
   .workspace-version { margin-block: 0; }
   .workspace-version:has(a) > span { display: none; }

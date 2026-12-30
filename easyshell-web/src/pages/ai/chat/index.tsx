@@ -482,7 +482,9 @@ const AiChat: React.FC = () => {
     if (id) search.set('session', id);
     else search.delete('session');
     const nextSearch = search.toString();
-    navigate({ pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '', hash: location.hash }, { replace });
+    // Commit explicit navigation before the next paint so the new URL cannot display the old transcript.
+    navigate({ pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '', hash: location.hash },
+      { replace, flushSync: !replace });
   };
 
   useEffect(() => subscribeSessionEpoch(() => {
@@ -1427,7 +1429,6 @@ const AiChat: React.FC = () => {
       setContextError(null);
       if (action.kind === 'fork') {
         navigateToSession(response.data.sessionId);
-        chat.handleSelectSession(response.data.sessionId);
       } else {
         const view = response.data as ChatContextView;
         if (view.sessionId !== action.sessionId) throw new Error('Unexpected context session');

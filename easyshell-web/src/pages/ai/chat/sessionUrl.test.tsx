@@ -475,6 +475,7 @@ it('retries a failed branch with its original idempotency key and opens the retu
   expect(state.contextFork.mock.calls[0]).toEqual(['alpha', 22, 'THROUGH', 7, expect.any(String)]);
   expect(state.contextFork.mock.calls[1]).toEqual(state.contextFork.mock.calls[0]);
   await waitFor(() => expect(screen.getByTestId('url').textContent).toContain('session=forked'));
+  expect(state.select.mock.calls.filter(([id]) => id === 'forked')).toHaveLength(1);
 });
 it('refreshes a stale revision conflict without applying a local mutation', async () => {
   state.contextRevert.mockResolvedValue({ code: 409 });

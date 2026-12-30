@@ -110,14 +110,6 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
     return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   };
-  const DEFAULT_SESSION_LIMIT = 5;
-  const limited = (key: string, list: AiChatSession[]) => {
-    const currentIndex = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
-    const limit = Math.max(limits[key] ?? DEFAULT_SESSION_LIMIT, currentIndex + 1);
-    return { visible: list.slice(0, limit), hasMore: list.length > limit,
-      expanded: (limits[key] ?? DEFAULT_SESSION_LIMIT) > DEFAULT_SESSION_LIMIT };
-  };
-  const showLess = (key: string) => setLimits(previous => ({ ...previous, [key]: DEFAULT_SESSION_LIMIT }));
   const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
     try {
       await exportSessionMarkdown(session.id, includeChildren, t);
@@ -142,15 +134,12 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const roots = sessions.filter(session => !isChild(session));
   const activeRoots = roots.filter(session => !session.archivedAt);
   const archivedRoots = roots.filter(session => !!session.archivedAt);
-  const localRecentIds = recentEntries.map(entry => entry.id);
-  const serverInWork = Object.values(workStates || {}).filter(item => item.state === 'IN_WORK').map(item => item.sessionId);
-  const candidateRecentIds = [...new Set([...localRecentIds, ...serverInWork])]
-    .filter(id => workStates?.[id]?.state !== 'DONE');
-  const recentIds = candidateRecentIds;
-  const recentSet = new Set(recentIds);
   const recentStartedAt = new Map(recentEntries.map(entry => [entry.id, entry.at]));
-  const recentSessions = recentIds.map(id => activeRoots.find(session => session.id === id))
-    .filter((session): session is AiChatSession => !!session);
+  // Work updates include read receipts. Use them for membership, never for ordering.
+  const isRecent = (session: AiChatSession) => {
+    const state = workStates?.[session.id]?.state;
+    return state === 'IN_WORK' || (state !== 'DONE' && recentStartedAt.has(session.id));
+  };
   // Keep the last confirmed grouping while status is unavailable. Only a live
   // local reader can still confirm activity during the outage.
   const localRuns = new Set(runningSessionIds);
@@ -159,11 +148,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   // Children stay reachable from the transcript's child panel, never as ordinary project roots.
   // Project sessions stay under their project; only global sessions use the cross-cutting
   // running/recent sections so a project conversation never disappears from its folder.
-  const visibleRecentSessions = recentSessions.filter(session => session.workspaceClusterId == null);
-  const runningSessions = activeRoots.filter(isRunning).filter(session => session.workspaceClusterId == null);
-  const runningSet = new Set(runningSessions.map(session => session.id));
-  const idleRecentSessions = visibleRecentSessions.filter(session => !isRunning(session));
-  const recentPage = limited('recent', idleRecentSessions);
+  const globalRoots = activeRoots.filter(session => session.workspaceClusterId == null);
+  const runningSessions = globalRoots.filter(isRunning);
+  const idleRecentSessions = globalRoots.filter(session => !isRunning(session) && isRecent(session));
   const renderSession = (session: AiChatSession, archived = false, depth = 0): React.ReactNode => {
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
@@ -217,7 +204,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           { key: 'rename', label: t('workspace.rename'), onClick: () => { setRenameTarget(session); setRenameValue(session.titlePending ? '' : session.title); } },
           { key: 'export', label: t('workspace.export'), onClick: () => { void exportSession(session, false); } },
           { key: 'exportTree', label: t('workspace.exportTree'), onClick: () => { void exportSession(session, true); } },
-          ...((work?.state === 'IN_WORK' || (work?.state !== 'DONE' && recentSet.has(session.id))) ? [{ key: 'done', label: t('workspace.markDone'), onClick: () => onWorkAction?.(session.id, 'DONE') }] : []),
+          ...(isRecent(session) ? [{ key: 'done', label: t('workspace.markDone'), onClick: () => onWorkAction?.(session.id, 'DONE') }] : []),
           ...(work?.state === 'DONE' ? [{ key: 'reopen', label: t('workspace.reopenWork'), onClick: () => onWorkAction?.(session.id, 'REOPEN') }] : []),
           { key: 'archive', label: t('workspace.archive'), onClick: () => onUpdateSession?.(session.id, { archived: true }) },
         ]),
@@ -233,9 +220,31 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     {expanded && childSessions.map(child => renderSession(child, archived, depth + 1))}
   </React.Fragment>;
   };
+  const renderPage = (key: string, list: AiChatSession[], archived = false) => {
+    const pageSize = 5;
+    const selected = currentSessionId ? list.findIndex(session => session.id === currentSessionId) : -1;
+    const minimum = Math.max(pageSize, selected + 1);
+    const limit = limits[key] ?? pageSize;
+    const resize = (count: number) => setLimits(previous => ({ ...previous, [key]: count }));
+    // A deep link expands the list. Preserve that window when selecting another row.
+    if (minimum > limit) {
+      resize(minimum);
+      return null;
+    }
+    return <>
+      {list.slice(0, limit).map(session => renderSession(session, archived))}
+      {limit < list.length && <Button type="link" size="small" onClick={() => resize(limit + pageSize)}>
+        {t('workspace.loadMore')}
+      </Button>}
+      {limit > pageSize && list.length > pageSize && <Button type="link" size="small" disabled={limit <= minimum}
+        onClick={() => resize(minimum)}>
+        {t('workspace.showLess')}
+      </Button>}
+    </>;
+  };
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
-      && (group.key !== 'global' || (!recentSet.has(session.id) && !runningSet.has(session.id)))) }));
+      && (group.key !== 'global' || (!isRecent(session) && !isRunning(session)))) }));
   const allProjects = sessionGroups.filter(group => group.key !== 'global');
   const projects = allProjects.map(group => ({ ...group, filtered: group.sessions }))
     .filter(group => group.filtered.length > 0 || !!group.onSelect);
@@ -244,7 +253,6 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const projectCount = allProjects.reduce((sum, group) => sum + group.sessions.length, 0);
   const renderGroup = (group: typeof allProjects[number] & { filtered?: typeof roots }) => {
     const filtered = group.filtered ?? group.sessions;
-    const page = limited(group.key, filtered);
     const folded = foldedProjects.has(group.key);
     return <section key={group.key} className="workspace-project" aria-label={group.title}>
       {group.onSelect && <div className="workspace-project-heading">
@@ -267,17 +275,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       </div>}
       {!group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
       <div className="workspace-project-sessions" hidden={folded}>
-        {page.visible.map(session => renderSession(session))}
-        {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-          {t('workspace.loadMore')}
-        </Button>}
-        {page.expanded && <Button type="link" size="small" onClick={() => showLess(group.key)}>
-          {t('workspace.showLess')}
-        </Button>}
+        {renderPage(group.key, filtered)}
       </div>
     </section>;
   };
-  const globalPage = limited('global', globalFiltered);
   return (
     <div className="ai-chat-sidebar workspace-sidebar">
       <div className="workspace-sidebar-header">
@@ -307,13 +308,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             <span className="workspace-section-count">{idleRecentSessions.length}</span>
           </button>
           {sections.recent && <div className="workspace-sidebar-section-body">
-            {recentPage.visible.map(session => renderSession(session))}
-            {recentPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, recent: (prev.recent ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-              {t('workspace.loadMore')}
-            </Button>}
-            {recentPage.expanded && <Button type="link" size="small" onClick={() => showLess('recent')}>
-              {t('workspace.showLess')}
-            </Button>}
+            {renderPage('recent', idleRecentSessions)}
           </div>}
         </section>}
         {(projects.length > 0 || !!children) && <section className="workspace-sidebar-section" aria-label={t('workspace.projects')}>
@@ -341,35 +336,12 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           {sections.global && <div className="workspace-sidebar-section-body">
             {loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-            ) : <>
-              {globalPage.visible.map(session => renderSession(session))}
-              {globalPage.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, global: (prev.global ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                {t('workspace.loadMore')}
-              </Button>}
-              {globalPage.expanded && <Button type="link" size="small" onClick={() => showLess('global')}>
-                {t('workspace.showLess')}
-              </Button>}
-              {globalFiltered.length === 0 && <div className="workspace-group-empty" style={{ color: token.colorTextTertiary }}>
-                {t('chat.noConversations')}
-              </div>}
-            </>}
+            ) : renderPage('global', globalFiltered)}
           </div>}
         </section>}
         {archivedRoots.length > 0 && <section className="workspace-project" aria-label={t('workspace.archived')}>
           <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{t('workspace.archived')}</div>
-          {(() => {
-            const filtered = archivedRoots;
-            const page = limited('archived', filtered);
-            return <>
-              {page.visible.map(session => renderSession(session, true))}
-              {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, archived: (prev.archived ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
-                {t('workspace.loadMore')}
-              </Button>}
-              {page.expanded && <Button type="link" size="small" onClick={() => showLess('archived')}>
-                {t('workspace.showLess')}
-              </Button>}
-            </>;
-          })()}
+          {renderPage('archived', archivedRoots, true)}
         </section>}
 
       </div>
