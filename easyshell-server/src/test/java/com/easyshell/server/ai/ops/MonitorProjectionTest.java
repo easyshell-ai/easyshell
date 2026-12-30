@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.monitor.service.MonitorProbeService.Summary;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -634,11 +635,46 @@ class MonitorProjectionTest {
         assertThat(connections.get()).isEqualTo(one).isLessThanOrEqualTo(10);
         assertThat(all.summary().alerting()).isEqualTo(5);
         assertThat(all.summary().healthy()).isEqualTo(10);
-        assertThat(all.summary().failing()).isEqualTo(10);
+        assertThat(all.summary().failing()).isEqualTo(5);
         var page = api.page(2, 3, null, "http", "firing", "with", 19L, null, null, null, USER).getData();
         assertThat(page.total()).isEqualTo(5);
         assertThat(page.items()).extracting(row -> row.probe().id()).containsExactly(17L, 16L);
         assertThat(page.summary()).isEqualTo(all.summary());
+    }
+
+    @Test
+    void anOpenAlertSupersedesCollectionHealthInRowsCountsAndBothFilters() {
+        assertThat(page(null, null, null).summary()).isEqualTo(new Summary(0, 0, 0, 0, 0));
+        for (int id = 1; id <= 6; id++) probe(id, "HTTP", STATUS);
+        jdbc.update("UPDATE monitor_probe SET retired_at=CURRENT_TIMESTAMP WHERE id=6");
+        jdbc.update("UPDATE monitor_probe SET last_status='HEALTHY',alert_state='FIRING' WHERE id IN (1,2)");
+        jdbc.update("UPDATE monitor_probe SET enabled=FALSE WHERE id=2");
+        jdbc.update("UPDATE monitor_probe SET last_status='STALE' WHERE id=3");
+        jdbc.update("UPDATE monitor_probe SET last_status='HEALTHY' WHERE id=4");
+        var page = page(null, null, null);
+        assertThat(page.summary()).isEqualTo(new Summary(5, 4, 1, 1, 1));
+        assertThat(page.items()).extracting(Row::status).containsExactly("PENDING", "HEALTHY", "STALE", "PAUSED", "FIRING");
+        var alert = api.page(1, 10, null, null, "firing", null, null, null, null, null, USER,
+                java.util.Map.of("grid.status", "FIRING")).getData();
+        assertThat(alert.items()).singleElement().satisfies(row -> {
+            assertThat(row.probe().lastStatus()).isEqualTo("HEALTHY");
+            assertThat(row.firing()).isTrue();
+        });
+        for (String status : List.of("healthy", "unhealthy")) {
+            assertThat(api.page(1, 10, null, null, status, null, null, null, null, null, USER)
+                    .getData().total()).isOne();
+        }
+        assertThat(api.page(1, 10, null, null, null, null, null, null, null, null, USER,
+                java.util.Map.of("grid.status", "HEALTHY")).getData().items()).extracting(r -> r.probe().id()).containsExactly(4L);
+    }
+
+    @Test
+    void resolvesHostNamesOnlyForTheBoundGeneration() {
+        host();
+        probe(1, "SHELL", null);
+        assertThat(one(1).targetName()).isEqualTo("node");
+        jdbc.update("UPDATE host_identity SET generation=9 WHERE agent_id='host'");
+        assertThat(one(1).targetName()).isNull();
     }
 
     private Page page(String q, String rules, Long plan) {

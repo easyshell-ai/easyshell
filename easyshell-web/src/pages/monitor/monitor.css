@@ -4,7 +4,7 @@
 .monitor-table-shell .ant-table-thead > tr > th { padding-block: 10px; }
 .monitor-table-shell .ant-table-pagination { padding-inline: 14px; }
 .monitor-table-shell .ant-table-row-expand-icon-cell .ant-btn { min-width: 30px; min-height: 30px; }
-.monitor-inline-trend strong { font-variant-numeric: tabular-nums; font-size: 15px; }
+.monitor-inline-trend strong { font-variant-numeric: tabular-nums; font-size: 17px; }
 
 .monitor-inline-trend {
   display: flex;
@@ -32,7 +32,9 @@
 .monitor-actions .ant-btn-link, .monitor-rule-actions .ant-btn-link { padding-inline: 0; }
 .monitor-action-menu .ant-dropdown-menu { max-inline-size: calc(100vw - 24px); }
 .monitor-action-menu .ant-dropdown-menu-title-content { white-space: normal; overflow-wrap: anywhere; }
-.monitor-status > .monitor-flex:first-child { min-height: 24px; }
+.monitor-status { justify-items: start; }
+.monitor-actions { justify-content: flex-end; padding-inline-end: 12px; }
+.monitor-table-shell .ant-table-thead > tr > th:last-child { text-align: end; padding-inline-end: 20px; }
 .monitor-consent-scope, .monitor-adoption, .monitor-delivery { overflow-wrap: anywhere; }
 .monitor-delivery {
   display: flex;
@@ -53,7 +55,7 @@
 .monitor-form-grid .ant-form-item { margin-bottom: 14px; }
 .monitor-form-grid .ant-input-number { width: 100%; }
 
-.monitor-status, .monitor-value, .monitor-name-cell,
+.monitor-status, .monitor-value, .monitor-name-cell, .monitor-rule-preview,
 .monitor-rule-condition, .monitor-rule-state, .monitor-destinations {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -66,7 +68,8 @@
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
-.monitor-target { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.monitor-target { display: inline-block; vertical-align: bottom; max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.monitor-condition { font-variant-numeric: tabular-nums; font-weight: 500; }
 .monitor-name-link { justify-self: start; font-weight: 600; font-size: var(--es-font-size); }
 .monitor-name-link:hover, .monitor-counts:hover { text-decoration: underline; }
 .monitor-counts {
@@ -78,16 +81,16 @@
   font: inherit;
   text-align: start;
   justify-self: start;
-  min-block-size: 28px;
+  min-block-size: 22px;
 }
 .monitor-table-shell .ant-table-tbody > tr.ant-table-expanded-row > td { padding: 0; }
-.monitor-rules { padding-inline: 44px 12px; background: var(--es-color-fill-quaternary); }
+.monitor-rules { padding-inline: 44px 16px; background: var(--es-color-bg-layout); }
 .monitor-rule {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.4fr) minmax(0, .65fr);
-  align-items: center;
-  gap: 12px;
-  padding: 14px 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) minmax(0, 2fr) auto;
+  align-items: start;
+  gap: 16px;
+  padding: 16px 4px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   scroll-margin-block: 64px;
@@ -101,7 +104,9 @@
 .monitor-rule-actions { justify-content: flex-end; }
 .monitor-eligibility[data-active='true'] { color: var(--es-color-success-text); }
 .monitor-eligibility[data-active='false'] { color: var(--es-color-warning-text); }
-.monitor-subscription { min-height: 26px; }
+.monitor-subscription { min-height: 26px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, .85fr); }
+.monitor-subscription > a { justify-self: end; }
+.monitor-rule .monitor-destinations { padding-inline-start: 18px; border-inline-start: 1px solid var(--es-color-border); }
 .monitor-compact { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .monitor-compact-values { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .monitor-compact-values > div { flex: 1 1 120px; }
@@ -110,16 +115,24 @@
   .monitor-rule { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .monitor-rules { padding-inline: 12px; }
   .monitor-rule-actions { justify-content: flex-start; }
-  .monitor-compact .monitor-actions { gap: 12px; }
+  .monitor-compact .monitor-actions { gap: 12px; justify-content: start; }
+  .monitor-rule .monitor-destinations { grid-column: 1 / -1; padding: 8px 0 0; border-inline-start: 0; border-block-start: 1px solid var(--es-color-border); }
   .monitor-compact .monitor-actions .ant-btn,
   .monitor-table-shell .monitor-rule-actions .ant-btn { min-height: 32px; }
 }
 @media (max-width: 767px) {
+  .es-page-stats:has(+ .monitor-filter-bar) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .es-page-stats:has(+ .monitor-filter-bar) > .es-stat-card:nth-child(-n+2) { grid-column: span 3; }
+  .es-page-stats:has(+ .monitor-filter-bar) > .es-stat-card:nth-child(n+3) { grid-column: span 2; }
+  .es-page-stats:has(+ .monitor-filter-bar) .ant-card-body { padding: 9px 12px !important; }
+  .monitor-filter-bar > button:first-child { grid-column: 1 / -1; }
   /* The compact row already wraps; it does not need the global 600px table minimum. */
   .monitor-table-shell .ant-table { min-width: 0; }
   .monitor-table-shell .ant-table-content { scrollbar-gutter: auto; }
   .monitor-table-shell .monitor-compact-values { align-items: start; column-gap: 12px; }
   .monitor-compact .monitor-status { row-gap: 5px; }
+  .monitor-table-shell .ant-table-row-expand-icon-cell .ant-btn, .monitor-compact .monitor-counts,
+  .monitor-compact .monitor-actions > :is(a, .ant-btn) { min-height: 40px; display: inline-flex; align-items: center; }
 }
 @media (max-width: 640px) {
   .monitor-form-grid, .monitor-rule { grid-template-columns: minmax(0, 1fr); }
@@ -128,7 +141,8 @@
   .monitor-compact .monitor-spark { display: none; }
   .monitor-rule { gap: 8px; padding-block: 12px; }
   .monitor-rule .monitor-destinations { gap: 8px; }
-  .monitor-rule .monitor-subscription { row-gap: 4px; }
+  .monitor-rule .monitor-subscription { display: flex; row-gap: 4px; justify-content: space-between; }
+  .monitor-compact .monitor-rule-preview { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
 }
 .monitor-detail-intro { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .monitor-settings, .monitor-settings dt, .monitor-settings dd { margin: 0; }

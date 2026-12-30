@@ -16,7 +16,8 @@ public final class MonitorViews {
     public record PlanChoice(long id, String name, boolean enabled, boolean wakeEnabled, long wakeVersion) {}
 
     public record Row(ProbeSummary probe, List<TrendBucket> points, List<RuleView> rules, long ruleCount,
-                      long planCount, boolean firing, boolean shellAllowed, LocalDateTime sampleAt, boolean trusted,
+                      long planCount, String status, @JsonInclude(JsonInclude.Include.NON_NULL) String targetName,
+                      boolean firing, boolean shellAllowed, LocalDateTime sampleAt, boolean trusted,
                       boolean canEdit, boolean canRun, boolean canRetire, boolean canAddRule,
                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer expected,
                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer covered) {}

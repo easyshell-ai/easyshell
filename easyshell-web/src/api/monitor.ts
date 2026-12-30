@@ -102,6 +102,8 @@ export interface RuleView {
 }
 
 export interface MonitorRow {
+  status?: string;
+  targetName?: string;
   firing: boolean;
   probe: ProbeSummary;
   points: TrendBucket[];

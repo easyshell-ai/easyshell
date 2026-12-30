@@ -287,22 +287,6 @@ class MonitorProbeTransactionTest {
     }
 
     @Test
-    void summaryCountsOnlyLiveProbesAndSeparatesEnabledHealthFromAlertState() {
-        assertThat(probes.summary()).isEqualTo(new MonitorProbeService.Summary(0, 0, 0, 0, 0));
-        jdbc.update("""
-                INSERT INTO monitor_probe(name,kind,target,interval_seconds,timeout_seconds,created_by,
-                                          enabled,last_status,alert_state,retired_at) VALUES
-                ('ok','HTTP','a',60,5,7,TRUE,'HEALTHY','FIRING',NULL),
-                ('stale','HTTP','b',60,5,7,TRUE,'STALE',NULL,NULL),
-                ('unknown','HTTP','c',60,5,7,TRUE,'UNKNOWN',NULL,NULL),
-                ('new','HTTP','d',60,5,7,TRUE,NULL,NULL,NULL),
-                ('off','HTTP','e',60,5,7,FALSE,'UNHEALTHY','FIRING',NULL),
-                ('old','HTTP','f',60,5,7,FALSE,'FAILED',NULL,CURRENT_TIMESTAMP)
-                """);
-        assertThat(probes.summary()).isEqualTo(new MonitorProbeService.Summary(5, 4, 1, 2, 1));
-    }
-
-    @Test
     void oneManualShellResultCanSupplyMultipleIndependentPathsWithoutProducingRepairEvidence() {
         when(identities.activeGeneration("agent-1")).thenReturn(OptionalLong.of(8));
         shellJob("""

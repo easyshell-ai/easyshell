@@ -35,7 +35,7 @@ export default function ProbePanel({ id, mode, probes, close, saved, returnPath,
     title={t(issue ?? 'monitor.loadFailed')} action={!issue && <Button onClick={detail.reload}>{t('common.retry')}</Button>} />;
   if (mode === 'detail') {
     return <DetailDrawer open title={probe ? maskChatSecrets(probe.name) : t('monitor.title')} onClose={close}>
-      {probe ? <MonitorDetails probe={probe} returnPath={returnPath} onRetention={() => setRetention(true)}>
+      {probe ? <MonitorDetails probe={probe} monitorStatus={row?.status} returnPath={returnPath} onRetention={() => setRetention(true)}>
         {row && !detail.stale && <ShellAlertAdoption probe={probe} row={row}
           refresh={() => { detail.reload(); saved(); }} />}
       </MonitorDetails> : <>

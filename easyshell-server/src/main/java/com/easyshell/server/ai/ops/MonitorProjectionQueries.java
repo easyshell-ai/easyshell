@@ -74,10 +74,9 @@ class MonitorProjectionQueries {
                     WHERE h.subscription_id=s.id AND h.action IN ('AI_SUBSCRIBE','REBIND','REACTIVATE'))
                 AND (g.action='AI_SUBSCRIBE' OR g.actor_id<>:actor)
             """;
-    private static final String HEALTHY = "p.enabled=TRUE AND p.last_status='HEALTHY'";
-    private static final String FAILING = "p.enabled=TRUE AND p.last_status IN ('FAILED','UNKNOWN','UNHEALTHY','STALE')";
-    private static final String FIRING = """
-            p.enabled=TRUE AND (
+    // The last collection can succeed while a threshold alarm is still open.
+    private static final String STATUS = """
+            CASE WHEN p.enabled=FALSE THEN 'PAUSED' WHEN (
                 EXISTS (SELECT 1 FROM monitor_trigger t WHERE
             """ + TRIGGER + """
                     AND t.firing=TRUE AND t.collection_revision=p.collection_revision AND p.trigger_mode<>'SHADOW')
@@ -102,8 +101,9 @@ class MonitorProjectionQueries {
                                     AND f.binding_version=i.rule_version))))
                     )
                 )))
-            )
+            ) THEN 'FIRING' ELSE COALESCE(p.last_status,'PENDING') END
             """;
+    private static final String FAILURES = " IN ('FAILED','UNKNOWN','UNHEALTHY','STALE')";
 
     private static String legacy(String planPredicate) {
         return "(p.trigger_mode<>'ACTIVE' AND (" + (planPredicate.isEmpty()
@@ -132,7 +132,7 @@ class MonitorProjectionQueries {
 
     static ListQuery columns(Map<String, String> params) {
         return ListQuery.of(params, Map.of("probe", "p.name", "target", "p.target",
-                "status", "COALESCE(p.last_status,'UNKNOWN')", "rules", RULE_COUNT),
+                "status", STATUS, "rules", RULE_COUNT),
                 Map.of("value", SAMPLE_TIME, "lastRunAt", "p.last_run_at"), Set.of("status", "rules"));
     }
 
@@ -154,9 +154,9 @@ class MonitorProjectionQueries {
         }
         String status = normalized(filter.status());
         if (!status.isEmpty()) sql.append(" AND (").append(switch (status) {
-            case "healthy" -> HEALTHY;
-            case "unhealthy" -> FAILING;
-            case "firing" -> FIRING;
+            case "healthy" -> STATUS + "='HEALTHY'";
+            case "unhealthy" -> STATUS + FAILURES;
+            case "firing" -> STATUS + "='FIRING'";
             default -> throw new BusinessException(400, "MONITOR_STATUS_INVALID");
         }).append(")");
         String rules = normalized(filter.rules());
@@ -201,11 +201,12 @@ class MonitorProjectionQueries {
 
     Summary summary(long actor) {
         return jdbc.queryForObject("""
-                SELECT COUNT(*),COUNT(CASE WHEN p.enabled=TRUE THEN 1 END),
-                    COUNT(CASE WHEN %s THEN 1 END),COUNT(CASE WHEN %s THEN 1 END),
-                    COUNT(CASE WHEN %s THEN 1 END)
-                FROM monitor_probe p WHERE %s
-                """.formatted(HEALTHY, FAILING, FIRING, OWNER), Map.of("actor", actor),
+                SELECT COUNT(*),COUNT(CASE WHEN state_code<>'PAUSED' THEN 1 END),
+                    COUNT(CASE WHEN state_code='HEALTHY' THEN 1 END),
+                    COUNT(CASE WHEN state_code%s THEN 1 END),
+                    COUNT(CASE WHEN state_code='FIRING' THEN 1 END)
+                FROM (SELECT %s AS state_code FROM monitor_probe p WHERE %s) states
+                """.formatted(FAILURES, STATUS, OWNER), Map.of("actor", actor),
                 (rs, n) -> new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)));
     }
 
@@ -256,7 +257,7 @@ class MonitorProjectionQueries {
         return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
     }
 
-    record Source(ProbeSummary probe, String mode, boolean shellAllowed, boolean firing, String alert, String config,
+    record Source(ProbeSummary probe, String mode, boolean shellAllowed, String status, String alert, String config,
                   String primary, Map<String, String> units, Sample sample, Coverage coverage) {}
 
     private static final String SOURCE_FIELDS = """
@@ -278,8 +279,8 @@ class MonitorProjectionQueries {
                        p.sample_at,p.sample_revision,p.sample_trusted,o.observed_at,
                        p.coverage_revision,p.coverage_expected,p.coverage_count,
                        CASE WHEN :planScope=TRUE AND p.kind='TCP' AND p.managed=FALSE THEN p.config_json END AS tcp_config,
-                       CASE WHEN %s THEN TRUE ELSE FALSE END AS firing,
-                """.formatted(FIRING) + SOURCE_FIELDS + PROBE_SCOPE + scope.where()
+                       %s AS state_code,
+                """.formatted(STATUS) + SOURCE_FIELDS + PROBE_SCOPE + scope.where()
                 + " ORDER BY " + scope.order() + "p.id DESC" + (limit > 0 ? " LIMIT :limit OFFSET :offset" : ""),
                 args, (rs, row) -> source(rs, true));
     }
@@ -346,7 +347,7 @@ class MonitorProjectionQueries {
                 passive == null ? null : passive.aggregation());
         boolean allowed = "SHELL".equals(kind) && !probe.managed()
                 && Objects.equals(rs.getObject("consume_shell_version", Long.class), probe.collectionRevision());
-        return new Source(probe, rs.getString("trigger_mode"), allowed, display && rs.getBoolean("firing"), rs.getString("alert_json"),
+        return new Source(probe, rs.getString("trigger_mode"), allowed, display ? rs.getString("state_code") : null, rs.getString("alert_json"),
                 rs.getString("config_json"), primary, units, display ? sample(rs, probe.collectionRevision()) : null,
                 display && passive != null ? coverage(rs, probe) : null);
     }
@@ -484,7 +485,7 @@ class MonitorProjectionQueries {
         return false;
     }
 
-    record Host(long generation, Map<String, LocalDateTime> joinedAt) {
+    record Host(long generation, String hostname, Map<String, LocalDateTime> joinedAt) {
         boolean covers(Set<String> clusters, LocalDateTime boundAt) {
             if (boundAt == null) return false;
             // Any surviving membership in the plan can carry the original grant.
@@ -499,7 +500,7 @@ class MonitorProjectionQueries {
     Map<String, Host> hosts(Set<String> agents) {
         var result = new HashMap<String, Host>();
         if (!agents.isEmpty()) jdbc.query("""
-                SELECT h.agent_id,h.generation,m.cluster_id,m.created_at AS joined_at
+                SELECT h.agent_id,h.generation,a.hostname,m.cluster_id,m.created_at AS joined_at
                 FROM host_identity h JOIN agent a ON a.id=h.agent_id
                 LEFT JOIN cluster_agent m ON m.agent_id=h.agent_id
                     AND CAST(m.agent_id AS BINARY(256))=CAST(h.agent_id AS BINARY(256))
@@ -508,7 +509,8 @@ class MonitorProjectionQueries {
                     AND CAST(a.id AS BINARY(256))=CAST(h.agent_id AS BINARY(256))
                 """, Map.of("agents", agents), rs -> {
             long generation = rs.getLong("generation");
-            var host = result.computeIfAbsent(rs.getString("agent_id"), k -> new Host(generation, new HashMap<>()));
+            String hostname = rs.getString("hostname");
+            var host = result.computeIfAbsent(rs.getString("agent_id"), k -> new Host(generation, hostname, new HashMap<>()));
             String cluster = rs.getString("cluster_id");
             if (cluster != null) {
                 // As in AiOpsMembership, undated rows predate timestamped membership writes.

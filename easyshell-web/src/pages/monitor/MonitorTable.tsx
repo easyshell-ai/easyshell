@@ -12,8 +12,8 @@ import { useMediaQuery } from '../../hooks/useResponsive';
 import { monitorError } from './monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 import { detailPath, readMonitorFocus } from './monitorLocation';
-import { isPassive, kindLabel, monitorMetrics, monitorStatusColors } from './probeFields';
-import MonitorOpsRules from './MonitorOpsRules';
+import { isPassive, kindLabel, monitorMetrics, monitorStatusColors, monitorStatusKey } from './probeFields';
+import MonitorOpsRules, { RuleCondition } from './MonitorOpsRules';
 import MonitorSwitch from './MonitorSwitch';
 
 function Sparkline({ points }: { points: TrendBucket[] }) {
@@ -42,8 +42,9 @@ function Value({ row }: { row: MonitorRow }) {
     : isPassive(probe.kind) ? monitorMetrics(probe)[0] : undefined;
   const metricLabel = metric?.labelKey ? t(metric.labelKey) : latest?.metricKey;
   const unit = metric?.unit ?? latest?.unit;
-  const sample = row.sampleAt ? dayjs(row.sampleAt).format('MM-DD HH:mm:ss') : '—';
-  const recorded = latest && latest.recordedAt !== row.sampleAt ? dayjs(latest.recordedAt).format('MM-DD HH:mm:ss') : undefined;
+  const sampleAt = row.sampleAt ?? probe.lastRunAt;
+  const sample = sampleAt ? dayjs(sampleAt).format('MM-DD HH:mm:ss') : '—';
+  const recorded = latest && latest.recordedAt !== sampleAt ? dayjs(latest.recordedAt).format('MM-DD HH:mm:ss') : undefined;
   return <div className="monitor-value">
     <div className="monitor-inline-trend">
       {latest && probe.aggregation === 'ANY' && <span className="monitor-meta">{t('monitorRules.peak')}</span>}
@@ -51,11 +52,13 @@ function Value({ row }: { row: MonitorRow }) {
         ? `${latest.value.toLocaleString(undefined, { maximumSignificantDigits: 6 })}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}` : '—'}</strong>
       <Sparkline points={row.points} />
     </div>
-    <div className="monitor-meta">{metricLabel && <>{metricLabel} · </>}{recorded ?? sample}</div>
+    <div className="monitor-meta" title={row.sampleAt && row.trusted ? t('monitorRules.trusted') : undefined}>
+      {metricLabel && latest?.metricKey !== 'value' && <>{metricLabel} · </>}{recorded ?? sample}
+    </div>
     {coverage && <span className="monitor-meta monitor-eligibility" data-active={incomplete ? false : undefined}>
       {t('monitorRules.reporting', { covered, expected })}
     </span>}
-    {row.sampleAt && <span className="monitor-meta">{t(row.trusted ? 'monitorRules.trusted' : 'monitorRules.unverified')}
+    {row.sampleAt && (!row.trusted || recorded) && <span className="monitor-meta">{t(row.trusted ? 'monitorRules.trusted' : 'monitorRules.unverified')}
       {recorded && ` · ${sample}`}</span>}
   </div>;
 }
@@ -63,22 +66,17 @@ function Value({ row }: { row: MonitorRow }) {
 function Status({ row, stale, saved }: { row: MonitorRow; stale: boolean; saved: () => void }) {
   const { t } = useTranslation();
   const { probe } = row;
-  const status = probe.lastStatus ?? 'UNKNOWN';
+  const status = row.status ?? (!probe.enabled ? 'PAUSED' : row.firing ? 'FIRING' : probe.lastStatus ?? 'PENDING');
   return <div className="monitor-status">
+    <Tag color={monitorStatusColors[status]}>{t(monitorStatusKey(status), { defaultValue: t('monitor.status.UNKNOWN') })}</Tag>
     {!probe.managed && <div className="monitor-flex monitor-meta">
       <MonitorSwitch enabled={probe.enabled} disabled={stale} saved={saved}
         label={`${t('monitorRules.collection')} · ${maskChatSecrets(probe.name)}`}
         change={enabled => setMonitorEnabled(probe.id, probe.version, enabled)} />
       <span>{t('monitorRules.collection')}</span>
     </div>}
-    <div className="monitor-flex">
-      {!probe.enabled && <Tag>{t('aiOps.paused')}</Tag>}
-      {(probe.enabled || probe.lastStatus) && <Tag color={probe.enabled ? monitorStatusColors[status] : undefined}>
-        {t(status === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${status}`, { defaultValue: t('monitor.status.UNKNOWN') })}
-      </Tag>}
-      {row.firing && <Tag color="error">{t('monitor.alertFiring')}</Tag>}
-    </div>
-    <span className="monitor-meta">{t('monitor.lastRun')}: {probe.lastRunAt ? dayjs(probe.lastRunAt).format('MM-DD HH:mm:ss') : '—'}</span>
+    {probe.lastRunAt && probe.lastRunAt !== row.sampleAt && row.sampleAt &&
+      <span className="monitor-meta">{t('monitor.lastRun')}: {dayjs(probe.lastRunAt).format('MM-DD HH:mm:ss')}</span>}
   </div>;
 }
 
@@ -142,14 +140,17 @@ export default function MonitorTable({ data, query, loading, stale, empty, chang
       },
     });
   };
-  const counts = (row: MonitorRow) => row.ruleCount ? <button className="monitor-counts" type="button"
-    aria-expanded={open(row)} onClick={() => expand(row, !open(row))}>
-    {t('monitorRules.counts', { rules: row.ruleCount, plans: row.planCount })}
-  </button> : <span className="monitor-meta">{t('monitorRules.without')}</span>;
-  const identity = ({ probe, ruleCount, planCount }: MonitorRow) => <div className="monitor-name-cell">
+  const counts = (row: MonitorRow) => row.ruleCount ? <div className="monitor-rule-preview">
+    {row.ruleCount === 1 && row.rules[0] && <RuleCondition row={row} rule={row.rules[0]} />}
+    <button className="monitor-counts" type="button"
+      aria-expanded={open(row)} onClick={() => expand(row, !open(row))}>
+      {t('monitorRules.counts', { rules: row.ruleCount, plans: row.planCount })}
+    </button>
+  </div> : <span className="monitor-meta">{t('monitorRules.without')}</span>;
+  const identity = ({ probe, ruleCount, planCount, targetName }: MonitorRow) => <div className="monitor-name-cell">
     <Link to={detailPath(params, probe.id)} className="monitor-name-link">{maskChatSecrets(probe.name)}</Link>
-    <span className="monitor-target" title={maskChatSecrets(probe.target)}>{maskChatSecrets(probe.target)}</span>
-    <span className="monitor-meta">{t(kindLabel(probe.kind))} · {probe.intervalSeconds} s
+    <span className="monitor-meta"><span className="monitor-target" title={maskChatSecrets(probe.target)}>{maskChatSecrets(targetName || probe.target)}</span>
+      {' · '}{t(kindLabel(probe.kind))} · {probe.intervalSeconds} s
       {probe.kind === 'CLUSTER' && (probe.aggregation === 'ANY' || probe.aggregation === 'AVERAGE')
         && ` · ${t(`monitorRules.${probe.aggregation}`)}`}
       {probe.managed && ` · ${t('monitorRules.managed')}`}
@@ -195,10 +196,10 @@ export default function MonitorTable({ data, query, loading, stale, empty, chang
       {actions(row)}
     </div>,
   }] : [
-    { title: t('monitor.name'), key: 'probe', width: '25%', render: (_, row) => identity(row) },
-    { title: t('monitor.statusLabel'), key: 'status', width: '18%', render: (_, row) => <Status row={row} stale={stale} saved={saved} /> },
-    { title: t('aiOps.latestEvidence'), key: 'value', width: '20%', render: (_, row) => <Value row={row} /> },
-    { title: t('monitorRules.rules'), key: 'rules', width: '15%', render: (_, row) => counts(row) },
+    { title: t('monitor.name'), key: 'probe', width: '28%', render: (_, row) => identity(row) },
+    { title: t('monitor.statusLabel'), key: 'status', width: '14%', render: (_, row) => <Status row={row} stale={stale} saved={saved} /> },
+    { title: t('aiOps.latestEvidence'), key: 'value', width: '19%', render: (_, row) => <Value row={row} /> },
+    { title: t('monitorRules.rules'), key: 'rules', width: '20%', render: (_, row) => counts(row) },
     { title: t('common.actions'), key: 'actions', render: (_, row) => actions(row) },
   ];
   return <div ref={table}>

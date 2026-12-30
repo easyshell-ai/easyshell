@@ -5,8 +5,19 @@ export const monitorKinds: MonitorKind[] = [...activeKinds, 'HEARTBEAT', 'CLUSTE
 export const isPassive = (kind: MonitorKind) => kind === 'HEARTBEAT' || kind === 'CLUSTER';
 export const kindLabel = (kind: MonitorKind) => isPassive(kind) ? `monitorRules.${kind}` : `monitor.kind.${kind}`;
 export const monitorStatusColors: Record<string, string> = {
+  FIRING: 'error',
   HEALTHY: 'success', UNHEALTHY: 'warning', FAILED: 'error', UNKNOWN: 'default', RUNNING: 'processing', STALE: 'warning',
 };
+
+export function monitorStatusKey(status: string) {
+  switch (status) {
+    case 'FIRING': return 'monitor.summary.alerting';
+    case 'PAUSED': return 'aiOps.paused';
+    case 'PENDING': return 'aiOps.status.PENDING';
+    case 'STALE': return 'aiOps.status.STALE';
+    default: return `monitor.status.${status}`;
+  }
+}
 
 type Metric = { key: string; unit: string; labelKey?: string };
 const defaultMetrics: Record<Exclude<ActiveMonitorKind, 'SHELL'>, Metric[]> = {

@@ -30,7 +30,7 @@ const rule: RuleView = {
   ],
 };
 const row: MonitorRow = {
-  firing: true,
+  firing: true, status: 'FIRING', targetName: 'queue-node',
   probe: {
     id: 21, name: 'Worker queue', target: 'worker-1', kind: 'SHELL', enabled: true, intervalSeconds: 60, timeoutSeconds: 10,
     lastRunAt: at, lastStatus: 'HEALTHY', targetAgentId: 'worker-1', targetGeneration: 3, alertState: null,
@@ -157,14 +157,23 @@ it('keeps value, status, condition and independent versioned switches available 
   const ruleLine = await screen.findByRole('article', { name: 'Queue delay' });
   expect(ruleLine.getAttribute('aria-current')).toBe('true');
   expect(screen.getByText('0', { selector: 'strong' })).toBeTruthy();
-  expect(screen.getByText('Healthy', { selector: '.ant-tag' })).toBeTruthy();
-  expect(screen.getByLabelText('Trigger rules · Worker queue').getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('queue-node')).toBeTruthy();
+  const toggle = screen.getByLabelText('Trigger rules · Worker queue');
+  const alert = i18n.t('monitor.summary.alerting');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(within(ruleLine).getByText(alert)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.getByText(alert, { selector: '.monitor-status .ant-tag' })).toBeTruthy();
+  expect(screen.queryByText('Healthy', { selector: '.ant-tag' })).toBeNull();
+  expect(screen.getByText('age > 80 s × 2', { selector: '.monitor-rule-preview span' })).toBeTruthy();
+  fireEvent.click(toggle);
   expect(screen.getByRole('link', { name: i18n.t('aiOps.openPlan') }).getAttribute('href'))
     .toBe('/ai/ops/plans/19?section=rules&plansPage=4&triggerId=42&subscriptionId=81');
-  fireEvent.click(within(ruleLine).getByRole('switch', { name: 'Queue delay · Production' }));
+  const reopened = await screen.findByRole('article', { name: 'Queue delay' });
+  fireEvent.click(within(reopened).getByRole('switch', { name: 'Queue delay · Production' }));
   await waitFor(() => expect(http.post).toHaveBeenCalledExactlyOnceWith('/v1/monitor/subscriptions/81/enabled',
     { version: 8, enabled: false }));
-  fireEvent.click(within(ruleLine).getByRole('switch', { name: 'Queue delay' }));
+  fireEvent.click(within(reopened).getByRole('switch', { name: 'Queue delay' }));
   await waitFor(() => expect(http.post).toHaveBeenLastCalledWith('/v1/monitor/triggers/42/enabled', { version: 5, enabled: false }));
 });
 

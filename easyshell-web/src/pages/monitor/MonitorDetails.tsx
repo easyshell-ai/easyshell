@@ -10,7 +10,7 @@ import { getMonitorRuns, getMonitorSeries, type MonitorProbe, type MonitorRun } 
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { monitorError } from './monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
-import { isPassive, kindLabel, monitorMetrics, monitorStatusColors, readProbeJson } from './probeFields';
+import { isPassive, kindLabel, monitorMetrics, monitorStatusColors, monitorStatusKey, readProbeJson } from './probeFields';
 
 function SavedSettings({ title, value }: { title: string; value: string }) {
   let formatted = value;
@@ -25,8 +25,8 @@ function SavedSettings({ title, value }: { title: string; value: string }) {
   </details>;
 }
 
-export default function MonitorDetails({ probe, returnPath, onRetention, children }: {
-  probe: MonitorProbe; returnPath?: string; onRetention: () => void; children?: ReactNode;
+export default function MonitorDetails({ probe, monitorStatus, returnPath, onRetention, children }: {
+  probe: MonitorProbe; monitorStatus?: string; returnPath?: string; onRetention: () => void; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const metrics = monitorMetrics(probe);
@@ -76,7 +76,7 @@ export default function MonitorDetails({ probe, returnPath, onRetention, childre
   }
   if (probe.kind === 'TCP') settings.push([t('monitor.port'), value(config.port)], [t('monitor.attempts'), value(config.attempts, 3)]);
   if (probe.kind === 'PING') settings.push([t('monitor.pingCount'), value(config.count, 5)]);
-  const stateLabel = (state: string) => t(state === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${state}`, { defaultValue: t('monitor.status.UNKNOWN') });
+  const stateLabel = (state: string) => t(monitorStatusKey(state), { defaultValue: t('monitor.status.UNKNOWN') });
   const tools = useListTools(runs.data ?? [], [
     { key: 'startedAt', label: t('monitor.started'), value: run => run.startedAt, date: true },
     { key: 'status', label: t('monitor.statusLabel'), value: run => stateLabel(run.status) },
@@ -91,8 +91,7 @@ export default function MonitorDetails({ probe, returnPath, onRetention, childre
         <span>{t(kindLabel(probe.kind))}</span>
         <span>{t('aiOps.version', { version: probe.version })}</span>
         {probe.targetGeneration != null && <span>{t('approval.targetGeneration', { generation: probe.targetGeneration })}</span>}
-        <Tag>{t(probe.enabled ? 'monitor.enabled' : 'aiOps.paused')}</Tag>
-        {probe.lastStatus && status(probe.lastStatus)}
+        {monitorStatus ? status(monitorStatus) : <Tag>{t(probe.enabled ? 'monitor.enabled' : 'aiOps.paused')}</Tag>}
       </div>
       <div className="es-detail-actions">
         {returnPath && <Link to={returnPath}>{t('aiOps.openPlan')}</Link>}

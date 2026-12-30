@@ -430,17 +430,6 @@ public class MonitorProbeService {
         return new BusinessException(404, "MONITOR_PROBE_NOT_FOUND");
     }
 
-    public Summary summary() {
-        return jdbc.queryForObject("""
-                SELECT COUNT(*),
-                       COUNT(CASE WHEN enabled=TRUE THEN 1 END),
-                       COUNT(CASE WHEN enabled=TRUE AND last_status='HEALTHY' THEN 1 END),
-                       COUNT(CASE WHEN enabled=TRUE AND last_status IN ('FAILED','UNKNOWN','UNHEALTHY','STALE') THEN 1 END),
-                       COUNT(CASE WHEN enabled=TRUE AND alert_state='FIRING' THEN 1 END)
-                FROM monitor_probe WHERE retired_at IS NULL
-                """, (rs, row) -> new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)));
-    }
-
     public List<RunView> runs(Long id, int limit) {
         get(id);
         int safe = Math.min(Math.max(limit, 1), 100);

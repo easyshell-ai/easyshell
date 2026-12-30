@@ -14,7 +14,7 @@ import { monitorError } from './monitorError';
 import {
   matchesFocus, planReturnPath, planRulePath, positiveId, queryParams, readMonitorFocus, readMonitorQuery,
 } from './monitorLocation';
-import { kindLabel, monitorKinds } from './probeFields';
+import { kindLabel, monitorKinds, monitorStatusKey } from './probeFields';
 import { useMonitorPage } from './useMonitorPage';
 import MonitorSwitch from './MonitorSwitch';
 import MonitorTable from './MonitorTable';
@@ -37,8 +37,8 @@ export default function MonitorPage() {
   const query = useMemo(() => readMonitorQuery(new URLSearchParams(key)), [key]);
   const { grid, column, button, reset: resetGrid } = usePagedList<MonitorRow>([
     { key: 'probe', label: t('monitor.name') }, { key: 'target', label: t('monitor.target') },
-    { key: 'status', label: t('monitor.statusLabel'), options: ['HEALTHY', 'UNHEALTHY', 'FAILED', 'UNKNOWN', 'STALE']
-      .map(value => ({ value, label: t(value === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${value}`) })) },
+    { key: 'status', label: t('monitor.statusLabel'), options: ['FIRING', 'HEALTHY', 'UNHEALTHY', 'FAILED', 'UNKNOWN', 'STALE', 'PENDING', 'PAUSED', 'RUNNING']
+      .map(value => ({ value, label: t(monitorStatusKey(value)) })) },
     { key: 'rules', label: t('monitorRules.rules') }, { key: 'value', label: t('aiOps.latestEvidence'), date: true },
     { key: 'lastRunAt', label: t('monitor.lastRun'), date: true },
   ], () => {
@@ -154,7 +154,7 @@ export default function MonitorPage() {
       <Select allowClear aria-label={t('monitor.statusLabel')} placeholder={t('monitor.statusLabel')} value={query.status}
         onChange={status => change({ status })} options={[
           { value: 'healthy', label: t('monitor.summary.healthy') },
-          { value: 'unhealthy', label: t('monitor.status.UNHEALTHY') },
+          { value: 'unhealthy', label: t('monitor.summary.failing') },
           { value: 'firing', label: t('monitor.summary.alerting') },
         ]} />
       <Select allowClear aria-label={t('monitorRules.rules')} placeholder={t('monitorRules.rules')} value={query.rules}

@@ -109,8 +109,13 @@ class MonitorProjection {
             boolean current = batch.projection().currentTarget(p);
             boolean writable = !p.managed() && current && !"SHADOW".equals(source.mode());
             var window = source.coverage();
+            var host = p.targetAgentId() != null && p.targetAgentId().equals(p.target())
+                    ? batch.projection().hosts().get(p.targetAgentId()) : null;
+            String targetName = host != null && p.targetGeneration() != null && p.targetGeneration() == host.generation()
+                    ? host.hostname() : null;
             rows.add(new Row(p, points, batch.rules(source, true, PREVIEW), count, distinctPlans.size(),
-                    source.firing(), source.shellAllowed(), sample == null ? null : sample.at(), activeKind && sample != null && sample.trusted(),
+                    source.status(), targetName, "FIRING".equals(source.status()), source.shellAllowed(),
+                    sample == null ? null : sample.at(), activeKind && sample != null && sample.trusted(),
                     !p.managed() && activeKind, writable && activeKind, !p.managed(), writable,
                     window == null ? null : window.expected(), window == null ? null : window.covered()));
         }

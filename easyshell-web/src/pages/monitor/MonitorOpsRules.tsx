@@ -40,8 +40,7 @@ function Eligibility({ item }: { item: RuleView | SubscriptionView }) {
   const { t } = useTranslation();
   const reason = item.reason && Object.hasOwn(reasonKeys, item.reason) ? reasonKeys[item.reason] : undefined;
   return <span className="monitor-eligibility" data-active={item.eligible}>
-    {t(item.eligible ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')}
-    {!item.eligible && item.reason && <> · {t(reason ?? 'aiOps.monitoringUnconfirmed')}</>}
+    {t(item.eligible ? 'aiOps.status.ACTIVE' : reason ?? 'aiOps.status.INACTIVE')}
   </span>;
 }
 
@@ -50,6 +49,22 @@ interface Props {
   stale: boolean;
   edit: (rule: RuleView) => void;
   saved: () => void;
+}
+
+export function RuleCondition({ row, rule }: { row: MonitorRow; rule: RuleView }) {
+  const { t } = useTranslation();
+  const metrics = monitorMetrics(row.probe);
+  const metric = metrics.find(item => item.key === rule.metric);
+  const label = metric?.labelKey ? t(metric.labelKey) : rule.metric;
+  const unit = metric?.unit ?? rule.unit;
+  const prefix = metric?.key === 'value' && metrics.length === 1 ? '' : `${label} `;
+  if (!label || !rule.comparator || rule.comparator === 'INVALID' || !Number.isFinite(rule.threshold)) {
+    return <span>{t('aiOps.planView.conditionUnavailable')}</span>;
+  }
+  return <span className="monitor-condition">
+    {prefix}{opsComparator(rule.comparator)} {rule.threshold}{unit === '%' ? '%' : unit ? ` ${unit}` : ''}
+    {rule.consecutive > 1 && ` × ${rule.consecutive}`}
+  </span>;
 }
 
 function RuleLine({ row, rule, stale, edit, saved }: Props & { rule: RuleView }) {
@@ -64,15 +79,10 @@ function RuleLine({ row, rule, stale, edit, saved }: Props & { rule: RuleView })
   }, [current]);
   const name = maskChatSecrets(rule.name);
   const editable = rule.source === 'TRIGGER' && rule.id != null && rule.canEdit && rule.reason !== 'SHADOW';
-  const metric = monitorMetrics(row.probe).find(item => item.key === rule.metric);
-  const label = metric?.labelKey ? t(metric.labelKey) : rule.metric;
-  const unit = metric?.unit ?? rule.unit;
-  const condition = label && rule.comparator && rule.comparator !== 'INVALID' && Number.isFinite(rule.threshold)
-    ? `${label} ${opsComparator(rule.comparator)} ${rule.threshold}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`
-    : t('aiOps.planView.conditionUnavailable');
+  const condition = <RuleCondition row={row} rule={rule} />;
   const notificationOnly = rule.subscriptions.length > 0 && rule.subscriptions.every(item => !item.planId);
   const remove = () => modal.confirm({
-    title: t('aiOps.deleteRule'), content: `${name} · ${condition}`, okText: t('common.delete'),
+    title: t('aiOps.deleteRule'), content: <>{name} · {condition}</>, okText: t('common.delete'),
     okButtonProps: { danger: true }, cancelText: t('common.cancel'), focusable: { autoFocusButton: 'cancel' },
     onOk: async () => {
       try {
@@ -91,9 +101,8 @@ function RuleLine({ row, rule, stale, edit, saved }: Props & { rule: RuleView })
         {editable && <MonitorSwitch label={name} enabled={rule.enabled} disabled={stale}
           change={next => setTriggerEnabled(rule.id!, rule.version, next)} saved={saved} />}
         <strong>{rule.id && !current ? <Link to={monitorTriggerPath(rule.id)}>{name}</Link> : name}</strong>
-        {!editable && <span className="monitor-meta">{t(rule.enabled ? 'monitor.enabled' : 'aiOps.paused')}</span>}
       </div>
-      <span>{condition}{rule.consecutive > 1 && ` × ${rule.consecutive}`}</span>
+      {condition}
       {rule.windowSeconds != null && <span className="monitor-meta">
         {t('monitorRules.latest', { seconds: rule.windowSeconds })}
       </span>}
@@ -106,16 +115,15 @@ function RuleLine({ row, rule, stale, edit, saved }: Props & { rule: RuleView })
     <div className="monitor-rule-state">
       <div className="monitor-flex">
         {rule.recovering ? <Tag color="warning">{t('monitorRules.recovering')}</Tag>
-          : rule.firing && <Tag color="error">{t('monitor.alertFiring')}</Tag>}
-        <Eligibility item={rule} />
+          : rule.firing && <Tag color="error">{t('monitor.summary.alerting')}</Tag>}
+        {(!rule.eligible || (!rule.firing && !rule.recovering)) && <Eligibility item={rule} />}
       </div>
       <span className="monitor-meta">{t('monitorRules.lastFired')}: {rule.lastFiredAt ? dayjs(rule.lastFiredAt).format('MM-DD HH:mm:ss') : '—'}</span>
-      {rule.subscriptions.length > 1 && <span className="monitor-meta">{t('monitorRules.coverage', {
-        active: rule.subscriptions.filter(sub => sub.eligible).length, total: rule.subscriptions.length,
-      })}</span>}
     </div>
     <div className="monitor-destinations">
-      {notificationOnly && <span className="monitor-meta">{t('monitorRules.notifyOnly')}</span>}
+      {!!rule.subscriptions.length && <span className="monitor-meta">{notificationOnly ? t('monitorRules.notifyOnly') : t('monitorRules.coverage', {
+        active: rule.subscriptions.filter(sub => sub.eligible).length, total: rule.subscriptions.length,
+      })}</span>}
       {!rule.subscriptions.length && <span className="monitor-meta">{t('monitorRules.noDestinations')}</span>}
       {rule.subscriptions.map(sub => {
         const channel = sub.destination.replace(/^NOTIFY:/, '');
@@ -123,11 +131,13 @@ function RuleLine({ row, rule, stale, edit, saved }: Props & { rule: RuleView })
           : t(notificationLabel(channel), { defaultValue: channel });
         const highlighted = current && !!focus.subscriptionId && focus.subscriptionId === sub.id;
         return <div key={sub.id ?? sub.destination} className="monitor-flex monitor-subscription" aria-current={highlighted || undefined}>
-          {sub.canEdit && sub.id != null && rule.source === 'TRIGGER' && rule.reason !== 'SHADOW'
-            ? <MonitorSwitch label={`${name} · ${destination}`} enabled={sub.enabled} disabled={stale}
-              change={next => setSubscriptionEnabled(sub.id!, sub.version, next)} saved={saved} />
-            : <span className="monitor-meta">{t(sub.enabled ? 'monitor.enabled' : 'aiOps.paused')}</span>}
-          {sub.planId ? <Link to={planRulePath(params, sub.planId, row.probe.id, rule, sub)}>{destination}</Link> : destination}
+          <div className="monitor-flex">
+            {sub.canEdit && sub.id != null && rule.source === 'TRIGGER' && rule.reason !== 'SHADOW' &&
+              <MonitorSwitch label={`${name} · ${destination}`} enabled={sub.enabled} disabled={stale}
+                change={next => setSubscriptionEnabled(sub.id!, sub.version, next)} saved={saved} />}
+            {sub.planId ? <><span className="monitor-meta">{t('aiOps.plan')}</span>
+              <Link to={planRulePath(params, sub.planId, row.probe.id, rule, sub)}>{destination}</Link></> : destination}
+          </div>
           <Eligibility item={sub} />
           {sub.incidentId && <Link to={opsIncidentPath(sub.incidentId)}>{t('aiOps.incidentTitle', { id: sub.incidentId })}</Link>}
         </div>;
