@@ -6,6 +6,8 @@ import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { useTranslation } from 'react-i18next';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
+import { message } from 'antd';
+import { copyText } from '../utils/copyText';
 import './MarkdownContent.css';
 
 interface MarkdownContentProps {
@@ -28,21 +30,23 @@ const CodeBlock = ({ children, className }: CodeBlockProps) => {
   const match = /language-(\w+)/.exec(className || '');
   const language = match ? match[1] : '';
 
-  const handleCopy = () => {
-    if (codeRef.current) {
-      const text = codeRef.current.textContent || '';
-      navigator.clipboard.writeText(text).catch(() => {});
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    if (!codeRef.current) return;
+    if (!await copyText(codeRef.current.textContent || '')) {
+      message.error(t('common.copyFailed'));
+      return;
     }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   return (
     <div className="code-block-wrapper">
       <div className="code-block-header">
         <span className="code-block-lang">{language}</span>
-        <button className="code-block-copy" onClick={handleCopy} title={t('markdown.copyCode')}>
-          {copied ? <CheckOutlined /> : <CopyOutlined />}
+        <button type="button" className="code-block-copy" onClick={handleCopy} title={t('markdown.copyCode')}
+          aria-label={t(copied ? 'common.copied' : 'markdown.copyCode')}>
+          {copied ? <CheckOutlined aria-hidden /> : <CopyOutlined aria-hidden />}
         </button>
       </div>
       <pre className="code-block-pre">
