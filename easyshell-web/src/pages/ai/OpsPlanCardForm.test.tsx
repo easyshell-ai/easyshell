@@ -195,8 +195,11 @@ it('offers a same-target plan without claiming it, then flushes edits and submit
   expect(screen.getByText(/opsPlanForm.thisPlan/)).toBeTruthy();
   expect(card.onEdit).not.toHaveBeenCalled();
   const approve = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
-  expect(approve.getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(approve);
+  expect(approve.getAttribute('aria-checked')).toBe('true');
+  for (const level of ['low', 'medium', 'high']) {
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: `workspace.autoApprove.risk.${level}.label` }).checked)
+      .toBe(level !== 'high');
+  }
   expect(card.onEdit).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'Another watch' } });
   expect(card.onEdit.mock.lastCall?.[0]).not.toHaveProperty('autoApproveLevels');
@@ -230,7 +233,13 @@ it('explains local checks without deriving TCP authority, port or frequency from
   expect(preview.textContent).toContain('monitor.port: Not set');
   expect(preview.textContent).not.toMatch(/db\.example|5432|17|remote\.example/);
   expect(card.onEdit).not.toHaveBeenCalled();
+  const risk = (level: string) => screen.getByRole<HTMLInputElement>('checkbox', { name: `workspace.autoApprove.risk.${level}.label` });
+  fireEvent.click(risk('medium'));
   fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  expect(risk('low').checked).toBe(true);
+  expect(risk('medium').checked).toBe(false);
+  expect(risk('high').checked).toBe(false);
   expect(preview.textContent).toContain(scopeCopy.noTcp);
   await choose('aiOps.targetType', 'aiOps.clusters');
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: [] });
@@ -289,6 +298,7 @@ it('requires stale targets and an unavailable model to be reselected and keeps a
   fireEvent.click(screen.getByText('workspace.reasoningEffort.low'));
   await ready();
   expect(scopePreview().textContent).toContain('Beta (h2)');
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   fireEvent.click(submitButton());
   await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
   expect(http.post.mock.calls[0][1]).toMatchObject({
@@ -324,6 +334,7 @@ it('keeps the plan defaults, notification edits and network-only scope without s
   await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
   expect(http.post.mock.calls[0][1]).toEqual({
     name: 'Watch CPU', objective: 'Watch CPU', targetType: null, targetIds: [], networkTargets: [address], probeIds: [],
+    autoApproveLevels: ['LOW', 'MEDIUM'],
     enabled: true, autoConfigure: true, notifyChannels: ['inapp', 'slack'], notifyCompleted: true,
   });
 });
@@ -424,7 +435,6 @@ it('clears approval for a separate plan request in the same open editor', async 
   </VerifiedSessionContext.Provider></MemoryRouter>);
   await choose('aiOps.hosts', 'Alpha');
   fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Watch CPU' } });
-  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   const submit = () => screen.getByRole('button', { name: 'aiOps.saveAndInitialize' });
   fireEvent.click(submit());
   await screen.findByText('aiOps.plansUnavailable');

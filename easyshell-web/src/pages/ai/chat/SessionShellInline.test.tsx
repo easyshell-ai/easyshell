@@ -190,6 +190,22 @@ describe('SessionShellInline', () => {
     expect(screen.queryByText('already approved')).toBeNull();
   });
 
+  it('keeps only applicable decisions on the inline incident approval and rejects the original task', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const approval = { id: 'incident-task', sessionId: 'incident', name: 'Recovery', opsSession: 'INCIDENT' as const,
+      approvalStatus: 'pending', eligible: true, canConfirm: false };
+    const onReject = vi.fn();
+    render(<SessionShellInline sessionId={approval.sessionId} approvals={[approval]} approvalLoading={false}
+      onApprove={vi.fn()} onAlwaysApprove={vi.fn()} onReject={onReject} />);
+    fireEvent.click(await screen.findByText('workspace.approvalsTab 1'));
+    const card = within((await screen.findByText(approval.name)).closest<HTMLElement>('.workspace-approval-card')!);
+    expect(card.getAllByRole('button')).toHaveLength(2);
+    expect(card.getByRole<HTMLButtonElement>('button', { name: 'aiOps.allowOnce' }).disabled).toBe(true);
+    fireEvent.click(card.getByRole('button', { name: 'workspace.reject' }));
+    expect(onReject).toHaveBeenCalledExactlyOnceWith(approval.id);
+  });
+
   it('renders one pending approval card per task even when the server projection duplicates it', async () => {
     getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
     getChatTrace.mockResolvedValue({ code: 200, data: [] });

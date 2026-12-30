@@ -222,12 +222,9 @@ const SessionShellInline = React.memo(function SessionShellInline({
                     onClick={() => onApprove(approval.id)}>
                     {t(opsApproval ? 'aiOps.allowOnce' : 'workspace.approveAndContinue')}
                   </Button>
-                  {opsApproval && <OpsApprovalExtras taskId={approval.id}
-                    inquirySession={approval.opsSession === 'INCIDENT' ? approval.sessionId : null}
-                    reviewScript={onReady => <ApprovalScriptDetails taskId={approval.id} initiallyOpen onReady={onReady} />}
-                    loading={deciding}
-                    onAlwaysApprove={approval.eligible === true && approval.canConfirm === true && onAlwaysApprove
-                      ? () => onAlwaysApprove(approval.id) : undefined} />}
+                  {opsApproval && approval.canConfirm === true && <OpsApprovalExtras loading={deciding} approval={approval}
+                      reviewScript={onReady => <ApprovalScriptDetails taskId={approval.id} initiallyOpen onReady={onReady} />}
+                      onAlwaysApprove={approval.eligible && onAlwaysApprove ? () => onAlwaysApprove(approval.id) : undefined} />}
                   <Button size="small" danger
                     loading={deciding}
                     onClick={() => onReject(approval.id)}>

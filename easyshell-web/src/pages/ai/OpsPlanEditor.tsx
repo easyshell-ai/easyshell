@@ -44,6 +44,7 @@ const defaults: OpsPlanInput = {
   probeIds: [],
   enabled: true,
   autoConfigure: true,
+  autoApproveLevels: ['LOW', 'MEDIUM'],
   notifyCompleted: false,
   notifyChannels: ['inapp'],
 };
@@ -145,6 +146,7 @@ function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDr
   if (!draft) {
     const targetType = plan ? plan.targetType ?? 'network' : 'agent';
     return { ...defaults, ...plan, ...draftForScope(plan, targetType), targetType,
+      autoApproveLevels: plan ? plan.autoApproveLevels ?? [] : defaults.autoApproveLevels,
       autoConfigure: !manual && plan?.autoConfigure !== false };
   }
   const fields = draft.fields;

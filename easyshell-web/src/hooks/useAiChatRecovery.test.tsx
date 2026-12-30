@@ -815,6 +815,45 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.inputValue).toBe(text);
   });
 
+  it('keeps confirmed models scoped to live, replayed and restored replies without changing the selection', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    act(() => hook.result.current.setModel('next-choice'));
+    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const reply = hook.result.current.liveReply;
+    const used: AgentEvent = { type: 'MODEL_USED', sessionId: run.sessionId, actualModel: 'worker-model' };
+    act(() => event(used));
+    expect(reply.getSnapshot().actualModel).toBe('worker-model');
+    act(() => event({ ...used, sessionId: 'foreign', actualModel: 'wrong' }));
+    expect(reply.getSnapshot().actualModel).toBe('worker-model');
+    act(() => snapshot(run));
+    expect(reply.getSnapshot().actualModel).toBeUndefined();
+    act(() => snapshot({ ...run, latestSequence: 1, events: sequenced([used]) }));
+    expect(reply.getSnapshot().actualModel).toBe('worker-model');
+    act(() => snapshot({ ...run, oldestSequence: 2, latestSequence: 2, presentationEvents: [used] }));
+    expect(reply.getSnapshot().actualModel).toBe('worker-model');
+    expect(hook.result.current.model).toBe('next-choice');
+  });
+
+  it('loads the model of each saved answer across operations session switches and re-entry', async () => {
+    const config = 'ops_config_test';
+    const incident = 'ops_incident_test';
+    mocks.recovery.mockImplementation(async (sessionId: string) => ({ code: 200, data: {
+      sessionId, opsSession: sessionId === config ? 'CONFIGURATION' : 'INCIDENT', run: null,
+      messages: [{ id: 2, sessionId, role: 'assistant', content: 'Answer', createdAt: '',
+        actualModel: sessionId === config ? 'setup-model' : 'incident-model' }],
+    } }));
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.setModel('next-choice'));
+    for (const session of [config, incident, config]) {
+      await act(async () => hook.result.current.handleSelectSession(session));
+      expect(hook.result.current.messages.map(item => item.actualModel))
+        .toEqual([session === config ? 'setup-model' : 'incident-model']);
+      expect(hook.result.current.model).toBe('next-choice');
+    }
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it('recovers provider reasoning as progress and clears it before the next answer', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));

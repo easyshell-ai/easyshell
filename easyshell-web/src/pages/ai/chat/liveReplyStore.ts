@@ -4,6 +4,7 @@ export interface LiveReplySnapshot {
   readonly content: string;
   readonly segments: readonly StreamSegment[];
   readonly reasoningActive?: boolean;
+  readonly actualModel?: string;
 }
 
 export interface LiveReplyReader {
@@ -26,11 +27,12 @@ export function createLiveReplyStore() {
   };
   return {
     reader,
-    publish(content: string, segments: readonly StreamSegment[], reasoningActive?: boolean) {
+    publish(content: string, segments: readonly StreamSegment[], reasoningActive?: boolean, actualModel?: string) {
       const nextSegments = segments.length ? segments : EMPTY_SEGMENTS;
       // The stream replaces arrays, segments and tool calls rather than mutating them.
-      if (snapshot.content === content && snapshot.segments === nextSegments && snapshot.reasoningActive === reasoningActive) return;
-      snapshot = { content, segments: nextSegments, reasoningActive };
+      if (snapshot.content === content && snapshot.segments === nextSegments
+        && snapshot.reasoningActive === reasoningActive && snapshot.actualModel === actualModel) return;
+      snapshot = { content, segments: nextSegments, reasoningActive, actualModel };
       listeners.forEach(listener => listener());
     },
   };

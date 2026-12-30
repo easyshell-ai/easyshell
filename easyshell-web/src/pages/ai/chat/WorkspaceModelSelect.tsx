@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
-import { Alert, Button, Input, Select, Spin, Tooltip } from 'antd';
+import React, { useRef, useState } from 'react';
+import { Alert, Button, Input, Select, Spin, Tooltip, type RefSelectProps } from 'antd';
 import { DownOutlined, ExclamationCircleOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceModelsState } from '../../../hooks/useWorkspaceModels';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { ComposerSheet, ComposerSheetOption } from './ComposerSheet';
+import './workspace-model-select.css';
 
 const PROVIDER_LABELS: Record<string, string> = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', ollama: 'Ollama', 'github-copilot': 'GitHub Copilot',
@@ -43,6 +44,8 @@ export default function WorkspaceModelSelect({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const select = useRef<RefSelectProps>(null);
+  const effortButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const inherited = inForm ? undefined : agentBinding ?? systemDefault;
   const following = !provider && !model;
   const inheritedGroup = groups.find(group => group.provider === inherited?.provider);
@@ -119,6 +122,37 @@ export default function WorkspaceModelSelect({
   const matchModel = (input: string, option?: { label?: string; search?: string }) =>
     `${option?.label || ''} ${option?.search || ''}`.toLowerCase().includes(input.trim().toLowerCase());
   const canRetry = (status === 'error' || status === 'partial' || configurationUnavailable) && reload;
+  const handleEffortKey = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !onReasoningEffortChange) return;
+    const count = effortOptions.length;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowRight': next = (index + 1) % count; break;
+      case 'ArrowUp':
+      case 'ArrowLeft': next = (index + count - 1) % count; break;
+      case 'Home': next = 0; break;
+      case 'End': next = count - 1; break;
+      case 'Tab':
+      case 'Escape':
+      case 'Enter':
+        if (mobile) return;
+        event.stopPropagation();
+        // Resume native forward tab order from the trigger, not the popup portal.
+        if (event.key !== 'Tab' || event.shiftKey) event.preventDefault();
+        if (event.key === 'Enter' && reasoningEffort !== effortOptions[index].value) {
+          onReasoningEffortChange(effortOptions[index].value);
+        }
+        select.current?.focus();
+        if (event.key !== 'Tab' || !event.shiftKey) setOpen(false);
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    effortButtons.current[next]?.focus();
+    onReasoningEffortChange(effortOptions[next].value);
+  };
   const effortPicker = onReasoningEffortChange && (
     <div
       className="workspace-model-effort-footer"
@@ -131,13 +165,17 @@ export default function WorkspaceModelSelect({
         <span className="workspace-model-effort-desc">{activeEffort.desc}</span>
       </div>
       <div className="workspace-model-effort-pills">
-        {effortOptions.map(opt => (
+        {effortOptions.map((opt, index) => (
           <button
             key={opt.value || 'default'}
+            ref={button => { effortButtons.current[index] = button; }}
             type="button"
             role="radio"
+            disabled={disabled}
+            tabIndex={activeEffort === opt ? 0 : -1}
             aria-checked={opt.value === reasoningEffort}
             className={`workspace-model-effort-pill${opt.value === reasoningEffort ? ' is-selected' : ''}`}
+            onKeyDown={event => handleEffortKey(event, index)}
             onClick={() => onReasoningEffortChange(opt.value)}
           >
             <EffortBarsIcon level={opt.value} />
@@ -204,6 +242,7 @@ export default function WorkspaceModelSelect({
 
   return <div className="workspace-model-wrap">
     <Select
+      ref={select}
       id={id}
       aria-label={inForm ? t('workspaceModels.formLabel') : t('workspaceModels.label')}
       value={value}
@@ -211,6 +250,19 @@ export default function WorkspaceModelSelect({
       loading={status === 'loading'}
       disabled={disabled}
       showSearch
+      open={open}
+      onOpenChange={setOpen}
+      onInputKeyDown={event => {
+        if (event.key !== 'Tab' || !open || !onReasoningEffortChange || event.altKey || event.ctrlKey || event.metaKey) return;
+        // rc-select otherwise commits the highlighted model on Tab.
+        event.stopPropagation();
+        if (event.shiftKey) return;
+        const current = effortButtons.current[effortOptions.indexOf(activeEffort)];
+        if (current) {
+          event.preventDefault();
+          current.focus();
+        }
+      }}
       filterOption={matchModel}
       onSelect={chooseModel}
       labelRender={({ label }) => (

@@ -775,6 +775,8 @@ export interface AiChatMessage {
   /** Original attachment/message provenance when displayed in a user branch. */
   readonly sourceSessionId?: string;
   role: ChatInputRole | 'assistant' | 'system' | 'tool';
+  /** Confirmed provider response for this answer, never a composer preference. */
+  readonly actualModel?: string | null;
   /** Background task input only; a subagent report has no origin. */
   readonly taskOrigin?: ChatTaskOrigin | null;
   content: string;
@@ -841,6 +843,7 @@ export type AgentEventType =
   // Phase 1 agentic additions
   | 'ITERATION_START'
   | 'MODEL_REASONING'
+  | 'MODEL_USED'
   | 'REFLECTION'
   | 'SUBTASK_STARTED'
   | 'SUBTASK_COMPLETED'
@@ -897,6 +900,7 @@ export interface AgentEvent {
   facts?: ChatFacts;
   errorCode?: string;
   reasoningActive?: boolean;
+  actualModel?: string;
   agent?: string;
   stepIndex?: number;
   stepDescription?: string;

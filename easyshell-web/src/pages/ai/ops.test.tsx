@@ -11,7 +11,7 @@ import OpsExperiencePanel from '../knowledge/OpsExperiencePanel';
 import MonitorPage from '../monitor';
 import { CleanupSettings, ProbeRetentionSettings } from '../monitor/RetentionSettings';
 import {
-  askAboutOpsApproval, getOpsConfigurationSession, getOpsIncident, getOpsPlan, getOpsRepairDetail, getOpsScriptVersion, listOpsCollectors, listOpsExperiences, listOpsIncidents, listOpsInquiries, listOpsPlanMonitors, listOpsPlans, listOpsRules,
+  getOpsConfigurationSession, getOpsIncident, getOpsPlan, getOpsRepairDetail, getOpsScriptVersion, listOpsCollectors, listOpsExperiences, listOpsIncidents, listOpsPlanMonitors, listOpsPlans, listOpsRules,
   getOpsPlanSubmission, listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, switchOpsPlans, type OpsPlan, type OpsPlanInput, type OpsRule,
 } from '../../api/aiOps';
 import { getAiConfig, getAiReadiness, getChatRun } from '../../api/ai';
@@ -32,8 +32,8 @@ import LegacyOpsPlan from '../../router/LegacyOpsPlan';
 vi.mock('../../api/aiOps', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/aiOps')>(),
   getOpsPlanSubmission: vi.fn(), listOpsPlanHosts: vi.fn(), saveOpsApprovals: vi.fn(), switchOpsPlans: vi.fn(),
-  askAboutOpsApproval: vi.fn(), getOpsConfigurationSession: vi.fn(), getOpsIncident: vi.fn(), getOpsPlan: vi.fn(), getOpsRepairDetail: vi.fn(), getOpsScriptVersion: vi.fn(), listOpsExperiences: vi.fn(),
-  listOpsCollectors: vi.fn(), listOpsIncidents: vi.fn(), listOpsInquiries: vi.fn(), listOpsPlanMonitors: vi.fn(), listOpsPlans: vi.fn(), listOpsRules: vi.fn(),
+  getOpsConfigurationSession: vi.fn(), getOpsIncident: vi.fn(), getOpsPlan: vi.fn(), getOpsRepairDetail: vi.fn(), getOpsScriptVersion: vi.fn(), listOpsExperiences: vi.fn(),
+  listOpsCollectors: vi.fn(), listOpsIncidents: vi.fn(), listOpsPlanMonitors: vi.fn(), listOpsPlans: vi.fn(), listOpsRules: vi.fn(),
   revokeOpsAuthorization: vi.fn(), rollbackOpsRule: vi.fn(), runOpsPlan: vi.fn(), saveOpsPlan: vi.fn(), saveOpsRule: vi.fn(), setOpsRuleLocked: vi.fn(),
 }));
 vi.mock('../../api/ai', async importOriginal => ({
@@ -1342,9 +1342,7 @@ it('allows only shared evidence when the original investigation is private', asy
     expect(await screen.findByText('Shared facts')).toBeTruthy();
     expect(read).toHaveBeenCalledWith('/v1/ai/activity/records/ops%3A28', expect.anything());
     expect(screen.queryByRole('link', { name: 'aiOps.sourceSession' })).toBeNull();
-    expect(screen.queryByLabelText('aiOps.inquiryQuestion')).toBeNull();
     expect(send).not.toHaveBeenCalled();
-    expect(askAboutOpsApproval).not.toHaveBeenCalled();
     expect(getOpsRepairDetail).not.toHaveBeenCalled();
   } finally {
     read.mockRestore();
@@ -1465,11 +1463,7 @@ it('creates a built-in monitoring rule without asking for a name or advanced set
   }), undefined));
 });
 
-it('offers persistent authorization only when eligible and asks without deciding the approval', async () => {
-  const ready = { taskId: 'task-5', state: 'READY' as const, binding: 'b'.repeat(64), revision: 'a'.repeat(64), replies: [], replyId: null };
-  vi.mocked(listOpsInquiries).mockResolvedValue(ok(ready));
-  vi.mocked(askAboutOpsApproval).mockResolvedValue(ok({ ...ready, state: 'COMPLETED' as const, revision: 'c'.repeat(64), replyId: 9,
-    replies: [{ id: 9, question: 'What will change?', answer: 'Only the specified cache.', createdAt: '' }] }));
+it('limits incident actions to approval decisions and requires review for eligible persistent authorization', async () => {
   vi.mocked(getTaskDetail).mockResolvedValue(ok({
     confirmation: { targets: [{ agentId: 'host-5' }], scriptPreview: 'printf verified' },
   }) as never);
@@ -1481,23 +1475,15 @@ it('offers persistent authorization only when eligible and asks without deciding
     sessionId: 'opaque-incident', opsSession: 'INCIDENT' as const };
   const view = render(<ApprovalCard {...props} approval={{ ...approval, eligible: false }} />);
   expect(screen.queryByRole('button', { name: 'aiOps.alwaysAllow' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'aiOps.askAboutPlan' }));
-  const question = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'aiOps.inquiryQuestion' });
-  await waitFor(() => expect(question.disabled).toBe(false));
-  fireEvent.change(question, { target: { value: 'What will change?' } });
-  fireEvent.click(screen.getByRole('button', { name: 'aiOps.inquirySubmit' }));
-  expect(await screen.findByText('Only the specified cache.')).toBeTruthy();
-  expect(listOpsInquiries).toHaveBeenCalledExactlyOnceWith('opaque-incident', 'task-5', expect.any(AbortSignal), undefined);
-  expect(askAboutOpsApproval).toHaveBeenCalledExactlyOnceWith('opaque-incident', {
-    taskId: 'task-5', question: 'What will change?', revision: ready.revision,
-  }, expect.any(String), expect.any(AbortSignal));
+  const actions = () => within(view.container.querySelector<HTMLElement>('.ops-chat-actions')!).getAllByRole('button')
+    .map(button => button.textContent);
+  expect(actions()).toEqual(['aiOps.allowOnce', 'components.approval.cancelExecute']);
+  view.rerender(<ApprovalCard {...props} approval={{ ...approval, eligible: true }} />);
+  expect(actions()).toEqual(['aiOps.allowOnce', 'aiOps.alwaysAllow', 'components.approval.cancelExecute']);
+  fireEvent.click(screen.getByRole('button', { name: 'aiOps.alwaysAllow' }));
   expect(onApprove).not.toHaveBeenCalled();
   expect(onAlwaysApprove).not.toHaveBeenCalled();
   expect(onReject).not.toHaveBeenCalled();
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
-  view.rerender(<ApprovalCard {...props} approval={{ ...approval, eligible: true }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'aiOps.alwaysAllow' }));
-  expect(onAlwaysApprove).not.toHaveBeenCalled();
   const review = screen.getByRole('dialog', { name: 'aiOps.alwaysAllow' });
   expect(await within(review).findByText('printf verified')).toBeTruthy();
   expect(within(review).getByText('host-5')).toBeTruthy();

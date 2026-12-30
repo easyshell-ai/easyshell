@@ -7,7 +7,7 @@ import { maskChatSecrets } from '../../../utils/chatDisplay';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import { AgentStatusHeader, ExecutionPlanView } from './components';
-import { StreamingSegments, StreamingToolGroup } from './MessageRow';
+import { AssistantLabel, StreamingSegments, StreamingToolGroup } from './MessageRow';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
 import type { LiveReplyReader, LiveReplySnapshot } from './liveReplyStore';
@@ -44,7 +44,7 @@ export default function LiveReply({
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { content, segments } = useSyncExternalStore(
+  const { content, segments, actualModel } = useSyncExternalStore(
     active ? reply.subscribe : subscribeIdle,
     active ? reply.getSnapshot : readEmptyReply,
     readEmptyReply,
@@ -62,7 +62,7 @@ export default function LiveReply({
   return <>
     {active && (
       <div className="workspace-message workspace-message-body workspace-live-reply" aria-busy="true">
-        <div className="workspace-message-label" style={{ color: token.colorTextTertiary }}>EasyShell</div>
+        <AssistantLabel color={token.colorTextTertiary} actualModel={actualModel} />
         {streamingPlan && (streamingPlan.requiresConfirmation ? (
           <PlanCard plan={streamingPlan} currentStepIndex={streamingStepIndex} />
         ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}

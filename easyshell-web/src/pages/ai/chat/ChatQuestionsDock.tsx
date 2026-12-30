@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Input, Tag } from 'antd';
 import { CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, QuestionCircleOutlined, StopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import type { Root, PhrasingContent } from 'mdast';
+import remarkGfm from 'remark-gfm';
+import { visit } from 'unist-util-visit';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
+import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import SkillApproval from './SkillApproval';
+import './ChatQuestionsDock.css';
 
 export interface PendingQuestionProps {
   question: ChatQuestion;
@@ -24,23 +29,88 @@ export function PendingQuestionCard(props: PendingQuestionProps) {
   return <QuestionForm key={key} {...props} />;
 }
 
+function questionLineBreaks() {
+  return (tree: Root) => {
+    visit(tree, 'text', (node, index, parent) => {
+      if (!parent || index == null || !/[\r\n]/.test(node.value)) return;
+      const parts: PhrasingContent[] = [];
+      for (const [i, value] of node.value.split(/\r\n?|\n/).entries()) {
+        if (i) parts.push({ type: 'break' });
+        if (value) parts.push({ type: 'text', value });
+      }
+      parent.children.splice(index, 1, ...parts);
+      return index + parts.length;
+    });
+  };
+}
+
+const questionPlugins = [remarkGfm, questionLineBreaks];
+
+function QuestionPrompt({ question }: { question: ChatQuestion }) {
+  return <MarkdownContent content={maskChatSecrets(question.question)} remarkPlugins={questionPlugins} hideImages />;
+}
+
+function useAnswerVisibility(field: HTMLTextAreaElement | null) {
+  useEffect(() => {
+    const viewport = field?.closest<HTMLElement>('.ai-chat-messages');
+    if (!field || !viewport) return;
+    const visual = window.visualViewport;
+    let frame: number;
+    const reveal = () => {
+      if (document.activeElement !== field) return;
+      const bounds = viewport.getBoundingClientRect();
+      const top = Math.max(bounds.top, visual?.offsetTop ?? 0);
+      const bottom = Math.min(bounds.bottom, visual ? visual.offsetTop + visual.height : window.innerHeight);
+      const rect = field.getBoundingClientRect();
+      if (bottom <= top || (rect.top >= top && rect.bottom <= bottom)) return;
+      const cardBottom = field.closest('.workspace-question-card')?.getBoundingClientRect().bottom ?? rect.bottom;
+      const inset = Math.max(4, (bottom - top - (cardBottom - rect.top)) / 2);
+      viewport.scrollTop += rect.top - top - inset;
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      // Apply the correction after the transcript's resize-driven tail follow.
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(reveal); });
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    observer?.observe(viewport);
+    observer?.observe(field);
+    visual?.addEventListener('resize', schedule);
+    visual?.addEventListener('scroll', schedule);
+    window.addEventListener('resize', schedule);
+    schedule();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      visual?.removeEventListener('resize', schedule);
+      visual?.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [field]);
+}
+
 function QuestionForm({ question, currentSessionId, busy, onDecide }: PendingQuestionProps) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState('');
+  const [focused, setFocused] = useState<HTMLTextAreaElement | null>(null);
+  useAnswerVisibility(focused);
+  const hasOptions = question.options.length > 0;
+  const allowText = question.allowText ?? (question.requestType == null || question.requestType === 'ASK');
+  const answerText = allowText ? text.trim() : '';
   const toggle = (option: string) => {
     if (question.multiple) {
       setSelected(previous => previous.includes(option) ? previous.filter(item => item !== option) : [...previous, option]);
     } else {
-      setSelected([option]);
+      setSelected(previous => allowText && previous.includes(option) ? [] : [option]);
     }
   };
-  const canSubmit = selected.length > 0 || text.trim().length > 0;
+  const canSubmit = selected.length > 0 || answerText.length > 0;
   const isMcpApproval = question.requestType === 'MCP_APPROVAL';
   const decide = (action: 'ANSWER' | 'SKIP' | 'REJECT') => {
     void onDecide(question.id, {
       action, values: action === 'ANSWER' ? selected : undefined,
-      text: action === 'ANSWER' && text.trim() ? text.trim() : undefined,
+      text: action === 'ANSWER' && answerText ? answerText : undefined,
       expectedVersion: question.version,
     });
   };
@@ -62,16 +132,18 @@ function QuestionForm({ question, currentSessionId, busy, onDecide }: PendingQue
       <span>{question.sessionId === currentSessionId
         ? t('questions.title')
         : t('questions.fromChild')}</span>
-      <Tag>{question.multiple ? t('questions.multiple') : t('questions.single')}</Tag>
+      {hasOptions && <Tag>{question.multiple ? t('questions.multiple') : t('questions.single')}</Tag>}
     </div>
-    <div className="workspace-question-text">{maskChatSecrets(question.question)}</div>
-    {question.options.length > 0 && <div className="workspace-question-options">
-      {question.options.map(option => <button key={option} type="button"
+    <div className="workspace-question-text"><QuestionPrompt question={question} /></div>
+    {hasOptions && <div className="workspace-question-options">
+      {question.options.map(option => <button key={option} type="button" disabled={busy}
         className={`workspace-question-option${selected.includes(option) ? ' is-selected' : ''}`}
         aria-pressed={selected.includes(option)} onClick={() => toggle(option)}>{maskChatSecrets(option)}</button>)}
     </div>}
-    {question.allowText && <Input.TextArea value={text} onChange={event => setText(event.target.value)} autoSize={{ minRows: 1, maxRows: 4 }}
-      placeholder={t('questions.textPlaceholder')} aria-label={t('questions.text')} />}
+    {allowText && <Input.TextArea className="workspace-question-answer" value={text} disabled={busy} maxLength={4000}
+      onFocus={event => setFocused(event.currentTarget)} onBlur={() => setFocused(null)}
+      onChange={event => setText(event.target.value)} autoSize={{ minRows: 2, maxRows: 6 }}
+      placeholder={t(selected.length ? 'questions.textPlaceholder' : 'questions.answerPlaceholder')} aria-label={t('questions.text')} />}
     <div className="workspace-question-actions">
       <Button type="primary" size="small" loading={busy} disabled={!canSubmit}
         onClick={() => decide('ANSWER')}>{t('questions.submit')}</Button>
@@ -102,7 +174,9 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
   return <div className="workspace-question-history-card">
     <div className="workspace-question-history-q">
       <QuestionCircleOutlined />
-      <span>{skill && `${t('questions.skillSandbox')} · `}{maskChatSecrets(question.question)}</span>
+      {skill || question.requestType === 'MCP_APPROVAL'
+        ? <span>{skill && `${t('questions.skillSandbox')} · `}{maskChatSecrets(question.question)}</span>
+        : <QuestionPrompt question={question} />}
       {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
     </div>
     <div className="workspace-question-history-a">

@@ -994,7 +994,7 @@ export function useAiChat(options?: {
       setMessages([...stream.messages]);
     }
     abortRef.current = stream.controller;
-    liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive);
+    liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive, stream.actualModel);
     const listener = (controlsChanged: boolean) => {
       if (!mountedRef.current || epoch !== getSessionEpoch() || activeStream !== stream || attachedStreamRef.current !== stream) return;
       // Stop bumps the command/view fence before notifying this still-attached
@@ -1031,7 +1031,7 @@ export function useAiChat(options?: {
         }
         syncControls();
       }
-      liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive);
+      liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive, stream.actualModel);
     };
     let subscribers = streamSubscribers.get(stream);
     if (!subscribers) {
@@ -2018,6 +2018,11 @@ export function useAiChat(options?: {
           case 'MODEL_REASONING':
             singletonState.reasoningActive = event.reasoningActive === true;
             break;
+          case 'MODEL_USED':
+            if (event.sessionId && event.sessionId === singletonState.sessionId && typeof event.actualModel === 'string') {
+              singletonState.actualModel = event.actualModel;
+            }
+            break;
           case 'TOOL_CALL': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
             if (toolCallId && isShellTool(event.toolName)
@@ -2388,6 +2393,7 @@ export function useAiChat(options?: {
         const interrupted: AiChatMessage | undefined = hasPersistedRunMessage(singletonState)
           || (!singletonState.content && !singletonState.toolCalls.length && !segments) ? undefined : {
             id: interruptedId, sessionId: streamSessionId, role: 'assistant',
+            actualModel: singletonState.actualModel,
             segments,
             toolResults: liveToolResults(singletonState.toolCalls),
             content: singletonState.content,
@@ -2422,6 +2428,7 @@ export function useAiChat(options?: {
             id: tempMsgId,
             sessionId: streamSessionId,
             role: 'assistant',
+            actualModel: singletonState.actualModel,
             content: singletonState.content,
             toolResults: liveToolResults(singletonState.toolCalls),
             ...(tempSegments ? { segments: tempSegments } : {}),
@@ -2615,6 +2622,7 @@ export function useAiChat(options?: {
         singletonState.content = '';
         singletonState.segments = [];
         singletonState.reasoningActive = undefined;
+        singletonState.actualModel = undefined;
         singletonState.plan = null;
         singletonState.thinkingLog = [];
         singletonState.toolCalls = [];

@@ -150,7 +150,11 @@ export function useWorkspaceModels(enabled = true) {
       if (!current()) return;
       const visibleGroups = groups.filter(group => group.models.length > 0);
       const hasModels = visibleGroups.length > 0;
-      setState({ groups: visibleGroups, failedProviders: failedProviders.sort(), configurationUnavailable,
+      const defaultModel = defaultProvider && configured.get(defaultProvider);
+      const systemDefault = defaultProvider && defaultModel && visibleGroups.some(group =>
+        group.provider === defaultProvider && group.models.some(item => item.model === defaultModel))
+        ? { provider: defaultProvider, model: defaultModel, automatic: false } : undefined;
+      setState({ groups: visibleGroups, systemDefault, failedProviders: failedProviders.sort(), configurationUnavailable,
         status: configurationUnavailable || failedProviders.length ? 'partial' : hasModels ? 'ready' : 'empty' });
     }
     void load();

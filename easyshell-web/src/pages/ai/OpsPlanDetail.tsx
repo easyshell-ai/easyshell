@@ -128,6 +128,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const activeCount = known && current.every(row => 'active' in row && row.active != null)
     ? current.filter(row => 'active' in row && row.active).length : undefined;
   const monitorCount = new Set(sources.bindings.map(binding => binding.row.probe.id)).size;
+  const setupWithoutRules = known && configStatus === 'COMPLETED' && current.length === 0 && !manual;
   useEffect(() => {
     // Existing links from the list, conversations and monitoring still address individual sections.
     if (active === 'rules' && hasSelectedRule) return;
@@ -235,8 +236,8 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
               </Link> : <span>{t('aiOps.setupMethod')}</span>}
               {manual && !setupInProgress && configStatus !== 'UNKNOWN' && <span>{t('aiOps.manualSetup')}</span>}
               {(summaryOpen || !manual || setupInProgress || configStatus === 'UNKNOWN') && configStatus &&
-                <span className={configStatus === 'FAILED' ? 'ops-setup-failed' : undefined}>
-                  {t(`aiOps.status.${configStatus}`, { defaultValue: configStatus })}
+                <span className={configStatus === 'FAILED' || setupWithoutRules ? 'ops-setup-failed' : undefined}>
+                  {setupWithoutRules ? t('opsPlanForm.noTriggers') : t(`aiOps.status.${configStatus}`, { defaultValue: configStatus })}
                 </span>}
             </div>
             <Tooltip title={setupBlocked ? t(setupBlocked) : undefined}>

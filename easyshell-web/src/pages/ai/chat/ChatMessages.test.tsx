@@ -57,6 +57,35 @@ function props(): React.ComponentProps<typeof ChatMessages> {
 
 const thinking = 'ai.chat.thinking';
 
+it('labels only the matching assistant reply with its confirmed model, including live and reopened operations chats', () => {
+  const input = props();
+  const setup = 'ops_config_test';
+  const incident = 'ops_incident_test';
+  const messages: AiChatMessage[] = [
+    { ...input.messages[0], sessionId: setup, actualModel: 'untrusted-input' },
+    { ...input.messages[1], sessionId: setup, actualModel: 'setup-model' },
+    { ...input.messages[1], id: 3, sessionId: setup, content: 'Later reply', actualModel: 'follow-up-model' },
+  ];
+  const view = render(<ChatMessages {...input} currentSessionId={setup} messages={messages} />);
+  expect(screen.getByText('setup-model').closest('article')?.textContent).toContain('done');
+  expect(screen.getByText('follow-up-model').closest('article')?.textContent).toContain('Later reply');
+  expect(screen.queryByText('untrusted-input')).toBeNull();
+  view.rerender(<ChatMessages {...input} currentSessionId={incident} messages={messages} opsIncident />);
+  expect(screen.queryByText('setup-model')).toBeNull();
+  const reply = createLiveReplyStore();
+  view.rerender(<Transcript {...input} currentSessionId={incident} messages={[]} opsIncident loading
+    liveReply={reply.reader} streamingHasDelegate={false} />);
+  act(() => reply.publish('', [], false, 'incident-model'));
+  expect(screen.getByText('incident-model').closest('.workspace-live-reply')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} currentSessionId={setup} messages={messages} />);
+  expect(screen.getByText('setup-model')).toBeTruthy();
+  expect(screen.queryByText('incident-model')).toBeNull();
+  view.rerender(<ChatMessages {...input} currentSessionId={setup}
+    messages={[{ ...messages[1], actualModel: undefined, processData: '{"model":"guess"}' }]} />);
+  expect(screen.queryByText('setup-model')).toBeNull();
+  expect(screen.queryByText('guess')).toBeNull();
+});
+
 it('shows facts without an assistant body in both the stream and persisted history', () => {
   const input = props();
   const segment = { kind: 'facts' as const, facts: { sections: [{ header: [{ code: 'form_ready', fields: [] }], rows: [] }] } };
@@ -393,7 +422,9 @@ it.each([
   };
   const decide = vi.fn().mockResolvedValue(true);
   render(<ChatMessages {...input} pendingQuestions={[item]} onDecideQuestion={decide} />);
-  expect(screen.getByText(question)).toBeTruthy();
+  const code = screen.getByText('read', { selector: 'code' });
+  expect(code.closest('.workspace-question-text')?.textContent).toBe(question.replaceAll('`', ''));
+  expect(screen.queryByRole('textbox', { name: 'questions.text' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: options[1] }));
   fireEvent.click(screen.getByRole('button', { name: 'questions.submit' }));
   expect(decide).toHaveBeenCalledWith('repeat', { action: 'ANSWER', values: [options[1]], text: undefined, expectedVersion: 1 });

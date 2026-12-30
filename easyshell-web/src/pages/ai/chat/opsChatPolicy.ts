@@ -1,0 +1,31 @@
+import { createContext, useCallback } from 'react';
+import { getOpsIncidentPolicy, type OpsApprovalSettings, type OpsConfigurationSession } from '../../../api/aiOps';
+import { getSessionEpoch } from '../../../api/request';
+import { useOpsResource } from '../../../hooks/useOpsResource';
+import { usePlanApprovalSave } from '../usePlanApprovalSave';
+
+type Policy = ReturnType<typeof usePlanApprovalSave> & {
+  sessionId: string;
+  planId: number;
+  settings: OpsApprovalSettings;
+};
+
+export const OpsChatPolicy = createContext<Policy | undefined>(undefined);
+
+export function useOpsChatPolicy(sessionId: string | null, incident: boolean, epoch: number, disabled: boolean,
+  setup: { context?: OpsConfigurationSession; error: boolean; reload: () => void }) {
+  const load = useCallback(() => {
+    if (!sessionId || getSessionEpoch() !== epoch) throw new Error('Session changed');
+    return getOpsIncidentPolicy(sessionId);
+  }, [sessionId, epoch]);
+  const policy = useOpsResource(load, 5000, !!sessionId && incident);
+  const data = incident ? (policy.data?.sessionId === sessionId ? policy.data : undefined)
+    : setup.context?.configuration.sessionId === sessionId && !setup.context.planDeleted ? setup.context : undefined;
+  const resource = incident ? policy : setup;
+  const plan = sessionId && data?.approvals ? {
+    sessionId, planId: data.planId, settings: data.approvals, reload: resource.reload,
+    disabled: disabled || resource.error || (incident && policy.refreshing),
+  } : undefined;
+  const action = usePlanApprovalSave(plan);
+  return { current: plan && { ...plan, ...action }, retry: incident && policy.error ? policy.reload : undefined };
+}

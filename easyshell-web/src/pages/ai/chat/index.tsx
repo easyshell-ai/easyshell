@@ -55,7 +55,8 @@ import { useRouteTarget } from './useRouteTarget';
 import { useChatResumeSignals } from './useChatResumeSignals';
 import { useOpsSetupChat } from './useOpsSetupChat';
 import OpsCollectorProgress from './OpsCollectorProgress';
-import OpsAutoApproval from '../OpsAutoApproval';
+import { OpsApprovalField } from '../OpsAutoApproval';
+import { OpsChatPolicy, useOpsChatPolicy } from './opsChatPolicy';
 import { setupErrorKey } from '../opsPlanActions';
 import { opsPlanPath, opsPlansPath, readOpsPlanReturn } from '../../../router/paths';
 import ChatQueueStrip from './ChatQueueStrip';
@@ -1012,6 +1013,9 @@ const AiChat: React.FC = () => {
     || !chat.inputValue.trim() || hasResourceDirective(chat.inputValue));
   const reloadHistory = chat.reloadCurrentSessionHistory;
   const setupIsCurrent = !!opsSetup.sessionId && opsSetup.sessionId === chat.currentSessionId;
+  const { current: chatPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
+    !investigation && opsSession === 'INCIDENT', renderEpoch,
+    !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup);
   const setupWaiting = opsSetup.status === 'WAITING' || (setupIsCurrent && setupLocked && !setupFailed && (
     currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
     || chatSnapshot.questions.some(item => !item.sessionId || item.sessionId === opsSetup.sessionId)
@@ -1499,6 +1503,7 @@ const AiChat: React.FC = () => {
     </header>
   );
   return (
+    <OpsChatPolicy.Provider value={chatPolicy}>
     <div className="ai-chat-container" style={{
       '--workspace-info-width': `${details.width}px`,
     } as React.CSSProperties}>
@@ -1510,15 +1515,9 @@ const AiChat: React.FC = () => {
       </Modal>
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
         {slots?.header ? createPortal(conversationHeader, slots.header) : conversationHeader}
-        {(setupWaiting || setupStarting || (setupIsCurrent && setupPlan?.approvals && !setupPlan.planDeleted))
+        {(setupWaiting || setupStarting)
           && <Alert showIcon type="info" className="workspace-ops-setup-notice"
-          title={<div className="workspace-ops-setup-line">
-            <span>{t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)}</span>
-            {setupIsCurrent && setupPlan?.approvals && !setupPlan.planDeleted && <OpsAutoApproval
-              key={`${renderEpoch}:${setupPlan.planId}`} planId={setupPlan.planId} settings={setupPlan.approvals}
-              disabled={!verifiedSession || opsSetup.error || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId}
-              reload={opsSetup.reload} />}
-          </div>} />}
+          title={t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)} />}
         {pendingObjective && <div className="workspace-ops-setup-notice workspace-ops-objective">
           <strong>{t('aiOps.planView.userGoal')}</strong>
           <p>{maskChatSecrets(pendingObjective)}</p>
@@ -1790,6 +1789,8 @@ const AiChat: React.FC = () => {
             </div>
           ))}
           <ChatInput
+          planApproval={chatPolicy && <OpsApprovalField inline composer key={`${renderEpoch}:${chatPolicy.sessionId}`}
+            value={chatPolicy.settings.levels} disabled={chatPolicy.disabled} onChange={chatPolicy.save} />}
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
             if (!canSend() || chat.loading || chat.isStreaming) return;
@@ -1816,7 +1817,7 @@ const AiChat: React.FC = () => {
           autoApprove={autoApproveReady ? autoApprove : undefined}
           onAutoApproveChange={autoApproveReady ? approvals.setPolicy : undefined}
           autoApproveSaving={autoApproveSaving || (!chat.currentSessionId && waitingForDraft)}
-          retryApprovalLoad={approvals.failed ? reloadPolicy : undefined}
+          retryApprovalLoad={retryPlanPolicy ?? (approvals.failed ? reloadPolicy : undefined)}
           approvalSessionId={policyAvailable ? chat.currentSessionId : null}
           enableTools={chat.enableTools}
           chatView={chat.chatView}
@@ -1955,6 +1956,7 @@ const AiChat: React.FC = () => {
         {invalidReferenceEdit && <div role="alert">{t('workspace.composer.unavailableSelection')}</div>}
       </Modal>
     </div>
+    </OpsChatPolicy.Provider>
   );
 };
 

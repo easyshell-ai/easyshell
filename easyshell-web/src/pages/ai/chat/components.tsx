@@ -582,26 +582,28 @@ export const ApprovalCard: React.FC<{
       expiresAt={approval.expiresAt} riskLevel={risk} loading={loading} onApprove={onApprove} onReject={onReject} />
   </div>;
   return (
-    <div className={opsApproval ? 'ops-approval-card' : undefined} style={{
+    <div className={opsApproval ? 'ops-approval-card workspace-script-approval' : 'workspace-script-approval'} style={{
       border: `1px solid ${token.colorWarningBorder}`,
       borderRadius: 8,
-      padding: 12,
-      marginBottom: 12,
       background: token.colorWarningBg,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+      <div className="workspace-script-approval-body">
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 18 }} />
-        <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
+        <span style={{ fontWeight: 600, fontSize: 15, color: token.colorText }}>
+          {t(approval.source === 'ai_auto' && approval.opsSession === 'INCIDENT'
+            ? 'aiOps.incidentScript' : 'components.approval.needConfirm')}
+        </span>
         {riskMeta && (
           <Tag color={riskMeta.color} style={{ margin: 0, marginInlineStart: 'auto', fontSize: 12 }}>
             {t(riskMeta.text)}
           </Tag>
         )}
       </div>
-      <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
+      <div style={{ color: token.colorTextSecondary }}>
         {maskChatSecrets(approval.description || '')}
       </div>
-      <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+      <div style={{ color: token.colorTextSecondary, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
         <span>
           {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
         </span>
@@ -623,12 +625,11 @@ export const ApprovalCard: React.FC<{
             {formatShellStatus(approval.taskState, t)}
           </Tag>
         )}
+        {approval.expiresAt && <span>{t('workspace.confirmationExpiry')}: <time dateTime={approval.expiresAt}>
+          {approval.expiresAt}</time></span>}
       </div>
-      {approval.expiresAt && <div style={{ marginBottom: 8, fontSize: 13 }}>
-        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>
-      </div>}
-      <div style={{ marginBottom: 10 }}>
-        <ApprovalScriptDetails taskId={approval.taskId} />
+      <ApprovalScriptDetails taskId={approval.taskId} />
+      {canAlwaysApprove && <div style={{ color: token.colorTextSecondary }}>{t('aiOps.alwaysAllowHint')}</div>}
       </div>
       <div className={opsApproval ? 'ops-chat-actions' : undefined} style={opsApproval ? undefined : { display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         <Button
@@ -644,8 +645,7 @@ export const ApprovalCard: React.FC<{
         >
           {t(opsApproval ? 'aiOps.allowOnce' : 'components.approval.confirmExecute')}
         </Button>
-        {opsApproval && <OpsApprovalExtras loading={loading} taskId={approval.taskId}
-          inquirySession={approval.opsSession === 'INCIDENT' ? approval.sessionId : null}
+        {opsApproval && confirmable && <OpsApprovalExtras key={approval.taskId} approval={approval} loading={loading}
           reviewScript={onReady => <ApprovalScriptDetails taskId={approval.taskId} initiallyOpen onReady={onReady} />}
           onAlwaysApprove={canAlwaysApprove ? () => canAlwaysApprove(approval.taskId) : undefined} />}
         <Button
@@ -657,7 +657,6 @@ export const ApprovalCard: React.FC<{
           {t('components.approval.cancelExecute')}
         </Button>
       </div>
-      {canAlwaysApprove && <div style={{ marginTop: 8, fontSize: 12, color: token.colorTextSecondary }}>{t('aiOps.alwaysAllowHint')}</div>}
     </div>
   );
 };

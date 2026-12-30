@@ -108,6 +108,7 @@ export interface ActiveStreamState {
   recovering?: boolean;
   runIssue?: RunIssue;
   reasoningActive?: boolean;
+  actualModel?: string;
   assistantMessageId?: number | null;
   persistedAssistantId?: number;
   sessionId: string;

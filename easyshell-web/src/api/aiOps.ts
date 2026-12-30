@@ -67,6 +67,16 @@ export interface OpsApprovalSettings {
   levels: AutoApproveLevel[];
 }
 
+export interface OpsIncidentPolicy {
+  sessionId: string;
+  planId: number;
+  approvals?: OpsApprovalSettings | null;
+}
+
+export function getOpsIncidentPolicy(sessionId: string): Promise<ApiResponse<OpsIncidentPolicy>> {
+  return request.get(`${root}/sessions/${encodeURIComponent(sessionId)}/plan-approval`);
+}
+
 export function saveOpsApprovals(id: number, settings: OpsApprovalSettings): Promise<ApiResponse<OpsApprovalSettings>> {
   return request.put(`${planPath(id)}/auto-approve`, settings);
 }
@@ -406,36 +416,3 @@ export function isOpsApproval(approval: { opsSession?: OpsSession | null; source
 }
 
 export const isCollectorApproval = (approval: { source?: string | null }) => approval.source === 'ai_ops_collector';
-
-export interface OpsInquiry {
-  id: number;
-  taskId?: string;
-  question: string;
-  answer: string;
-  createdAt: string;
-}
-
-export interface OpsInquirySnapshot {
-  taskId: string;
-  binding: string;
-  revision: string;
-  replies: OpsInquiry[];
-  state: 'READY' | 'RUNNING' | 'COMPLETED' | 'UNKNOWN' | 'FAILED';
-  replyId?: number | null;
-}
-
-const inquiryPath = (sessionId: string) => `${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`;
-
-export function listOpsInquiries(sessionId: string, taskId: string, signal: AbortSignal, key?: string): Promise<ApiResponse<OpsInquirySnapshot>> {
-  return request.get(inquiryPath(sessionId), {
-    params: { taskId }, signal, reject4xxEnvelope: true,
-    headers: { 'Cache-Control': 'no-store', ...(key && { 'Idempotency-Key': key }) },
-  });
-}
-
-export function askAboutOpsApproval(sessionId: string, input: { taskId: string; question: string; revision: string },
-                                    key: string, signal: AbortSignal): Promise<ApiResponse<OpsInquirySnapshot>> {
-  return request.post(inquiryPath(sessionId), input, {
-    headers: { 'Idempotency-Key': key }, signal, reject4xxEnvelope: true, timeout: 120_000,
-  });
-}

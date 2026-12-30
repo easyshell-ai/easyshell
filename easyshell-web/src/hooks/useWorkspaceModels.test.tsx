@@ -33,11 +33,22 @@ describe('workspace model configuration', () => {
     expect(result.current.status).toBe('loading');
     await act(async () => {});
     expect(result.current.status).toBe('ready');
+    expect(result.current.systemDefault).toEqual({ provider: 'openai', model: 'configured-private-model', automatic: false });
     expect(result.current.groups).toEqual([{ provider: 'openai', models: [
       { provider: 'openai', model: 'configured-private-model', label: 'configured-private-model' },
       { provider: 'openai', model: 'connected-model', label: 'Connected model' },
     ] }]);
     expect(mocks.models).toHaveBeenCalledExactlyOnceWith('openai');
+  });
+
+  it('does not substitute a discovered option for an unavailable legacy default', async () => {
+    mocks.models.mockResolvedValue({ code: 200, data: [
+      { id: 'configured-private-model', capabilities: { chat: false } }, { id: 'another', name: 'Another' },
+    ] });
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current.groups[0].models.map(option => option.model)).toEqual(['another']);
+    expect(result.current.systemDefault).toBeUndefined();
   });
 
   it('adds catalog connections as independent provider groups', async () => {

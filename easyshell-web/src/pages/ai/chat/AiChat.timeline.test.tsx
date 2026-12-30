@@ -1448,12 +1448,16 @@ it('times the stable restored history, live question and committed decision thro
   await act(() => vi.advanceTimersByTimeAsync(48));
   expect(screen.getByText(ask.question)).toBeTruthy();
   expect(measure.mock.calls[1]).toEqual(['easyshell.chat.question.stream.pending', { start: 48 }]);
-  const question = { ...ask, state: 'ANSWERED', version: 2, answerValues: ask.options };
-  vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { question } });
+  const question = { ...ask, state: 'ANSWERED', version: 2, answerValues: ask.options, answerText: 'custom destination' };
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { question } });
   reads[path] = { approvals: [], questions: [], history: [...history, { ...question }] };
   fireEvent.click(screen.getByRole('button', { name: 'private-option' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'questions.text' }), { target: { value: question.answerText } });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'questions.submit' })); });
-  expect(screen.getByText('private-option').closest('.workspace-question-history-card')).toBeTruthy();
+  expect(post).toHaveBeenCalledWith(`/v1/ai/chat/questions/${ask.id}/answer`, {
+    action: 'ANSWER', values: ask.options, text: question.answerText, expectedVersion: ask.version,
+  });
+  expect(screen.getByText('private-option · custom destination').closest('.workspace-question-history-card')).toBeTruthy();
   expect(measure).toHaveBeenCalledTimes(2);
   await act(() => vi.advanceTimersByTimeAsync(3500));
   expect(measure.mock.calls.slice(2)).toEqual([['easyshell.chat.question.decision.ready', { start: 144 }]]);

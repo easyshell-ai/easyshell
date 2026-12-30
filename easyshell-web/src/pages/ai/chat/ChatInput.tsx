@@ -110,6 +110,7 @@ interface ChatInputProps {
   reasoningEffort?: ReasoningEffort;
   onReasoningEffortChange?: (val: ReasoningEffort) => void;
   autoApprove?: AutoApprovePolicy;
+  planApproval?: React.ReactNode;
   onAutoApproveChange?: (next: AutoApprovePolicy) => void;
   autoApproveSaving?: boolean;
   retryApprovalLoad?: () => void;
@@ -153,7 +154,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
   chatView = 0, connectorDisabled = false, connectorId, connectorQueryIds, onConnectorChange,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
-  autoApprove, onAutoApproveChange, autoApproveSaving, retryApprovalLoad, approvalSessionId,
+  autoApprove, onAutoApproveChange, autoApproveSaving, retryApprovalLoad, approvalSessionId, planApproval,
   inputValue, enableTools, loading, readOnly = false, isStreaming, canStop = isStreaming,
   deliveryPending = false, sendBlocked = false, steerBlocked = false, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
@@ -726,6 +727,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 onModelChange(nextModel);
               }}
             />
+            {planApproval}
             {retryApprovalLoad && <Tooltip title={approvalCopy.failed}>
               <Button type="text" size="small" onClick={retryApprovalLoad} icon={<SafetyCertificateOutlined />}
                 aria-label={`${t('workspace.autoApprove.title')} · ${t('common.retry')}`}>{t('common.retry')}</Button>

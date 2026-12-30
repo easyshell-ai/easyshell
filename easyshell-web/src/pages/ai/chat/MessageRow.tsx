@@ -192,6 +192,13 @@ export interface MessageRowProps {
   pendingLabel?: string;
 }
 
+export function AssistantLabel({ color, actualModel }: { color: string; actualModel?: string | null }) {
+  const model = typeof actualModel === 'string' ? maskChatSecrets(actualModel.trim()) : '';
+  return <div className="workspace-message-label" style={{ color }}>
+    EasyShell{model && <> · <bdi style={{ overflowWrap: 'anywhere' }}>{model}</bdi></>}
+  </div>;
+}
+
 const MessageRow: React.FC<MessageRowProps> = ({
   message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, shellInvocationsById, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
@@ -264,7 +271,8 @@ const MessageRow: React.FC<MessageRowProps> = ({
         {actions}
       </article>
     : <article className="workspace-message workspace-assistant-message">
-        <div className="workspace-message-label" style={{ color: labelColor }}>EasyShell</div>
+        <AssistantLabel color={labelColor} actualModel={message.role === 'assistant' && isOwnChatMessage(message, currentSessionId)
+          ? message.actualModel : undefined} />
         <div className="workspace-message-body">
           {storedSegments
             ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions}

@@ -1,7 +1,9 @@
 import React, { useState, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
-import type { PluggableList } from 'unified';
+import type { PluggableList, Plugin } from 'unified';
+import type { Root } from 'mdast';
+import { visit } from 'unist-util-visit';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { useTranslation } from 'react-i18next';
@@ -91,6 +93,51 @@ const markdownComponents: Components = {
   p: ({ children }) => <p style={{ margin: '3px 0' }}>{children}</p>,
 };
 
+// GFM splits cells before parsing inline code, then drops cells past the header width.
+// Parse a suspect row as a paragraph to let Markdown identify matching backtick runs.
+const tableCodePipes: Plugin<[], Root> = function () {
+  const escapeRow = (row: string) => {
+    if (!row.includes('`') || !row.includes('|')) return row;
+    const line = `x ${row}`;
+    let result = '';
+    let cursor = 0;
+    visit(this.parse(line) as Root, 'inlineCode', code => {
+      const start = code.position?.start.offset;
+      const end = code.position?.end.offset;
+      if (start == null || end == null || !code.value.includes('|')) return;
+      const escaped = line.slice(start, end).replace(/(?<!\\)(?:\\\\)*\|/g, match => `\\${match}`);
+      result += line.slice(cursor, start) + escaped;
+      cursor = end;
+    });
+    return cursor ? (result + line.slice(cursor)).slice(2) : row;
+  };
+
+  return (tree, file) => {
+    const source = String(file);
+    if (!source.includes('`') || !source.includes('|')) return;
+    let result = '';
+    let cursor = 0;
+    visit(tree, ['tableRow', 'paragraph'], node => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start == null || end == null) return;
+      const raw = source.slice(start, end);
+      if (node.type === 'paragraph') {
+        // A pipe in the header can prevent recognition of the entire table.
+        const delimiter = raw.split(/\r\n?|\n/, 2)[1];
+        if (!delimiter?.includes('|') || !/^[ \t:|-]+$/.test(delimiter)) return;
+      } else if (node.type === 'tableRow' && !node.children.some(cell =>
+        cell.children.some(child => child.type === 'text' && child.value.includes('`')))) return;
+      const fixed = node.type === 'tableRow' ? escapeRow(raw) : raw.replace(/[^\r\n]+/g, escapeRow);
+      if (fixed === raw) return;
+      if (node.type === 'paragraph' && (this.parse(fixed) as Root).children[0]?.type !== 'table') return;
+      result += source.slice(cursor, start) + fixed;
+      cursor = end;
+    });
+    if (cursor) return this.parse(result + source.slice(cursor)) as Root;
+  };
+};
+
 const defaultPlugins = [remarkGfm];
 const highlightPlugins = [rehypeHighlight];
 const noHighlightPlugins: [] = [];
@@ -99,7 +146,7 @@ const noImages = ['img'];
 const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight, hideImages, remarkPlugins = defaultPlugins }) => (
   <div className="markdown-container" style={{ userSelect: 'text', cursor: 'text' }}>
     <ReactMarkdown
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={[tableCodePipes, ...remarkPlugins]}
       rehypePlugins={deferHighlight ? noHighlightPlugins : highlightPlugins}
       disallowedElements={hideImages ? noImages : undefined}
       components={markdownComponents}

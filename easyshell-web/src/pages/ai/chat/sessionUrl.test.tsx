@@ -56,6 +56,7 @@ vi.mock('../../../api/request', () => ({
   default: {
     get: (url: string) => {
       if (url.includes('/ops/configurations/')) return state.opsSetup(url);
+      if (url.endsWith('/plan-approval')) return state.opsSetup(url);
       if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [], version: 0 } });
       if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
       if (url.includes('/ai/usage')) return Promise.resolve({ code: 200, data: { totals: { complete: false, knownInputTokens: 0, knownOutputTokens: 0, inputTokens: null, outputTokens: null }, own: null, descendants: null, items: [] } });
@@ -139,11 +140,13 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(22, 'THROUGH')}>Branch through</button>
 </> }));
 vi.mock('./ChatInput', () => ({ default: (props: {
+  planApproval?: React.ReactNode;
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
   inputValue: string; readOnly: boolean;
   onEnableToolsChange: (enabled: boolean) => void;
   onKeyDown: React.KeyboardEventHandler<HTMLInputElement>; onSelectedTargetIdsChange: (ids: string[]) => void;
 }) => <>
+  {props.planApproval}
   <output data-testid="targets">{props.selectedTargetIds.join(',')}</output>
   <output data-testid="composer-value">{props.inputValue}</output>
   <output data-testid="scope-locked">{String(props.resourceScopeLocked)}</output>
@@ -233,6 +236,25 @@ it('opens the configuring plan immediately and attaches its server-started run w
   await waitFor(() => expect(state.reloadContext).toHaveBeenCalledExactlyOnceWith(true), { timeout: 4000 });
   expect(state.newChat).not.toHaveBeenCalled();
   expect(state.send).not.toHaveBeenCalled();
+});
+
+it('uses the incident session owner and revision for the composer policy instead of the return link', async () => {
+  state.opsSession = 'INCIDENT';
+  state.opsSetup.mockResolvedValue({ code: 200, data: {
+    sessionId: 'opaque-incident', planId: 14, approvals: { version: 2, approvalRevision: 5, levels: ['LOW', 'MEDIUM'] },
+  } });
+  state.saveOpsApprovals.mockResolvedValue({ code: 200 });
+  mount('/ai/chat?session=opaque-incident&returnPlan=999');
+  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect(state.opsSetup).toHaveBeenCalledWith('/v1/ai/ops/sessions/opaque-incident/plan-approval');
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+  expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/14/auto-approve',
+    { version: 2, approvalRevision: 5, levels: [] });
+  expect(state.approve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Session beta'));
+  await waitFor(() => expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull());
 });
 
 it('keeps configuration waiting for its original decision instead of starting a new message', async () => {

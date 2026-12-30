@@ -216,7 +216,12 @@
 .workspace-conversation-header { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 24px; flex-shrink: 0; }
 .workspace-ops-plan-link { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .workspace-ops-setup-notice { flex-shrink: 0; margin: 12px 16px 0; }
-.workspace-ops-setup-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.workspace-composer-options .ops-approval-control { margin-inline-start: 0; gap: 4px; }
+.workspace-composer-options .ops-approval-control .ant-btn { min-inline-size: 0; }
+.workspace-composer-options:has(.ops-approval-control) { flex-wrap: wrap; overflow: visible; }
+.workspace-composer-options .ops-approval-control .ops-approval-compact { width: 42px; height: 42px; padding: 0; }
+.workspace-composer-options .ops-approval-compact .anticon { color: var(--es-color-text-secondary); font-size: 18px; }
+.workspace-composer-options .ops-approval-compact[aria-pressed='true'] .anticon { color: var(--es-color-primary-text); }
 .workspace-ops-objective p { margin: 4px 0 0; max-height: 6rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .workspace-collector-progress {
   border-top: 1px solid var(--es-color-border-secondary);
@@ -525,6 +530,50 @@
 .workspace-approval-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .workspace-shell-approval-dock { flex: 0 0 auto; max-height: min(30vh, 260px); }
 .workspace-shell-approval-dock:has(.ops-collector-card) { max-height: min(44dvh, 360px); }
+.workspace-shell-approval-dock:has(.workspace-script-approval) {
+  --approval-height: min(44dvh, 350px);
+  max-height: var(--approval-height);
+}
+.workspace-script-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  max-height: calc(var(--approval-height, 80dvh) - 8px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.workspace-script-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 14px;
+}
+.workspace-script-approval-body > * { flex-shrink: 0; }
+.workspace-script-approval .ops-chat-actions { flex-shrink: 0; }
+.workspace-script-approval .ops-chat-actions .ant-btn {
+  white-space: normal;
+  height: auto;
+  min-height: 38px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .workspace-script-approval .ops-chat-actions .ant-btn { min-height: 44px; padding-inline: 6px; }
+  .workspace-script-approval .ops-chat-actions .ant-btn:nth-child(2):not(:last-child) { order: 1; flex-basis: 100%; }
+}
+@media (max-height: 510px) {
+  .ai-chat-main:has(.workspace-shell-approval-dock) .workspace-composer > :not(.workspace-composer-toolbar),
+  .ai-chat-main:has(.workspace-shell-approval-dock) .workspace-composer-toolbar > :not(.workspace-composer-options),
+  .ai-chat-main:has(.workspace-shell-approval-dock) .workspace-composer-options > :not(.ops-approval-control),
+  .ai-chat-main:has(.workspace-shell-approval-dock) .ai-chat-input-wrapper:not(:has(.ops-approval-control)) { display: none; }
+  .ai-chat-main:has(.workspace-shell-approval-dock) .workspace-composer { padding: 0 8px; }
+  .ai-chat-main:has(.workspace-shell-approval-dock) .workspace-composer-toolbar { padding: 0; }
+  .workspace-shell-approval-dock:has(.workspace-script-approval) { --approval-height: max(138px, 39dvh); }
+  .workspace-script-approval { padding: 6px 8px; gap: 4px; }
+}
 @media (max-width: 600px) { .workspace-approval-dock { max-width: none; padding-inline: 12px; } }
 
 /* Shell execution section disclosure. */
@@ -544,7 +593,8 @@
 .workspace-question-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--es-color-text); }
 .workspace-question-text { font-size: 0.9rem; line-height: 1.55; margin-bottom: 8px; overflow-wrap: anywhere; color: var(--es-color-text-secondary); }
 .workspace-question-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.workspace-question-option { border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text-secondary); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.workspace-question-option { max-width: 100%; overflow-wrap: anywhere; text-align: start; border: 1px solid var(--es-color-border); background: transparent; color: var(--es-color-text-secondary); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.workspace-question-option:disabled { cursor: not-allowed; }
 .workspace-question-option.is-selected { border-color: var(--es-color-primary); background: var(--es-color-primary-bg, var(--es-color-fill-tertiary)); color: var(--es-color-text); }
 .workspace-question-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .workspace-skill-approval {
@@ -857,6 +907,8 @@
 .workspace-question-history-card { border: 1px solid var(--es-color-border-secondary); border-radius: 10px; padding: 8px 10px; background: var(--es-color-fill-quaternary, rgba(0,0,0,.018)); font-size: 0.82rem; }
 .workspace-question-history-q, .workspace-question-history-a { display: flex; align-items: flex-start; gap: 7px; overflow-wrap: anywhere; }
 .workspace-question-history-q { color: var(--es-color-text-secondary); }
+.workspace-question-history-q > .markdown-container { min-width: 0; }
+.workspace-question-history-a > span:not(.anticon, .ant-tag) { white-space: pre-wrap; }
 .workspace-question-history-a { margin-top: 4px; color: var(--es-color-text); }
 .workspace-question-history-q .anticon, .workspace-question-history-a .anticon { margin-top: 3px; flex-shrink: 0; }
 .workspace-question-history-a .ant-tag { margin-inline-start: auto; flex-shrink: 0; }

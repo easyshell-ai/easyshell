@@ -89,7 +89,8 @@
 .ops-approval-control .ant-btn .anticon { font-size: 11px; color: var(--es-color-text-tertiary); }
 .ops-approval-options { display: grid; gap: 8px; }
 .ant-popover .ops-approval-options { width: min(308px, calc(100vw - 56px)); }
-.ops-approval-options p { margin: 0; font-size: var(--es-font-size-sm); color: var(--es-color-text-secondary); }
+.ops-approval-options p { margin: 0; font-size: 14px; color: var(--es-color-text-secondary); }
+.workspace-composer-sheet .ops-approval-options .ant-checkbox-wrapper { min-height: 44px; align-items: center; }
 .ops-approval-options .ant-checkbox-group { gap: 4px 12px; }
 .ops-script-source .ant-form-item-control-input-content { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .ops-script-source .ops-raw pre { max-block-size: 240px; overflow: auto; }
@@ -992,25 +993,9 @@
   overflow-wrap: anywhere;
 }
 
-.ops-inquiry-answer {
-  margin-block-end: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.ops-approval-card,
-.ops-inquiry-reply {
+.ops-approval-card {
   min-inline-size: 0;
   overflow-wrap: anywhere;
-}
-
-.ops-inquiry-reply {
-  display: grid;
-  gap: 8px;
-  margin-block-end: 8px;
-  padding: 12px;
-  border: 1px solid var(--es-color-border-secondary);
-  border-radius: var(--es-border-radius);
 }
 
 .ops-rule-panel .ant-collapse-title {
