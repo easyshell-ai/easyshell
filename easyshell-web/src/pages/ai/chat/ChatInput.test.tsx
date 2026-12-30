@@ -609,6 +609,28 @@ describe('configured model composer', () => {
     expect(callbacks.onModelChange).toHaveBeenLastCalledWith('');
   });
 
+  it('keeps one approval trigger across scopes and closes the previous consent before editing the next', async () => {
+    const onChange = vi.fn();
+    const policy = { enabled: true, levels: ['LOW', 'MEDIUM', 'HIGH'], mode: 'backend' } as const;
+    const shared = { policy: { ...policy, levels: [...policy.levels] }, onChange };
+    const view = render(<ChatInput {...props()} approval={shared} />);
+    const trigger = () => screen.getByRole('button', { name: 'workspace.autoApprove.title' });
+    const summary = trigger().textContent;
+    fireEvent.click(trigger());
+    expect(await screen.findByText('workspace.autoApprove.modePage')).toBeTruthy();
+    view.rerender(<ChatInput {...props()} approval={{ ...shared, sessionId: 'incident',
+      fixedScope: { label: 'Bound scope', hint: 'Server policy' } }} />);
+    expect(trigger().textContent).toBe(summary);
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(trigger());
+    expect(await screen.findByText('Server policy')).toBeTruthy();
+    expect(screen.queryByText('workspace.autoApprove.modePage')).toBeNull();
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('checkbox', { name: /workspace\.autoApprove\.risk\.high\.label/ }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ enabled: true, levels: ['LOW', 'MEDIUM'], mode: 'backend' });
+  });
+
   it('only edits external MCP consent in the selected existing chat, independent of command approval', async () => {
     const onChange = vi.fn();
     const path = '/v1/ai/auto-approve/external-mcp';
@@ -617,8 +639,8 @@ describe('configured model composer', () => {
     const owner = { epoch: getSessionEpoch(), userId: 1 };
     const composer = (id: string | null) => (
       <VerifiedSessionContext.Provider value={owner}>
-        <ChatInput {...props()} approvalSessionId={id} onAutoApproveChange={onChange}
-          autoApprove={{ enabled: false, levels: ['LOW'], mode: 'frontend' }} />
+        <ChatInput {...props()} approval={{ sessionId: id, onChange,
+          policy: { enabled: false, levels: ['LOW'], mode: 'frontend' } }} />
       </VerifiedSessionContext.Provider>
     );
     const { rerender } = render(composer(null));
@@ -647,8 +669,7 @@ describe('configured model composer', () => {
         {...props()}
         reasoningEffort=""
         onReasoningEffortChange={onEffort}
-        autoApprove={{ enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' }}
-        onAutoApproveChange={onAutoApprove}
+        approval={{ policy: { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' }, onChange: onAutoApprove }}
       />,
     );
     expect(screen.queryByRole('button', { name: 'workspace.displayMaskHint' })).toBeNull();

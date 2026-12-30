@@ -55,7 +55,6 @@ import { useRouteTarget } from './useRouteTarget';
 import { useChatResumeSignals } from './useChatResumeSignals';
 import { useOpsSetupChat } from './useOpsSetupChat';
 import OpsCollectorProgress from './OpsCollectorProgress';
-import { OpsApprovalField } from '../OpsAutoApproval';
 import { OpsChatPolicy, useOpsChatPolicy } from './opsChatPolicy';
 import { setupErrorKey } from '../opsPlanActions';
 import { opsPlanPath, opsPlansPath, readOpsPlanReturn } from '../../../router/paths';
@@ -788,7 +787,7 @@ const AiChat: React.FC = () => {
   const childReadOnly = !!currentSession?.parentSessionId;
   const passiveView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration || !!currentSession?.archivedAt
     || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
-  const { current: chatPolicy, loading: loadingPlanPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
+  const { current: chatPolicy, loading: loadingPlanPolicy, approval: planApproval } = useOpsChatPolicy(readableSessionId,
     !investigation && opsSession === 'INCIDENT', renderEpoch,
     !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup, visit);
   const policyAvailable = !passiveView && !opsSession && !opsSetup.sessionId && !resourceScopeLocked && !hasTargetQuery
@@ -1832,9 +1831,6 @@ const AiChat: React.FC = () => {
             </div>
           ))}
           <ChatInput
-          planApproval={chatPolicy && <OpsApprovalField inline composer key={`${renderEpoch}:${chatPolicy.sessionId}`}
-            value={chatPolicy.settings.levels} scriptLevels={chatPolicy.settings.incidentScriptLevels}
-            disabled={chatPolicy.disabled} onChange={chatPolicy.save} restore={chatPolicy.restore} />}
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
             if (!canSend() || chat.loading || chat.isStreaming) return;
@@ -1850,7 +1846,8 @@ const AiChat: React.FC = () => {
           onAgentChange={key => {
             if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
           }}
-           resourceScopeLocked={resourceScopeLocked || !!opsSetup.sessionId}
+          resourceScopeLocked={resourceScopeLocked || !!opsSetup.sessionId}
+          lockedTargetLabel={opsSetup.sessionId ? t('opsPlanForm.thisPlan') : undefined}
           resourceScopeLoading={admission.status === 'loading' && displayScope.status !== 'bound'}
             extensionsAllowed={!opsSession && !investigation && chat.activeWorkspaceClusterId == null
             && chat.targetSelectionMode === 'default'}
@@ -1858,11 +1855,11 @@ const AiChat: React.FC = () => {
           model={chat.model}
           reasoningEffort={chat.reasoningEffort}
           onReasoningEffortChange={chat.setReasoningEffort}
-          autoApprove={autoApproveReady ? autoApprove : undefined}
-          onAutoApproveChange={autoApproveReady ? approvals.setPolicy : undefined}
-          autoApproveSaving={autoApproveSaving || (!chat.currentSessionId && waitingForDraft)}
-          retryApprovalLoad={retryPlanPolicy ?? (approvals.failed ? reloadPolicy : undefined)}
-          approvalSessionId={policyAvailable ? chat.currentSessionId : null}
+          approval={planApproval ?? (policyAvailable ? {
+            sessionId: chat.currentSessionId, policy: autoApproveReady ? autoApprove : undefined,
+            onChange: approvals.setPolicy, saving: autoApproveSaving || (!chat.currentSessionId && waitingForDraft),
+            retry: approvals.failed ? reloadPolicy : undefined,
+          } : undefined)}
           enableTools={chat.enableTools}
           chatView={chat.chatView}
           connectorDisabled={connectorDisabled}

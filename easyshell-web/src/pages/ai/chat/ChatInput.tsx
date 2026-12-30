@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Alert, Input, Select, TreeSelect, Button, Tooltip, Dropdown, Segmented, Switch, Checkbox, Tag, Modal, theme, Space, Typography, Spin } from 'antd';
+import { Alert, Input, Select, TreeSelect, Button, Tooltip, Dropdown, Segmented, Tag, Modal, theme, Space, Typography, Spin } from 'antd';
 import type { RefSelectProps } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined, SearchOutlined, GlobalOutlined, FileSearchOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, PlusOutlined, ApiOutlined, BookOutlined, SearchOutlined, GlobalOutlined, FileSearchOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { CHAT_ATTACHMENT_ACCEPT, MAX_CHAT_ATTACHMENTS, type LibraryUpload, type PendingChatAttachment } from '../../../api/chatAttachments';
 import libraryLabels from '../../../i18n/attachmentLibrary.json';
-import approvalLabels from '../../../i18n/approvalScope.json';
 import { normalizeLanguage } from '../../../i18n/localeResources';
 import AttachmentLibrary from '../../../components/conversation/AttachmentLibrary';
 import type { AiChatAttachment } from '../../../types';
@@ -20,21 +19,15 @@ import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
 import { useMediaQuery, useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
-import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
+import ComposerApproval, { type ComposerApprovalProps } from './ComposerApproval';
 import { ComposerPopup, ComposerSheet, ComposerSheetOption } from './ComposerSheet';
 import ReferencePicker, { referencePickerLabels } from './ReferencePicker';
 import MobileTargetChooser from './MobileTargetChooser';
 import type { TreeNode } from './types';
-import { requestSettings } from '../../../utils/settingsNavigation';
 import {
   composeResourceDraft, hasResourceDirective, isReferenceValue, splitDraftResources, type ComposerResource, type ReferenceKind,
 } from '../../../utils/chatResources';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
-import {
-  ALL_AUTO_APPROVE_LEVELS,
-  type AutoApprovePolicy,
-  type AutoApproveRiskLevel,
-} from '../../../hooks/useAutoApprovePolicy';
 import './chat-workspace.css';
 
 const { TextArea } = Input;
@@ -84,9 +77,8 @@ function DesktopTargetChooser({ groups, ids, onChange, loading }: React.Componen
   />;
 }
 
-export type { AutoApprovePolicy, AutoApproveRiskLevel } from '../../../hooks/useAutoApprovePolicy';
-
 interface ChatInputProps {
+  approval?: ComposerApprovalProps;
   attachments?: PendingChatAttachment[];
   attachmentsUploading?: boolean;
   onAddAttachments?: (files: File[]) => void;
@@ -99,6 +91,7 @@ interface ChatInputProps {
   onExecutionModeChange?: (mode: 'PLAN' | 'BUILD') => void;
   resourceScopeLocked?: boolean;
   resourceScopeLoading?: boolean;
+  lockedTargetLabel?: string;
   extensionsAllowed?: boolean;
   chatView?: number;
   connectorDisabled?: boolean;
@@ -109,12 +102,6 @@ interface ChatInputProps {
   model: string;
   reasoningEffort?: ReasoningEffort;
   onReasoningEffortChange?: (val: ReasoningEffort) => void;
-  autoApprove?: AutoApprovePolicy;
-  planApproval?: React.ReactNode;
-  onAutoApproveChange?: (next: AutoApprovePolicy) => void;
-  autoApproveSaving?: boolean;
-  retryApprovalLoad?: () => void;
-  approvalSessionId?: string | null;
   enableTools: boolean;
   inputValue: string;
   loading: boolean;
@@ -151,10 +138,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
   attachments = [], attachmentsUploading = false, onAddAttachments, onReuseAttachments, onRemoveAttachment,
   agentKey, agentOptions, onAgentChange,
   executionMode = 'BUILD', onExecutionModeChange,
-  resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
+  resourceScopeLocked = false, resourceScopeLoading = false, lockedTargetLabel, extensionsAllowed = true,
   chatView = 0, connectorDisabled = false, connectorId, connectorQueryIds, onConnectorChange,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
-  autoApprove, onAutoApproveChange, autoApproveSaving, retryApprovalLoad, approvalSessionId, planApproval,
+  approval,
   inputValue, enableTools, loading, readOnly = false, isStreaming, canStop = isStreaming,
   deliveryPending = false, sendBlocked = false, steerBlocked = false, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
@@ -170,16 +157,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const sourceLabels = chatConnectorLabels(language);
   const referenceLabels = referencePickerLabels(language);
   const libraryTitle = libraryLabels[normalizeLanguage(language)].title;
-  const approvalCopy = approvalLabels[normalizeLanguage(language)];
   const sourceHintId = useId();
   const { isMobile: narrowScreen } = useResponsive();
   const shortTouchScreen = useMediaQuery('(pointer: coarse) and (max-height: 500px)');
   const isMobile = narrowScreen || shortTouchScreen;
   const [targetsOpen, setTargetsOpen] = useState(false);
-  const [approvalPopup, setApprovalPopup] = useState<string | null>(null);
-  const approvalKey = `${chatView}:${approvalSessionId ?? ''}`;
-  const autoApproveOpen = approvalPopup === approvalKey;
-  const setAutoApproveOpen = (open: boolean) => setApprovalPopup(open ? approvalKey : null);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [resourceMenuOpen, setResourceMenuOpen] = useState(false);
   const [picker, setPicker] = useState<{ kind: ResourceKind; view: number } | null>(null);
@@ -425,72 +407,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
   );
   const filteredResources = resourceOptions.filter(option => option.label.toLowerCase().includes(resourceSearch.trim().toLowerCase()));
   const noSources = resourcePicker === 'connector' && !resourcesLoading && !resourceOptions.length;
+  const targetLabel = resourceScopeLocked && lockedTargetLabel ? lockedTargetLabel
+    : t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length });
   const targetSummary = (
     <p className="workspace-targets-popover-note">
-      {t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
+      {targetLabel}
     </p>
   );
-
-  const riskLevelItems: Array<{ level: AutoApproveRiskLevel; label: string; short: string; desc: string; tagColor: string }> = [
-    {
-      level: 'LOW',
-      label: t('workspace.autoApprove.risk.low.label'),
-      short: t('workspace.autoApprove.risk.low.short'),
-      desc: t('workspace.autoApprove.risk.low.desc'),
-      tagColor: 'success',
-    },
-    {
-      level: 'MEDIUM',
-      label: t('workspace.autoApprove.risk.medium.label'),
-      short: t('workspace.autoApprove.risk.medium.short'),
-      desc: t('workspace.autoApprove.risk.medium.desc'),
-      tagColor: 'warning',
-    },
-    {
-      level: 'HIGH',
-      label: t('workspace.autoApprove.risk.high.label'),
-      short: t('workspace.autoApprove.risk.high.short'),
-      desc: t('workspace.autoApprove.risk.high.desc'),
-      tagColor: 'error',
-    },
-  ];
-
-  const autoApproveLevels = autoApprove?.levels ?? [];
-  const autoApproveTone = !autoApprove?.enabled || autoApproveLevels.length === 0
-    ? 'off'
-    : autoApproveLevels.includes('HIGH')
-      ? 'high'
-      : autoApproveLevels.includes('MEDIUM')
-        ? 'medium'
-        : 'low';
-  const autoApproveSummary = autoApprove?.enabled && autoApproveLevels.length > 0
-    ? `${t('workspace.autoApprove.summaryAuto')}·${autoApprove.mode === 'backend' ? t('workspace.autoApprove.modeServerShort') : t('workspace.autoApprove.modePageShort')}·${riskLevelItems.filter(i => autoApproveLevels.includes(i.level)).map(i => i.short).join('/')}`
-    : t('workspace.autoApprove.summaryManual');
-
-  const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
-    if (!onAutoApproveChange || !autoApprove) return;
-    const nextLevels = checked
-      ? ALL_AUTO_APPROVE_LEVELS.filter(item => item === level || autoApprove.levels.includes(item))
-      : autoApprove.levels.filter(item => item !== level);
-    onAutoApproveChange({ ...autoApprove, levels: nextLevels, enabled: nextLevels.length > 0 });
-  };
-
-  const requestModeChange = (mode: 'frontend' | 'backend') => {
-    if (!onAutoApproveChange || !autoApprove || mode === autoApprove.mode) return;
-    if (mode === 'frontend') {
-      onAutoApproveChange({ ...autoApprove, mode, enabled: autoApprove.enabled });
-      return;
-    }
-    Modal.confirm({
-      title: t('workspace.autoApprove.serverConfirmTitle'),
-      content: <>{approvalSessionId ? approvalCopy.chat : approvalCopy.draft}<p>{t('workspace.autoApprove.serverConfirmContent')}</p></>,
-      centered: isMobile,
-      okText: t('workspace.autoApprove.serverConfirmOk'),
-      cancelText: t('common.cancel'),
-      okButtonProps: { danger: true },
-      onOk: () => onAutoApproveChange({ ...autoApprove, mode: 'backend', enabled: true }),
-    });
-  };
 
   return (
     <div className="ai-chat-input-wrapper workspace-input" style={{ color: token.colorText }}>
@@ -668,7 +591,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 size="small" variant="borderless" popupMatchSelectWidth={false}
                 className="workspace-agent-select"
               />)}
-            {(!resourceScopeLocked || resourceScopeLoading) && (
+            {(!resourceScopeLocked || resourceScopeLoading || lockedTargetLabel) && (
               <ComposerPopup
                 mobile={isMobile}
                 title={t('workspace.chooseTargets')}
@@ -701,15 +624,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 <button
                   type="button"
                   className="workspace-codex-trigger workspace-scope-summary"
-                  aria-label={t('workspace.chooseTargets')}
+                  aria-label={resourceScopeLocked && lockedTargetLabel ? lockedTargetLabel : t('workspace.chooseTargets')}
                   aria-expanded={!resourceScopeLocked && targetsOpen}
                   disabled={resourceScopeLocked}
-                  title={t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
+                  title={targetLabel}
                 >
                   <ApartmentOutlined />
-                  <span className="workspace-scope-label">{targetSelectionMode === 'default'
-                    ? t(`workspace.targetScope.${defaultTargetScope}`)
-                    : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
+                  <span className="workspace-scope-label">{targetLabel}</span>
                   <DownOutlined className="workspace-codex-chevron" />
                 </button>
               </ComposerPopup>
@@ -727,105 +648,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 onModelChange(nextModel);
               }}
             />
-            {planApproval}
-            {retryApprovalLoad && <Tooltip title={approvalCopy.failed}>
-              <Button type="text" size="small" onClick={retryApprovalLoad} icon={<SafetyCertificateOutlined />}
-                aria-label={`${t('workspace.autoApprove.title')} · ${t('common.retry')}`}>{t('common.retry')}</Button>
-            </Tooltip>}
-            {autoApprove && onAutoApproveChange && (
-              <ComposerPopup
-                mobile={isMobile}
-                title={t('workspace.autoApprove.title')}
-                open={autoApproveOpen}
-                onOpenChange={setAutoApproveOpen}
-                content={
-                  <div className="workspace-auto-approve-popover">
-                    <div className="workspace-auto-approve-header">
-                      <span className="workspace-auto-approve-title">
-                         {!isMobile && <SafetyCertificateOutlined />}
-                         <span>{t(isMobile ? 'workspace.autoApprove.toggle' : 'workspace.autoApprove.title')} · {approvalCopy.chat}</span>
-                      </span>
-                      <Switch
-                        size="small"
-                        aria-label={t('workspace.autoApprove.toggle')}
-                        aria-description={approvalCopy.chat}
-                        checked={autoApprove.enabled}
-                        disabled={autoApproveSaving}
-                        loading={autoApproveSaving}
-                        onChange={enabled => onAutoApproveChange({ ...autoApprove, enabled })}
-                      />
-                    </div>
-                    <p className="workspace-auto-approve-hint">
-                      {!approvalSessionId && <>{approvalCopy.draft}{' '}</>}
-                      {autoApprove.mode === 'backend'
-                        ? t('workspace.autoApprove.hintServer')
-                        : t('workspace.autoApprove.hintPage')}
-                    </p>
-                    <Segmented
-                      block
-                      size="small"
-                      className="workspace-auto-approve-mode"
-                      value={autoApprove.mode}
-                      disabled={autoApproveSaving}
-                      onChange={value => requestModeChange(value as 'frontend' | 'backend')}
-                      options={[
-                        { value: 'frontend', label: t('workspace.autoApprove.modePage') },
-                        { value: 'backend', label: t('workspace.autoApprove.modeServer') },
-                      ]}
-                    />
-                    <div className={`workspace-auto-approve-levels${autoApprove.enabled ? '' : ' is-disabled'}`}>
-                      {riskLevelItems.map(item => (
-                        <label key={item.level} className="workspace-auto-approve-row">
-                          <Checkbox
-                            checked={autoApprove.levels.includes(item.level)}
-                            disabled={!autoApprove.enabled || autoApproveSaving}
-                            onChange={e => toggleRiskLevel(item.level, e.target.checked)}
-                          />
-                          <span className="workspace-auto-approve-row-text">
-                            <span className="workspace-auto-approve-row-head">
-                              <span>{item.label}</span>
-                               {!isMobile && <Tag color={item.tagColor} style={{ margin: 0, fontSize: 12, lineHeight: '20px', paddingInline: 6 }}>
-                                 {item.level}
-                               </Tag>}
-                            </span>
-                            <span className="workspace-auto-approve-row-desc">{item.desc}</span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                    {autoApproveOpen && approvalSessionId && extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD'
-                      && <McpAutoApprovalSwitch sessionId={approvalSessionId} />}
-                    <div className="workspace-auto-approve-footer">
-                      <span className="workspace-auto-approve-banned-note">
-                        {t('workspace.autoApprove.bannedNote')}
-                      </span>
-                      <Button
-                        type="link"
-                        size="small"
-                        icon={<SettingOutlined />}
-                        className="workspace-auto-approve-settings-btn"
-                         onClick={() => { setAutoApproveOpen(false); requestSettings('security'); }}
-                      >
-                        {t('workspace.autoApprove.openRiskSettings')}
-                      </Button>
-                    </div>
-                  </div>
-                }
-              >
-                <button
-                  type="button"
-                  className="workspace-codex-trigger workspace-auto-approve-trigger"
-                  aria-label={t('workspace.autoApprove.title')}
-                  aria-description={`${approvalCopy.chat} · ${autoApproveSummary}`}
-                  aria-expanded={autoApproveOpen}
-                  data-tone={autoApproveTone}
-                >
-                  <SafetyCertificateOutlined />
-                  <span>{autoApproveSummary}</span>
-                  <DownOutlined className="workspace-codex-chevron" />
-                </button>
-              </ComposerPopup>
-            )}
+            {approval && <ComposerApproval key={`${chatView}:${approval.sessionId ?? ''}`} {...approval} mobile={isMobile}
+              allowMcp={extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD'} />}
           </div>
           <div className="workspace-composer-actions">
             {isStreaming && !submitting && onFollowUpModeChange && (

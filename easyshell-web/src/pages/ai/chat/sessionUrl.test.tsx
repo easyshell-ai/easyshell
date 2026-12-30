@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import AiChat from './index';
+import ComposerApproval, { type ComposerApprovalProps } from './ComposerApproval';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
@@ -149,13 +150,13 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(22, 'THROUGH')}>Branch through</button>
 </> }));
 vi.mock('./ChatInput', () => ({ default: (props: {
-  planApproval?: React.ReactNode;
+  approval?: ComposerApprovalProps;
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
   inputValue: string; readOnly: boolean;
   onEnableToolsChange: (enabled: boolean) => void;
   onKeyDown: React.KeyboardEventHandler<HTMLInputElement>; onSelectedTargetIdsChange: (ids: string[]) => void;
 }) => <>
-  {props.planApproval}
+  {props.approval && <ComposerApproval key={props.approval.sessionId} {...props.approval} mobile={state.mobile} allowMcp={false} />}
   <output data-testid="targets">{props.selectedTargetIds.join(',')}</output>
   <output data-testid="composer-value">{props.inputValue}</output>
   <output data-testid="scope-locked">{String(props.resourceScopeLocked)}</output>
@@ -247,6 +248,14 @@ it('opens the configuring plan immediately and attaches its server-started run w
   expect(state.send).not.toHaveBeenCalled();
 });
 
+async function openApproval() {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const trigger = await screen.findByRole('button', { name: 'workspace.autoApprove.title' });
+  expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull();
+  fireEvent.click(trigger);
+  return screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+}
+
 it('uses the incident session owner and revision for the composer policy instead of the return link', async () => {
   state.opsSession = 'INCIDENT';
   state.opsSetup.mockResolvedValue({ code: 200, data: {
@@ -254,7 +263,7 @@ it('uses the incident session owner and revision for the composer policy instead
   } });
   state.saveOpsApprovals.mockResolvedValue({ code: 200 });
   mount('/ai/chat?session=opaque-incident&returnPlan=999');
-  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+  const toggle = await openApproval();
   expect(toggle.getAttribute('aria-checked')).toBe('true');
   expect(state.opsSetup).toHaveBeenCalledWith('/v1/ai/ops/sessions/opaque-incident/plan-approval');
   await waitFor(() => expect(toggle.disabled).toBe(false));
@@ -314,7 +323,6 @@ it('gives a matching plan script a bounded decision window without delaying unco
 });
 
 it('restores the previous script scope after cycling an older plan and allows explicit extension', async () => {
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   state.opsSession = 'INCIDENT';
   const sessionId = 'legacy-incident';
   const policy = (approvalRevision: number, levels: string[]) => ({ code: 200, data: {
@@ -323,7 +331,7 @@ it('restores the previous script scope after cycling an older plan and allows ex
   state.opsSetup.mockResolvedValue(policy(5, ['HIGH']));
   state.saveOpsApprovals.mockResolvedValue({ code: 200, data: policy(6, []).data.approvals });
   mount(`/ai/chat?session=${sessionId}`);
-  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+  const toggle = await openApproval();
   const ready = (checked: boolean) => waitFor(() => {
     expect(toggle.disabled).toBe(false);
     expect(toggle.getAttribute('aria-checked')).toBe(String(checked));
@@ -338,7 +346,6 @@ it('restores the previous script scope after cycling an older plan and allows ex
   const path = '/v1/ai/ops/plans/14/auto-approve';
   expect(state.saveOpsApprovals).toHaveBeenLastCalledWith(path,
     { version: 2, approvalRevision: 6, levels: ['HIGH'], incidentScriptLevels: [] });
-  fireEvent.click(screen.getByRole('button', { name: /workspace\.autoApprove\.title/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'aiOps.includeScripts' }));
   expect(state.saveOpsApprovals).toHaveBeenLastCalledWith(path,
     { version: 2, approvalRevision: 7, levels: ['HIGH'], incidentScriptLevels: ['HIGH'] });
@@ -355,7 +362,7 @@ it('keeps configuration waiting for its original decision instead of starting a 
   } });
   mount(`/ai/chat?session=${sessionId}`);
   expect(await screen.findByText('aiOps.setupWaitingForDecision')).toBeTruthy();
-  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  fireEvent.click(await openApproval());
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
     { version: 3, approvalRevision: 7, levels: ['LOW', 'MEDIUM'], incidentScriptLevels: ['LOW', 'MEDIUM'] });
   expect(state.approve).not.toHaveBeenCalled();
@@ -380,7 +387,7 @@ it.each(['WAITING', 'CANCELLED', 'UNKNOWN'])('keeps the original %s setup withou
   expect(screen.getByTestId('session').textContent).toBe(sessionId);
   expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Composer' }).readOnly).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
-  expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'workspace.autoApprove.title' })).toBeNull();
   expect(state.send).not.toHaveBeenCalled();
 });
 
@@ -392,19 +399,18 @@ it('edits the actual plan after setup is complete and keeps unversioned or passi
     approvals: { version: 6, approvalRevision, levels: ['HIGH'] },
     configuration: { sessionId, status: 'COMPLETED', runId: 'done' },
   } });
-  const toggle = () => screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
   state.opsSetup.mockResolvedValue(setup());
   const first = mount(`/ai/chat?session=${sessionId}`);
-  expect((await toggle()).disabled).toBe(true);
+  expect((await openApproval()).disabled).toBe(true);
   first.unmount();
   state.opsSetup.mockResolvedValue(setup(13));
   const evidence = mount(`/ai/chat?session=${sessionId}&view=evidence`);
-  expect((await toggle()).disabled).toBe(true);
+  expect((await openApproval()).disabled).toBe(true);
   evidence.unmount();
   expect(state.saveOpsApprovals).not.toHaveBeenCalled();
   state.saveOpsApprovals.mockResolvedValue({ code: 200, data: { version: 6, approvalRevision: 14, levels: [] } });
   mount(`/ai/chat?session=${sessionId}&returnPlan=999`);
-  const current = await toggle();
+  const current = await openApproval();
   await waitFor(() => expect(current.disabled).toBe(false));
   fireEvent.click(current);
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',

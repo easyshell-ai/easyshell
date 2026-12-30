@@ -9,6 +9,19 @@ export type PlanPolicy = {
   planId: number; settings: OpsApprovalSettings; reload: () => void; disabled?: boolean;
 };
 
+export const DEFAULT_PLAN_LEVELS: AutoApproveLevel[] = ['LOW', 'MEDIUM'];
+
+export function usePlanApprovalScope(levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) {
+  const { t } = useTranslation();
+  const missing = scripts ? levels.filter(level => !scripts.includes(level)) : [];
+  const labels = (items: AutoApproveLevel[]) => items.map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`)).join(' / ');
+  return {
+    hint: t(missing.length ? 'aiOps.collectionRepairScope' : 'aiOps.approvalScope'),
+    scriptScope: missing.length ? `${t('aiOps.incidentScript')}: ${labels(scripts ?? []) || t('workspace.autoApprove.summaryManual')}` : undefined,
+    extend: missing.length ? t('aiOps.includeScripts', { levels: labels(missing) }) : undefined,
+  };
+}
+
 // Removing one risk must not extend an older collector/repair grant to scripts at another risk.
 export function nextScriptLevels(levels: AutoApproveLevel[], previous: AutoApproveLevel[] = [], scripts: AutoApproveLevel[] = []) {
   return levels.filter(level => !previous.includes(level) || scripts.includes(level));

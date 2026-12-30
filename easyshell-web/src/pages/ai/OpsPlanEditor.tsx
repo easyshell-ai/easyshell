@@ -30,7 +30,7 @@ import OpsFormField from './OpsFormField';
 import { draftChanged, useOpsDraft } from './ai-opsDraft';
 import { ModelSettingsControls } from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
-import { nextScriptLevels } from './usePlanApprovalSave';
+import { DEFAULT_PLAN_LEVELS, nextScriptLevels } from './usePlanApprovalSave';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
 import { planModel, useSimilarPlans } from './opsPlanSuggestions';
@@ -45,7 +45,7 @@ const defaults: OpsPlanInput = {
   probeIds: [],
   enabled: true,
   autoConfigure: true,
-  autoApproveLevels: ['LOW', 'MEDIUM'],
+  autoApproveLevels: DEFAULT_PLAN_LEVELS,
   notifyCompleted: false,
   notifyChannels: ['inapp'],
 };
