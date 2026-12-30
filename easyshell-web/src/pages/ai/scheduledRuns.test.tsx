@@ -166,7 +166,8 @@ it('keeps old diagnostics inert and shows only a structured inactive count or ov
   fireEvent.click(await screen.findByRole('button', { name: 'History' }));
   const history = await screen.findByRole('list', { name: 'History' });
   expect(within(history).getAllByText('Reason unavailable.')).toHaveLength(2);
-  expect(within(history).getByText(/inactive \(2 hosts\)/)).toBeTruthy();
+  const detail = i18n.t('security.invest.launch.clusterHostCount', { count: 2 });
+  expect(within(history).getByText(i18n.t('security.schedUx.reasons.TARGET_NOT_ACTIVE', { detail }))).toBeTruthy();
   expect(within(history).getByText(/previous scan of this schedule/)).toBeTruthy();
   expect(history.innerHTML).not.toMatch(/private|scan 41/);
   expect(within(history).queryByRole('link')).toBeNull();
