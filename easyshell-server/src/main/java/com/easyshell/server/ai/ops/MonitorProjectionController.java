@@ -36,8 +36,7 @@ public class MonitorProjectionController {
                         @RequestParam(required = false) Long subscriptionId,
                         @CurrentUser ActiveUser actor, @RequestParam Map<String, String> params) {
         return R.ok(projection.page(actor.id(), page, size,
-                new MonitorProjection.Filter(q, kind, status, rules, planId, probeId, triggerId, subscriptionId),
-                MonitorProjectionQueries.columns(params)));
+                new MonitorProjection.Filter(q, kind, status, rules, planId, probeId, triggerId, subscriptionId), params));
     }
 
     @GetMapping("/probes/{id}")

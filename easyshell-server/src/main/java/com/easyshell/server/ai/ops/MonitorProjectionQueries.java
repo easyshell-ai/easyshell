@@ -130,10 +130,59 @@ class MonitorProjectionQueries {
             WHERE
             """;
 
-    static ListQuery columns(Map<String, String> params) {
-        return ListQuery.of(params, Map.of("probe", "p.name", "target", "p.target",
+    private static final String DISPLAY_TARGET = """
+            COALESCE((SELECT NULLIF(a.hostname,'') FROM host_identity h JOIN agent a ON a.id=h.agent_id
+                WHERE h.agent_id=p.target_agent_id AND h.active=1 AND h.generation=p.target_generation AND h.generation>0
+                AND (a.lifecycle_state IS NULL OR a.lifecycle_state<>'DELETING')
+                AND CAST(a.id AS BINARY(256))=CAST(h.agent_id AS BINARY(256))
+                AND CAST(h.agent_id AS BINARY(256))=CAST(p.target_agent_id AS BINARY(256))
+                AND CAST(p.target AS BINARY(256))=CAST(p.target_agent_id AS BINARY(256))
+                AND CHAR_LENGTH(p.target)=CHAR_LENGTH(p.target_agent_id)),p.target)
+            """;
+
+    Scope pageScope(long actor, Filter filter, Map<String, String> params) {
+        var scope = scope(actor, filter);
+        String target = DISPLAY_TARGET;
+        String sort = params.getOrDefault("grid.sort", "").strip();
+        boolean sortTarget = Set.of("target", "-target").contains(sort);
+        boolean searchesTarget = !normalized(filter.q()).isEmpty() || params.containsKey("grid.target")
+                || params.containsKey("grid.search") || sortTarget;
+        if (filter.planId() != null && searchesTarget) target = planTargets(actor, filter.planId(), scope.args());
+        // Search both identifiers, but sort solely by the visible label.
+        String searchableTarget = "CONCAT(" + target + ",'\n',p.target)";
+        var grid = ListQuery.of(params, Map.of("probe", "p.name", "target", searchableTarget,
                 "status", STATUS, "rules", RULE_COUNT),
                 Map.of("value", SAMPLE_TIME, "lastRunAt", "p.last_run_at"), Set.of("status", "rules"));
+        scope.args().putAll(grid.values());
+        String where = scope.where();
+        if (scope.args().containsKey("q")) {
+            where += " AND (LOCATE(:q,LOWER(p.name))>0 OR LOCATE(:q,LOWER(p.target))>0 OR LOCATE(:q,LOWER("
+                    + target + "))>0 OR " + legacy(PLAN_SEARCH) + " OR EXISTS (SELECT 1 FROM monitor_trigger t WHERE "
+                    + TRIGGER + " AND " + RULE_SEARCH + "))";
+        }
+        String order = sortTarget ? target + (sort.startsWith("-") ? " DESC," : " ASC,") : grid.order();
+        return new Scope(where + grid.where(), scope.args(), scope.priority(), order);
+    }
+
+    private static final String PLAN_SEARCH = " AND LOCATE(:q,LOWER(a.name))>0";
+    private static final String RULE_SEARCH = "(LOCATE(:q,LOWER(t.name))>0 OR LOCATE(:q,LOWER(t.metric))>0 OR "
+            + subscription(PLAN_SEARCH) + ")";
+
+    // Only a plan view displays subscription ports. Reuse the endpoint parser before ordering or paging.
+    private String planTargets(long actor, long planId, Map<String, Object> args) {
+        var scope = scope(actor, new Filter(null, "TCP", null, null, planId, null, null, null));
+        var cases = new StringBuilder();
+        jdbc.query("SELECT p.id,p.target,p.config_json " + PROBE_SCOPE + scope.where() + " AND p.managed=FALSE",
+                scope.args(), rs -> {
+                    String host = rs.getString("target");
+                    String endpoint = tcpTarget(host, rs.getString("config_json"));
+                    if (Objects.equals(host, endpoint)) return;
+                    String key = "endpoint" + args.size();
+                    cases.append(" WHEN :").append(key).append("Id THEN :").append(key);
+                    args.put(key + "Id", rs.getLong("id"));
+                    args.put(key, endpoint);
+                });
+        return cases.isEmpty() ? DISPLAY_TARGET : "(CASE p.id" + cases + " ELSE " + DISPLAY_TARGET + " END)";
     }
 
     /** The same predicate selects IDs and totals. All interpolated expressions are fixed SQL fragments. */
@@ -171,12 +220,7 @@ class MonitorProjectionQueries {
         String q = normalized(filter.q());
         if (!q.isEmpty()) {
             args.put("q", q);
-            String plan = " AND LOCATE(:q,LOWER(a.name))>0";
-            String match = "(LOCATE(:q,LOWER(t.name))>0 OR LOCATE(:q,LOWER(t.metric))>0 OR " + subscription(plan) + ")";
-            sql.append(" AND (LOCATE(:q,LOWER(p.name))>0 OR LOCATE(:q,LOWER(p.target))>0 OR ")
-                    .append(legacy(plan)).append(" OR EXISTS (SELECT 1 FROM monitor_trigger t WHERE ")
-                    .append(TRIGGER).append(" AND ").append(match).append("))");
-            priority = "CASE WHEN " + match + " THEN 0 ELSE 1 END,";
+            priority = "CASE WHEN " + RULE_SEARCH + " THEN 0 ELSE 1 END,";
         }
         if (filter.planId() != null || filter.triggerId() != null || filter.subscriptionId() != null) {
             String plan = filter.planId() == null ? "" : " AND a.id=:plan";
@@ -386,10 +430,18 @@ class MonitorProjectionQueries {
         return new Coverage(expected, covered);
     }
 
-    Map<Long, List<TrendBucket>> trends(List<Source> sources) {
+    Map<Long, List<TrendBucket>> trends(List<Source> sources, Map<Long, List<RuleView>> rules) {
         var result = new HashMap<Long, List<TrendBucket>>();
-        Map<String, List<Long>> byMetric = new HashMap<>();
-        sources.forEach(s -> byMetric.computeIfAbsent(s.primary(), k -> new ArrayList<>()).add(s.probe().id()));
+        Map<String, Set<Long>> byMetric = new HashMap<>();
+        for (var source : sources) {
+            long id = source.probe().id();
+            byMetric.computeIfAbsent(source.primary(), k -> new HashSet<>()).add(id);
+            for (var rule : rules.get(id)) {
+                if (rule.metric() != null && source.units().containsKey(rule.metric())) {
+                    byMetric.computeIfAbsent(rule.metric(), k -> new HashSet<>()).add(id);
+                }
+            }
+        }
         var predicates = new StringJoiner(" OR ");
         var args = new HashMap<String, Object>();
         int index = 0;

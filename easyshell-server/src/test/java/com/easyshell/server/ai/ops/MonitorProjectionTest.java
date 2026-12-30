@@ -119,6 +119,9 @@ class MonitorProjectionTest {
         });
         assertThat(json.writeValueAsString(plan)).doesNotContain("configJson", "attempts", "snapshot");
         assertThat(one(21).probe().target()).isEqualTo("db.example");
+        assertThat(page("db.example:5432", null, 19L).total()).isOne();
+        assertThat(api.page(1, 10, null, null, null, null, 19L, null, null, null, USER,
+                java.util.Map.of("grid.target", ":5432", "grid.sort", "target")).getData().total()).isOne();
         jdbc.update("UPDATE monitor_probe SET target='2001:DB8::1',config_json=?", "{\"port\":5433}");
         assertThat(api.page(1, 1, null, null, null, null, 19L, null, 31L, 201L, USER)
                 .getData().items().get(0).probe().target()).isEqualTo("[2001:db8::1]:5433");
@@ -669,12 +672,36 @@ class MonitorProjectionTest {
     }
 
     @Test
+    void exposesOnlyTheLatestSecondaryRuleReadingWithoutMixingItIntoThePrimaryTrend() {
+        probe(1, "HTTP", STATUS);
+        jdbc.update("""
+                INSERT INTO monitor_probe_trend(probe_id,probe_version,metric_key,bucket_start,unit,sample_count,
+                                                min_value,max_value,mean_value,latest_value,last_at)
+                VALUES(1,4,'response_ms',?,'ms',1,60,60,60,60,?),(1,4,'status_code',?,'',1,200,200,200,200,?),
+                      (1,4,'status_code',?,'',1,503,503,503,503,?),(1,4,'body_bytes',?,'bytes',1,7,7,7,7,?)
+                """, NOW, NOW, NOW.minusHours(1), NOW.minusHours(1), NOW, NOW, NOW, NOW);
+        var row = one(1);
+        assertThat(row.points()).containsExactly(new TrendBucket("response_ms", 60, "ms", NOW));
+        assertThat(row.ruleReadings()).containsExactly(new TrendBucket("status_code", 503, "", NOW));
+    }
+
+    @Test
     void resolvesHostNamesOnlyForTheBoundGeneration() {
         host();
         probe(1, "SHELL", null);
+        probe(2, "HTTP", null);
         assertThat(one(1).targetName()).isEqualTo("node");
+        assertThat(page("node", null, null).total()).isOne();
+        assertThat(page("host", null, null).total()).isOne();
+        for (String identifier : List.of("node", "host")) {
+            assertThat(api.page(1, 1, null, null, null, null, null, null, null, null, USER,
+                    java.util.Map.of("grid.target", identifier)).getData().total()).isOne();
+        }
+        assertThat(api.page(1, 1, null, null, null, null, null, null, null, null, USER,
+                java.util.Map.of("grid.sort", "target")).getData().items().get(0).probe().id()).isEqualTo(2);
         jdbc.update("UPDATE host_identity SET generation=9 WHERE agent_id='host'");
         assertThat(one(1).targetName()).isNull();
+        assertThat(page("node", null, null).total()).isZero();
     }
 
     private Page page(String q, String rules, Long plan) {

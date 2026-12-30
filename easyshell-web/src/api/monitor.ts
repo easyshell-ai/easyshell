@@ -107,6 +107,7 @@ export interface MonitorRow {
   firing: boolean;
   probe: ProbeSummary;
   points: TrendBucket[];
+  ruleReadings?: TrendBucket[];
   rules: RuleView[];
   ruleCount: number;
   planCount: number;

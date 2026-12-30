@@ -20,7 +20,8 @@ public final class MonitorViews {
                       boolean firing, boolean shellAllowed, LocalDateTime sampleAt, boolean trusted,
                       boolean canEdit, boolean canRun, boolean canRetire, boolean canAddRule,
                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer expected,
-                      @JsonInclude(JsonInclude.Include.NON_NULL) Integer covered) {}
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Integer covered,
+                      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TrendBucket> ruleReadings) {}
 
     public record ProbeSummary(long id, String name, String kind, boolean enabled, String target,
                                int intervalSeconds, int timeoutSeconds, LocalDateTime lastRunAt, String lastStatus,

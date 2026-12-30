@@ -1,7 +1,5 @@
 package com.easyshell.server.ai.ops;
 
-import com.easyshell.server.common.query.ListQuery;
-
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import lombok.RequiredArgsConstructor;
@@ -28,13 +26,11 @@ class MonitorProjection {
                   Long triggerId, Long subscriptionId) {}
 
     public Page page(long actor, int page, int size, Filter filter) {
-        return page(actor, page, size, filter, ListQuery.EMPTY);
+        return page(actor, page, size, filter, Map.of());
     }
 
-    public Page page(long actor, int page, int size, Filter filter, ListQuery grid) {
-        var scope = queries.scope(actor, filter);
-        scope.args().putAll(grid.values());
-        scope = new Scope(scope.where() + grid.where(), scope.args(), scope.priority(), grid.order());
+    public Page page(long actor, int page, int size, Filter filter, Map<String, String> params) {
+        var scope = queries.pageScope(actor, filter, params);
         var summary = queries.summary(actor);
         var plans = queries.plans(actor);
         if ("inactive".equalsIgnoreCase(Objects.toString(filter.rules(), "").strip())) {
@@ -94,7 +90,9 @@ class MonitorProjection {
         var triggers = counts.isEmpty() ? List.<Trigger>of() : queries.triggers(scope, ids, 0, 0);
         var planIds = counts.isEmpty() ? new HashMap<Long, Set<Long>>() : queries.triggerPlans(actor, ids);
         var batch = batch(actor, sources, plans, links, triggers);
-        var trends = queries.trends(sources);
+        var rules = new HashMap<Long, List<RuleView>>();
+        for (var source : sources) rules.put(source.probe().id(), batch.rules(source, true, PREVIEW));
+        var trends = queries.trends(sources, rules);
         var rows = new ArrayList<Row>();
         for (var source : sources) {
             var p = source.probe();
@@ -103,7 +101,12 @@ class MonitorProjection {
             var distinctPlans = planIds.getOrDefault(id, new HashSet<>());
             legacy.forEach(link -> distinctPlans.add(link.planId()));
             long count = counts.getOrDefault(id, 0L) + (MonitorRuleProjection.hasLegacy(source, legacy) ? 1 : 0);
-            var points = trends.getOrDefault(id, List.of());
+            var points = new ArrayList<TrendBucket>();
+            var readings = new LinkedHashMap<String, TrendBucket>();
+            for (var point : trends.getOrDefault(id, List.of())) {
+                if (source.primary().equals(point.metricKey())) points.add(point);
+                else readings.put(point.metricKey(), point);
+            }
             var sample = source.sample();
             boolean activeKind = !MonitorPassiveContract.passive(p.kind());
             boolean current = batch.projection().currentTarget(p);
@@ -113,11 +116,12 @@ class MonitorProjection {
                     ? batch.projection().hosts().get(p.targetAgentId()) : null;
             String targetName = host != null && p.targetGeneration() != null && p.targetGeneration() == host.generation()
                     ? host.hostname() : null;
-            rows.add(new Row(p, points, batch.rules(source, true, PREVIEW), count, distinctPlans.size(),
+            rows.add(new Row(p, points, rules.get(id), count, distinctPlans.size(),
                     source.status(), targetName, "FIRING".equals(source.status()), source.shellAllowed(),
                     sample == null ? null : sample.at(), activeKind && sample != null && sample.trusted(),
                     !p.managed() && activeKind, writable && activeKind, !p.managed(), writable,
-                    window == null ? null : window.expected(), window == null ? null : window.covered()));
+                    window == null ? null : window.expected(), window == null ? null : window.covered(),
+                    List.copyOf(readings.values())));
         }
         return rows;
     }
