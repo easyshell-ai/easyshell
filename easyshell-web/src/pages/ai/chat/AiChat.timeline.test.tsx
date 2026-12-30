@@ -1013,6 +1013,24 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
 });
 
+it.each([{ ids: [] }, { ids: ['b'] }, { ids: undefined }])('uses project members only for a fresh target route ($ids)', async ({ ids }) => {
+  const { reads } = setupTimeline();
+  reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  reads['/v1/cluster/chat-targets'] = [{ id: 42, name: 'Team', membershipRevision: 1, agentIds: ['b', 'c'] }];
+  vi.spyOn(request, 'get').mockImplementation(async path =>
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 });
+  writeChatDraft('1', null, 'global', crypto.randomUUID(), ['a']);
+  if (ids) writeChatDraft('1', 42, 'project', crypto.randomUUID(), ids);
+  await act(async () => { render(<MemoryRouter initialEntries={['/ai/chat?targetCluster=42']}><AiChat /></MemoryRouter>); });
+  const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+  if (!ids) fireEvent.change(input, { target: { value: 'project' } });
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
+  expect(vi.mocked(sendChatRunStream).mock.calls[0]?.[0]).toMatchObject({
+    message: 'project', workspaceClusterId: 42, targetAgentIds: ids ?? ['b', 'c'],
+  });
+  expect(readChatDraft('1', null)).toMatchObject({ value: 'global', targetIds: ['a'] });
+});
+
 it.each(['late', 'clear-first', 'remount'] as const)('keeps project navigation separate from a previous global reader: %s', async phase => {
   const { reads, sessionId } = setupTimeline();
   reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }];

@@ -25,13 +25,14 @@ export default function ComposerAttachments({ attachments, onRemove }: {
           padding: 4, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <Button type="text" size="small" disabled={item.status !== 'ready'} style={{ minWidth: 0, minHeight: 32 }}
-              aria-describedby={descriptionId} icon={item.status === 'uploading' ? <LoadingOutlined aria-hidden /> : <PaperClipOutlined aria-hidden />}
+              aria-describedby={descriptionId} icon={item.status === 'uploading' || item.status === 'restoring' ? <LoadingOutlined aria-hidden /> : <PaperClipOutlined aria-hidden />}
               onClick={() => setPreviewId(item.attachment?.id)}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span></Button>
             <Button type="text" size="small" icon={<CloseOutlined aria-hidden />} aria-label={t('chat.attachments.remove', { name })}
               style={{ minWidth: 32, minHeight: 32 }} onClick={() => onRemove?.(item.key)} />
           </div>
           <div id={descriptionId} style={{ paddingInline: 4, fontSize: token.fontSizeSM, color: item.status === 'failed' ? token.colorError : token.colorTextSecondary }}>
-            {item.status === 'ready' && item.attachment ? extractionSummary(t, item.attachment) : t(`chat.attachments.${item.error || item.status}`)}
+            {item.status === 'ready' && item.attachment ? extractionSummary(t, item.attachment)
+              : item.status === 'restoring' ? t('common.loading') : t(`chat.attachments.${item.error || item.status}`)}
           </div>
         </div>;
       })}

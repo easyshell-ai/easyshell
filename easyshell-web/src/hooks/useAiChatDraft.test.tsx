@@ -350,6 +350,53 @@ it.each(['ABANDONED', 'RETIRED'])('returns released files and text to their proj
   });
 });
 
+it.each([null, 42])('detaches a hidden submission when starting another chat in the same slot %s', async projectId => {
+  const post = deferred();
+  vi.mocked(sendChatRunStream).mockImplementationOnce(original.sendChatRunStream);
+  vi.mocked(request.post).mockImplementationOnce(async () => await post.promise as never);
+  const hook = renderHook(() => useAiChat({ projectId }), { wrapper: layout });
+  await act(async () => {});
+  const file = { id: 'f1', name: 'note', mediaType: 'text/plain', sizeBytes: 2, createdAt: '', inUse: true };
+  act(() => {
+    hook.result.current.handleReuseAttachments([file]);
+    hook.result.current.setSelectedTargetIds(['host-a']);
+    hook.result.current.setInputValue('first');
+  });
+  await act(async () => hook.result.current.handleSend());
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ attachmentIds: ['reuse:f1'] });
+  act(() => hook.result.current.handleNewChat(projectId));
+  vi.mocked(request.get).mockResolvedValueOnce({ code: 200, data: file });
+  await act(async () => post.resolve({ code: 400 }));
+  expect(hook.result.current).toMatchObject({ inputValue: '', attachments: [], targetSelectionMode: 'default' });
+  act(() => hook.result.current.setInputValue('second'));
+  act(() => hook.result.current.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).not.toHaveProperty('attachmentIds');
+});
+
+it.each([{ slot: 'a', id: 'f1' }, { slot: 'a', id: 'reuse:f1' }, { slot: 42, id: 'f1' }, { slot: 42, id: 'reuse:f1', failed: true }])(
+  'waits for a restored attachment before sending ($slot, $id, $failed)', async ({ slot, id, failed }) => {
+    const metadata = deferred();
+    const get = vi.mocked(request.get).getMockImplementation()!;
+    vi.mocked(request.get).mockImplementation((path, config) => path.endsWith('/f1') ? metadata.promise as never : get(path, config));
+    writeChatDraft('1', slot, 'original', crypto.randomUUID(), [], [id]);
+    const hook = renderHook(() => useAiChat(typeof slot === 'string'
+      ? { resourceSession: { sessionId: slot, status: 'legacy', conversationAvailable: true } } : { projectId: slot }), { wrapper: layout });
+    await act(async () => { if (typeof slot === 'string') hook.result.current.handleSelectSession(slot); });
+    expect(hook.result.current.inputValue).toBe('original');
+    act(() => hook.result.current.handleSend());
+    expect(sendChatRunStream).not.toHaveBeenCalled();
+    await act(async () => metadata.resolve({ code: failed ? 403 : 200, data: { id: 'f1', sizeBytes: 3, name: 'note' } }));
+    if (failed) {
+      act(() => hook.result.current.handleSend());
+      expect(sendChatRunStream).not.toHaveBeenCalled();
+      act(() => hook.result.current.handleRemoveAttachment(hook.result.current.attachments[0].key));
+    }
+    act(() => hook.result.current.handleSend());
+    const body = vi.mocked(sendChatRunStream).mock.calls[0]?.[0];
+    expect(body).toMatchObject({ message: 'original', targetAgentIds: [] });
+    expect(body?.attachmentIds).toEqual(failed ? undefined : [id]);
+  });
+
 function failDraftWrite(matches: (record: { value?: string }) => boolean) {
   const write = Storage.prototype.setItem;
   let failed = false;

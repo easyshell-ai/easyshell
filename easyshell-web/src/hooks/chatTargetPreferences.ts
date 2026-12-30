@@ -122,6 +122,7 @@ export class ChatTargetPreferences {
     if (typeof slot === 'string' || (revision && this.revisions.get(slot) === revision)) return;
     this.forget(slot);
     if (revision) this.selection(slot);
+    else this.selections.set(slot, undefined);
   }
 
   forget(id: DraftSlot) {

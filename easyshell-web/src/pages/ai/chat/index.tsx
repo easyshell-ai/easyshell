@@ -106,7 +106,9 @@ function AccountChat() {
   const routeParams = new URLSearchParams(location.search);
   const routeSessionId = routeParams.get('session') || null;
   const workspaceLocator = routeParams.get('workspace');
-  const projectId = routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null;
+  const targetProject = !routeParams.has('targetHost') && routeParams.getAll('targetCluster').length === 1
+    ? parseWorkspaceId(routeParams.get('targetCluster')) : null;
+  const projectId = targetProject ?? (routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null);
   const draftRoute = routeSessionId ? undefined : location.key;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission, draftRoute, projectId });
@@ -547,19 +549,17 @@ function AccountChat() {
       // A dashboard target starts a clean conversation, never a restored live one.
       synced.current = { locationKey: location.key, sessionId: null, resetting: false };
       pendingSelection.current = { id: null };
-      chat.handleNewChat();
-      chat.setActiveWorkspaceClusterId?.(null);
-      chat.setSelectedTargetIds([]);
+      chat.handleNewChat(targetProject);
+      chat.setSelectedTargetIds([], 'prefill');
     }
     if (!activeTargetContext || activeTargetContext.status === 'loading') return;
     const { ids, status, clusterId, hostId } = activeTargetContext;
     const params = new URLSearchParams(location.search);
     if (clusterId != null) {
-      chat.setActiveWorkspaceClusterId?.(clusterId);
       params.set('workspace', String(clusterId));
     } else params.delete('workspace');
     if (status === 'ready') {
-      chat.setSelectedTargetIds(ids);
+      chat.setSelectedTargetIds(ids, 'prefill');
       const requestInventory = params.getAll('inventory').length === 1 && params.get('inventory') === 'investigate';
       if (hostId && requestInventory && !chat.inputValue.trim() && !chat.attachments?.length
           && !chat.submissionPending && !chat.submitting) {
@@ -572,7 +572,7 @@ function AccountChat() {
     params.delete('session');
     params.delete('inventory');
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : '', hash: location.hash }, { replace: true });
-  }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate]);
+  }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate, targetProject]);
 
   // The URL binds the project. Catalog readiness validates it without reopening the editor.
   const previousDraftRoute = useRef(draftRoute);

@@ -8,7 +8,7 @@ export type ChatAttachmentError = 'unsupported' | 'empty' | 'tooMany' | 'uploadF
 export interface PendingChatAttachment {
   key: string;
   name: string;
-  status: 'uploading' | 'ready' | 'failed';
+  status: 'uploading' | 'restoring' | 'ready' | 'failed';
   attachment?: AiChatAttachment;
   reused?: boolean;
   error?: ChatAttachmentError;

@@ -336,9 +336,11 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     ? 'default' : selectionIds.length ? 'selected' : 'explicit-empty';
   const canEditTargets = useCallback(() => isCurrentEditor() && !!accountId && accountId === runtime.targets.accountId,
     [isCurrentEditor, accountId]);
-  const setSelectedTargetIds = useCallback((value: React.SetStateAction<string[]>) => {
+  const setSelectedTargetIds = useCallback((value: React.SetStateAction<string[]>, mode?: 'prefill') => {
     if (!canEditTargets()) return;
-    const key = getDraft().slot;
+    const draft = getDraft();
+    if (mode === 'prefill' && (draft.revision || draft.value || draft.dirty)) return;
+    const key = draft.slot;
     const ids = typeof value === 'function' ? value(runtime.targets.get(key).ids ?? []) : value;
     runtime.targets.select(key, ids);
   }, [canEditTargets, getDraft]);
@@ -1206,8 +1208,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
 
   const handleNewChat = useCallback((workspace: number | null = null) => {
     deferredSelection.current = null;
-    selectDraft(workspace);
-    if (!getDraft().value && !getDraft().revision) runtime.targets.forget(workspace);
+    selectDraft(workspace, false, submission.draft?.revision ?? pendingChatDraft()?.revision);
+    if (getDraft().accountId && !getDraft().value && !getDraft().revision) runtime.targets.openDraft(workspace);
     clearTitleRefresh();
     setReadingHistory(false);
     setRunState(undefined);
@@ -1685,37 +1687,57 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     if (otherDraft) void loadSessions();
   }, [accountId, currentSessionId, submittedRun, loadSessions]);
 
-  const restoreFiles = useCallback(async (fileIds: string[], signal: AbortSignal) => {
+  const restoreFiles = useCallback(async (fileIds: string[], signal?: AbortSignal) => {
     const draft = getDraft();
     const session = currentSessionIdRef.current;
     const generation = attachmentGenerationRef.current;
     const ids = [...new Set(fileIds)].slice(0, MAX_CHAT_ATTACHMENTS);
     const originals = ids.map(id => id.replace(/^reuse:/, ''));
-    const uploads = await Promise.allSettled(originals.map(id => getChatAttachment(id, signal)));
+    // Revisionless legacy receipts are already guarded by the submission check.
+    // A saved draft instead reserves each file in the composer before it is sendable.
+    const placeholders = ids.map((_, index): PendingChatAttachment => ({
+      key: newIdempotencyKey(), name: `#${index + 1}`, status: 'restoring',
+    }));
+    const controller = new AbortController();
+    const key = newIdempotencyKey();
+    if (!signal) {
+      attachmentControllersRef.current.set(key, controller);
+      updateAttachments(placeholders);
+    }
+    const uploads = await Promise.allSettled(originals.map(id => getChatAttachment(id, signal ?? controller.signal)));
+    attachmentControllersRef.current.delete(key);
     const current = getDraft();
-    if (signal.aborted || draft.slot !== current.slot || draft.version !== current.version
+    if (controller.signal.aborted || signal?.aborted || draft.slot !== current.slot
+      || (signal && (draft.version !== current.version || attachmentsRef.current.length))
       || (draft.accountId && draft.accountId !== current.accountId) || draft.epoch !== getSessionEpoch() || !mountedRef.current
-      || generation !== attachmentGenerationRef.current || attachmentsRef.current.length) return;
-    const restored = uploads.flatMap((upload, index): PendingChatAttachment[] => {
-      if (upload.status !== 'fulfilled' || upload.value?.code !== 200) return [];
-      const attachment = upload.value.data;
+      || generation !== attachmentGenerationRef.current) return;
+    const restored = uploads.map((upload, index): PendingChatAttachment => {
+      const attachment = upload.status === 'fulfilled' && upload.value?.code === 200 ? upload.value.data : undefined;
       const reused = originals[index] !== ids[index];
       return attachment?.id === originals[index] && hasStoredOriginal(attachment) && (reused || (attachment.messageId == null
         && (attachment.sessionId == null || attachment.sessionId === session)))
-        ? [{ key: newIdempotencyKey(), name: attachment.name, status: 'ready', attachment, ...(reused ? { reused } : {}) }] : [];
+        ? { key: placeholders[index].key, name: attachment.name, status: 'ready', attachment, ...(reused ? { reused } : {}) }
+        : { ...placeholders[index], status: 'failed', error: 'uploadFailed' };
     });
-    updateAttachments(restored);
-    if (restored.length !== ids.length) message.warning(t('chat.attachments.uploadFailed'));
+    updateAttachments(signal ? restored.filter(item => item.status === 'ready')
+      : attachmentsRef.current.map(item => restored.find(file => file.key === item.key) ?? item));
+    if (restored.some(item => item.status === 'failed')) message.warning(t('chat.attachments.uploadFailed'));
   }, [getDraft, t, updateAttachments]);
 
-  useEffect(() => {
-    if (!accountId || !inputRevision || submission.busy || attachmentsRef.current.length) return;
+  useLayoutEffect(() => {
+    if (!accountId || !inputRevision || submission.busy || attachmentsRef.current.length
+      || (typeof draftSlot === 'string' ? draftSlot : null) !== currentSessionId
+      || deliveryGeneration !== attachmentGenerationRef.current) return;
     const saved = readChatDraft(accountId, draftSlot);
     if (saved?.revision !== inputRevision || !saved.attachmentIds?.length) return;
-    const controller = new AbortController();
-    void restoreFiles(saved.attachmentIds, controller.signal);
-    return () => controller.abort();
-  }, [accountId, draftSlot, inputRevision, submissionState, check, restoreFiles]);
+    const ids = saved.attachmentIds;
+    let disposed = false;
+    queueMicrotask(() => {
+      if (!disposed && !submission.busy && !attachmentsRef.current.length && getDraft().revision === inputRevision
+        && deliveryGeneration === attachmentGenerationRef.current) void restoreFiles(ids);
+    });
+    return () => { disposed = true; };
+  }, [accountId, draftSlot, inputRevision, submissionState, check, currentSessionId, deliveryGeneration, getDraft, restoreFiles]);
 
   const loadSubmission = useCallback(async (controller: AbortController, action: 'recover' | 'check' | 'retire') => {
     const epoch = getSessionEpoch();
