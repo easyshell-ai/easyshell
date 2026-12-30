@@ -69,7 +69,8 @@ class AiOpsPlans {
     }
 
     private static ApprovalSettings settings(PlanRow plan) {
-        return new ApprovalSettings(plan.version(), plan.definition().approvalLevels(), plan.approvalRevision());
+        return new ApprovalSettings(plan.version(), plan.definition().approvalLevels(), plan.approvalRevision(),
+                plan.definition().scriptLevels());
     }
 
     @Transactional(readOnly = true)
@@ -103,8 +104,9 @@ class AiOpsPlans {
             }
             if (input == null || !Boolean.TRUE.equals(input.autoConfigure())) throw invalid("CHAT_AI_SETUP_REQUIRED");
         }
-        PlanInput definition = normalize(input, List.of(), List.of(), true, null)
-                .withApprovals(levels(input.autoApproveLevels()));
+        var normalized = normalize(input, List.of(), List.of(), true, null);
+        var approved = levels(input.autoApproveLevels());
+        var definition = normalized.withApprovals(approved, scriptLevels(approved, input.incidentScriptLevels(), List.of()));
         String keyDigest = key == null ? null : keyDigest(key);
         String requestDigest = null;
         if (keyDigest != null) {
@@ -258,10 +260,12 @@ class AiOpsPlans {
 
     private Plan updateLocked(PlanRow current, PlanInput input, Long approvalRevision) {
         long id = current.id();
-        PlanInput definition = normalize(input, current.definition().networkProbes(),
-                current.networkTargets(), current.definition().usesAutomaticSetup(), current.definition().reasoningEffort())
-                .withApprovals(input.autoApproveLevels() == null ? current.definition().approvalLevels()
-                        : levels(input.autoApproveLevels()));
+        var normalized = normalize(input, current.definition().networkProbes(),
+                current.networkTargets(), current.definition().usesAutomaticSetup(), current.definition().reasoningEffort());
+        if (input.autoApproveLevels() == null && input.incidentScriptLevels() != null) throw invalid("APPROVAL_LEVELS_INVALID");
+        var approved = input.autoApproveLevels() == null ? current.definition().approvalLevels() : levels(input.autoApproveLevels());
+        var definition = normalized.withApprovals(approved, input.autoApproveLevels() == null ? current.definition().scriptLevels()
+                : scriptLevels(approved, input.incidentScriptLevels(), current.definition().scriptLevels()));
         long revision = input.autoApproveLevels() == null ? current.approvalRevision()
                 : nextApprovalRevision(current, approvalRevision);
         validateModel(definition);
@@ -313,6 +317,14 @@ class AiOpsPlans {
         return result;
     }
 
+    // Legacy clients only consented to collectors and repairs. They can revoke but never extend script access.
+    private static List<String> scriptLevels(List<String> approved, List<String> requested, List<String> previous) {
+        if (requested == null) return previous.stream().filter(approved::contains).toList();
+        var scripts = levels(requested);
+        if (!approved.containsAll(scripts)) throw invalid("APPROVAL_LEVELS_INVALID");
+        return scripts;
+    }
+
     // Both writers hold the same plan row lock. Missing revisions (including pre-upgrade forms) never grant access.
     private static long nextApprovalRevision(PlanRow current, Long expected) {
         if (expected == null || current.approvalRevision() != expected) throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
@@ -325,10 +337,12 @@ class AiOpsPlans {
         if (input == null || input.levels() == null) throw invalid("APPROVAL_LEVELS_INVALID");
         requireVersion(current, input.version());
         long revision = nextApprovalRevision(current, input.approvalRevision());
-        var definition = current.definition().withApprovals(levels(input.levels()));
+        var approved = levels(input.levels());
+        var definition = current.definition().withApprovals(approved,
+                scriptLevels(approved, input.incidentScriptLevels(), current.definition().scriptLevels()));
         store.jdbc.update("UPDATE ai_ops_plan SET definition_json=?,approval_revision=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
                 store.json(definition), revision, id);
-        return new ApprovalSettings(current.version(), definition.approvalLevels(), revision);
+        return new ApprovalSettings(current.version(), definition.approvalLevels(), revision, definition.scriptLevels());
     }
 
     private static boolean sameMonitoringScope(PlanRow current, PlanInput next) {
@@ -595,7 +609,7 @@ class AiOpsPlans {
                 d.probeIds(), row.enabled(), d.notifyCompleted(), d.notifyChannels(), d.provider(), d.model(),
                 d.networkProbes(), row.networkTargets(), row.deleted(), start == null ? null : start.sessionId(), status, error, start,
                 row.createdAt(), row.updatedAt(), d.usesAutomaticSetup(), d.approvalLevels(), summary.firing(), d.reasoningEffort(),
-                row.wakeEnabled(), row.wakeVersion(), row.approvalRevision(), summary.submittedVersion());
+                row.wakeEnabled(), row.wakeVersion(), row.approvalRevision(), summary.submittedVersion(), d.scriptLevels());
     }
 
     private static Start configurationState(Start start, boolean current) {

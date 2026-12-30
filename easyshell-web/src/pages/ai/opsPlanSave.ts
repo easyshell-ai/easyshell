@@ -41,6 +41,7 @@ export function matchesPlanSave(saved: OpsPlan, input: OpsPlanInput, previous: O
     && saved.enabled === input.enabled
     && (saved.autoConfigure ?? true) === (input.autoConfigure ?? previous.autoConfigure ?? true)
     && sameSelection(options(saved.autoApproveLevels), options(input.autoApproveLevels ?? previous.autoApproveLevels))
+    && sameSelection(options(saved.incidentScriptLevels), options(input.incidentScriptLevels ?? previous.incidentScriptLevels))
     && saved.notifyCompleted === input.notifyCompleted
     && sameSelection(options(saved.notifyChannels), options(input.notifyChannels))
     && (saved.provider ?? '') === (input.provider?.trim() ?? '')

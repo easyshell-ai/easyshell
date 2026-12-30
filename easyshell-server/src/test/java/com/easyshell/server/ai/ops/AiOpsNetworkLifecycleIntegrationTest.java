@@ -184,6 +184,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
         assertThat(enabled.required("approvalRevision").asLong()).isOne();
         assertThat(enabled.required("version").asLong()).isEqualTo(version);
         assertThat(enabled.required("autoApproveLevels").required(0).asText()).isEqualTo("HIGH");
+        assertThat(enabled.required("incidentScriptLevels")).isEmpty();
         var off = request(owner, path + "/auto-approve",
                 Map.of("version", version, "levels", List.of(), "approvalRevision", 1));
         assertThat(off.required("approvalRevision").asLong()).isEqualTo(2);
@@ -1578,6 +1579,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             var plan = request(token, OPS + "/plans", Map.of("name", "Diagnostics", "objective", "Investigate failures",
                     "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(probe),
                     "networkProbes", List.of(Map.of("probeId", probe, "agentId", host)), "enabled", true,
+                    "incidentScriptLevels", List.of("LOW", "MEDIUM"),
                     "autoApproveLevels", List.of("LOW", "MEDIUM")));
             long id = plan.required("id").asLong();
             sample(token, probe, status, 503);

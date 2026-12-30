@@ -192,7 +192,8 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
         {objective && name !== objective && <Typography.Paragraph className="ops-plan-objective"
           ellipsis={active === 'goal' ? false : { rows: 3, expandable: 'collapsible' }}>{objective}</Typography.Paragraph>}
         {plan.version != null && <OpsAutoApproval planId={plan.id} disabled={!!sessionBlocked || stale} reload={reload}
-          settings={{ version: plan.version, approvalRevision: plan.approvalRevision, levels: plan.autoApproveLevels ?? [] }} />}
+          settings={{ version: plan.version, approvalRevision: plan.approvalRevision,
+            levels: plan.autoApproveLevels ?? [], incidentScriptLevels: plan.incidentScriptLevels }} />}
       </div>
       <OpsStats items={[
         ...(hasTargets ? [

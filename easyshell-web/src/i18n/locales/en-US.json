@@ -98,6 +98,7 @@
     "allowPlanRisk": "Always allow {{level}} actions for this plan",
     "planRiskEnabled": "This plan auto-approves this risk level. Scope and permissions must still be verified.",
     "incidentScript": "Incident investigation · Run a host script",
+    "includeScripts": "Also auto-approve incident scripts: {{levels}}",
     "affectedPlans": "Plans with open incidents",
     "setupFailures": "AI setup failed",
     "firingCount": "Open incidents: {{count}}",

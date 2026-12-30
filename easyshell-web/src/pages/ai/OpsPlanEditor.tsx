@@ -30,6 +30,7 @@ import OpsFormField from './OpsFormField';
 import { draftChanged, useOpsDraft } from './ai-opsDraft';
 import { ModelSettingsControls } from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
+import { nextScriptLevels } from './usePlanApprovalSave';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
 import { planModel, useSimilarPlans } from './opsPlanSuggestions';
@@ -142,7 +143,18 @@ function ProposedScope({ scope, targets, options, hintId }: {
   </section>;
 }
 
-function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDraft): PlanFields {
+// Only remember opt-outs. A draft or restored browser state cannot grant a new risk level.
+function draftApprovalDefaults(key?: string) {
+  if (!key) return defaults.autoApproveLevels;
+  try {
+    const excluded = sessionStorage.getItem(key)?.split(',') ?? [];
+    return defaults.autoApproveLevels?.filter(level => !excluded.includes(level));
+  } catch {
+    return [];
+  }
+}
+
+function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDraft, exclusions?: string): PlanFields {
   if (!draft) {
     const targetType = plan ? plan.targetType ?? 'network' : 'agent';
     return { ...defaults, ...plan, ...draftForScope(plan, targetType), targetType,
@@ -152,7 +164,7 @@ function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDr
   const fields = draft.fields;
   const targetType = draftScope(fields);
   return {
-    ...defaults, bindings: {}, targetType,
+    ...defaults, bindings: {}, targetType, autoApproveLevels: draftApprovalDefaults(exclusions),
     name: fields.name ?? '', objective: fields.objective ?? '',
     targetIds: draft.staleTargets || targetType === 'network' ? [] : fields.targetIds ?? [],
     networkTargets: draft.staleTargets || targetType !== 'network' ? [] : fields.networkTargets ?? [],
@@ -206,7 +218,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const fieldId = (name: string) => formName ? `${formName}_${name}` : name;
   const [params] = useSearchParams();
   const plansPage = readOpsPlansPage(params);
-  const [initial] = useState(() => initialFields(plan, startManual, card?.draft));
+  const exclusions = card && owner ? `easyshell:plan-opt-out:${owner}:${card.draft.id}` : undefined;
+  const [initial] = useState(() => initialFields(plan, startManual, card?.draft, exclusions));
   const draftState = useOpsDraft(form, card ? undefined : initial);
   const [otherScopeChanged, setOtherScopeChanged] = useState(false);
   const [targetEditVersion, setTargetEditVersion] = useState<number>();
@@ -223,6 +236,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const initialScope = initial.targetType;
   const type = Form.useWatch('targetType', form) ?? initialScope;
   const enabled = Form.useWatch('enabled', form) ?? initial.enabled;
+  const approvalLevels = Form.useWatch('autoApproveLevels', form) ?? initial.autoApproveLevels ?? [];
   const autoConfigure = (Form.useWatch('autoConfigure', form) ?? initial.autoConfigure) !== false;
   const selectedTargetIds = Form.useWatch('targetIds', form) ?? initial.targetIds;
   const selectedProbeIds = Form.useWatch('probeIds', form) ?? initial.probeIds;
@@ -479,7 +493,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
       enabled: values.enabled, notifyCompleted: values.notifyCompleted, notifyChannels: values.notifyChannels ?? [],
       ...(!plan || useAi !== (plan.autoConfigure !== false) ? { autoConfigure: useAi } : {}),
       ...(!sameSelection(values.autoApproveLevels ?? [], plan?.autoApproveLevels ?? [])
-        ? { autoApproveLevels: values.autoApproveLevels ?? [] } : {}),
+        ? { autoApproveLevels: values.autoApproveLevels ?? [], incidentScriptLevels: nextScriptLevels(
+          values.autoApproveLevels ?? [], plan?.autoApproveLevels, plan?.incidentScriptLevels) } : {}),
       // Omit unchanged mappings so routine edits do not rebind an existing host generation.
       ...(changedBindings ? { networkProbes } : {}),
       ...(modelChanged ? { provider: modelSelection.provider || null, model: modelSelection.model || null } : {
@@ -652,8 +667,17 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         if (changed.targetType) switchScope(changed.targetType);
         draftState.refresh();
         if (error) setError(undefined);
-        if (!('autoApproveLevels' in changed)) editCard(modelSelection,
-          'targetIds' in changed || 'targetType' in changed || 'networkTargets' in changed);
+        if ('autoApproveLevels' in changed) {
+          if (exclusions) {
+            const excluded = defaults.autoApproveLevels?.filter(level => !changed.autoApproveLevels?.includes(level));
+            try {
+              if (excluded?.length) sessionStorage.setItem(exclusions, excluded.join(','));
+              else sessionStorage.removeItem(exclusions);
+            } catch {
+              // Submission already requires tab storage for the idempotency reservation.
+            }
+          }
+        } else editCard(modelSelection, 'targetIds' in changed || 'targetType' in changed || 'networkTargets' in changed);
       }}>
       {error && <div ref={summary} tabIndex={-1} className="ops-form-error ops-plan-summary">
         <Alert showIcon type="error" title={error.message} description={error.fields && <ul>{error.fields.map(name => {
@@ -683,7 +707,8 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         editCard(next);
       }} />
       <Form.Item name="autoApproveLevels">
-        <OpsApprovalField disabled={disabled || approvalBlocked} />
+        <OpsApprovalField key={submissionKey} disabled={disabled || approvalBlocked}
+          scriptLevels={nextScriptLevels(approvalLevels, plan?.autoApproveLevels, plan?.incidentScriptLevels)} />
       </Form.Item>
       {checkSelection && catalog.status !== 'loading' && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t('opsPlanForm.modelUnavailable')} />}

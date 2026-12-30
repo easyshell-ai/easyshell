@@ -1790,7 +1790,8 @@ const AiChat: React.FC = () => {
           ))}
           <ChatInput
           planApproval={chatPolicy && <OpsApprovalField inline composer key={`${renderEpoch}:${chatPolicy.sessionId}`}
-            value={chatPolicy.settings.levels} disabled={chatPolicy.disabled} onChange={chatPolicy.save} />}
+            value={chatPolicy.settings.levels} scriptLevels={chatPolicy.settings.incidentScriptLevels}
+            disabled={chatPolicy.disabled} onChange={chatPolicy.save} />}
           executionMode={chat.executionMode}
           onExecutionModeChange={mode => {
             if (!canSend() || chat.loading || chat.isStreaming) return;

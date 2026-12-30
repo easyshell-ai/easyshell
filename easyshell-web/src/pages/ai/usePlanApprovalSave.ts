@@ -9,27 +9,33 @@ export type PlanPolicy = {
   planId: number; settings: OpsApprovalSettings; reload: () => void; disabled?: boolean;
 };
 
+// Removing one risk must not extend an older collector/repair grant to scripts at another risk.
+export function nextScriptLevels(levels: AutoApproveLevel[], previous: AutoApproveLevel[] = [], scripts: AutoApproveLevel[] = []) {
+  return levels.filter(level => !previous.includes(level) || scripts.includes(level));
+}
+
 export function usePlanApprovalSave(policy?: PlanPolicy) {
   const { t } = useTranslation();
-  const [saving, setSaving] = useState(false);
-  const pending = useRef(false);
-  const owner = useRef<number | undefined>(undefined);
+  const [saving, setSaving] = useState<ReadonlySet<number>>(() => new Set());
+  const pending = useRef(new Set<number>());
+  const owner = useRef<PlanPolicy | undefined>(undefined);
   const id = policy?.planId;
   useLayoutEffect(() => {
-    owner.current = id;
+    owner.current = policy;
     return () => { owner.current = undefined; };
-  }, [id]);
+  }, [policy]);
   const blocked = !policy || policy.disabled || !Number.isSafeInteger(policy.settings.approvalRevision)
     || policy.settings.approvalRevision < 0;
   const epoch = getSessionEpoch();
-  const save = async (levels: AutoApproveLevel[]) => {
-    const current = () => owner.current === id && epoch === getSessionEpoch();
-    if (!policy || !current() || pending.current || blocked) return;
-    const { planId, settings: { version, approvalRevision }, reload } = policy;
-    pending.current = true;
-    setSaving(true);
+  const save = async (levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) => {
+    const current = () => owner.current?.planId === id && epoch === getSessionEpoch();
+    if (!policy || !current() || pending.current.has(policy.planId) || blocked) return;
+    const { planId, settings: { version, approvalRevision } } = policy;
+    pending.current.add(planId);
+    setSaving(new Set(pending.current));
     try {
-      const response = await saveOpsApprovals(planId, { version, approvalRevision, levels });
+      const response = await saveOpsApprovals(planId, { version, approvalRevision, levels,
+        incidentScriptLevels: scripts ?? nextScriptLevels(levels, policy.settings.levels, policy.settings.incidentScriptLevels) });
       if (response.code === 409 || response.code === 412) {
         if (current()) message.warning(t('opsPlanForm.approvalChanged'));
         return;
@@ -38,10 +44,10 @@ export function usePlanApprovalSave(policy?: PlanPolicy) {
     } catch {
       if (current()) message.error(t('opsPlanForm.approvalFailed'));
     } finally {
-      pending.current = false;
-      setSaving(false);
-      if (current()) reload();
+      pending.current.delete(planId);
+      setSaving(new Set(pending.current));
+      if (current()) owner.current?.reload();
     }
   };
-  return { save, disabled: saving || blocked };
+  return { save, disabled: blocked || (id != null && saving.has(id)) };
 }

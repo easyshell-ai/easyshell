@@ -98,6 +98,7 @@
     "allowPlanRisk": "始终允许本计划的{{level}}操作",
     "planRiskEnabled": "本计划已开启该等级的自动审批，执行前仍需通过范围和权限校验。",
     "incidentScript": "故障排查 · 执行主机脚本",
+    "includeScripts": "也自动批准{{levels}}故障脚本",
     "affectedPlans": "有故障的计划",
     "setupFailures": "AI 配置失败",
     "firingCount": "{{count}} 起故障",

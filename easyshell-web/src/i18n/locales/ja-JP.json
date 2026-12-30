@@ -98,6 +98,7 @@
     "allowPlanRisk": "このプランの「{{level}}」操作を常に許可",
     "planRiskEnabled": "このプランではこのリスクレベルの自動承認が有効です。実行前に対象範囲と権限を確認します。",
     "incidentScript": "障害調査 · ホストでスクリプトを実行",
+    "includeScripts": "障害調査スクリプトも自動承認：{{levels}}",
     "affectedPlans": "障害発生中のプラン",
     "setupFailures": "AI 設定失敗",
     "firingCount": "障害 {{count}} 件",

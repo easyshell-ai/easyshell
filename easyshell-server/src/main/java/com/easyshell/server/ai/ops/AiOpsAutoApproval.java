@@ -105,7 +105,8 @@ public class AiOpsAutoApproval {
                 || plan.approvalRevision() != item.revision() || plan.actorId() != item.actor()
                 || !plan.definition().approvalLevels().contains(item.risk())) return false;
         if (item.incidentId() == null && !item.origin().configurationAllowed(plan)) return false;
-        if ("ai_auto".equals(item.source()) && !incidentScript(item)) return false;
+        if ("ai_auto".equals(item.source()) && (!plan.definition().scriptLevels().contains(item.risk())
+                || !incidentScript(item))) return false;
         return exactWait(item, lock);
     }
 

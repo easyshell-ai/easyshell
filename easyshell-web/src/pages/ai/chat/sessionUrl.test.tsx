@@ -251,10 +251,41 @@ it('uses the incident session owner and revision for the composer policy instead
   await waitFor(() => expect(toggle.disabled).toBe(false));
   fireEvent.click(toggle);
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/14/auto-approve',
-    { version: 2, approvalRevision: 5, levels: [] });
+    { version: 2, approvalRevision: 5, levels: [], incidentScriptLevels: [] });
   expect(state.approve).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Session beta'));
   await waitFor(() => expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull());
+});
+
+it('restores the previous script scope after cycling an older plan and allows explicit extension', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  state.opsSession = 'INCIDENT';
+  const sessionId = 'legacy-incident';
+  const policy = (approvalRevision: number, levels: string[]) => ({ code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision, levels, incidentScriptLevels: [] },
+  } });
+  state.opsSetup.mockResolvedValue(policy(5, ['HIGH']));
+  state.saveOpsApprovals.mockResolvedValue({ code: 200 });
+  mount(`/ai/chat?session=${sessionId}`);
+  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
+  const ready = (checked: boolean) => waitFor(() => {
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe(String(checked));
+  });
+  await ready(true);
+  state.opsSetup.mockResolvedValue(policy(6, []));
+  fireEvent.click(toggle);
+  await ready(false);
+  state.opsSetup.mockResolvedValue(policy(7, ['HIGH']));
+  fireEvent.click(toggle);
+  await ready(true);
+  const path = '/v1/ai/ops/plans/14/auto-approve';
+  expect(state.saveOpsApprovals).toHaveBeenLastCalledWith(path,
+    { version: 2, approvalRevision: 6, levels: ['HIGH'], incidentScriptLevels: [] });
+  fireEvent.click(screen.getByRole('button', { name: /workspace\.autoApprove\.title/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'aiOps.includeScripts' }));
+  expect(state.saveOpsApprovals).toHaveBeenLastCalledWith(path,
+    { version: 2, approvalRevision: 7, levels: ['HIGH'], incidentScriptLevels: ['HIGH'] });
 });
 
 it('keeps configuration waiting for its original decision instead of starting a new message', async () => {
@@ -270,7 +301,7 @@ it('keeps configuration waiting for its original decision instead of starting a 
   expect(await screen.findByText('aiOps.setupWaitingForDecision')).toBeTruthy();
   fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
-    { version: 3, approvalRevision: 7, levels: ['LOW', 'MEDIUM'] });
+    { version: 3, approvalRevision: 7, levels: ['LOW', 'MEDIUM'], incidentScriptLevels: ['LOW', 'MEDIUM'] });
   expect(state.approve).not.toHaveBeenCalled();
   const send = screen.queryByRole<HTMLButtonElement>('button', { name: 'Send' });
   expect(send?.disabled ?? true).toBe(true);
@@ -321,7 +352,7 @@ it('edits the actual plan after setup is complete and keeps unversioned or passi
   await waitFor(() => expect(current.disabled).toBe(false));
   fireEvent.click(current);
   expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
-    { version: 6, approvalRevision: 13, levels: [] });
+    { version: 6, approvalRevision: 13, levels: [], incidentScriptLevels: [] });
 });
 
 it('reverts immediately without a dialog or top alert, then restores inline', async () => {
@@ -613,7 +644,7 @@ describe('dashboard target URL navigation', () => {
     state.hosts = hosts;
   });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function resourceDetail(id: string, available = true): ResourceChatSessionDetailVO {
   return {

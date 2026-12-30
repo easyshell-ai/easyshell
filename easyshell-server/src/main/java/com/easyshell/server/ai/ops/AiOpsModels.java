@@ -15,7 +15,16 @@ public final class AiOpsModels {
     public record PlanInput(String name, String objective, String targetType, List<String> targetIds,
                             List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
                             String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
-                            Boolean autoConfigure, List<String> autoApproveLevels, String reasoningEffort) {
+                            Boolean autoConfigure, List<String> autoApproveLevels, String reasoningEffort,
+                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> incidentScriptLevels) {
+        public PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                         List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                         String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
+                         Boolean autoConfigure, List<String> autoApproveLevels, String reasoningEffort) {
+            this(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted, notifyChannels,
+                    provider, model, networkProbes, networkTargets, autoConfigure, autoApproveLevels, reasoningEffort, null);
+        }
+
         public PlanInput(String name, String objective, String targetType, List<String> targetIds,
                          List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
                          String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
@@ -33,8 +42,16 @@ public final class AiOpsModels {
         }
 
         PlanInput withApprovals(List<String> levels) {
+            return withApprovals(levels, levels);
+        }
+
+        PlanInput withApprovals(List<String> levels, List<String> scripts) {
             return new PlanInput(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted,
-                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, levels, reasoningEffort);
+                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, levels, reasoningEffort, scripts);
+        }
+
+        List<String> scriptLevels() {
+            return incidentScriptLevels == null ? List.of() : incidentScriptLevels;
         }
 
         List<String> approvalLevels() {
@@ -59,7 +76,8 @@ public final class AiOpsModels {
 
         PlanInput withEnabled(boolean value) {
             return new PlanInput(name, objective, targetType, targetIds, probeIds, value, notifyCompleted,
-                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, autoApproveLevels, reasoningEffort);
+                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, autoApproveLevels,
+                    reasoningEffort, incidentScriptLevels);
         }
     }
 
@@ -75,14 +93,19 @@ public final class AiOpsModels {
                        boolean deleted, String initializationSessionId, String status, String lastError,
                        Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
                        List<String> autoApproveLevels, long firingIncidents, String reasoningEffort,
-                       boolean wakeEnabled, long wakeVersion, long approvalRevision, Long submittedVersion) {}
+                       boolean wakeEnabled, long wakeVersion, long approvalRevision, Long submittedVersion,
+                       List<String> incidentScriptLevels) {}
 
     /** Monitoring counts instances at plan.version; the original setup belongs to plan.submittedVersion. */
     public record PlanSubmission(@JsonUnwrapped Plan plan, @JsonInclude(JsonInclude.Include.ALWAYS) Monitoring monitoring) {}
 
     public record Monitoring(long activeRules, long sampledRules) {}
 
-    public record ApprovalSettings(long version, List<String> levels, Long approvalRevision) {}
+    public record ApprovalSettings(long version, List<String> levels, Long approvalRevision, List<String> incidentScriptLevels) {
+        public ApprovalSettings(long version, List<String> levels, Long approvalRevision) {
+            this(version, levels, approvalRevision, levels);
+        }
+    }
     public record IncidentPolicy(String sessionId, long planId, ApprovalSettings approvals) {}
 
     public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,

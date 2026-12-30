@@ -6,6 +6,21 @@ import OpsApprovalExtras from './OpsApprovalExtras';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it('extends only the reviewed script level on a pre-upgrade plan', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const save = vi.fn();
+  render(<OpsChatPolicy.Provider value={{ sessionId: 's', planId: 6, save, disabled: false,
+    settings: { version: 1, approvalRevision: 8, levels: ['MEDIUM', 'HIGH'], incidentScriptLevels: [] } }}>
+    <OpsApprovalExtras loading={false}
+      approval={{ opsSession: 'INCIDENT', source: 'ai_auto', riskLevel: 'MEDIUM', sessionId: 's' }}
+      reviewScript={ready => <button onClick={() => ready(true)}>Loaded</button>} />
+  </OpsChatPolicy.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'aiOps.allowPlanRisk' }));
+  fireEvent.click(screen.getByText('Loaded'));
+  fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+  expect(save).toHaveBeenCalledExactlyOnceWith(['MEDIUM', 'HIGH'], ['MEDIUM']);
+});
+
 it('reviews the plan risk separately from repair reuse and discards the review if the policy changes', () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const save = vi.fn();

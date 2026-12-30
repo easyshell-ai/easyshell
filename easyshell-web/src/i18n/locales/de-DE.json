@@ -98,6 +98,7 @@
     "allowPlanRisk": "Für diesen Plan immer erlauben: {{level}}",
     "planRiskEnabled": "Diese Risikostufe ist im Plan automatisch genehmigt. Umfang und Berechtigungen werden weiterhin geprüft.",
     "incidentScript": "Vorfall untersuchen · Hostskript ausführen",
+    "includeScripts": "Auch Vorfallskripte automatisch genehmigen: {{levels}}",
     "affectedPlans": "Pläne mit offenen Störungen",
     "setupFailures": "KI-Einrichtung fehlgeschlagen",
     "firingCount": "Offene Störungen: {{count}}",

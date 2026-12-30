@@ -16,13 +16,19 @@ export default function OpsApprovalExtras({ reviewScript, onAlwaysApprove, loadi
   const script = approval.source === 'ai_auto' && approval.opsSession === 'INCIDENT';
   if (script && policy && policy.sessionId === approval.sessionId && level) {
     const { settings, planId, disabled, save } = policy;
-    if (settings.levels.includes(level)) {
+    const scripts = settings.incidentScriptLevels ?? settings.levels;
+    if (scripts.includes(level)) {
       return <span role="status" className="ops-risk-enabled">{t('aiOps.planRiskEnabled')}</span>;
     }
     const title = t('aiOps.allowPlanRisk', { level: t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`) });
+    const grant = () => {
+      const levels = Array.from(new Set([...settings.levels, level]));
+      if (scripts.length === settings.levels.length) return save(levels);
+      return save(levels, [...scripts, level]);
+    };
     return <Review key={`${planId}:${settings.version}:${settings.approvalRevision}:${level}`}
       title={title} hint={t('aiOps.approvalScope')} loading={loading} disabled={disabled}
-      reviewScript={reviewScript} confirm={() => save([...settings.levels, level])} />;
+      reviewScript={reviewScript} confirm={grant} />;
   }
   if (!onAlwaysApprove || script) return null;
   return <Review title={t('aiOps.alwaysAllow')} hint={t('aiOps.alwaysAllowHint')} loading={loading}

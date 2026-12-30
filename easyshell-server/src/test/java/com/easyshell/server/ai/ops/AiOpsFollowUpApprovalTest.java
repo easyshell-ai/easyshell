@@ -220,6 +220,8 @@ class AiOpsFollowUpApprovalTest {
         var script = waits.script("diagnose", "MEDIUM");
         var source = DispatchSource.chatSession(waits.session(), null);
         tx.executeWithoutResult(s -> assertThat(approvals.allows(script, source)).isFalse());
+        var legacy = store.read(definition(List.of("LOW", "MEDIUM")), AiOpsModels.PlanInput.class);
+        jdbc.update("UPDATE ai_ops_plan SET definition_json=?", store.json(legacy.withApprovals(legacy.approvalLevels(), null)));
         approvals.reconcile();
         verifyNoInteractions(confirmations);
         jdbc.update("UPDATE ai_ops_plan SET definition_json=?,approval_revision=approval_revision+1",

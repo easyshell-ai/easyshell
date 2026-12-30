@@ -87,7 +87,8 @@
   overflow-wrap: anywhere;
 }
 .ops-approval-control .ant-btn .anticon { font-size: 11px; color: var(--es-color-text-tertiary); }
-.ops-approval-options { display: grid; gap: 8px; }
+.ops-approval-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.ops-approval-options > .ant-btn { white-space: normal; height: auto; min-height: 40px; overflow-wrap: anywhere; }
 .ant-popover .ops-approval-options { width: min(308px, calc(100vw - 56px)); }
 .ops-approval-options p { margin: 0; font-size: 14px; color: var(--es-color-text-secondary); }
 .workspace-composer-sheet .ops-approval-options .ant-checkbox-wrapper { min-height: 44px; align-items: center; }

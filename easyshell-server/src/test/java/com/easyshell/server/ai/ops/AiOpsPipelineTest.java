@@ -367,6 +367,26 @@ class AiOpsPipelineTest {
     }
 
     @Test
+    void scriptConsentIsExplicitAndLegacyUpdatesMayOnlyNarrowIt() {
+        var plan = managedPlan();
+        var both = List.of("LOW", "MEDIUM");
+        var invalid = new ApprovalSettings(plan.version(), both, plan.approvalRevision(), List.of("HIGH"));
+        assertThatThrownBy(() -> tx.execute(s -> api.approvals(plan.id(), invalid, USER)))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_APPROVAL_LEVELS_INVALID");
+        var grant = new ApprovalSettings(plan.version(), both, plan.approvalRevision(), List.of("MEDIUM"));
+        var saved = tx.execute(s -> api.approvals(plan.id(), grant, USER).getData());
+        var partial = plan("agent", plan.targetIds(), List.of()).withApprovals(null, List.of());
+        assertThatThrownBy(() -> tx.execute(s -> api.update(plan.id(), partial, USER, plan.version(), saved.approvalRevision())))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_APPROVAL_LEVELS_INVALID");
+        var legacy = new ApprovalSettings(plan.version(), List.of("MEDIUM", "HIGH"), saved.approvalRevision(), null);
+        var kept = tx.execute(s -> api.approvals(plan.id(), legacy, USER).getData());
+        assertThat(kept.incidentScriptLevels()).containsExactly("MEDIUM");
+        var revoke = new ApprovalSettings(plan.version(), List.of("HIGH"), kept.approvalRevision(), null);
+        tx.executeWithoutResult(s -> api.approvals(plan.id(), revoke, USER));
+        assertThat(api.plan(plan.id(), USER).getData().incidentScriptLevels()).isEmpty();
+    }
+
+    @Test
     void fullEditsAndManualRunCheckBusinessVersionSeparatelyFromApprovalsAndWake() {
         var plan = managedPlan();
         long id = plan.id();

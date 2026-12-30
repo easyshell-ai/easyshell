@@ -11,32 +11,43 @@ import './ai-ops.css';
 
 type Props = {
   value?: AutoApproveLevel[];
-  onChange?: (levels: AutoApproveLevel[]) => void;
+  scriptLevels?: AutoApproveLevel[];
+  onChange?: (levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) => void;
   disabled?: boolean;
   inline?: boolean;
   composer?: boolean;
 };
 
-export function OpsApprovalField({ value = [], onChange, disabled, inline, composer }: Props) {
+export function OpsApprovalField({ value = [], scriptLevels, onChange, disabled, inline, composer }: Props) {
   const { t } = useTranslation();
   const scopeId = useId();
   const { isMobile } = useResponsive();
   const [open, setOpen] = useState(false);
-  const previous = useRef<AutoApproveLevel[]>(['LOW', 'MEDIUM']);
+  const previous = useRef<{ levels: AutoApproveLevel[]; scripts?: AutoApproveLevel[] }>({ levels: ['LOW', 'MEDIUM'] });
   useEffect(() => {
-    if (value.length) previous.current = value;
-  }, [value]);
+    if (value.length) previous.current = { levels: value, scripts: scriptLevels ?? [] };
+  }, [value, scriptLevels]);
   const enabled = value.length > 0;
   const title = <span id={scopeId}>{t('workspace.autoApprove.title')} · {t('opsPlanForm.thisPlan')}
     {composer && enabled && ` · ${value.map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.short`)).join('/')}`}</span>;
   const label = (level: AutoApproveLevel) => t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`);
+  const missing = scriptLevels ? value.filter(level => !scriptLevels.includes(level)) : [];
   const fields = <div className="ops-approval-options">
     <p>{t('aiOps.approvalScope')}</p>
     <Checkbox.Group value={value} disabled={disabled} onChange={levels => onChange?.(levels)}
       options={ALL_AUTO_APPROVE_LEVELS.map(level => ({ label: label(level), value: level }))} />
+    {missing.length > 0 && <>
+      <strong>{t('aiOps.incidentScript')}: {scriptLevels?.map(label).join(' / ') || t('workspace.autoApprove.summaryManual')}</strong>
+      {inline && <Button disabled={disabled} onClick={() => onChange?.(value, value)}>
+        {t('aiOps.includeScripts', { levels: missing.map(label).join(' / ') })}
+      </Button>}
+    </>}
   </div>;
   const toggle = <Switch checked={enabled} disabled={disabled} aria-label={t('workspace.autoApprove.toggle')} aria-describedby={scopeId}
-    onChange={checked => onChange?.(checked ? previous.current : [])} />;
+    onChange={checked => {
+      if (checked) onChange?.(previous.current.levels, previous.current.scripts);
+      else onChange?.([]);
+    }} />;
   if (inline && isMobile) return <div className="ops-approval-control">
     <Button size="small" type="text" onClick={() => setOpen(true)} aria-expanded={open} aria-haspopup="dialog"
       aria-label={t('workspace.autoApprove.title')} aria-description={value.map(label).join(' / ')}
@@ -67,5 +78,6 @@ export function OpsApprovalField({ value = [], onChange, disabled, inline, compo
 
 export default function OpsAutoApproval(props: PlanPolicy) {
   const { save, disabled } = usePlanApprovalSave(props);
-  return <OpsApprovalField key={props.planId} inline value={props.settings.levels} disabled={disabled} onChange={save} />;
+  return <OpsApprovalField key={props.planId} inline value={props.settings.levels} scriptLevels={props.settings.incidentScriptLevels}
+    disabled={disabled} onChange={save} />;
 }

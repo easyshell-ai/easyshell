@@ -214,6 +214,7 @@ it('offers a same-target plan without claiming it, then flushes edits and submit
     name: 'Another watch', objective: 'Watch CPU', targetType: 'agent', targetIds: ['h1'], probeIds: [],
     provider: 'primary', model: 'watch-v1', reasoningEffort: 'high', autoConfigure: true,
     enabled: true, notifyCompleted: false, notifyChannels: ['inapp'], autoApproveLevels: ['LOW', 'MEDIUM'],
+    incidentScriptLevels: ['LOW', 'MEDIUM'],
   }, { headers: { 'Idempotency-Key': key, 'X-Chat-Draft': key, 'X-Chat-Draft-Version': '5' } });
   expect(card.onAccepted).toHaveBeenCalledExactlyOnceWith(31);
   expect(http.put).not.toHaveBeenCalled();
@@ -335,6 +336,7 @@ it('keeps the plan defaults, notification edits and network-only scope without s
   expect(http.post.mock.calls[0][1]).toEqual({
     name: 'Watch CPU', objective: 'Watch CPU', targetType: null, targetIds: [], networkTargets: [address], probeIds: [],
     autoApproveLevels: ['LOW', 'MEDIUM'],
+    incidentScriptLevels: ['LOW', 'MEDIUM'],
     enabled: true, autoConfigure: true, notifyChannels: ['inapp', 'slack'], notifyCompleted: true,
   });
 });
@@ -426,6 +428,25 @@ it('keeps a lost response check-only even after a 404 and accepts only its own k
   expect(http.post).toHaveBeenCalledTimes(1);
 });
 
+it('retains draft opt-outs across remounts without restoring higher privileges', async () => {
+  const card = props();
+  const first = mount(card);
+  const risk = (level: string) => screen.getByRole<HTMLInputElement>('checkbox', { name: `workspace.autoApprove.risk.${level}.label` });
+  fireEvent.click(risk('medium'));
+  fireEvent.click(risk('high'));
+  first.unmount();
+  const reopened = mount(card);
+  expect(risk('low').checked).toBe(true);
+  expect(risk('medium').checked).toBe(false);
+  expect(risk('high').checked).toBe(false);
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  reopened.unmount();
+  mount(card);
+  expect(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }).getAttribute('aria-checked')).toBe('false');
+  expect(card.onEdit).not.toHaveBeenCalled();
+  await ready();
+});
+
 it('clears approval for a separate plan request in the same open editor', async () => {
   http.post.mockRejectedValueOnce(new Error('Response lost'));
   http.get.mockRejectedValueOnce(new Error('Offline'));
@@ -436,16 +457,21 @@ it('clears approval for a separate plan request in the same open editor', async 
   await choose('aiOps.hosts', 'Alpha');
   fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Watch CPU' } });
   const submit = () => screen.getByRole('button', { name: 'aiOps.saveAndInitialize' });
+  const high = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'workspace.autoApprove.risk.high.label' });
+  fireEvent.click(high());
   fireEvent.click(submit());
   await screen.findByText('aiOps.plansUnavailable');
   const [, first, config] = http.post.mock.calls[0];
   const firstKey = config.headers['Idempotency-Key'];
   expect(firstKey).toMatch(/^[\w.:-]{16,128}$/);
-  expect(first.autoApproveLevels).toEqual(['LOW', 'MEDIUM']);
+  expect(first.autoApproveLevels).toEqual(['LOW', 'MEDIUM', 'HIGH']);
   expect(http.get).toHaveBeenCalledExactlyOnceWith(`${path}/submission/${firstKey}`);
 
   fireEvent.click(screen.getByRole('button', { name: 'Start a separate request' }));
   expect(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }).getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  expect(high().checked).toBe(false);
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   expect(http.post).toHaveBeenCalledOnce();
   fireEvent.click(submit());
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());

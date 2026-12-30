@@ -16,6 +16,7 @@ export interface OpsPlanInput {
   enabled: boolean;
   autoConfigure?: boolean;
   autoApproveLevels?: AutoApproveLevel[];
+  incidentScriptLevels?: AutoApproveLevel[];
   notifyCompleted: boolean;
   notifyChannels: string[];
   provider?: string | null;
@@ -65,6 +66,7 @@ export interface OpsApprovalSettings {
   version: number;
   approvalRevision: number;
   levels: AutoApproveLevel[];
+  incidentScriptLevels?: AutoApproveLevel[];
 }
 
 export interface OpsIncidentPolicy {

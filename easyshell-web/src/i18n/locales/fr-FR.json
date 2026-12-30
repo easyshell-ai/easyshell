@@ -98,6 +98,7 @@
     "allowPlanRisk": "Toujours autoriser pour ce plan : {{level}}",
     "planRiskEnabled": "Ce plan approuve automatiquement ce niveau de risque. Le périmètre et les autorisations restent à vérifier.",
     "incidentScript": "Analyse de l’incident · Exécuter un script sur l’hôte",
+    "includeScripts": "Approuver aussi automatiquement les scripts d’incident : {{levels}}",
     "affectedPlans": "Plans avec incidents ouverts",
     "setupFailures": "Échecs de configuration IA",
     "firingCount": "Incidents ouverts : {{count}}",

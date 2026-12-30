@@ -98,6 +98,7 @@
     "allowPlanRisk": "一律允許此計畫的{{level}}操作",
     "planRiskEnabled": "此計畫已開啟該等級的自動核准，執行前仍須通過範圍及權限檢查。",
     "incidentScript": "故障排查 · 執行主機指令碼",
+    "includeScripts": "也自動核准{{levels}}故障指令碼",
     "affectedPlans": "有故障的計畫",
     "setupFailures": "AI 設定失敗",
     "firingCount": "{{count}} 起故障",
