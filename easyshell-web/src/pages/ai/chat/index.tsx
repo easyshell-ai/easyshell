@@ -590,8 +590,7 @@ function AccountChat() {
     if (!activeTargetContext) return;
     chat.handleNewChat();
     chat.setActiveWorkspaceClusterId?.(activeTargetContext.clusterId);
-    if (activeTargetContext.status === 'ready') chat.resetTargetSelection?.();
-    else chat.setSelectedTargetIds([]);
+    if (activeTargetContext.status !== 'ready') chat.setSelectedTargetIds([]);
   }, [renderEpoch, hasTargetQuery, routeSessionId, workspaceLocator, activeTargetContext, chat]);
 
   useEffect(() => {
@@ -818,7 +817,7 @@ function AccountChat() {
   const setupStarting = !setupWaiting && (opsSetup.preparing || (opsSetup.status === 'RUNNING' && !chat.isStreaming));
   const { question, waitBlocked, waitingForInput, resolvedApprovalRunId } = selectTurnWait({
     sessionId: queueSessionId, run: chat.runState, snapshot: chatSnapshot, workspace: currentSessionWorkspaceStatus,
-    workspaceRunning, operations: !!opsSession,
+    workspaceRunning,
     protectedWait: setupWaiting || setupLocked || !!investigation || findingGeneration || !!chat.pendingPlatformOperations?.length,
     allowReplacement: !opsSession && !opsSetup.sessionId && !followUpActive && !chat.reviewOnly
       && !currentSession?.reviewOnly && !currentSession?.archivedAt,

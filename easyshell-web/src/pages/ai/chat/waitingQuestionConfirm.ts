@@ -6,7 +6,7 @@ import type { useChatSnapshot } from '../../../hooks/useChatSnapshot';
 import { decidedApproval } from './approvalProjection';
 import type { ChatRunState } from './types';
 
-export function selectTurnWait({ sessionId, run, workspace, workspaceRunning, snapshot, protectedWait, allowReplacement, operations }: {
+export function selectTurnWait({ sessionId, run, workspace, workspaceRunning, snapshot, protectedWait, allowReplacement }: {
   sessionId: string | null;
   run?: ChatRunState;
   workspace?: WorkspaceSessionStatus;
@@ -14,7 +14,6 @@ export function selectTurnWait({ sessionId, run, workspace, workspaceRunning, sn
   snapshot: Pick<ReturnType<typeof useChatSnapshot>, 'questions' | 'history' | 'approvalHistory' | 'answering'>;
   protectedWait: boolean;
   allowReplacement: boolean;
-  operations: boolean;
 }) {
   const suspended = run?.sessionId === sessionId && run.status === 'WAITING_INPUT' ? run.runId : undefined;
   const workspaceWait = workspace?.runStatus === 'WAITING_INPUT';
@@ -25,7 +24,7 @@ export function selectTurnWait({ sessionId, run, workspace, workspaceRunning, sn
     || workspace?.turnStatus === 'RESUMING';
   const question = questionForNewTurn(sessionId, snapshot.questions, waiting, locked,
     suspended ?? (workspaceWait ? workspace.runId : undefined));
-  const resolvedApprovalRunId = operations && suspended && snapshot.approvalHistory.some(item =>
+  const resolvedApprovalRunId = suspended && snapshot.approvalHistory.some(item =>
     item.runId === suspended && decidedApproval(item)) ? suspended : undefined;
   return {
     question,

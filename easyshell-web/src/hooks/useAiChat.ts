@@ -333,7 +333,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     runtime.targets.select(key, ids);
   }, [canEditTargets]);
   const resetTargetSelection = useCallback(() => {
-    if (canEditTargets()) runtime.targets.forget(currentSessionIdRef.current);
+    if (canEditTargets()) runtime.targets.select(currentSessionIdRef.current, null);
   }, [canEditTargets]);
   const { catalog, targetTreeData, loadingTargets, targetsStatus } = useChatTargets(sessionEpoch, accountId);
   const activeWorkspace = activeWorkspaceClusterId == null ? undefined : catalog?.clusters.get(activeWorkspaceClusterId);
@@ -462,7 +462,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
   const attachmentViewVersion = viewVersionRef.current;
   const canAttach = useCallback(() => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || loading
-      || attachmentViewVersion !== viewVersionRef.current || runtime.active
+      || attachmentViewVersion !== viewVersionRef.current || runtime.active?.sessionId === (currentSessionId ?? '')
       || currentSessionIdRef.current !== currentSessionId || submitting || submissionPending || submissionChecking
       || splitDraftResources(getDraft().value).hasReference) return false;
     return canSubmit(currentSessionId, resourceSessionRef.current);
@@ -1199,7 +1199,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     setReadingHistory(false);
     setRunState(undefined);
     setRunIssue(undefined);
-    runtime.targets.forget(null);
+    runtime.targets.openDraft(getDraft().revision);
     setDraftWorkspace(null);
     clearAttachments();
     viewVersionRef.current++;
@@ -1215,7 +1215,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     setCompaction(null);
     setTerminalReply();
     clearPendingOutgoing();
-  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft,
+  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft, getDraft,
     clearAttachments, clearTitleRefresh, detachStream, setMessages]);
 
   useEffect(() => {
@@ -1684,8 +1684,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
   useEffect(() => {
     if (currentSessionId && submittedRun?.sessionId === currentSessionId && submittedRun === submission.read().state
       && accountId === runtime.targets.accountId && currentSessionIdRef.current === currentSessionId) {
-      aiApi.acknowledgeChatSubmission(currentSessionId, submittedRun.runId);
-      submission.clear();
+      submission.acknowledge(currentSessionId);
     }
   }, [accountId, currentSessionId, submittedRun]);
 
@@ -1728,6 +1727,10 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         // Same-view failures already have their files in memory. After reload, fetch
         // metadata by opaque ID and only restore files still available to this draft.
         const currentDraft = getDraft();
+        if (releasedDraft?.targets && pending?.sessionId === null && pending.revision
+          && (currentDraft.sessionId || currentDraft.revision === pending.revision)) {
+          runtime.targets.restoreReleasedDraft(pending.accountId, pending.revision, releasedDraft.targets);
+        }
         if (releasedDraft && submission.draft?.editor !== editor && !attachmentsRef.current.length
           && (!pending || (pending.accountId === currentDraft.accountId && pending.sessionId === currentDraft.sessionId
             && pending.revision === currentDraft.revision && (pending.revision || (!currentDraft.value && !currentDraft.dirty))))
@@ -1766,6 +1769,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         return;
       }
       const submitted = settleSubmissionDraft(receipt?.revision);
+      if (runtime.deleted.has(run.sessionId)) {
+        runtime.targets.release();
+        aiApi.acknowledgeChatSubmission(run.sessionId, run.runId);
+        submission.clear();
+        return;
+      }
       if (!run.reviewFork) runtime.targets.acceptDraft(run.sessionId, receipt);
       if (submitted?.settleModel && matchesSubmissionTarget(submitted.sessionId, run)) {
         observeModelRun(run, submitted.settleModel);

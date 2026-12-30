@@ -1,6 +1,6 @@
 import { subscribeSessionEpoch } from '../api/request';
 import type { AiChatMessage } from '../types';
-import type { SubmissionFileEdits } from '../api/ai';
+import { acknowledgeChatSubmission, type SubmissionFileEdits } from '../api/ai';
 import type { ChatRunState, ProcessData } from '../pages/ai/chat/types';
 import { clearChatDrafts } from '../utils/chatDraft';
 import { clearDeliveries, deliveryStore } from './chatDelivery';
@@ -66,6 +66,12 @@ class ChatSubmission {
   pending(canRetire = false) { this.publish({ phase: 'pending', canRetire }); }
   associate({ sessionId, runId }: { sessionId: string; runId: string }) {
     this.publish({ phase: 'associated', sessionId, runId });
+  }
+  acknowledge(sessionId: string) {
+    const { state } = this.snapshot;
+    if (state.phase !== 'associated' || state.sessionId !== sessionId) return;
+    acknowledgeChatSubmission(sessionId, state.runId);
+    this.clear();
   }
   clear() {
     this.draft = undefined;
@@ -187,6 +193,7 @@ class ChatRuntime {
 
   retire(sessionId: string) {
     this.deleted.add(sessionId);
+    this.submission.acknowledge(sessionId);
     this.discard(sessionId);
     this.transcripts.delete(sessionId);
     this.targets.forget(sessionId);

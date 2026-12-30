@@ -71,6 +71,22 @@ it('uses the current clock after idle and replaces elapsed time on a new run or 
   expect(screen.getByText('workspace.waitingForYou')).toBeTruthy();
 });
 
+it('expands for a deep link, keeps the window on selection and collapses only to the visible selection', () => {
+  const input = props(Array.from({ length: 13 }, (_, i) => session(`chat-${i}`)));
+  const view = render(<ChatSidebar {...input} />);
+  const rows = () => view.container.querySelectorAll('.workspace-session-select');
+  expect(rows()).toHaveLength(5);
+  fireEvent.click(screen.getByText('workspace.loadMore'));
+  expect(rows()).toHaveLength(10);
+  view.rerender(<ChatSidebar {...input} currentSessionId="chat-11" />);
+  expect(screen.getByRole('button', { name: 'chat-11' }).getAttribute('aria-current')).toBe('page');
+  view.rerender(<ChatSidebar {...input} currentSessionId="chat-6" />);
+  expect(rows()).toHaveLength(12);
+  fireEvent.click(screen.getByText('workspace.showLess'));
+  expect(rows()).toHaveLength(7);
+  expect(rows()[6].getAttribute('aria-current')).toBe('page');
+});
+
 it('masks session titles and selects by ID', () => {
   const input = props([session('one', { title: 'password=title-secret' })]);
   render(<ChatSidebar {...input} />);

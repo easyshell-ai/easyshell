@@ -1013,6 +1013,64 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
 });
 
+it('keeps a released host subset while the workspace catalog is still loading', async () => {
+  const { reads } = setupTimeline();
+  const revision = crypto.randomUUID();
+  writeChatDraft('1', null, 'inspect', revision);
+  sessionStorage.setItem('easyshell-chat-submission-generation', 'g');
+  sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key: crypto.randomUUID(), accountId: '1',
+    generation: 'g', draftRevision: revision, targetAgentIds: ['a'] }));
+  reads['/v1/ai/chat/runs/submission'] = { status: 'RETIRED' };
+  reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }];
+  let ready!: () => void;
+  const catalog = new Promise<void>(resolve => { ready = resolve; });
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === '/v1/cluster/chat-targets') {
+      await catalog;
+      return { code: 200, data: [{ id: 42, name: 'cluster', membershipRevision: 1, agentIds: ['a', 'b'] }] };
+    }
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={['/ai/chat?workspace=42']}><AiChat /></MemoryRouter>); });
+  expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+  await act(async () => ready());
+  const chat = vi.mocked(useAiChat).mock.results.at(-1)!.value;
+  expect(chat.inputValue).toBe('inspect');
+  act(() => chat.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[0][0]).toMatchObject({ workspaceClusterId: 42, targetAgentIds: ['a'] });
+});
+
+it('reads a completed ordinary successor when a different tab decides the suspended approval between polls', async () => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  const run = { sessionId, runId: 'origin', status: 'WAITING_INPUT', finalized: true, assistantMessageId: 2 };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, assistantMessageId: 2, responseSource: 'MESSAGE' };
+  const decided = { taskId: 'script', source: 'ai_auto', state: 'SUCCESS', approvalStatus: 'approved' };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
+  reads[`${sessionPath}/approval-history`] = [{ ...decided, taskId: 'previous', runId: 'older' }];
+  const get = vi.spyOn(request, 'get').mockImplementation(async path =>
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 });
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200 });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const recoveryReads = () => get.mock.calls.filter(([path]) => path === `${sessionPath}/recovery`).length;
+  const initial = recoveryReads();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(recoveryReads()).toBe(initial);
+  const restored = [...messages, { id: 3, sessionId, role: 'assistant', content: 'External decision received', createdAt: '2026-11-23 10:00:12' }];
+  reads[`${sessionPath}/approval-history`] = [{ ...decided, runId: run.runId }];
+  reads['/v1/ai/workspace/status'] = { serverTime: '', sessions: [
+    { sessionId, runId: 'successor', runStatus: 'COMPLETED', finalized: true, active: false },
+  ] };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages: restored, assistantMessageId: 3, responseSource: 'MESSAGE',
+    run: { ...run, runId: 'successor', status: 'COMPLETED', assistantMessageId: 3 } };
+  reads[`/v1/ai/chat/context/${sessionId}`] = { sessionId, revision: 8, canRestore: false, activeMessages: restored, revertedMessages: [] };
+  await act(async () => { await vi.advanceTimersByTimeAsync(8100); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(recoveryReads()).toBe(initial + 1);
+  expect(screen.getByText('External decision received')).toBeTruthy();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it('keeps the incident repair restriction on the folded receipt after ONCE, a late result and a reload', async () => {
   const { reads, session, sessionId, sessionPath, messages } = setupTimeline();
   session.opsSession = 'INCIDENT';

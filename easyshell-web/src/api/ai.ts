@@ -481,11 +481,6 @@ export function stopChatRun(runId: string): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/chat/runs/${encodeURIComponent(runId)}/stop`);
 }
 
-/** Stop the active run when the client has not received its runId yet. */
-export function stopChatSession(sessionId: string): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/stop`);
-}
-
 export interface ChatSubmissionResult {
   status: 'ASSOCIATED' | 'UNKNOWN' | 'ABANDONED' | 'RETIRED';
   canRetire?: boolean;
@@ -598,14 +593,20 @@ function clearUnassociatedSubmission(pending: PendingSubmission) {
   sessionStorage.removeItem(SUBMISSION_KEY);
 }
 
-export type ReleasedChatSubmission = { sessionId?: string; attachmentIds: string[]; retired: boolean; unavailable?: { draftRevision?: string } };
+export type ReleasedChatSubmission = {
+  sessionId?: string;
+  targets?: string[];
+  attachmentIds: string[];
+  retired: boolean;
+  unavailable?: { draftRevision?: string };
+};
 type RestoreSubmissionDraft = (draft: ReleasedChatSubmission) => void;
 
 function releaseSubmission(pending: PendingSubmission, result: ChatSubmissionResult, restore?: RestoreSubmissionDraft) {
   // The user can edit the draft while the resolution request is in flight.
   const removed = readSubmissionMarker()?.removedAttachmentIds;
   clearUnassociatedSubmission(pending);
-  restore?.({ sessionId: pending.requestedSessionId,
+  restore?.({ sessionId: pending.requestedSessionId, targets: pending.targetAgentIds,
     attachmentIds: Array.isArray(pending.attachmentIds)
       ? pending.attachmentIds.filter(id => !Array.isArray(removed) || !removed.includes(id)) : [], retired: result.status === 'RETIRED' });
 }
@@ -702,7 +703,7 @@ export async function resolveChatSubmission(signal?: AbortSignal, restore?: Rest
   return lookupSubmission(pending, epoch, signal, restore);
 }
 
-/** Clear only after React has committed the associated session locator. */
+/** Settle only the committed destination or its confirmed deletion. */
 export function acknowledgeChatSubmission(sessionId: string, runId: string): void {
   try {
     const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;

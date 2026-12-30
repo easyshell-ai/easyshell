@@ -1,11 +1,13 @@
-export type TargetSelection = { ids: string[] | null };
+import { readChatDraft } from '../utils/chatDraft';
+
+export type TargetSelection = { ids: string[] | null; revision?: string };
 const TARGET_PREFERENCES_KEY = 'easyshell-chat-target-preferences';
 
 function validIds(ids: unknown): ids is string[] {
   return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0);
 }
 
-/** Only verified, session-persistent preferences cross a page refresh. */
+/** Persist session preferences and the exact draft returned by a verified release. */
 export class ChatTargetPreferences {
   private readonly selections = new Map<string | null, TargetSelection>();
   private readonly listeners = new Set<() => void>();
@@ -24,7 +26,9 @@ export class ChatTargetPreferences {
     if (accountId) {
       const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId
         ? [{ sessionId, ids, persistence: 'session' }] : []);
-      try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions })); }
+      const released = this.selections.get(null);
+      const draft = released?.revision ? released : undefined;
+      try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions, draft })); }
       catch { /* Browser storage is optional. */ }
     }
     this.listeners.forEach(listener => listener());
@@ -43,6 +47,8 @@ export class ChatTargetPreferences {
     try {
       const stored = JSON.parse(sessionStorage.getItem(TARGET_PREFERENCES_KEY) || 'null');
       if (stored?.accountId === accountId && Array.isArray(stored.sessions)) {
+        if (stored.draft?.revision && stored.draft.revision === readChatDraft(accountId, null)?.revision
+          && validIds(stored.draft.ids)) this.selections.set(null, stored.draft);
         for (const entry of stored.sessions) {
           if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId || entry.persistence !== 'session') continue;
           if (!validIds(entry.ids)) continue;
@@ -57,9 +63,14 @@ export class ChatTargetPreferences {
     return this.selections.get(id) ?? { ids: null };
   }
 
-  select(id: string | null, ids: string[]) {
-    this.selections.set(id, { ids: [...ids] });
+  select(id: string | null, ids: string[] | null) {
+    if (ids === null && id !== null) return this.forget(id);
+    this.selections.set(id, { ids: ids && [...ids] });
     this.publish();
+  }
+
+  openDraft(revision?: string) {
+    if (!revision || this.selections.get(null)?.revision !== revision) this.forget(null);
   }
 
   forget(id: string | null) {
@@ -71,6 +82,12 @@ export class ChatTargetPreferences {
   }
 
   release() { this.pending = undefined; }
+
+  restoreReleasedDraft(accountId: string, revision: string, ids: string[]) {
+    if (this.owner !== accountId || this.selections.has(null) || readChatDraft(accountId, null)?.revision !== revision) return;
+    this.selections.set(null, { ids: validIds(ids) ? ids : [], revision });
+    this.publish();
+  }
 
   acceptDraft(sessionId: string, receipt?: { accountId: string; targets?: string[] }) {
     const pending = this.pending;
