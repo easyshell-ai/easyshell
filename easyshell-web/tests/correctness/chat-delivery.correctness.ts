@@ -320,6 +320,7 @@ test('a pending ASK requires confirmation bound to its id and version, even with
   const shell = gate();
   const question = {
     id: 'pending-ask', sessionId, runId, state: 'PENDING', version: 7, requestType: 'ASK',
+    canReplaceWithMessage: true,
     question: 'Pick a host', multiple: false, allowText: true, allowSkip: false, options: ['Host A', 'Host B'],
     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
   };
