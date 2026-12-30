@@ -266,12 +266,30 @@ it('uses the incident session owner and revision for the composer policy instead
   await waitFor(() => expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull());
 });
 
+it.each(['disabled', 'failed'])('waits for the first incident policy and releases manual actions when %s', async outcome => {
+  const sessionId = 'incident-policy-pending';
+  state.opsSession = 'INCIDENT';
+  state.restored = sessionId;
+  let complete!: (result: unknown) => void;
+  state.opsSetup.mockReturnValue(new Promise(resolve => { complete = resolve; }));
+  state.approvals = [{ id: 'script', sessionId, opsSession: 'INCIDENT', name: 'Read status',
+    source: 'ai_auto', canConfirm: true, riskLevel: 'MEDIUM' }];
+  mount(`/ai/chat?session=${sessionId}`);
+  await waitFor(() => expect(state.opsSetup).toHaveBeenCalled());
+  const shown = () => screen.getByTestId('approvals').textContent;
+  expect(shown()).toBe('');
+  await act(async () => complete(outcome === 'failed' ? { code: 503 } : { code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision: 5, levels: [], incidentScriptLevels: [] },
+  } }));
+  expect(shown()).toBe('script');
+  expect(state.approve).not.toHaveBeenCalled();
+});
+
 it('gives a matching plan script a bounded decision window without delaying uncovered risks', async () => {
   const sessionId = 'incident-with-approval';
   state.opsSession = 'INCIDENT';
-  state.opsSetup.mockResolvedValue({ code: 200, data: {
-    sessionId, planId: 14, approvals: { version: 2, approvalRevision: 5, levels: ['MEDIUM', 'HIGH'], incidentScriptLevels: ['MEDIUM'] },
-  } });
+  let complete!: (result: unknown) => void;
+  state.opsSetup.mockReturnValue(new Promise(resolve => { complete = resolve; }));
   const script = { sessionId, opsSession: 'INCIDENT' as const, name: 'Read status', source: 'ai_auto', canConfirm: true };
   state.approvals = [{ ...script, id: 'covered', riskLevel: 'MEDIUM' }, { ...script, id: 'manual', riskLevel: 'HIGH' }];
   state.approvalHistory = projectShellApprovalHistory(['covered', 'history-only'].map(taskId =>
@@ -281,9 +299,15 @@ it('gives a matching plan script a bounded decision window without delaying unco
   }]);
   mount(`/ai/chat?session=${sessionId}`);
   const shown = () => screen.getByTestId('approvals').textContent;
-  await waitFor(() => expect(shown()).toBe('manual'));
+  await waitFor(() => expect(state.opsSetup).toHaveBeenCalled());
+  expect(shown()).toBe('');
   fireEvent.click(screen.getAllByRole('button', { name: 'workspace.shellExecution' })[0]);
-  expect((await screen.findByTestId('shell-approvals')).textContent).toBe('manual');
+  expect((await screen.findByTestId('shell-approvals')).textContent).toBe('');
+  await act(async () => complete({ code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision: 5, levels: ['MEDIUM', 'HIGH'], incidentScriptLevels: ['MEDIUM'] },
+  } }));
+  expect(shown()).toBe('manual');
+  expect(screen.getByTestId('shell-approvals').textContent).toBe('manual');
   await waitFor(() => expect(shown()).toBe('covered,history-only,manual,shell-first'), { timeout: 3000 });
   expect(screen.getByTestId('shell-approvals').textContent).toBe('covered,manual');
   expect(state.approve).not.toHaveBeenCalled();

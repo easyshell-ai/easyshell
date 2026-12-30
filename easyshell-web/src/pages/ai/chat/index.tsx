@@ -788,7 +788,7 @@ const AiChat: React.FC = () => {
   const childReadOnly = !!currentSession?.parentSessionId;
   const passiveView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration || !!currentSession?.archivedAt
     || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
-  const { current: chatPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
+  const { current: chatPolicy, loading: loadingPlanPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
     !investigation && opsSession === 'INCIDENT', renderEpoch,
     !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup, visit);
   const policyAvailable = !passiveView && !opsSession && !opsSetup.sessionId && !resourceScopeLocked && !hasTargetQuery
@@ -829,31 +829,32 @@ const AiChat: React.FC = () => {
 
   // Give the server decision a chance to reach the transcript before offering a manual override.
   // Refreshes of the same pending task must not restart the fallback timer.
-  const planScripts = opsSession === 'INCIDENT' && !passiveView ? chatPolicy?.settings.incidentScriptLevels : undefined;
+  const planScripts = chatPolicy?.settings.incidentScriptLevels;
+  const waitForPlan = opsSession === 'INCIDENT' && !passiveView && (loadingPlanPolicy || !!planScripts?.length);
   const deferred = useMemo(() => {
     const ids = new Set<string>();
-    if (resourceScopeLocked) return ids;
-    const selected = (risk?: string | null) => planScripts?.some(level => level === risk);
+    const mayBeCovered = (risk?: string | null) => loadingPlanPolicy || !risk || planScripts?.some(level => level === risk);
     for (const a of mergedApprovals) {
       if (a.status !== 'pending' || hydrationExpiredIds.has(a.taskId)) continue;
-      if (planScripts?.length && a.sessionId === readableSessionId) {
-        if (!a.riskLevel || (a.source === 'ai_auto' && a.opsSession === 'INCIDENT' && selected(a.riskLevel))) ids.add(a.taskId);
-      } else if (autoApproveLevels.size > 0 && !autoApproveFailedIds.has(a.taskId) && !isOpsApproval(a)
+      if (waitForPlan && a.sessionId === readableSessionId) {
+        const bridge = !a.source && !a.riskLevel;
+        if (bridge || (a.source === 'ai_auto' && a.opsSession === 'INCIDENT' && mayBeCovered(a.riskLevel))) ids.add(a.taskId);
+      } else if (!resourceScopeLocked && autoApproveLevels.size > 0 && !autoApproveFailedIds.has(a.taskId) && !isOpsApproval(a)
         && !isCollectorApproval(a) && !a.riskLevel && (a.awaitingDetails || a.canConfirm === false)) ids.add(a.taskId);
     }
-    if (planScripts?.length) {
+    if (waitForPlan) {
       const known = new Set(mergedApprovals.map(a => a.taskId));
       for (const item of snapshotApprovalHistory ?? []) {
         if (known.has(item.taskId) || hydrationExpiredIds.has(item.taskId)) continue;
         // A Shell receipt may precede both the snapshot and the history carrying source and risk.
         const shellOnly = !item.source && !item.riskLevel && !!item.toolCallId;
-        if (!shellOnly && (item.source !== 'ai_auto' || (item.riskLevel && !selected(item.riskLevel)))) continue;
+        if (!shellOnly && (item.source !== 'ai_auto' || !mayBeCovered(item.riskLevel))) continue;
         if (approvalRequestFromHistory(item)?.status === 'pending') ids.add(item.taskId);
       }
     }
     return ids;
   }, [autoApproveLevels, autoApproveFailedIds, mergedApprovals, hydrationExpiredIds, planScripts, readableSessionId,
-    resourceScopeLocked, snapshotApprovalHistory]);
+    resourceScopeLocked, snapshotApprovalHistory, waitForPlan, loadingPlanPolicy]);
   const decisionTimers = useRef(new Map<string, number>());
   useEffect(() => {
     const timers = decisionTimers.current;
@@ -922,10 +923,10 @@ const AiChat: React.FC = () => {
     approvalVersion, policyCurrent, reloadPolicy]);
 
   const visibleApprovals = useMemo(() => {
-    if ((!deferred.size && autoApproveLevels.size === 0) || resourceScopeLocked) return mergedApprovals;
+    if (!deferred.size && (autoApproveLevels.size === 0 || resourceScopeLocked)) return mergedApprovals;
     const filtered = mergedApprovals.filter(approval => {
       if (deferred.has(approval.taskId)) return false;
-      if (isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending'
+      if (resourceScopeLocked || isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending'
         || autoApproveFailedIds.has(approval.taskId)) return true;
       if (autoApproveInFlightIds.has(approval.taskId)) return false;
       return !autoCandidates.has(approval.taskId);

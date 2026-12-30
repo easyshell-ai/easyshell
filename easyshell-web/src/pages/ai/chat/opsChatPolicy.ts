@@ -28,5 +28,9 @@ export function useOpsChatPolicy(sessionId: string | null, incident: boolean, ep
     disabled: disabled || resource.error || (incident && policy.refreshing),
   } : undefined;
   const action = usePlanApprovalSave(plan, visit);
-  return { current: plan && { ...plan, ...action }, retry: incident && policy.error ? policy.reload : undefined };
+  return {
+    current: plan && { ...plan, ...action },
+    loading: !!sessionId && incident && policy.loading,
+    retry: incident && policy.error ? policy.reload : undefined,
+  };
 }
