@@ -83,6 +83,7 @@ public final class AiOpsModels {
     public record Monitoring(long activeRules, long sampledRules) {}
 
     public record ApprovalSettings(long version, List<String> levels, Long approvalRevision) {}
+    public record IncidentPolicy(String sessionId, long planId, ApprovalSettings approvals) {}
 
     public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,
                               int intervalSeconds, String alertJson, String configJson,

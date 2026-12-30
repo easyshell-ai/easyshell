@@ -57,6 +57,11 @@ public class AiOpsController {
         return R.ok(plans.configurationSession(sessionId, actor.id()));
     }
 
+    @GetMapping("/sessions/{sessionId}/plan-approval")
+    public R<IncidentPolicy> incidentPolicy(@PathVariable String sessionId, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.incidentPolicy(sessionId, actor.id()));
+    }
+
     @PostMapping("/plans")
     public R<Plan> create(@RequestBody PlanInput input, @CurrentUser ActiveUser actor,
                           @RequestHeader(value = "Idempotency-Key", required = false) String key,

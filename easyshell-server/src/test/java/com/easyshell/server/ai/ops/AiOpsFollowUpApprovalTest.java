@@ -214,6 +214,33 @@ class AiOpsFollowUpApprovalTest {
     }
 
     @Test
+    void incidentScriptsNeedTheExactIncidentHostAndRiskEvenWhenTheOwnerChangesPolicyDuringTheWait() {
+        long plan = insertPlan(List.of("LOW"));
+        var waits = waitFor(plan, "incident-script", 1L);
+        var script = waits.script("diagnose", "MEDIUM");
+        var source = DispatchSource.chatSession(waits.session(), null);
+        tx.executeWithoutResult(s -> assertThat(approvals.allows(script, source)).isFalse());
+        approvals.reconcile();
+        verifyNoInteractions(confirmations);
+        jdbc.update("UPDATE ai_ops_plan SET definition_json=?,approval_revision=approval_revision+1",
+                definition(List.of("LOW", "MEDIUM")));
+        rejectChanges(waits, script, List.of(
+                "UPDATE ai_ops_incident SET status='RECOVERED'",
+                "UPDATE ai_ops_incident SET agent_id='other'",
+                "UPDATE ai_ops_incident SET generation=2",
+                "UPDATE ai_ops_plan SET wake_enabled=FALSE",
+                "UPDATE ai_ops_plan SET version=version+1",
+                "UPDATE dispatch_confirmation SET signature_version=1,provenance_json=NULL",
+                "UPDATE dispatch_confirmation SET provenance_json='{}'",
+                "UPDATE ai_chat_shell_invocation SET tool_name='proposeOpsRepair'"));
+        approvals.reconcile();
+        verify(confirmations).confirmForOpsPlan("diagnose", OWNER);
+        waits.script("outside", "HIGH");
+        approvals.reconcile();
+        verifyNoMoreInteractions(confirmations);
+    }
+
+    @Test
     void laterRepairStillNeedsTheSameOwnerFiringIncidentAndCurrentWake() {
         var waits = completedStartup(true, false);
         var repair = waits.repair("repair");

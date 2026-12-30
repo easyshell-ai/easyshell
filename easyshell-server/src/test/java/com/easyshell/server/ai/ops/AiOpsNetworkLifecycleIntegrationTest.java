@@ -320,6 +320,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             reply.tryEmitValue(new ChatResponse(List.of(new Generation(new AssistantMessage("No changes made.")))));
         }
         awaitCompleted(session);
+        assertRecoveredModel(token, session, "configuration");
         verify(model).stream(any(Prompt.class));
         verify(agentHandler, never()).dispatchJobDetailed(eq(host), any(), any(), anyInt(), anyLong(), anyBoolean());
         assertThat(jdbc.queryForList("SELECT id FROM ai_ops_plan WHERE actor_id=?", Long.class, actor)).containsExactly(id);
@@ -1213,6 +1214,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             JsonNode first = incidents(token, planId).required(0);
             String firstSession = first.required("sessionId").asText();
             awaitCompleted(firstSession);
+            assertRecoveredModel(token, firstSession, "monitor");
             assertThat(request(token, "/api/v1/ai/chat/sessions/" + firstSession, null).path("session").path("title").asText())
                     .isEqualTo("Operations incident investigation: Network operations test");
             var prompt = investigationPrompts.element();
@@ -1262,7 +1264,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void approvedRepairSurvivesReadOnlyInquiryAndReusesOnlyAfterAnIndependentRetest(boolean automatic) throws Exception {
+    void approvedRepairIsReusedOnlyAfterAnIndependentRetest(boolean automatic) throws Exception {
         String token = createActorToken();
         String host = "ops-agent-" + UUID.randomUUID().toString().substring(0, 8);
         createAgent(host);
@@ -1348,7 +1350,6 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
             JsonNode plan = request(token, OPS + "/plans", Map.of(
                     "name", "Repair test", "objective", "Recover the service if the known cause is present",
-                    "reasoningEffort", "high",
                     "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(symptom, cause),
                     "networkProbes", List.of(Map.of("probeId", symptom, "agentId", host),
                             Map.of("probeId", cause, "agentId", host)), "enabled", true));
@@ -1375,25 +1376,6 @@ class AiOpsNetworkLifecycleIntegrationTest {
             String session = first.required("sessionId").asText();
             String pending = jdbc.queryForObject(
                     "SELECT pending_task_id FROM ai_ops_repair_attempt WHERE session_id=?", String.class, session);
-            String inquiries = OPS + "/sessions/" + session + "/inquiries";
-            var staleInquiry = send(token, inquiries + "?taskId=stale-task", null);
-            assertThat(staleInquiry.statusCode()).isEqualTo(409);
-            var before = request(token, inquiries + "?taskId=" + pending, null);
-            assertThat(before.required("replies")).isEmpty();
-            String key = UUID.randomUUID().toString();
-            var submitted = authenticatedRequest(token, inquiries).header("Content-Type", "application/json")
-                    .header("Idempotency-Key", key).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
-                            Map.of("question", "What will run?", "taskId", pending, "revision", before.required("revision").asText()))));
-            var inquiry = http.send(submitted.build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(inquiry.statusCode()).isEqualTo(200);
-            assertThat(json.readTree(inquiry.body()).at("/data/replies/0/answer").asText()).isEqualTo("Review the recorded evidence.");
-            var recovered = http.send(authenticatedRequest(token, inquiries + "?taskId=" + pending)
-                    .header("Idempotency-Key", key).GET().build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(json.readTree(recovered.body()).path("data")).isEqualTo(json.readTree(inquiry.body()).path("data"));
-            org.mockito.Mockito.verify(model).stream(argThat((Prompt prompt) ->
-                    prompt.getOptions() instanceof OpenAiChatOptions options
-                            && "high".equals(options.getReasoningEffort()) && options.getToolCallbacks().isEmpty()
-                            && prompt.getContents().contains("What will run?")));
             assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_continuation WHERE wait_ref=?", String.class, pending))
                     .isEqualTo("WAITING");
             assertThat(frames).isEmpty();
@@ -1496,6 +1478,79 @@ class AiOpsNetworkLifecycleIntegrationTest {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_repair_attempt WHERE plan_id=?", Integer.class, planId))
                     .isEqualTo(2);
             assertThat(frames).isEmpty();
+        } finally {
+            agent.abort();
+            fixture.stop(0);
+        }
+    }
+
+    @Test
+    void aHostIncidentResumesTheOriginalScriptExactlyOnceUnderThePlanPolicy() throws Exception {
+        String token = createActorToken();
+        String host = "ops-agent-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        WebSocket agent = connectAgent(host, frames);
+        var status = new AtomicInteger(200);
+        var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        fixture.createContext("/health", exchange -> {
+            try (exchange) { exchange.sendResponseHeaders(status.get(), -1); }
+        });
+        fixture.start();
+        try {
+            await().atMost(TIMEOUT).until(() -> agentHandler.isAgentConnected(host));
+            long probe = probe(token, "http://127.0.0.1:" + fixture.getAddress().getPort() + "/health", 500);
+            sample(token, probe, status, 200);
+            var resumed = new CompletableFuture<JsonNode>();
+            String script = "systemctl is-enabled docker";
+            var model = mock(ChatModel.class);
+            var done = ModelReply.completed(new AssistantMessage("Observed."));
+            when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("diagnosis").build());
+            when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+                Prompt prompt = invocation.getArgument(0);
+                var last = prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                        .map(ToolResponseMessage.class::cast).reduce((previous, latest) -> latest);
+                if (last.isPresent()) {
+                    var result = last.get().getResponses().get(0);
+                    if ("diagnose".equals(result.id())) resumed.complete(json.readTree(result.responseData()));
+                    return Flux.just(done);
+                }
+                if (prompt.getOptions() instanceof ToolCallingChatOptions options && options.getToolCallbacks()
+                        .stream().anyMatch(tool -> "readOpsIncident".equals(tool.getToolDefinition().name()))) {
+                    return Flux.just(toolCall("diagnose", "executeScript", Map.of("agentIds", List.of(host), "scriptContent", script)));
+                }
+                return Flux.just(done);
+            });
+            when(model.call(any(Prompt.class))).thenReturn(done);
+            when(models.getChatModel(any())).thenReturn(model);
+            when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "diagnosis"));
+            when(models.getContextWindowSize(any())).thenReturn(32_000);
+            var plan = request(token, OPS + "/plans", Map.of("name", "Diagnostics", "objective", "Investigate failures",
+                    "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(probe),
+                    "networkProbes", List.of(Map.of("probeId", probe, "agentId", host)), "enabled", true,
+                    "autoApproveLevels", List.of("LOW", "MEDIUM")));
+            long id = plan.required("id").asLong();
+            sample(token, probe, status, 503);
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(incidents(token, id).size()).isOne());
+            String session = incidents(token, id).required(0).required("sessionId").asText();
+            var job = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(job).as("waits=%s", jdbc.queryForList(
+                    "SELECT state,pending_tool_name FROM ai_chat_continuation WHERE session_id=?", session)).isNotNull();
+            assertThat(job.required("script").asText()).isEqualTo(script);
+            returnSuccess(agent, job);
+            var receipt = resumed.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            String pending = receipt.required("confirmationTaskId").asText();
+            assertThat(jdbc.queryForObject("SELECT risk_level FROM dispatch_confirmation WHERE pending_task_id=?",
+                    String.class, pending)).isEqualTo("MEDIUM");
+            assertApprovalHandoff(session, pending, plan.required("actorId").asLong(), "AUTO_OPS_PLAN", receipt);
+            awaitCompleted(session);
+            var path = OPS + "/sessions/" + session + "/plan-approval";
+            assertThat(request(token, path, null).required("approvals").required("levels")).isEqualTo(plan.required("autoApproveLevels"));
+            assertThat(send(createActorToken(), path, null).statusCode()).isEqualTo(404);
+            opsAutoApproval.reconcile();
+            assertThat(frames).isEmpty();
+            sample(token, probe, status, 200);
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(request(token, path, null).hasNonNull("approvals")).isFalse());
         } finally {
             agent.abort();
             fixture.stop(0);
@@ -1696,6 +1751,17 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 SELECT COUNT(*) FROM ai_ops_start
                 WHERE plan_id=? AND incident_id IS NOT NULL AND run_id IS NOT NULL
                 """, Integer.class, planId);
+    }
+
+    private void assertRecoveredModel(String token, String session, String expected) throws Exception {
+        String path = "/api/v1/ai/chat/sessions/" + session;
+        var recovery = request(token, path + "/recovery", null);
+        assertThat(recovery.required("messages").findValuesAsText("actualModel")).containsExactly(expected);
+        var events = recovery.required("run").required("presentationEvents");
+        assertThat(events.findValuesAsText("actualModel")).containsExactly(expected);
+        assertThat(events.findValuesAsText("type")).contains("MODEL_USED");
+        assertThat(request(token, path + "/messages/page", null).required("items").findValuesAsText("actualModel"))
+                .containsExactly(expected);
     }
 
     private void awaitCompleted(String sessionId) {

@@ -10,8 +10,8 @@ import java.util.Map;
 
 /** A wait belongs to a turn. Resuming it never changes the plan's original run. */
 public record OpsApprovalWait(AiOpsStore store, String session, String turn) {
-    public static AiOpsAutoApproval pendingRepair(org.springframework.jdbc.core.JdbcTemplate db, long actor,
-                                                   String session, String task) {
+    public static void pendingRepair(org.springframework.jdbc.core.JdbcTemplate db, long actor,
+                                     String session, String task) {
         var store = new AiOpsStore(db, new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
         var definition = new AiOpsModels.PlanInput("Watch", "Observe", "agent", List.of("host"), List.of(),
                 true, false, List.of(), null, null, null);
@@ -26,7 +26,6 @@ public record OpsApprovalWait(AiOpsStore store, String session, String turn) {
         store.queue(store.plan(plan, false), incident, session, OpsStartOrigin.incident());
         new OpsApprovalWait(store, session).repair(task);
         db.update("UPDATE task SET status=6,source='ai_ops',approval_status='pending' WHERE id=?", task);
-        return new AiOpsAutoApproval(store, null);
     }
 
     OpsApprovalWait(AiOpsStore store, String session) {
@@ -53,6 +52,23 @@ public record OpsApprovalWait(AiOpsStore store, String session, String turn) {
                 VALUES(?,?,?,?,?,?,?,?,'scope','PENDING','{}','[]',?)
                 """, incident.id(), incident.id(), "inv-" + task, start.planId(), session, start.actorId(),
                 incident.agentId(), incident.generation(), task);
+        return request;
+    }
+
+    DispatchConfirmation script(String task, String risk) {
+        var request = suspend(store.start(session).orElseThrow(), task, "ai_auto", "executeScript");
+        var start = store.start(session).orElseThrow();
+        var scope = new com.easyshell.server.ai.resource.ResourceScope("agent", com.easyshell.server.ai.resource.ResourceType.HOST,
+                "host", 1, start.actorId(), null, List.of(new com.easyshell.server.ai.resource.ResourceScope.HostTarget("host", 1)));
+        var proof = new com.easyshell.server.model.dto.DispatchProvenance(3,
+                com.easyshell.server.model.dto.DispatchProvenance.Mode.HOST_SELECTION, start.actorId(),
+                com.easyshell.server.model.dto.DispatchSource.chatSession(session, null), session,
+                null, null, null, null, 0, 0, null, List.of(scope), start.incidentProof());
+        request.setProvenanceJson(new com.easyshell.server.service.DispatchProvenanceCodec().encode(proof));
+        request.setRiskLevel(risk);
+        store.jdbc.update("""
+                UPDATE dispatch_confirmation SET signature_version=2,provenance_json=?,risk_level=? WHERE pending_task_id=?
+                """, request.getProvenanceJson(), risk, task);
         return request;
     }
 

@@ -330,17 +330,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
 
     private Task confirmScoped(String pendingTaskId, Long actor, String sessionId, long version, ApprovalMode mode) {
         return withPending(pendingTaskId, actor, "DISPATCH_CONFIRMATION_AUTO_APPROVE", (c, username) -> {
-            if (scopedApprovals == null || continuations == null || !"ai_auto".equals(c.getSource())
-                    || c.getDecidedAt() != null || c.getDecidedBy() != null || c.getDispatchedTaskId() != null) {
+            if (scopedApprovals == null || continuations == null || !"ai_auto".equals(c.getSource())) {
                 throw invalid("Confirmation requires a personal decision");
             }
-            requireMatchingTask(c, tasks.findById(pendingTaskId).orElseThrow(() -> invalid("Pending task missing")));
-            var signedTargets = targets(c);
-            var frozen = snapshots.findComplete(pendingTaskId).orElseThrow(() -> invalid("Pending targets missing"));
-            if (signedTargets.size() != frozen.targets().size()
-                    || !new HashSet<>(signedTargets).equals(new HashSet<>(frozen.targets()))) {
-                throw invalid("Pending targets changed");
-            }
+            var signedTargets = requirePendingScript(c);
             scopedApprovals.requireDecision(c, provenance(c), signedTargets, continuations, mode.name(), sessionId, version);
             if (!risks.assessScript(c.getFinalScript()).getOverallRisk().name().equals(c.getRiskLevel())) {
                 throw new BusinessException(409, "AUTO_APPROVE_RISK_CHANGED");
@@ -349,7 +342,21 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         });
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    private List<TaskTargetSnapshot.Target> requirePendingScript(DispatchConfirmation c) {
+        if (c.getDecidedAt() != null || c.getDecidedBy() != null || c.getDispatchedTaskId() != null) {
+            throw invalid("Confirmation requires a personal decision");
+        }
+        String id = c.getPendingTaskId();
+        requireMatchingTask(c, tasks.findById(id).orElseThrow(() -> invalid("Pending task missing")));
+        var signed = targets(c);
+        var frozen = snapshots.findComplete(id).orElseThrow(() -> invalid("Pending targets missing"));
+        if (signed.size() != frozen.targets().size() || !new HashSet<>(signed).equals(new HashSet<>(frozen.targets()))) {
+            throw invalid("Pending targets changed");
+        }
+        return signed;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public Task confirmForOpsPlan(String pendingTaskId, Long actor) {
         return confirmDecision(pendingTaskId, actor, Decision.ONCE, ApprovalMode.OPS_PLAN);
     }
@@ -417,6 +424,12 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         }
         boolean repair = AiOpsRepairService.SOURCE.equals(c.getSource());
         if (mode == ApprovalMode.OPS_PLAN) {
+            if ("ai_auto".equals(c.getSource())) {
+                var proof = provenance(c);
+                if (proof.incident() == null || !proof.allowedTargets().equals(requirePendingScript(c))) {
+                    throw invalid("Pending incident targets changed");
+                }
+            }
             if (opsAutoApproval == null || !opsAutoApproval.allows(c, provenance(c).source())
                     || !risks.assessScript(c.getFinalScript()).getOverallRisk().name().equals(c.getRiskLevel())) {
                 throw invalid("Confirmation requires a personal decision");

@@ -65,7 +65,28 @@ class AiOpsPlans {
                 && store.latestConfiguration(plan.id()).filter(row -> row.sessionId().equals(sessionId)).isPresent();
         return new ConfigurationSession(plan.id(), plan.definition().name(), plan.deleted(), objective,
                 configurationState(configurationView(start), current),
-                current ? new ApprovalSettings(plan.version(), plan.definition().approvalLevels(), plan.approvalRevision()) : null);
+                current ? settings(plan) : null);
+    }
+
+    private static ApprovalSettings settings(PlanRow plan) {
+        return new ApprovalSettings(plan.version(), plan.definition().approvalLevels(), plan.approvalRevision());
+    }
+
+    @Transactional(readOnly = true)
+    public IncidentPolicy incidentPolicy(String sessionId, long actor) {
+        var start = store.start(sessionId).filter(s -> s.sessionId().equals(sessionId) && s.actorId() == actor
+                && s.incidentId() != null && s.origin().validFor(actor, s.incidentId()))
+                .orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND"));
+        var incident = store.incident(start.incidentId()).filter(i -> i.actorId() == actor
+                && i.planId() == start.planId() && sessionId.equals(i.sessionId()))
+                .orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND"));
+        var plan = store.plan(start.planId(), false);
+        boolean current = plan.actorId() == actor && plan.enabled() && plan.wakeEnabled()
+                && plan.version() == start.planVersion() && incident.subscriptionId() == null
+                && plan.wakeVersion() == Objects.requireNonNullElse(incident.wakeVersion(), 1L)
+                && "FIRING".equals(incident.status()) && start.runId() != null
+                && Set.of("RUNNING", "WAITING", "COMPLETED").contains(start.status());
+        return new IncidentPolicy(sessionId, plan.id(), current ? settings(plan) : null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

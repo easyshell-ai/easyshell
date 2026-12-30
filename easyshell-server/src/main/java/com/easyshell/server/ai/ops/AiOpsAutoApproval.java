@@ -5,9 +5,11 @@ import com.easyshell.server.ai.service.ChatContinuationWaitingEvent;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
+import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.service.DispatchConfirmationService;
+import com.easyshell.server.service.DispatchProvenanceCodec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -21,20 +23,22 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 
-/** A plan owner's opt-in applies only to the plan's suspended collector and repair requests. */
+/** Only the plan owner's active, suspended tool call can consume a plan approval. */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class AiOpsAutoApproval {
     private final AiOpsStore store;
     private final ObjectProvider<DispatchConfirmationService> confirmations;
+    private final DispatchProvenanceCodec provenance = new DispatchProvenanceCodec();
 
     // MySQL's outer FOR UPDATE does not make nested reads current. Lock the matching business
     // evidence and check for superseding rows in the same transaction as the signed decision.
     private static final String WAITING = """
             SELECT c.pending_task_id,c.submitted_by,c.risk_level,c.source,s.plan_id,s.plan_version,s.session_id,
                 p.approval_revision,s.run_id,w.suspended_run_id,s.incident_id,s.trigger_kind,s.requested_by,s.wake_version,
-                w.id AS wait_id,v.invocation_id,v.tool_name,LEAST(w.expires_at,c.expires_at) AS deadline
+                w.id AS wait_id,v.invocation_id,v.tool_name,LEAST(w.expires_at,c.expires_at) AS deadline,
+                c.provenance_json
             FROM ai_chat_continuation w
             JOIN dispatch_confirmation c ON c.pending_task_id=w.wait_ref AND c.submitted_by=w.user_id
             JOIN ai_ops_start s ON s.session_id=w.session_id AND s.actor_id=c.submitted_by
@@ -59,6 +63,8 @@ public class AiOpsAutoApproval {
               AND ((c.source='ai_ops_collector' AND v.tool_name IN ('createOpsRule','updateOpsRule') AND EXISTS (
                     SELECT 1 FROM ai_ops_collector_consent g WHERE g.pending_task_id=c.pending_task_id
                       AND g.plan_id=s.plan_id AND g.plan_version=s.plan_version AND g.completed=FALSE %1$s))
+                OR (c.source='ai_auto' AND v.tool_name='executeScript' AND c.signature_version=2
+                      AND s.incident_id IS NOT NULL AND c.provenance_json IS NOT NULL)
                 OR (c.source='ai_ops' AND v.tool_name='proposeOpsRepair' AND EXISTS (
                     SELECT 1 FROM ai_ops_repair_attempt a WHERE a.pending_task_id=c.pending_task_id
                       AND a.plan_id=s.plan_id AND a.session_id=s.session_id AND a.actor_id=s.actor_id
@@ -68,14 +74,15 @@ public class AiOpsAutoApproval {
 
     private record Pending(String task, long actor, String risk, String source, long planId, long version, long revision,
                            String session, String initialRun, String suspendedRun, Long incidentId, LocalDateTime deadline,
-                           OpsStartOrigin origin, String waitId, String invocation, String tool) {}
+                           OpsStartOrigin origin, String waitId, String invocation, String tool,
+                           String provenance) {}
 
     private static final RowMapper<Pending> PENDING = (rs, n) -> new Pending(rs.getString("pending_task_id"),
             rs.getLong("submitted_by"), rs.getString("risk_level"), rs.getString("source"), rs.getLong("plan_id"),
             rs.getLong("plan_version"), rs.getLong("approval_revision"), rs.getString("session_id"), rs.getString("run_id"),
             rs.getString("suspended_run_id"), rs.getObject("incident_id", Long.class), AiOpsStore.time(rs, "deadline"),
             OpsStartOrigin.read(rs, "wake_version"), rs.getString("wait_id"), rs.getString("invocation_id"),
-            rs.getString("tool_name"));
+            rs.getString("tool_name"), rs.getString("provenance_json"));
 
     /** Called with the signed confirmation locked. Take the plan lock before its starts and incidents. */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -89,6 +96,7 @@ public class AiOpsAutoApproval {
                 confirmation.getPendingTaskId(), confirmation.getSubmittedBy(), source.id()).orElse(null);
         return item != null && item.session().equals(source.id()) && item.task().equals(confirmation.getPendingTaskId())
                 && item.source().equals(confirmation.getSource()) && item.risk().equals(confirmation.getRiskLevel())
+                && (!"ai_auto".equals(item.source()) || item.provenance().equals(confirmation.getProvenanceJson()))
                 && eligible(item, plan, true);
     }
 
@@ -97,20 +105,24 @@ public class AiOpsAutoApproval {
                 || plan.approvalRevision() != item.revision() || plan.actorId() != item.actor()
                 || !plan.definition().approvalLevels().contains(item.risk())) return false;
         if (item.incidentId() == null && !item.origin().configurationAllowed(plan)) return false;
+        if ("ai_auto".equals(item.source()) && !incidentScript(item)) return false;
         return exactWait(item, lock);
     }
 
-    /** A personal explanation needs the same live repair identity but grants no approval. */
-    public boolean currentRepair(String session, long actor, String task, String waitId, String invocation, boolean lock) {
-        if (lock && store.start(session).flatMap(start -> store.findPlan(start.planId(), true)).isEmpty()) return false;
-        String suffix = lock ? " FOR UPDATE" : "";
-        var matches = store.jdbc.query(WAITING.formatted(suffix) + """
-                AND c.source='ai_ops' AND c.pending_task_id=? AND c.submitted_by=? AND w.session_id=? LIMIT 2
-                """ + suffix, PENDING, task, actor, session);
-        if (matches.size() != 1) return false;
-        var item = matches.get(0);
-        return item.incidentId() != null && session.equals(item.session()) && task.equals(item.task())
-                && item.waitId().equals(waitId) && item.invocation().equals(invocation) && exactWait(item, lock);
+    private boolean incidentScript(Pending item) {
+        if (item.incidentId() == null) return false;
+        try {
+            var frozen = provenance.decode(item.provenance());
+            var expected = new DispatchProvenance.Incident(item.planId(), item.version(), item.incidentId(), item.initialRun());
+            if (!expected.equals(frozen.incident()) || frozen.actorUserId() != item.actor()
+                    || !item.session().equals(frozen.sessionId())) return false;
+            var proof = frozen.hostProofs().get(0);
+            return store.optional("SELECT agent_id,generation FROM ai_ops_incident WHERE id=?",
+                    (rs, n) -> proof.resourceId().equals(rs.getString("agent_id"))
+                            && rs.getLong("generation") == proof.resourceGeneration(), item.incidentId()).orElse(false);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private boolean exactWait(Pending item, boolean lock) {
