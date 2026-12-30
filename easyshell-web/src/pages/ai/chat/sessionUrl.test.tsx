@@ -129,6 +129,7 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   onBranchMessage: (id: number, boundary: 'BEFORE' | 'THROUGH') => void;
 }) => <>
   <output data-testid="session">{props.currentSessionId}</output>
+  <output data-testid="approvals">{props.pendingApprovals.map(item => item.taskId).join(',')}</output>
   <button onClick={() => props.onSuggestedPrompt('Investigate')}>Suggested</button>
   <button onClick={() => props.onRetry(0)}>Retry</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
@@ -255,6 +256,21 @@ it('uses the incident session owner and revision for the composer policy instead
   expect(state.approve).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Session beta'));
   await waitFor(() => expect(screen.queryByRole('switch', { name: 'workspace.autoApprove.toggle' })).toBeNull());
+});
+
+it('gives a matching plan script a bounded decision window without delaying uncovered risks', async () => {
+  const sessionId = 'incident-with-approval';
+  state.opsSession = 'INCIDENT';
+  state.opsSetup.mockResolvedValue({ code: 200, data: {
+    sessionId, planId: 14, approvals: { version: 2, approvalRevision: 5, levels: ['MEDIUM', 'HIGH'], incidentScriptLevels: ['MEDIUM'] },
+  } });
+  const script = { sessionId, opsSession: 'INCIDENT' as const, name: 'Read status', source: 'ai_auto', canConfirm: true };
+  state.approvals = [{ ...script, id: 'covered', riskLevel: 'MEDIUM' }, { ...script, id: 'manual', riskLevel: 'HIGH' }];
+  mount(`/ai/chat?session=${sessionId}`);
+  const shown = () => screen.getByTestId('approvals').textContent;
+  await waitFor(() => expect(shown()).toBe('pending-task,manual'));
+  await waitFor(() => expect(shown()).toBe('pending-task,covered,manual'), { timeout: 3000 });
+  expect(state.approve).not.toHaveBeenCalled();
 });
 
 it('restores the previous script scope after cycling an older plan and allows explicit extension', async () => {

@@ -788,6 +788,9 @@ const AiChat: React.FC = () => {
   const childReadOnly = !!currentSession?.parentSessionId;
   const passiveView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration || !!currentSession?.archivedAt
     || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
+  const { current: chatPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
+    !investigation && opsSession === 'INCIDENT', renderEpoch,
+    !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup);
   const policyAvailable = !passiveView && !opsSession && !opsSetup.sessionId && !resourceScopeLocked && !hasTargetQuery
     && routeSessionId === chat.currentSessionId && (!chat.currentSessionId || (
       !chat.loadingMessages && !!knownContext && !activeContextError && !contextBusy
@@ -824,22 +827,30 @@ const AiChat: React.FC = () => {
     .filter(item => pageApprovalCandidate(item, chat.currentSessionId, autoApproveLevels))
     .map(item => item.id)), [chatSnapshot.confirmedApprovals, chat.currentSessionId, autoApproveLevels]);
 
+  // Give the server decision a chance to reach the transcript before offering a manual override.
+  // Refreshes of the same pending task must not restart the fallback timer.
+  const planScripts = opsSession === 'INCIDENT' && !passiveView ? chatPolicy?.settings.incidentScriptLevels : undefined;
+  const deferred = useMemo(() => mergedApprovals.filter(a => {
+    if (a.status !== 'pending' || hydrationExpiredIds.has(a.taskId) || resourceScopeLocked) return false;
+    if (planScripts?.length && a.sessionId === readableSessionId) {
+      return !a.riskLevel || (a.source === 'ai_auto' && a.opsSession === 'INCIDENT' && planScripts.some(level => level === a.riskLevel));
+    }
+    return autoApproveLevels.size > 0 && !autoApproveFailedIds.has(a.taskId) && !isOpsApproval(a) && !isCollectorApproval(a) && !a.riskLevel
+      && (a.awaitingDetails || a.canConfirm === false);
+  }).map(a => a.taskId), [autoApproveLevels, autoApproveFailedIds, mergedApprovals, hydrationExpiredIds, planScripts, readableSessionId, resourceScopeLocked]);
+  const deferredKey = deferred.length ? JSON.stringify(deferred) : '';
   useEffect(() => {
-    if (autoApproveLevels.size === 0) return;
-    const unhydrated = mergedApprovals
-      .filter(a => !isOpsApproval(a) && !isCollectorApproval(a) && a.status === 'pending' && !a.riskLevel
-        && (a.awaitingDetails || a.canConfirm === false) && !hydrationExpiredIds.has(a.taskId))
-      .map(a => a.taskId);
-    if (unhydrated.length === 0) return;
+    if (!deferredKey) return;
+    const ids: string[] = JSON.parse(deferredKey);
     const timer = window.setTimeout(() => {
       setHydrationExpiredIds(previous => {
         const next = new Set(previous);
-        for (const id of unhydrated) next.add(id);
+        for (const id of ids) next.add(id);
         return next;
       });
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [autoApproveLevels, mergedApprovals, hydrationExpiredIds]);
+  }, [approvalScope, deferredKey]);
 
   useEffect(() => {
     if (!autoCandidates.size || approvalVersion == null || !chat.currentSessionId) return;
@@ -885,19 +896,16 @@ const AiChat: React.FC = () => {
     approvalVersion, policyCurrent, reloadPolicy]);
 
   const visibleApprovals = useMemo(() => {
-    if (autoApproveLevels.size === 0 || resourceScopeLocked) return mergedApprovals;
+    if ((!deferred.length && autoApproveLevels.size === 0) || resourceScopeLocked) return mergedApprovals;
     const filtered = mergedApprovals.filter(approval => {
+      if (deferred.includes(approval.taskId)) return false;
       if (isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending'
         || autoApproveFailedIds.has(approval.taskId)) return true;
       if (autoApproveInFlightIds.has(approval.taskId)) return false;
-      if (!approval.riskLevel
-        && (approval.awaitingDetails || approval.canConfirm === false) && !hydrationExpiredIds.has(approval.taskId)) {
-        return false;
-      }
       return !autoCandidates.has(approval.taskId);
     });
     return filtered.length ? filtered : EMPTY_APPROVALS;
-  }, [autoApproveLevels, autoCandidates, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, hydrationExpiredIds]);
+  }, [autoApproveLevels, autoCandidates, mergedApprovals, resourceScopeLocked, autoApproveFailedIds, autoApproveInFlightIds, deferred]);
   const handleSelectCluster = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     const search = new URLSearchParams(location.search);
@@ -1013,9 +1021,6 @@ const AiChat: React.FC = () => {
     || !chat.inputValue.trim() || hasResourceDirective(chat.inputValue));
   const reloadHistory = chat.reloadCurrentSessionHistory;
   const setupIsCurrent = !!opsSetup.sessionId && opsSetup.sessionId === chat.currentSessionId;
-  const { current: chatPolicy, retry: retryPlanPolicy } = useOpsChatPolicy(readableSessionId,
-    !investigation && opsSession === 'INCIDENT', renderEpoch,
-    !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup);
   const setupWaiting = opsSetup.status === 'WAITING' || (setupIsCurrent && setupLocked && !setupFailed && (
     currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
     || chatSnapshot.questions.some(item => !item.sessionId || item.sessionId === opsSetup.sessionId)
