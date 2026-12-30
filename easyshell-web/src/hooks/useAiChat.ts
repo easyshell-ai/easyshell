@@ -259,7 +259,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     ? session?.workspaceClusterId ?? null
     : draftWorkspace?.accountId === accountId ? draftWorkspace.id : null;
   const { inputValue, inputVersion, inputRevision, getDraft, setInputValue, setTransientInputValue, selectDraft, pinDraft,
-    restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId, options?.resourceSession?.sessionId ?? null);
+    restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId,
+    options?.resourceSession?.sessionId ?? null, runtime.targets);
   const [editor] = useState(() => Symbol());
   const { state: submissionState, check } = useSyncExternalStore(submission.subscribe, submission.read);
   const submitting = targetPreferencesLoaded && submissionState.phase === 'sending';

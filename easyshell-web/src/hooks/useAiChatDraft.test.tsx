@@ -295,6 +295,49 @@ async function submitDelayed(sessionId?: string, ids?: string[], workspace?: num
   return { hook, post, controller: vi.mocked(sendChatRunStream).mock.results[0].value as AbortController };
 }
 
+async function reloadChat(hook: { unmount(): void }) {
+  hook.unmount();
+  const storage = Object.entries(sessionStorage);
+  chatRuntime.reset();
+  for (const [key, value] of storage) sessionStorage.setItem(key, value);
+  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  return next;
+}
+
+it.each([
+  { edit: [] }, { edit: ['host-b'] }, { edit: null },
+  { edit: [], replacement: 'new text' },
+  { edit: ['host-b'], accepted: true },
+])('separates a pending first send from edits across refresh: $edit, replacement=$replacement, accepted=$accepted',
+  async ({ edit, replacement, accepted }) => {
+    const { hook, post } = await submitDelayed(undefined, ['host-a']);
+    act(() => hook.result.current.handleStop());
+    await act(async () => post.resolve({ code: 400 }));
+    expect(hook.result.current.submissionPending).toBe(true);
+    act(() => {
+      if (edit === null) hook.result.current.resetTargetSelection();
+      else hook.result.current.setSelectedTargetIds(edit);
+      if (replacement) hook.result.current.setInputValue(replacement);
+    });
+    const next = await reloadChat(hook);
+    const run = { sessionId: 'assigned', runId: 'accepted' };
+    const data = accepted ? { status: 'ASSOCIATED', ...run, run } : { status: 'ABANDONED' };
+    await act(async () => receipt.resolve({ code: 200, data }));
+    expect(sessionStorage.getItem(marker)).toBeNull();
+    expect(request.post).toHaveBeenCalledOnce();
+    if (accepted) {
+      expect(next.result.current.currentSessionId).toBe(run.sessionId);
+      act(() => next.result.current.handleSuggestedPrompt('continue'));
+    } else {
+      expect(next.result.current.inputValue).toBe(replacement ?? 'original');
+      act(() => next.result.current.handleSend());
+    }
+    const requestBody = vi.mocked(sendChatRunStream).mock.calls[1][0];
+    if (edit === null) expect(requestBody).not.toHaveProperty('targetAgentIds');
+    else expect(requestBody?.targetAgentIds).toEqual(accepted ? ['host-a'] : edit);
+  });
+
 it.each([
   { ids: ['host-a'], check: true }, { ids: [], check: true },
   { ids: ['host-a'], check: false }, { ids: [], check: false },
@@ -314,12 +357,7 @@ it.each([
   } else await act(async () => post.resolve({ code: 400 }));
   expect(hook.result.current.inputValue).toBe('original');
   expect(sessionStorage.getItem(marker)).toBeNull();
-  hook.unmount();
-  const storage = Object.entries(sessionStorage);
-  chatRuntime.reset();
-  for (const [key, value] of storage) sessionStorage.setItem(key, value);
-  const next = renderHook(() => useAiChat(), { wrapper: layout });
-  await act(async () => {});
+  const next = await reloadChat(hook);
   if (workspace) act(() => next.result.current.setActiveWorkspaceClusterId(workspace));
   expect(next.result.current.inputValue).toBe('original');
   act(() => next.result.current.handleSend());
@@ -487,17 +525,32 @@ it('blocks a second composer until the detached POST is settled without taking n
   expect(sendChatRunStream).toHaveBeenCalledOnce();
 });
 
-it('retains a newly persisted edit through a delayed ordinary rejection and pagehide', async () => {
+it('retains a newly persisted edit and its scope through a delayed ordinary rejection and pagehide', async () => {
   const hook = renderHook(() => useAiChat(), { wrapper: layout });
   await act(async () => {});
+  act(() => hook.result.current.setSelectedTargetIds(['host-a']));
   act(() => hook.result.current.setInputValue('submitted'));
   act(() => hook.result.current.handleSend());
-  writeChatDraft('1', null, 'another editor');
+  writeChatDraft('1', null, 'another editor', crypto.randomUUID(), []);
   const later = readChatDraft('1', null);
   act(() => vi.mocked(sendChatRunStream).mock.calls[0][2](new ChatSubmissionError('rejected')));
   window.dispatchEvent(new Event('pagehide'));
   expect(hook.result.current.inputValue).toBe('another editor');
+  expect(hook.result.current.targetSelectionMode).toBe('explicit-empty');
   expect(readChatDraft('1', null)).toEqual(later);
+});
+
+it.each([true, false])('migrates a released selection only for its exact draft (matching=%s)', async matching => {
+  const revision = crypto.randomUUID();
+  writeChatDraft('1', null, 'inspect', revision);
+  sessionStorage.setItem('easyshell-chat-target-preferences', JSON.stringify({ accountId: '1', sessions: [],
+    draft: { ids: ['host-a'], revision: matching ? revision : crypto.randomUUID() } }));
+  const first = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  const next = await reloadChat(first);
+  act(() => next.result.current.handleSend());
+  const body = vi.mocked(sendChatRunStream).mock.calls[0][0];
+  expect(body?.targetAgentIds).toEqual(matching ? ['host-a'] : undefined);
 });
 
 it('keeps composing in memory across session changes when draft writes are unavailable', async () => {

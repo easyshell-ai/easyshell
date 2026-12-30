@@ -1,17 +1,14 @@
-import { readChatDraft } from '../utils/chatDraft';
+import { readChatDraft, validTargetIds, writeChatDraft } from '../utils/chatDraft';
 
-export type TargetSelection = { ids: string[] | null; revision?: string };
+export type TargetSelection = { ids: string[] | null };
 const TARGET_PREFERENCES_KEY = 'easyshell-chat-target-preferences';
 
-function validIds(ids: unknown): ids is string[] {
-  return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0);
-}
-
-/** Persist session preferences and the exact draft returned by a verified release. */
+/** New-chat scope belongs to the editable draft, not the immutable submission receipt. */
 export class ChatTargetPreferences {
   private readonly selections = new Map<string | null, TargetSelection>();
   private readonly listeners = new Set<() => void>();
   private pending?: TargetSelection;
+  private draftRevision?: string;
   private owner: string | null = null;
 
   get accountId() { return this.owner; }
@@ -21,14 +18,12 @@ export class ChatTargetPreferences {
     return () => { this.listeners.delete(listener); };
   }
 
-  private publish() {
+  private publish(saveSessions = true) {
     const accountId = this.owner;
-    if (accountId) {
+    if (accountId && saveSessions) {
       const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId
         ? [{ sessionId, ids, persistence: 'session' }] : []);
-      const released = this.selections.get(null);
-      const draft = released?.revision ? released : undefined;
-      try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions, draft })); }
+      try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions })); }
       catch { /* Browser storage is optional. */ }
     }
     this.listeners.forEach(listener => listener());
@@ -38,20 +33,28 @@ export class ChatTargetPreferences {
     this.owner = null;
     this.selections.clear();
     this.pending = undefined;
+    this.draftRevision = undefined;
     try { sessionStorage.removeItem(TARGET_PREFERENCES_KEY); } catch { /* Storage unavailable. */ }
     this.publish();
   }
 
   restore(accountId: string) {
     this.owner = accountId;
+    const draft = readChatDraft(accountId, null);
+    this.draftRevision = draft?.revision;
+    if (draft?.targetIds !== undefined) this.selections.set(null, { ids: draft.targetIds });
     try {
       const stored = JSON.parse(sessionStorage.getItem(TARGET_PREFERENCES_KEY) || 'null');
       if (stored?.accountId === accountId && Array.isArray(stored.sessions)) {
-        if (stored.draft?.revision && stored.draft.revision === readChatDraft(accountId, null)?.revision
-          && validIds(stored.draft.ids)) this.selections.set(null, stored.draft);
+        // Migrate previously released drafts only when the stored revision still matches.
+        if (draft && draft.targetIds === undefined && stored.draft?.revision === draft.revision
+          && validTargetIds(stored.draft.ids)) {
+          this.selections.set(null, { ids: stored.draft.ids });
+          this.saveDraft(accountId, draft.value, draft.revision);
+        }
         for (const entry of stored.sessions) {
           if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId || entry.persistence !== 'session') continue;
-          if (!validIds(entry.ids)) continue;
+          if (!validTargetIds(entry.ids)) continue;
           if (!this.selections.has(entry.sessionId)) this.selections.set(entry.sessionId, { ids: entry.ids });
         }
       }
@@ -65,16 +68,32 @@ export class ChatTargetPreferences {
 
   select(id: string | null, ids: string[] | null) {
     if (ids === null && id !== null) return this.forget(id);
-    this.selections.set(id, { ids: ids && [...ids], revision: this.selections.get(id)?.revision });
-    this.publish();
+    this.selections.set(id, { ids: ids && [...ids] });
+    if (id === null && this.owner && this.draftRevision) {
+      const saved = readChatDraft(this.owner, null);
+      if (saved?.revision === this.draftRevision) this.saveDraft(this.owner, saved.value, saved.revision);
+    }
+    this.publish(id !== null);
+  }
+
+  saveDraft(accountId: string, value: string, revision?: string) {
+    if (accountId !== this.owner || !writeChatDraft(accountId, null, value, revision, this.selections.get(null)?.ids)) return false;
+    this.draftRevision = revision;
+    return true;
   }
 
   openDraft(revision?: string) {
-    if (!revision || this.selections.get(null)?.revision !== revision) this.forget(null);
+    if (revision && this.draftRevision === revision) return;
+    const draft = this.owner && revision ? readChatDraft(this.owner, null) : null;
+    this.draftRevision = revision;
+    if (draft && draft.revision === revision && draft.targetIds !== undefined) {
+      this.selections.set(null, { ids: draft.targetIds });
+      this.publish(false);
+    } else this.forget(null);
   }
 
   forget(id: string | null) {
-    if (this.selections.delete(id)) this.publish();
+    if (this.selections.delete(id)) this.publish(id !== null);
   }
 
   submitDraft(selection: TargetSelection) {
@@ -83,14 +102,10 @@ export class ChatTargetPreferences {
 
   release(draft?: { accountId: string | null; sessionId: string | null; revision?: string }, targets = this.pending?.ids) {
     this.pending = undefined;
-    if (!draft?.accountId || draft.sessionId !== null || draft.accountId !== this.owner || !draft.revision
+    if (!targets || this.selections.has(null) || !draft?.accountId || draft.sessionId !== null
+      || draft.accountId !== this.owner || !draft.revision || draft.revision !== this.draftRevision
       || readChatDraft(draft.accountId, null)?.revision !== draft.revision) return;
-    // The editor may have narrowed the selection or explicitly restored the default.
-    const selection = this.selections.get(null);
-    const ids = selection ? selection.ids : targets;
-    if (!ids) return;
-    this.selections.set(null, { ids: validIds(ids) ? ids : [], revision: draft.revision });
-    this.publish();
+    this.select(null, validTargetIds(targets) ? targets : []);
   }
 
   acceptDraft(sessionId: string, receipt?: { accountId: string; targets?: string[] }) {
@@ -100,7 +115,7 @@ export class ChatTargetPreferences {
     if (this.selections.has(sessionId)) return;
     if (receipt) {
       if (receipt.accountId !== this.owner || receipt.targets === undefined) return;
-      this.selections.set(sessionId, { ids: validIds(receipt.targets) ? receipt.targets : [] });
+      this.selections.set(sessionId, { ids: validTargetIds(receipt.targets) ? receipt.targets : [] });
     } else if (pending) this.selections.set(sessionId, { ids: pending.ids });
     else return;
     if (pending && this.selections.get(null) === pending) this.selections.delete(null);

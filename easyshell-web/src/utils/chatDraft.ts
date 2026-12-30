@@ -7,6 +7,11 @@ const revisionId = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 export interface ChatDraft {
   value: string;
   revision: string;
+  targetIds?: string[] | null;
+}
+
+export function validTargetIds(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0);
 }
 
 // sessionStorage supplies the tab boundary and survives reload. JSON keeps a new
@@ -21,11 +26,15 @@ export function readChatDraft(accountId: string, sessionId: string | null): Chat
     if (!accountId || draft?.accountId !== accountId || draft.sessionId !== sessionId
       || typeof draft.value !== 'string' || draft.value.length > MAX_LENGTH
       || typeof draft.revision !== 'string' || !revisionId.test(draft.revision)) return null;
-    return { value: draft.value, revision: draft.revision };
+    const result: ChatDraft = { value: draft.value, revision: draft.revision };
+    if (sessionId === null && draft.targetIds !== undefined) {
+      result.targetIds = draft.targetIds === null || validTargetIds(draft.targetIds) ? draft.targetIds : [];
+    }
+    return result;
   } catch { return null; }
 }
 
-export function writeChatDraft(accountId: string, sessionId: string | null, value: string, revision?: string): boolean {
+export function writeChatDraft(accountId: string, sessionId: string | null, value: string, revision?: string, targetIds?: string[] | null): boolean {
   if (!accountId) return false;
   try {
     const key = draftKey(accountId, sessionId);
@@ -34,7 +43,8 @@ export function writeChatDraft(accountId: string, sessionId: string | null, valu
     else {
       const id = revision ?? newIdempotencyKey();
       if (!revisionId.test(id)) return false;
-      sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, value: value.slice(0, MAX_LENGTH), revision: id }));
+      sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, value: value.slice(0, MAX_LENGTH), revision: id,
+        targetIds: sessionId === null ? targetIds : undefined }));
     }
     return true;
   } catch { return false; }

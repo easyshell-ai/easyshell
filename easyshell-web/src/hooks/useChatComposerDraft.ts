@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { getSessionEpoch } from '../api/request';
 import { consumeChatDraft, readChatDraft, subscribeDraftReceipts, writeChatDraft } from '../utils/chatDraft';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
+import type { ChatTargetPreferences } from './chatTargetPreferences';
 
 type Session = string | null;
 type Editor = {
@@ -21,7 +22,8 @@ function open(epoch: number, accountId: string | null, sessionId: Session, versi
     dirty: false, transient: false };
 }
 
-export function useChatComposerDraft(epoch: number, accountId: string | null, sessionId: Session, initialSession: Session) {
+export function useChatComposerDraft(epoch: number, accountId: string | null, sessionId: Session, initialSession: Session,
+  targets: ChatTargetPreferences) {
   const [input, setInput] = useState(() => open(epoch, accountId, initialSession, 0));
   const editor = useRef(input);
   const getDraft = useCallback((): Readonly<Editor> => editor.current, []);
@@ -38,13 +40,16 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (draft.accountId && draft.value && !revision) {
       try { revision = newIdempotencyKey(); } catch { /* Keep this edit in memory. */ }
     }
-    if (draft.accountId && (!draft.value || revision) && writeChatDraft(draft.accountId, draft.sessionId, draft.value, revision)) {
+    const saved = draft.accountId && (!draft.value || revision) && (draft.sessionId === null
+      ? targets.saveDraft(draft.accountId, draft.value, revision)
+      : writeChatDraft(draft.accountId, draft.sessionId, draft.value, revision));
+    if (saved) {
       persisted.current = { draft, revision };
       unsaved.current.delete(draft.sessionId);
     } else {
       unsaved.current.set(draft.sessionId, draft);
     }
-  }, []);
+  }, [targets]);
 
   // Select synchronously: callers can select a session and apply a starter in
   // the same event. A superseded debounce must never write to the next editor.
@@ -146,12 +151,13 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     // must not schedule a write over another editor's more recent revision.
     const saved = current.accountId ? readChatDraft(current.accountId, current.sessionId) : null;
     if (saved && current.revision && saved.revision !== current.revision && !unsaved.current.has(current.sessionId)) {
-      publish({ ...current, ...saved, version: current.version + 1 });
+      if (current.sessionId === null) targets.openDraft(saved.revision);
+      publish({ ...current, value: saved.value, revision: saved.revision, version: current.version + 1 });
       return false;
     }
     publish({ ...current, value, transient, version: current.version + 1 });
     return true;
-  }, [publish]);
+  }, [publish, targets]);
 
   useLayoutEffect(() => subscribeDraftReceipts((owner, session, revision) => {
     const current = editor.current;
