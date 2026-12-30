@@ -429,6 +429,7 @@ class AiOpsPlans {
 
     private Start queueConfiguration(PlanRow plan, OpsStartOrigin origin) {
         String session = store.queue(plan, null, newSession(false), origin);
+        store.configurationChanged(plan.id());
         // The create response already links to a readable conversation; admission still belongs to the worker.
         chatSessions.reserveConfiguration(session, plan, origin,
                 !targets.generations(plan.definition(), plan.actorId()).isEmpty(),
@@ -441,6 +442,7 @@ class AiOpsPlans {
                 UPDATE ai_ops_start SET status='CANCELLED',error='AI_OPS_PLAN_CHANGED',claim_token=NULL,lease_until=NULL
                 WHERE plan_id=? AND incident_id IS NULL AND status IN ('PENDING','STARTING','RUNNING','WAITING')
                 """, planId);
+        store.configurationChanged(planId);
     }
 
     private void retireIncidents(long id) {

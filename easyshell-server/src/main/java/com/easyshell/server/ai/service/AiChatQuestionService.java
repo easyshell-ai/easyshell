@@ -42,6 +42,7 @@ import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_COMMITTED;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_LINKED;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.ASK_WAITING;
 import static com.easyshell.server.ai.service.ChatAskSuspensions.QUESTION_BINDING;
+import static com.easyshell.server.ai.service.OpsConfigurationQuestions.CLOSED;
 
 /** Persistent, recoverable structured questions; answers are atomic and only active users can decide. */
 @Service
@@ -264,7 +265,8 @@ public class AiChatQuestionService {
                     WHERE q.state='PENDING' AND q.id=(SELECT wait_ref FROM ai_chat_continuation WHERE id=?)
                       AND q.requested_by IS NOT NULL AND EXISTS (
                         SELECT 1 FROM ai_chat_continuation c WHERE c.id=? AND
-                    """ + ASK_WAITING + ") FOR UPDATE", (rs, n) -> row(rs), continuationId, continuationId);
+                    """ + ASK_WAITING + ") AND NOT " + CLOSED + " FOR UPDATE",
+                    (rs, n) -> row(rs), continuationId, continuationId);
             for (Row q : questions) {
                 if (q.expiresAt().isAfter(StorageTime.now())) {
                     notifications.questionPending(q.requestedBy(), q.sessionId(), q.runId(), q.id(), q.question());
@@ -294,7 +296,7 @@ public class AiChatQuestionService {
         ArrayNode optionArray = schema.putArray("options");
         normalized.forEach(optionArray::add);
         schema.put("multiple", Boolean.TRUE.equals(multiple));
-        schema.put("allowText", allowText == null || allowText);
+        schema.put("allowText", normalized.isEmpty() || !Boolean.FALSE.equals(allowText));
         schema.put("allowSkip", Boolean.TRUE.equals(allowSkip));
         LocalDateTime expiresAt = StorageTime.now().plusSeconds(timeout);
         // created_at is a display/order column and must share the JVM-local convention used by
@@ -307,6 +309,10 @@ public class AiChatQuestionService {
             });
         }
         transaction.executeWithoutResult(status -> {
+            // A direct question has no later suspension commit at which to check the plan.
+            if (runId == null && !OpsConfigurationQuestions.lockCurrent(jdbc, context.sessionId(), null, context.userId())) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
                     id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt, context.userId());
@@ -349,10 +355,11 @@ public class AiChatQuestionService {
         return pending == null ? null : pending.questionId();
     }
 
-    private Pending pendingRow(String id) {
-        List<Pending> rows = jdbc.query("SELECT id,session_id,run_id,expires_at FROM ai_chat_question WHERE id=?",
-                (rs, n) -> new Pending(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getObject(4, LocalDateTime.class)), id);
+    private record DecisionTarget(String sessionId, String runId, String requestType) {}
+
+    private DecisionTarget pendingRow(String id) {
+        var rows = jdbc.query("SELECT session_id,run_id,request_type FROM ai_chat_question WHERE id=?",
+                (rs, n) -> new DecisionTarget(rs.getString(1), rs.getString(2), rs.getString(3)), id);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -405,7 +412,7 @@ public class AiChatQuestionService {
         var missed = jdbc.queryForList("""
                 SELECT c.id FROM ai_chat_question q JOIN ai_chat_continuation c ON c.wait_ref=q.id
                 WHERE q.requested_by IS NOT NULL AND q.expires_at>? AND
-                """ + ASK_WAITING + """
+                """ + ASK_WAITING + " AND NOT " + CLOSED + """
                   AND NOT EXISTS (SELECT 1 FROM ai_chat_notification n
                       WHERE n.user_id=q.requested_by AND n.dedupe_key=CONCAT('question:',q.id))
                 """, String.class, expiryCutoff());
@@ -424,15 +431,18 @@ public class AiChatQuestionService {
         if (request == null || request.expectedVersion() < 1) throw new BusinessException(400, "QUESTION_VERSION_REQUIRED");
         record Decided(QuestionView view, String continuationId) { }
         Decided decided = transaction.execute(status -> {
-            Pending pending = pendingRow(questionId);
+            var pending = pendingRow(questionId);
             if (pending == null) throw new BusinessException(404, "QUESTION_NOT_FOUND");
             String scanTurn = access.lockDecisionTurn(pending.sessionId(), pending.runId(), userId);
+            boolean current = !"ASK".equals(pending.requestType())
+                    || OpsConfigurationQuestions.lockCurrent(jdbc, pending.sessionId(), pending.runId(), userId);
             // Match recovery's snapshot -> question -> continuation order. Check eligibility after actor validation.
             String suspendedRunId = Objects.toString(pending.runId(), "");
             boolean resumable = continuations != null
                     && continuations.lockResumableOrigin(pending.sessionId(), suspendedRunId);
             Row row = locked(questionId);
-            if (!pending.sessionId().equals(row.sessionId()) || !Objects.equals(pending.runId(), row.runId())) {
+            if (!pending.sessionId().equals(row.sessionId()) || !Objects.equals(pending.runId(), row.runId())
+                    || !Objects.equals(pending.requestType(), row.requestType())) {
                 throw new BusinessException(409, "QUESTION_RUN_ENDED");
             }
             access.requireReadable(row.sessionId(), userId);
@@ -444,6 +454,7 @@ public class AiChatQuestionService {
             if (row.requestedBy() != null && !row.requestedBy().equals(userId)) {
                 throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
             }
+            if (!current) throw new BusinessException(409, "QUESTION_RUN_ENDED");
             String consent = automatic ? schema(row).path("mcpAutoConsent").textValue() : null;
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (!row.expiresAt().isAfter(StorageTime.now())) {
@@ -656,7 +667,8 @@ public class AiChatQuestionService {
                 """ + ASK_WAITING + """
                   ))
                   AND (q.request_type<>'MCP_APPROVAL' OR (q.requested_by=:actor AND
-                """ + MCP_WAITING + ")) ORDER BY q.created_at, q.id", params, (rs, n) -> view(row(rs)));
+                """ + MCP_WAITING + ")) AND NOT " + CLOSED + " ORDER BY q.created_at, q.id",
+                params, (rs, n) -> view(row(rs)));
     }
 
     private List<QuestionView> history(MapSqlParameterSource params) {
@@ -665,15 +677,18 @@ public class AiChatQuestionService {
                 """ : "";
         var page = reads.query("""
                 SELECT q.* FROM ai_chat_question q
-                WHERE q.session_id IN (:sessions) AND (q.state<>'PENDING' OR q.expires_at<=:cutoff)
+                WHERE q.session_id IN (:sessions) AND (q.state<>'PENDING' OR q.expires_at<=:cutoff OR
+                """ + CLOSED + """
+                  )
                   AND (q.request_type NOT IN ('MCP_APPROVAL','SKILL_APPROVAL') OR q.requested_by=:actor)
                   AND (q.request_type NOT IN ('ASK','SKILL_APPROVAL') OR (q.request_type='ASK' AND q.run_id IS NULL) OR EXISTS (
                     SELECT 1 FROM ai_chat_continuation c WHERE
                 """ + QUESTION_BINDING + " AND " + ASK_LINKED + ")) " + earlier
                 + "ORDER BY q.created_at DESC, q.id DESC LIMIT 200", params, (rs, n) -> {
             var row = row(rs);
-            // Only overdue pending rows can reach history. The timer still owns their durable transition.
-            return view(row, "PENDING".equals(row.state()) ? "EXPIRED" : row.state());
+            if (!"PENDING".equals(row.state())) return view(row);
+            // Reads stay side-effect free even before the terminal worker catches up.
+            return view(row, row.expiresAt().isAfter((LocalDateTime) params.getValue("cutoff")) ? "CANCELLED" : "EXPIRED");
         });
         Collections.reverse(page);
         return page;
@@ -763,7 +778,7 @@ public class AiChatQuestionService {
         var skill = "PENDING".equals(state) && SKILL_APPROVAL.equals(row.requestType())
                 ? SkillApproval.read(row.schemaJson()) : null;
         return new QuestionView(row.id(), row.sessionId(), row.runId(), row.question(), options,
-                schema.path("multiple").asBoolean(false), schema.path("allowText").asBoolean(true),
+                schema.path("multiple").asBoolean(false), acceptsText(row, schema, options),
                 schema.path("allowSkip").asBoolean(false), state, row.version(),
                 ChatTimestamps.toOffsetIso(row.createdAt()), ChatTimestamps.toOffsetIso(row.expiresAt()),
                 answerValues, answerText, row.resolvedBy(),
@@ -773,6 +788,11 @@ public class AiChatQuestionService {
     private JsonNode schema(Row row) {
         try { return json.readTree(row.schemaJson()); }
         catch (Exception invalid) { return json.createObjectNode(); }
+    }
+
+    private static boolean acceptsText(Row row, JsonNode schema, List<String> options) {
+        // Older open questions could have no possible answer. Never relax an approval schema.
+        return "ASK".equals(row.requestType()) && (options.isEmpty() || schema.path("allowText").asBoolean(true));
     }
 
     private void validateAnswer(Row row, List<String> values, String text) {
@@ -785,7 +805,7 @@ public class AiChatQuestionService {
         for (String value : selected) if (!options.contains(value))
             throw new BusinessException(400, "QUESTION_OPTION_INVALID");
         String freeText = text == null ? "" : text.trim();
-        if (!schema.path("allowText").asBoolean(true) && !freeText.isEmpty())
+        if (!acceptsText(row, schema, options) && !freeText.isEmpty())
             throw new BusinessException(400, "QUESTION_TEXT_NOT_ALLOWED");
         if (selected.isEmpty() && freeText.isEmpty()) throw new BusinessException(400, "QUESTION_ANSWER_REQUIRED");
         if (freeText.length() > 4000) throw new BusinessException(400, "QUESTION_TEXT_TOO_LONG");

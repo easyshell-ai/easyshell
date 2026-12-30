@@ -74,6 +74,20 @@ class AiChatQuestionServiceTest {
                 .isLessThan(java.time.Duration.ofMinutes(2));
     }
 
+    @Test void optionlessQuestionsAcceptTextEvenForOlderUnanswerableSchemasButChoicesStayRestricted() {
+        insert("open", "chat_1", "PENDING", "{\"options\":[],\"allowText\":false}");
+        var answer = new AiChatQuestionService.AnswerRequest("ANSWER", List.of(), "host-a", 1);
+        assertThat(service.list("chat_1", 1L, false).get(0).allowText()).isTrue();
+        assertThat(service.answer("open", answer, 1L, "ip").question().answerText()).isEqualTo("host-a");
+        service.ask(ACTOR, "Host?", List.of(), false, false, false, 60);
+        var question = service.list("chat_1", 1L, false).get(0);
+        assertThat(question.allowText()).isTrue();
+        assertThat(service.answer(question.id(), answer, 1L, "ip").question().state()).isEqualTo("ANSWERED");
+        insert("choice", "chat_1", "PENDING", "{\"options\":[\"a\"],\"allowText\":false}");
+        assertThatThrownBy(() -> service.answer("choice", answer, 1L, "ip"))
+                .isInstanceOf(BusinessException.class).hasMessage("QUESTION_TEXT_NOT_ALLOWED");
+    }
+
     @Test void questionIsDurableAndTheAnswerIsAtomic() {
         var context = new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global());
         var notifications = mock(ChatNotificationService.class);
@@ -131,6 +145,131 @@ class AiChatQuestionServiceTest {
         var publisher = new AiChatContinuationService(jdbc, new ObjectMapper(), manager, access);
         return publisher.createWaiting("chat_1", 1L, "origin", "MAIN", "QUESTION", q.id(),
                 "call-1", "askUser", payload(), "fp", q.deadline());
+    }
+
+    private Staged configurationQuestion() {
+        var q = stage();
+        ReflectionTestUtils.setField(continuations, "chatTurns", q.turns());
+        ReflectionTestUtils.setField(continuations, "notifications", q.notices());
+        jdbc.update("""
+                INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled,wake_enabled,wake_version)
+                VALUES(12,1,3,'Setup','{"enabled":true}',TRUE,TRUE,1)
+                """);
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,run_id,status,
+                                         trigger_kind,requested_by,wake_version)
+                VALUES('chat_1',12,3,1,'origin','WAITING','AUTO_CONFIGURE',1,1)
+                """);
+        return q;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "UPDATE ai_ops_plan SET wake_enabled=FALSE,wake_version=2",
+            "UPDATE ai_ops_plan SET wake_version=3",
+            "UPDATE ai_ops_plan SET version=4",
+            "UPDATE ai_ops_plan SET deleted=TRUE,enabled=FALSE",
+            "UPDATE ai_ops_start SET status='CANCELLED'",
+            "UPDATE ai_ops_start SET status='COMPLETED'",
+            "INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status) VALUES('new',12,3,1,'PENDING')"
+    })
+    void obsoleteConfigurationQuestionIsReadOnlyEvenBeforeRecovery(String change) {
+        var q = configurationQuestion();
+        String waitId = publish(q, q.tx());
+        restart(q, "WAITING_INPUT");
+        var original = service.list("chat_1", 1L, false).get(0);
+        assertThat(q.notices().unread(1L, null)).isOne();
+        jdbc.update(change);
+
+        var cards = service.snapshot(new AiChatReadScope("chat_1", 1L, Set.of("chat_1")));
+        assertThat(cards.pending()).isEmpty();
+        assertThat(service.list("chat_1", 1L, true)).isEmpty();
+        assertThat(cards.history()).singleElement().satisfies(card -> {
+            assertThat(card.state()).isEqualTo("CANCELLED");
+            assertThat(card.id()).isEqualTo(original.id());
+            assertThat(card.question()).isEqualTo(original.question());
+            assertThat(card.options()).isEqualTo(original.options());
+        });
+        for (String action : List.of("ANSWER", "SKIP", "REJECT")) {
+            var answer = new AiChatQuestionService.AnswerRequest(action, List.of("a"), null, 1);
+            assertThatThrownBy(() -> service.answer(q.id(), answer, 1L, "ip"))
+                    .isInstanceOf(BusinessException.class).hasMessage("QUESTION_RUN_ENDED");
+        }
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question", String.class)).isEqualTo("PENDING");
+        assertThat(continuations.find(waitId).state()).isEqualTo("WAITING");
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_input WHERE delivery='DECISION'")).isEmpty();
+
+        continuations.expireDue();
+        var closed = continuations.find(waitId);
+        assertThat(closed.state()).isEqualTo("CANCELLED");
+        assertThat(closed.payloadJson()).isNull();
+        assertThat(closed.successorRunId()).isNull();
+        assertThat(q.turns().current("chat_1").status()).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot", String.class)).isEqualTo("CANCELLED");
+        assertThat(q.notices().unread(1L, null)).isZero();
+        assertThat(service.history("chat_1", 1L, false)).isEqualTo(cards.history());
+        continuations.expireDue();
+        assertThat(continuations.find(waitId)).isEqualTo(closed);
+    }
+
+    @Test void configurationWithdrawalFencesPublicationAndNotification() {
+        var q = configurationQuestion();
+        jdbc.update("UPDATE ai_ops_plan SET enabled=FALSE");
+        assertThatThrownBy(() -> publish(q, q.tx())).hasMessage("QUESTION_RUN_ENDED");
+        assertThat(continuations.findByWaitRef(q.id())).isNull();
+        assertThat(service.history("chat_1", 1L, false)).isEmpty();
+        assertThat(q.notices().unread(1L, null)).isZero();
+    }
+
+    @Test void legacyQuestionWithoutRunOrRequesterIsReadOnlyOnACancelledSetup() {
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status)
+                VALUES('chat_1',12,3,1,'CANCELLED')
+                """);
+        insert("legacy", "chat_1", "PENDING", "{}");
+        assertThat(service.list("chat_1", 1L, false)).isEmpty();
+        var history = service.history("chat_1", 1L, false);
+        assertThat(history).singleElement().satisfies(card -> {
+            assertThat(card.id()).isEqualTo("legacy");
+            assertThat(card.state()).isEqualTo("CANCELLED");
+        });
+        assertThatThrownBy(() -> service.answer("legacy", ANSWER, 1L, "ip")).hasMessage("QUESTION_RUN_ENDED");
+        assertThatThrownBy(() -> service.ask(ACTOR, "Host?", List.of("a"), false, false, false, 60))
+                .hasMessage("QUESTION_RUN_ENDED");
+        service.cancelOrphanedPending();
+        assertThat(service.history("chat_1", 1L, false)).isEqualTo(history);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question", String.class)).isEqualTo("CANCELLED");
+    }
+
+    @Test void manualSetupCanAskOnANewTurnAfterCompletionWhileAutomaticWakeIsOff() {
+        var q = configurationQuestion();
+        jdbc.update("UPDATE ai_ops_plan SET wake_enabled=FALSE,wake_version=2");
+        jdbc.update("""
+                UPDATE ai_ops_start SET status='COMPLETED',run_id='first',trigger_kind='MANUAL_RUN',wake_version=NULL
+                """);
+        jdbc.update("""
+                INSERT INTO ai_chat_turn(id,session_id,user_id,status,finished_at)
+                VALUES('setup','chat_1',1,'COMPLETED',NOW(6))
+                """);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,finished_at)
+                VALUES('first','setup','chat_1',1,'COMPLETED',NOW(6))
+                """);
+        String wait = publish(q, q.tx());
+        restart(q, "WAITING_INPUT");
+        continuations.expireDue();
+        assertThat(service.list("chat_1", 1L, true)).extracting(AiChatQuestionService.QuestionView::id).containsExactly(q.id());
+        assertThat(service.answer(q.id(), ANSWER, 1L, "ip").question().state()).isEqualTo("ANSWERED");
+        assertThat(continuations.find(wait).state()).isEqualTo("READY");
+        jdbc.update("UPDATE ai_ops_plan SET version=4");
+        assertThat(continuations.claimReady(wait)).isNull();
+        continuations.expireDue();
+        assertThat(continuations.find(wait).state()).isEqualTo("CANCELLED");
+        var history = service.history("chat_1", 1L, false);
+        assertThat(history).singleElement().satisfies(card -> {
+            assertThat(card.state()).isEqualTo("ANSWERED");
+            assertThat(card.answerValues()).containsExactly("a");
+        });
     }
 
     private void restart(Staged q, String expectedRun) {

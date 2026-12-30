@@ -165,7 +165,7 @@ class AiChatRunsAdmissionTest {
         runs.bindAssistantMessage(id, 12L);
         finalized.complete(null);
         assertThat(runs.snapshot(id).status()).isEqualTo("WAITING_INPUT");
-        repairWait(id);
+        repairWait(id, "FAILED");
         assertThat((byIdFirst ? runs.snapshot(id) : runs.latest("A")).status()).isEqualTo("FAILED");
         assertThat(runs.latest("A").status()).isEqualTo("FAILED");
         assertThat(runs.snapshot(id).status()).isEqualTo("FAILED");
@@ -175,7 +175,8 @@ class AiChatRunsAdmissionTest {
         });
     }
 
-    @Test void repairBetweenCommitAndRetryCannotRepublishTheStaleWait() {
+    @ParameterizedTest @ValueSource(strings = {"FAILED", "CANCELLED"})
+    void repairBetweenCommitAndRetryCannotRepublishTheStaleWait(String terminal) {
         var lost = new JdbcChatRunStore(repository, new ObjectMapper(), manager) {
             @Override public void save(ChatRunRecord record) {
                 super.save(record);
@@ -192,18 +193,18 @@ class AiChatRunsAdmissionTest {
             finalized.complete(null);
             assertThat(events).isEmpty();
             assertThat(runs.snapshot(id).finalized()).isFalse();
-            repairWait(id);
+            repairWait(id, terminal);
             runs.flushPending();
-            assertThat(events).containsExactly(new ChatRunEndedEvent("A", id, "FAILED", false, false));
+            assertThat(events).containsExactly(new ChatRunEndedEvent("A", id, terminal, false, false));
             assertThat(runs.snapshot(id).finalized()).isTrue();
-            assertThat(runs.snapshot(id).status()).isEqualTo("FAILED");
+            assertThat(runs.snapshot(id).status()).isEqualTo(terminal);
         } finally {
             runs.shutdownFlushWorkers();
         }
     }
 
-    private void repairWait(String id) {
-        assertThat(jdbc.update("UPDATE ai_chat_run_snapshot SET status='FAILED' "
-                + "WHERE run_id=? AND finished=TRUE AND status='WAITING_INPUT'", id)).isEqualTo(1);
+    private void repairWait(String id, String terminal) {
+        assertThat(jdbc.update("UPDATE ai_chat_run_snapshot SET status=? "
+                + "WHERE run_id=? AND finished=TRUE AND status='WAITING_INPUT'", terminal, id)).isEqualTo(1);
     }
 }

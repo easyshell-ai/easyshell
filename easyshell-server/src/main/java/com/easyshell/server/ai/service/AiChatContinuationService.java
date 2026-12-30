@@ -4,6 +4,7 @@ import com.easyshell.server.ai.context.ChatKeyLocks;
 import com.easyshell.server.ai.extension.skill.SkillScriptTools;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.model.dto.AiChatRequest.CancelQuestion;
+import com.easyshell.server.ai.ops.OpsConfigurationChanged;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.orchestrator.SuspendedToolBatch;
 import com.easyshell.server.ai.security.AiSessionAccess;
@@ -21,6 +22,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -153,6 +155,10 @@ public class AiChatContinuationService {
         }
         Fingerprint stable = fingerprint == null ? new Fingerprint(null, null, "") : fingerprint;
         CreatedSuspension suspension = transaction.execute(status -> {
+            if ("QUESTION".equals(waitKind) && "askUser".equals(pendingToolName)
+                    && !OpsConfigurationQuestions.lockCurrent(jdbc, sessionId, suspendedRunId, userId)) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             // Serialize publication with admission even when no active continuation exists yet.
             if (sessionAccess != null || SkillScriptTools.NAME.equals(pendingToolName)) {
                 lockSession(sessionId);
@@ -498,6 +504,10 @@ public class AiChatContinuationService {
     }
 
     private boolean lockResumableOrigin(Row wait) {
+        if ("QUESTION".equals(wait.waitKind()) && "askUser".equals(wait.pendingToolName())
+                && !OpsConfigurationQuestions.lockCurrent(jdbc, wait.sessionId(), wait.suspendedRunId(), wait.userId())) {
+            return false;
+        }
         return lockResumableOrigin(wait.sessionId(), wait.suspendedRunId());
     }
 
@@ -584,10 +594,14 @@ public class AiChatContinuationService {
     }
 
     private boolean failSuspendedRun(Row wait) {
+        return closeSuspendedRun(wait, "FAILED");
+    }
+
+    private boolean closeSuspendedRun(Row wait, String status) {
         return jdbc.update("""
-                UPDATE ai_chat_run_snapshot SET status='FAILED'
+                UPDATE ai_chat_run_snapshot SET status=?
                 WHERE run_id=? AND session_id=? AND finished=TRUE AND status='WAITING_INPUT'
-                """, wait.suspendedRunId(), wait.sessionId()) == 1;
+                """, status, wait.suspendedRunId(), wait.sessionId()) == 1;
     }
 
     void cancelClaim(Row claim) {
@@ -835,10 +849,46 @@ public class AiChatContinuationService {
         }
     }
 
-    /** Close only this unconsumed wait. Never infer an answer or replay its tool. */
+    @TransactionalEventListener
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void configurationChanged(OpsConfigurationChanged change) {
+        cancelObsoleteQuestions(change.planId(), "");
+    }
+
+    private String configurationCursor = "";
+
+    /** Also covers pre-upgrade waits and a plan change racing the original run's final write. */
+    private String cancelObsoleteQuestions(Long planId, String after) {
+        var rows = jdbc.query("""
+                SELECT c.* FROM ai_chat_continuation c
+                JOIN ai_ops_start s ON s.session_id=c.session_id AND s.actor_id=c.user_id AND s.incident_id IS NULL
+                JOIN ai_chat_question q ON q.id=c.wait_ref
+                WHERE c.state IN ('WAITING','READY','RESUMING') AND c.successor_run_id IS NULL
+                  AND c.loop_kind='MAIN' AND c.payload_version IN (1,?) AND c.id>?
+                  AND (? IS NULL OR s.plan_id=?) AND
+                """ + ChatAskSuspensions.ASK_BINDING + " AND " + OpsConfigurationQuestions.CLOSED
+                + " ORDER BY c.id LIMIT ?", (rs, n) -> row(rs), ContinuationPayload.CURRENT_VERSION,
+                after, planId, planId, EXPIRY_BATCH);
+        for (var candidate : rows) {
+            try {
+                terminateClaim(candidate, true);
+            } catch (RuntimeException failure) {
+                log.warn("Configuration question cleanup deferred for {}", candidate.id(), failure);
+            }
+        }
+        return rows.size() < EXPIRY_BATCH ? "" : rows.get(rows.size() - 1).id();
+    }
+
     private boolean interruptClaim(Row row) {
+        return terminateClaim(row, false);
+    }
+
+    /** Close only this unconsumed wait. Never infer an answer or replay its tool. */
+    private boolean terminateClaim(Row row, boolean configuration) {
         record Interrupted(ChatTurnService.Turn turn, boolean question) {}
         var changed = transaction.execute(tx -> {
+            if (configuration && OpsConfigurationQuestions.lockCurrent(jdbc, row.sessionId(), row.suspendedRunId(),
+                    row.userId())) return null;
             // A historical row can predate snapshots. An existing snapshot must belong to this run.
             var snapshots = jdbc.query("""
                     SELECT run_id,session_id,finished,status FROM ai_chat_run_snapshot WHERE run_id=? FOR UPDATE
@@ -847,10 +897,11 @@ public class AiChatContinuationService {
                     ? rs.getString("status") : null, row.suspendedRunId());
             if (!snapshots.isEmpty() && snapshots.get(0) == null) return null;
             String outcome = snapshots.isEmpty() ? null : snapshots.get(0);
-            if (!INTERRUPTED.equals(outcome) && !RESUMING.equals(row.state()) && !retired(row)) return null;
+            if (!configuration && !INTERRUPTED.equals(outcome) && !RESUMING.equals(row.state()) && !retired(row)) return null;
             var binding = ChatAskSuspensions.lockForInterruption(jdbc, row);
             if (binding == ChatAskSuspensions.Interruption.CONFLICT) return null;
             boolean question = binding == ChatAskSuspensions.Interruption.MATCHED;
+            if (configuration && !question) return null;
             if (!question && INTERRUPTED.equals(outcome) && "QUESTION".equals(row.waitKind())
                     && "askUser".equals(row.pendingToolName()) && !retired(row)) return null;
             // Blank run IDs predate run tracking and cannot serve as a unique key.
@@ -862,15 +913,17 @@ public class AiChatContinuationService {
                             """, (rs, n) -> row(rs), row.sessionId(), row.suspendedRunId());
             if (!locked.equals(List.of(row))) return null;
             ChatTurnService.Turn turn = null;
+            boolean cancelled = configuration && (outcome == null || "WAITING_INPUT".equals(outcome));
             if (chatTurns != null && !row.suspendedRunId().isBlank()) {
-                var projection = chatTurns.interruptSuspension(row, outcome);
+                var projection = chatTurns.interruptSuspension(row, cancelled ? CANCELLED : outcome);
                 if (projection == null) return null;
                 turn = projection.turn();
             }
-            if ("WAITING_INPUT".equals(outcome) && !failSuspendedRun(row)) {
+            if ("WAITING_INPUT".equals(outcome) && !closeSuspendedRun(row, cancelled ? CANCELLED : "FAILED")) {
                 throw new IllegalStateException("Lost suspended snapshot");
             }
-            if (!finishLocked(row, INTERRUPTED, question ? CANCELLED : null, true) || tx.isRollbackOnly()) {
+            if (!finishLocked(row, cancelled ? CANCELLED : INTERRUPTED, question ? CANCELLED : null, true)
+                    || tx.isRollbackOnly()) {
                 throw new IllegalStateException("Interrupted suspension did not commit");
             }
             return new Interrupted(turn, question);
@@ -884,6 +937,7 @@ public class AiChatContinuationService {
     private static final int EXPIRY_BATCH = 200;
 
     public int expireDue() {
+        configurationCursor = cancelObsoleteQuestions(null, configurationCursor);
         // Compare in one clock domain: the JVM writes expires_at, the database clock may differ.
         LocalDateTime now = StorageTime.now();
         // Unsettled children must not exhaust the page for ordinary waits. Risk deadlines

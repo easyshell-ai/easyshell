@@ -355,6 +355,7 @@ class MonitorTriggerCommands {
                 WHERE id=?
                 """, enabled, planId);
         plans.fence(plan, enabled, includeExclusive);
+        store.configurationChanged(planId);
     }
 
     public void withdrawShell(long actor, long probeId, long probeVersion) {

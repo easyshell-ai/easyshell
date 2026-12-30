@@ -130,6 +130,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
     @Autowired AiOpsNativeMonitors nativeMonitors;
     @Autowired AiOpsNativeMonitorAccess nativeAccess;
     @Autowired AiOpsPlans opsPlans;
+    @Autowired MonitorTriggerCommands monitorTriggers;
     @Autowired com.easyshell.server.ai.capability.SessionToolBindings bindings;
     @Autowired AiOpsAutoApproval opsAutoApproval;
     @Autowired AiOpsRules opsRules;
@@ -472,6 +473,55 @@ class AiOpsNetworkLifecycleIntegrationTest {
         var followUp = sendChatRun(token, session, "Thanks").get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
         assertThat(json.readTree(followUp.body()).path("code").asInt()).isEqualTo(200);
         await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(session));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void disablingWakeOrPlanClosesTheConfigurationQuestionAndItsRun(boolean wakeOnly) throws Exception {
+        String token = createActorToken();
+        String host = "ops-cancel-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var model = mock(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(toolCall("setup", "askUser",
+                Map.of("question", "Which interval?", "options", List.of("5m", "10m")))));
+        when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "configuration"));
+        when(models.getContextWindowSize(any())).thenReturn(32_000);
+        var created = request(token, OPS + "/plans", Map.of("name", "Question cancellation", "objective", "Pick interval",
+                "targetType", "agent", "targetIds", List.of(host), "enabled", true));
+        long planId = created.required("id").asLong();
+        String session = created.required("initializationSessionId").asText();
+        String questions = "/api/v1/ai/chat/questions";
+        await().atMost(TIMEOUT).until(() -> "WAITING".equals(opsPlans.detail(planId).configuration().status())
+                && !sessionMutationLease.isHeld(session));
+        var original = request(token, questions + "?sessionId=" + session, null).required(0);
+        String id = original.required("id").asText();
+        String run = "/api/v1/ai/chat/runs/" + original.required("runId").asText();
+        assertThat(request(token, run, null).required("status").asText()).isEqualTo("WAITING_INPUT");
+        var plan = opsPlans.detail(planId);
+        if (wakeOnly) {
+            monitorTriggers.wake(plan.actorId(), planId, plan.wakeVersion(), false);
+        } else {
+            opsPlans.setEnabled(plan.actorId(), new AiOpsModels.PlanSwitch(false, List.of(new AiOpsModels.PlanRevision(
+                    planId, plan.version(), plan.wakeVersion(), plan.approvalRevision()))));
+        }
+        assertThat(request(token, OPS + "/configurations/" + session, null).at("/configuration/status").asText())
+                .isEqualTo("CANCELLED");
+        assertThat(request(token, questions + "?sessionId=" + session, null)).isEmpty();
+        var snapshot = request(token, "/api/v1/ai/chat/sessions/" + session + "/snapshot?includeWork=false", null);
+        assertThat(snapshot.required("questions")).isEmpty();
+        var history = request(token, questions + "/history?sessionId=" + session, null);
+        assertThat(snapshot.required("history")).isEqualTo(history);
+        assertThat(history.required(0).required("id").asText()).isEqualTo(id);
+        assertThat(history.required(0).required("state").asText()).isEqualTo("CANCELLED");
+        var decision = send(token, questions + "/" + id + "/answer", Map.of("action", "ANSWER",
+                "values", List.of("5m"), "expectedVersion", original.required("version").asLong()));
+        assertThat(json.readTree(decision.body()).path("code").asInt()).isEqualTo(409);
+        assertThat(continuations.findByWaitRef(id).state()).isEqualTo("CANCELLED");
+        assertThat(request(token, run, null).required("status").asText()).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_turn WHERE session_id=?", String.class, session))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_attempt WHERE session_id=?", Integer.class, session))
+                .isOne();
     }
 
     @Test

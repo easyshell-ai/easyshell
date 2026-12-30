@@ -323,6 +323,10 @@ class AiResumedChildHandoffTest {
         boolean followUp = "followUp".equals(scenario);
         String suspended = followUp ? "human" : "initial";
         jdbc.update("""
+                INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled)
+                VALUES(5,7,3,'Setup','{"enabled":true}',TRUE)
+                """);
+        jdbc.update("""
                 INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status,run_id,trigger_kind,requested_by)
                 VALUES('parent',5,3,7,?,'initial','MANUAL_RUN',7)
                 """, followUp ? "COMPLETED" : "WAITING");

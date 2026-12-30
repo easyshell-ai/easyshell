@@ -45,6 +45,12 @@ class AiOpsStore {
 
     final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher events;
+
+    void configurationChanged(long planId) {
+        if (events != null) events.publishEvent(new OpsConfigurationChanged(planId));
+    }
 
     record PlanRow(long id, long actorId, long version, boolean deleted, String reconciliationError,
                    PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt,

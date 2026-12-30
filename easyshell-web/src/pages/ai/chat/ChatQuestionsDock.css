@@ -1,3 +1,7 @@
+.workspace-message-viewport:has(.workspace-question-card:focus-within) > .ant-btn-circle {
+  visibility: hidden;
+}
+
 @media (max-width: 600px) {
   .workspace-question-card textarea.workspace-question-answer {
     font-size: 16px;
@@ -5,6 +9,9 @@
 }
 
 @media (max-height: 520px) {
+  .ai-chat-main:has(.workspace-question-card:focus-within) .ai-chat-input-wrapper {
+    display: none;
+  }
   .workspace-question-card textarea.workspace-question-answer {
     /* Override the inline autosize height when the keyboard leaves only a few rows. */
     max-height: 4em !important;

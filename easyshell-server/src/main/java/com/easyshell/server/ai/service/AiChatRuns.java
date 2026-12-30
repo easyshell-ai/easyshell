@@ -953,14 +953,14 @@ public class AiChatRuns {
         private boolean repairedWait(ChatRunRecord persisted) {
             return persisted != null && persisted.finished() && id.equals(persisted.snapshot().runId())
                     && sessionId.equals(persisted.snapshot().sessionId())
-                    && "FAILED".equals(persisted.snapshot().status());
+                    && ("FAILED".equals(persisted.snapshot().status()) || "CANCELLED".equals(persisted.snapshot().status()));
         }
 
         synchronized void applyWaitRepair(ChatRunRecord persisted) {
-            // Approval and orphan repair may close a previously committed wait. A stale
+            // Repair or configuration withdrawal may close a previously committed wait. A stale
             // concurrent read of WAITING_INPUT must never reverse that durable transition.
             if (waitingForInput() && repairedWait(persisted)) {
-                status = terminalStatus = "FAILED";
+                status = terminalStatus = persisted.snapshot().status();
             }
         }
 
@@ -1373,7 +1373,9 @@ public class AiChatRuns {
                 // The immutable row then legitimately differs from this sealed generation.
                 if (record.finished() && "WAITING_INPUT".equals(terminal)) {
                     var saved = store.find(id).orElse(null);
-                    if (repairedWait(saved)) return new SavedGeneration("FAILED", saved.snapshot().assistantMessageId(), null);
+                    if (repairedWait(saved)) {
+                        return new SavedGeneration(saved.snapshot().status(), saved.snapshot().assistantMessageId(), null);
+                    }
                 }
                 throw failure;
             }
