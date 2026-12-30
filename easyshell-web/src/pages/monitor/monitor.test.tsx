@@ -161,9 +161,12 @@ it('keeps value, status, condition and independent versioned switches available 
   const toggle = screen.getByLabelText('Trigger rules · Worker queue');
   const alert = i18n.t('monitor.summary.alerting');
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  expect(within(ruleLine).getByText(alert)).toBeTruthy();
+  const badge = screen.getByText(alert, { selector: '.monitor-status .ant-tag span' }).closest('.ant-tag');
+  expect(badge).toBeTruthy();
+  expect(within(ruleLine).queryByText(alert)).toBeNull();
+  expect(within(ruleLine).queryByText('Healthy')).toBeNull();
   fireEvent.click(toggle);
-  expect(screen.getByText(alert, { selector: '.monitor-status .ant-tag' })).toBeTruthy();
+  expect(badge?.textContent).toBe(alert);
   expect(screen.queryByText('Healthy', { selector: '.ant-tag' })).toBeNull();
   expect(screen.getByText('age > 80 s × 2', { selector: '.monitor-rule-preview span' })).toBeTruthy();
   fireEvent.click(toggle);

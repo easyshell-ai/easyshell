@@ -4,7 +4,7 @@ import { DownOutlined, LineChartOutlined, PlusOutlined, ReloadOutlined, SettingO
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { runMonitorProbe, setPlanWake, type MonitorQuery, type MonitorRow, type ProbeSummary, type RuleView } from '../../api/monitor';
-import PageStats from '../../components/common/PageStats';
+import OpsStats from '../ai/OpsStats';
 import { usePagedList } from '../../components/common/useListTools';
 import PageShell from '../../layouts/PageShell';
 import { opsPlansPath, readOpsPlansPage } from '../../router/paths';
@@ -25,6 +25,9 @@ import RetireProbe from './RetireProbe';
 import TriggerEditor from './TriggerEditor';
 import DeliveryReview from './DeliveryReview';
 import './monitor.css';
+import '../ai/ai-ops.css';
+
+const statusFilters = [undefined, 'firing', 'unhealthy', 'healthy'] as const;
 
 type Dialog = { mode: 'create' | 'passive' | 'cleanup' }
   | { mode: 'edit' | 'retention' | 'retire' | 'deliveries'; probe: ProbeSummary }
@@ -134,15 +137,15 @@ export default function MonitorPage() {
       <Button type="primary" icon={<PlusOutlined />}>{t('monitor.create')} <DownOutlined /></Button>
     </Dropdown>
   </>}>
-    <PageStats items={[
-      { key: 'total', label: t('monitor.summary.total'), value: summary?.total ?? '—' },
-      { key: 'enabled', label: t('monitor.summary.enabled'), value: summary?.enabled ?? '—', tone: 'info' },
-      { key: 'healthy', label: t('monitor.summary.healthy'), value: summary?.healthy ?? '—', tone: 'success' },
-      { key: 'failing', label: t('monitor.summary.failing'), value: summary?.failing ?? '—', tone: 'error' },
-      { key: 'alerting', label: t('monitor.summary.alerting'), value: summary?.alerting ?? '—', tone: 'warning' },
-    ]} />
+    <div className="monitor-overview">
+      <OpsStats selected={statusFilters.indexOf(query.status)} onSelect={index => change({ status: statusFilters[index] })} items={[
+        { label: `${t('monitor.summary.enabled')} / ${t('monitor.summary.total')}`, value: summary?.enabled, total: summary?.total },
+        { label: t('monitor.summary.alerting'), value: summary?.alerting, tone: 'error' },
+        { label: t('monitor.summary.failing'), value: summary?.failing, tone: 'warning' },
+        { label: t('monitor.summary.healthy'), value: summary?.healthy, tone: 'active' },
+      ]} />
+    </div>
     <div className="monitor-filter-bar">
-      {button}
       <Input.Search key={term} defaultValue={term} allowClear className="monitor-search" placeholder={t('monitorRules.search')}
         aria-label={t('monitorRules.search')} onSearch={raw => {
           const value = raw.trim();
@@ -151,12 +154,6 @@ export default function MonitorPage() {
         }} />
       <Select allowClear aria-label={t('monitor.kindLabel')} placeholder={t('monitor.kindLabel')} value={query.kind}
         options={monitorKinds.map(value => ({ value, label: t(kindLabel(value)) }))} onChange={kind => change({ kind })} />
-      <Select allowClear aria-label={t('monitor.statusLabel')} placeholder={t('monitor.statusLabel')} value={query.status}
-        onChange={status => change({ status })} options={[
-          { value: 'healthy', label: t('monitor.summary.healthy') },
-          { value: 'unhealthy', label: t('monitor.summary.failing') },
-          { value: 'firing', label: t('monitor.summary.alerting') },
-        ]} />
       <Select allowClear aria-label={t('monitorRules.rules')} placeholder={t('monitorRules.rules')} value={query.rules}
         onChange={rules => change({ rules })} options={[
           { value: 'with', label: t('monitorRules.with') }, { value: 'without', label: t('monitorRules.without') },
@@ -166,6 +163,7 @@ export default function MonitorPage() {
         className="monitor-plan-filter" aria-label={t('aiOps.filterPlan')} placeholder={t('aiOps.filterPlan')}
         options={plans.map(item => ({ value: item.id, label: maskChatSecrets(item.name) }))}
         onChange={planId => change({ planId })} />
+      {button}
       {filtered && <Button type="text" onClick={() => change({}, true)}>{t('common.reset')}</Button>}
     </div>
     {(focus.triggerId || focus.subscriptionId || focus.rule || plan) && <div className="monitor-flex monitor-context">
