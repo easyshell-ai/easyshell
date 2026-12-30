@@ -20,7 +20,6 @@ export interface ComposerDraftProps {
   resourceScopeLoading?: boolean;
   extensionsAllowed?: boolean;
   targetSelectionMode?: 'default' | 'explicit-empty' | 'selected';
-  enableTools: boolean;
   loading: boolean;
   readOnly?: boolean;
   isStreaming: boolean;
@@ -45,13 +44,13 @@ interface Selection {
 
 function resourceAccess(props: ComposerDraftProps, draft: ReturnType<typeof splitDraftResources>) {
   const { blocked, loading, readOnly, submitting, isStreaming, resourceScopeLocked, resourceScopeLoading,
-    extensionsAllowed = true, executionMode = 'BUILD', enableTools, targetSelectionMode, connectorDisabled,
+    extensionsAllowed = true, executionMode = 'BUILD', targetSelectionMode, connectorDisabled,
     connectorId, onConnectorChange, onReuseAttachments, attachments = [] } = props;
   const allowExtensions = extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD';
-  const reference = !resourceScopeLoading && (enableTools || executionMode === 'PLAN') && !attachments.length;
+  const reference = !resourceScopeLoading && !attachments.length;
   const allowed = {
-    record: reference, block: reference, skill: allowExtensions, mcp: allowExtensions && enableTools,
-    knowledge: !resourceScopeLocked && targetSelectionMode !== 'explicit-empty' && (enableTools || executionMode === 'PLAN'),
+    record: reference, block: reference, skill: allowExtensions, mcp: allowExtensions,
+    knowledge: !resourceScopeLocked && targetSelectionMode !== 'explicit-empty',
   };
   // A queued question may keep a valid directive even when its picker is unavailable.
   const unavailable = draft.referenceConflict || [...draft.selected.keys()].some(kind => !allowed[kind]);
@@ -66,7 +65,7 @@ function resourceAccess(props: ComposerDraftProps, draft: ReturnType<typeof spli
     library: canAttach && !!onReuseAttachments,
     reference: editable && reference && !connectorId && !conflict,
     connector: editable && !isStreaming && !!onConnectorChange && !connectorDisabled && !resourceScopeLoading
-      && enableTools && executionMode === 'BUILD' && !conflict && !attachments.length,
+      && executionMode === 'BUILD' && !conflict && !attachments.length,
   };
   return { enabled, canAttach, allowExtensions, conflict, unavailable };
 }

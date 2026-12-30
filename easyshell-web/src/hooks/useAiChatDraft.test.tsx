@@ -6,6 +6,7 @@ import request, { clearSession, getSessionEpoch } from '../api/request';
 import { VerifiedSessionContext } from '../contexts/verifiedSession';
 import { readChatDraft, writeChatDraft } from '../utils/chatDraft';
 import { deliveryStore } from './chatDelivery';
+import { chatRuntime } from './chatRuntime';
 import { useAiChat } from './useAiChat';
 
 vi.mock('../api/ai', async importOriginal => ({
@@ -39,7 +40,10 @@ beforeEach(() => {
   receipt = deferred();
   vi.spyOn(request, 'get').mockImplementation(async path => {
     if (path === me) return { code: 200, data: { id: userId } };
-    if (path === '/v1/host/list') return { code: 200, data: [{ id: 'host-a' }] };
+    if (path === '/v1/host/list') return { code: 200, data: [{ id: 'host-a' }, { id: 'host-b' }] };
+    if (path === '/v1/cluster/chat-targets') return { code: 200, data: [
+      { id: 42, name: 'cluster', membershipRevision: 1, agentIds: ['host-a', 'host-b'] },
+    ] };
     if (path === lookup) return await receipt.promise as never;
     const sessionId = path.match(/\/sessions\/([^/]+)\/recovery$/)?.[1];
     if (sessionId) return { code: 200, data: { sessionId, messages: [], run: sessionId === runningSession ? activeRun : null } };
@@ -275,12 +279,14 @@ it('keeps a new file-only submission when a legacy attachment receipt has no dra
   expect(readChatDraft('1', 'a')?.revision).toBe(revision);
 });
 
-async function submitDelayed(sessionId?: string) {
+async function submitDelayed(sessionId?: string, ids?: string[], workspace?: number) {
   vi.mocked(sendChatRunStream).mockImplementationOnce(original.sendChatRunStream);
   const post = deferred();
   vi.mocked(request.post).mockImplementationOnce(async () => await post.promise as never);
   const hook = renderHook(() => useAiChat(), { wrapper: layout });
   await act(async () => { if (sessionId) hook.result.current.handleSelectSession(sessionId); });
+  if (workspace) act(() => hook.result.current.setActiveWorkspaceClusterId(workspace));
+  if (ids) act(() => hook.result.current.setSelectedTargetIds(ids));
   act(() => hook.result.current.setInputValue('original'));
   await act(async () => hook.result.current.handleSend());
   expect(request.post).toHaveBeenCalledOnce();
@@ -288,6 +294,39 @@ async function submitDelayed(sessionId?: string) {
   expect(sessionStorage.getItem(marker)).not.toBeNull();
   return { hook, post, controller: vi.mocked(sendChatRunStream).mock.results[0].value as AbortController };
 }
+
+it.each([
+  { ids: ['host-a'], check: true }, { ids: [], check: true },
+  { ids: ['host-a'], check: false }, { ids: [], check: false },
+  { ids: ['host-a'], check: true, edit: [] },
+  { ids: ['host-a'], check: true, workspace: 42 },
+])('keeps scope $ids after settling in the original tab before refresh (check=$check, edit=$edit, workspace=$workspace)', async ({ ids, check, edit, workspace }) => {
+  const { hook, post } = await submitDelayed(undefined, ids, workspace);
+  if (check) {
+    act(() => hook.result.current.handleStop());
+    await act(async () => post.resolve({ code: 400 }));
+    expect(hook.result.current.submissionPending).toBe(true);
+    if (edit) act(() => hook.result.current.setSelectedTargetIds(edit));
+    await act(async () => {
+      hook.result.current.handleResolveSubmission();
+      receipt.resolve({ code: 200, data: { status: 'ABANDONED' } });
+    });
+  } else await act(async () => post.resolve({ code: 400 }));
+  expect(hook.result.current.inputValue).toBe('original');
+  expect(sessionStorage.getItem(marker)).toBeNull();
+  hook.unmount();
+  const storage = Object.entries(sessionStorage);
+  chatRuntime.reset();
+  for (const [key, value] of storage) sessionStorage.setItem(key, value);
+  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  if (workspace) act(() => next.result.current.setActiveWorkspaceClusterId(workspace));
+  expect(next.result.current.inputValue).toBe('original');
+  act(() => next.result.current.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).toMatchObject({
+    message: 'original', workspaceClusterId: workspace ?? null, targetAgentIds: edit ?? ids,
+  });
+});
 
 it('releases a replaced POST into verification when another session resumes and abort never calls back', async () => {
   const { hook, post, controller } = await submitDelayed('a');

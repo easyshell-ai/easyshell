@@ -103,9 +103,9 @@ it('preserves the historical process action without retrying', async () => {
 
 function inputProps(): ComponentProps<typeof ChatInput> {
   return {
-    provider: 'default', model: 'default', enableTools: true, inputValue: 'draft', loading: false,
+    provider: 'default', model: 'default', inputValue: 'draft', loading: false,
     isStreaming: false, targetTreeData: [], selectedTargetIds: [], loadingTargets: false,
-    inputRef: createRef(), onProviderChange: vi.fn(), onModelChange: vi.fn(), onEnableToolsChange: vi.fn(),
+    inputRef: createRef(), onProviderChange: vi.fn(), onModelChange: vi.fn(),
     onInputChange: vi.fn(), onSelectedTargetIdsChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onKeyDown: vi.fn(),
   };
 }

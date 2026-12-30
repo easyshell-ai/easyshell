@@ -36,18 +36,18 @@ export function sameIds(actual: string[] | undefined, expected: string[] | undef
     && actual.every((id, i) => id === expected[i]));
 }
 
-type ComposerSettings = Pick<AiChatRequest, 'provider' | 'model' | 'reasoningEffort' | 'executionMode' | 'enableTools' | 'agentKey'>;
+type ComposerSettings = Pick<AiChatRequest, 'provider' | 'model' | 'reasoningEffort' | 'executionMode' | 'agentKey'>;
 
 /** Only new turns use the composer. A delivery retry already has a frozen wire request. */
 export function composeTurn(message: string, settings: ComposerSettings,
   scope: { sessionId: string | null; workspaceId: number | null; targets?: string[] },
   files: PendingChatAttachment[]): AiChatRequest {
   const { sessionId, workspaceId, targets } = scope;
-  const { provider, model, reasoningEffort, executionMode, enableTools, agentKey } = settings;
+  const { provider, model, reasoningEffort, executionMode, agentKey } = settings;
   const attachmentIds = submissionAttachmentIds(files);
   return {
     message, sessionId: sessionId || undefined, executionMode, viewerZone: viewerZone(),
-    provider, model: model || undefined, enableTools: executionMode === 'PLAN' || enableTools,
+    provider, model: model || undefined, enableTools: true,
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(agentKey ? { agentKey } : {}),
     ...(!sessionId ? { workspaceClusterId: workspaceId } : {}),

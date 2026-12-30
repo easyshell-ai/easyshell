@@ -319,7 +319,6 @@ describe('chat run hook recovery', () => {
     act(() => {
       const chat = hook.result.current;
       chat.setExecutionMode('PLAN');
-      chat.setEnableTools(false);
       chat.setReasoningEffort('high');
       if (scope === 'selected') {
         chat.setSelectedTargetIds(['host-a']);
@@ -853,21 +852,17 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.connectorId).toBe('manual:2');
   });
 
-  it('does not carry a connector across chats or send it with tools off', async () => {
+  it('does not carry a connector across chats', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     act(() => hook.result.current.setConnectorId('manual:1', ['dns']));
     act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.connectorId).toBeUndefined();
     expect(hook.result.current.connectorQueryIds).toBeUndefined();
-    act(() => {
-      hook.result.current.setConnectorId('manual:1', ['502']);
-      hook.result.current.setEnableTools(false);
-      hook.result.current.setInputValue('Hello');
-    });
+    act(() => hook.result.current.setInputValue('Hello'));
     act(() => hook.result.current.handleSend());
     expect(streamAt().request).not.toHaveProperty('connectorId');
-    expect(streamAt().request).toMatchObject({ enableTools: false, viewerZone: viewerZone() });
+    expect(streamAt().request).toMatchObject({ enableTools: true, viewerZone: viewerZone() });
   });
 
   it('does not give a history retry the current composer query, even for identical text', async () => {
@@ -892,7 +887,7 @@ describe('chat run hook recovery', () => {
     expect(streamAt().request).not.toHaveProperty('connectorQueryIds');
   });
 
-  it('sends a reference as text with the selected PLAN host, never with other resources or disabled tools', async () => {
+  it('sends a reference as text with the selected PLAN host, never with other resources', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     const text = '@record:ops_plan:9007199254740993 review';
@@ -907,12 +902,8 @@ describe('chat run hook recovery', () => {
       hook.result.current.setInputValue(`@knowledge:kb_team ${text}`);
     });
     act(() => hook.result.current.handleSend());
-    act(() => {
-      hook.result.current.setInputValue(text);
-      hook.result.current.setEnableTools(false);
-    });
-    act(() => hook.result.current.handleSend());
     expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setInputValue(text));
     act(() => hook.result.current.setExecutionMode('PLAN'));
     act(() => hook.result.current.handleSend());
     expect(mocks.send).toHaveBeenCalledOnce();

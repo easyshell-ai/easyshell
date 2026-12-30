@@ -26,10 +26,10 @@ vi.mock('../../../api/extensions', () => ({ getChatSkills: vi.fn(), getChatMcpCo
 vi.mock('../../../api/customKnowledge', () => ({ getKnowledgeBases: vi.fn() }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
-const props = () => ({ provider: 'default', model: '', enableTools: true, inputValue: 'review', loading: false,
+const props = () => ({ provider: 'default', model: '', inputValue: 'review', loading: false,
   isStreaming: false, targetTreeData: [], selectedTargetIds: [], loadingTargets: false,
   inputRef: createRef<ComponentRef<typeof Input.TextArea>>(), onProviderChange: vi.fn(), onModelChange: vi.fn(),
-  onEnableToolsChange: vi.fn(), onInputChange: vi.fn(), onSelectedTargetIdsChange: vi.fn(), onSend: vi.fn(),
+  onInputChange: vi.fn(), onSelectedTargetIdsChange: vi.fn(), onSend: vi.fn(),
   onStop: vi.fn(), onKeyDown: vi.fn(), onAddAttachments: vi.fn(), onRemoveAttachment: vi.fn() });
 
 const addContext = () => screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.composer.addContext' });
@@ -269,7 +269,7 @@ describe('one-question external source', () => {
     const view = render(<ChatInput {...callbacks} />);
     add();
     for (const blocked of [
-      { executionMode: 'PLAN' as const }, { enableTools: false }, { connectorDisabled: true },
+      { executionMode: 'PLAN' as const }, { connectorDisabled: true },
       { readOnly: true }, { submitting: true }, { resourceScopeLoading: true },
       { inputValue: `@skill:ext_${'a'.repeat(40)} question` },
       { inputValue: `@mcp:ext_${'a'.repeat(40)} question` },
@@ -318,7 +318,7 @@ describe('read-only references', () => {
       path === '/v1/knowledge/retrieve' ? { blockRef: value, source: 'LOCAL', title: label } : { ref: value, title: label },
     ] } }));
     const view = render(<ControlledDraft {...callbacks} extensionsAllowed={false}
-      resourceScopeLocked={mobile} executionMode={mobile ? 'PLAN' : 'BUILD'} enableTools={!mobile} />, { wrapper: NoMotion });
+      resourceScopeLocked={mobile} executionMode={mobile ? 'PLAN' : 'BUILD'} />, { wrapper: NoMotion });
     const input = message();
     add();
     const role = mobile ? 'button' : 'menuitem';
@@ -353,7 +353,6 @@ describe('read-only references', () => {
     fireEvent.click(screen.getByRole('button', { name: `common.remove: ${label}` }));
     expect(callbacks.onInputChange).toHaveBeenLastCalledWith('review tomorrow');
     expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
-    expect(callbacks.onEnableToolsChange).not.toHaveBeenCalled();
     expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
   });
@@ -376,7 +375,6 @@ describe('read-only references', () => {
     const block = `@block:local:Guide:12:${'a'.repeat(64)}:3`;
     for (const invalid of [
       { inputValue: '@record:ops:1 ' },
-      { inputValue: '@record:ops:1 review', enableTools: false },
       { inputValue: '@record:ops:1 @knowledge:kb_team review' },
       { inputValue: `@mcp:ext_${'a'.repeat(40)} ${block} review` },
       { inputValue: `${block} @record:ops:1 review` },
@@ -424,7 +422,6 @@ describe('context menu', () => {
     const callbacks = props();
     const view = render(<ControlledDraft {...callbacks} />, { wrapper: NoMotion });
     await selectDirective(menu, item.name);
-    expect(callbacks.onEnableToolsChange).not.toHaveBeenCalled();
     expect(callbacks.onInputChange).toHaveBeenCalledExactlyOnceWith(`${marker} review`);
     const composer = within(view.container);
     expect(composer.getByText(item.name, { selector: '.ant-tag' })).toBeTruthy();

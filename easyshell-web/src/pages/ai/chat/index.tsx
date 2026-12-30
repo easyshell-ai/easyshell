@@ -1585,7 +1585,6 @@ function AccountChat() {
             onChange: approvals.setPolicy, saving: autoApproveSaving || (!chat.currentSessionId && waitingForDraft),
             retry: approvals.failed ? reloadPolicy : undefined,
           } : undefined)}
-          enableTools={chat.enableTools}
           chatView={chat.chatView}
           connectorDisabled={connectorDisabled}
           connectorId={chat.submitting || chat.submissionPending ? undefined : chat.connectorId}
@@ -1618,7 +1617,6 @@ function AccountChat() {
           inputRef={chat.inputRef}
           onProviderChange={chat.handleProviderChange}
           onModelChange={chat.setModel}
-          onEnableToolsChange={(enabled) => { if (!resourceScopeLocked) chat.setEnableTools(enabled); }}
           onInputChange={chat.setInputValue}
           onSelectedTargetIdsChange={handleTargetChange}
           onSend={() => sendOrQueue()}

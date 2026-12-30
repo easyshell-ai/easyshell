@@ -45,7 +45,6 @@ interface ChatInputProps extends ComposerDraftProps {
   inputRef: RefObject<ComponentRef<typeof TextArea> | null>;
   onProviderChange: (val: string) => void;
   onModelChange: (val: string) => void;
-  onEnableToolsChange: (val: boolean) => void;
   onSelectedTargetIdsChange: (ids: string[]) => void;
   onSend: () => void;
   onStop: () => void;

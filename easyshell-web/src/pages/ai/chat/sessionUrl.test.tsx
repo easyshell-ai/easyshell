@@ -26,7 +26,7 @@ const state = vi.hoisted(() => ({
   tree: [] as TreeNode[], status: 'ready' as 'loading' | 'ready' | 'error',
   selected: vi.fn(), send: vi.fn(), keyDown: vi.fn(), suggested: vi.fn(), retry: vi.fn(),
   refresh: undefined as undefined | (() => void),
-  detail: vi.fn(), tools: vi.fn(), admission: undefined as unknown,
+  detail: vi.fn(), admission: undefined as unknown,
   rejectSelect: false,
   child: false,
   draft: 'Investigate',
@@ -112,7 +112,6 @@ vi.mock('../../../hooks/useAiChat', () => ({
       handleSend: state.send, handleKeyDown: state.keyDown,
       reloadCurrentSessionHistory: state.reloadContext,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
-      setEnableTools: state.tools,
       pendingApprovals: [], rememberOpsSession: vi.fn(),
       handleSelectSession: (id: string) => { state.select(id); if (state.rejectSelect) return false; setSession(id); },
       handleNewChat: () => { state.newChat(); setSession(null); },
@@ -153,7 +152,6 @@ vi.mock('./ChatInput', () => ({ default: (props: {
   approval?: ComposerApprovalProps;
   loading: boolean; selectedTargetIds: string[]; onSend: () => void; resourceScopeLocked: boolean;
   inputValue: string; readOnly: boolean;
-  onEnableToolsChange: (enabled: boolean) => void;
   onKeyDown: React.KeyboardEventHandler<HTMLInputElement>; onSelectedTargetIdsChange: (ids: string[]) => void;
 }) => <>
   {props.approval && <ComposerApproval key={props.approval.sessionId} {...props.approval} mobile={state.mobile} allowMcp={false} />}
@@ -164,7 +162,6 @@ vi.mock('./ChatInput', () => ({ default: (props: {
   <input aria-label="Composer" readOnly={props.readOnly} onKeyDown={props.onKeyDown} />
   <button onClick={() => props.onSelectedTargetIdsChange(['h2'])}>Choose host</button>
   <button onClick={() => props.onSelectedTargetIdsChange([])}>Clear targets</button>
-  <button onClick={() => props.onEnableToolsChange(true)}>Enable tools</button>
 </> }));
 vi.mock('./ProcessModal', () => ({ default: () => null }));
 
@@ -913,9 +910,7 @@ describe('resource session admission', () => {
     expect(screen.getByText('Frozen host')).toBeTruthy();
     expect(screen.getByTestId('scope-locked').textContent).toBe('true');
     fireEvent.click(screen.getByText('Choose host'));
-    fireEvent.click(screen.getByText('Enable tools'));
     expect(state.selected).not.toHaveBeenCalled();
-    expect(state.tools).not.toHaveBeenCalled();
     expect(state.admission).toMatchObject({ resourceSession: { sessionId: 'alpha', status: 'bound', conversationAvailable: true } });
     attemptEverySend();
     expect(state.send).toHaveBeenCalledOnce();
@@ -986,13 +981,11 @@ describe('resource session admission', () => {
     expect(screen.getByTestId('scope-locked').textContent).toBe('false');
   });
 
-  it('retains legacy target selection and tools after confirming an unbound session', async () => {
+  it('retains legacy target selection after confirming an unbound session', async () => {
     mount('/ai/chat?session=alpha');
     await waitFor(() => expect((screen.getByText('Send') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByText('Choose host'));
-    fireEvent.click(screen.getByText('Enable tools'));
     expect(state.selected).toHaveBeenLastCalledWith(['h2']);
-    expect(state.tools).toHaveBeenCalledWith(true);
   });
 });
 

@@ -65,7 +65,7 @@ export class ChatTargetPreferences {
 
   select(id: string | null, ids: string[] | null) {
     if (ids === null && id !== null) return this.forget(id);
-    this.selections.set(id, { ids: ids && [...ids] });
+    this.selections.set(id, { ids: ids && [...ids], revision: this.selections.get(id)?.revision });
     this.publish();
   }
 
@@ -81,11 +81,15 @@ export class ChatTargetPreferences {
     if (selection.ids) this.pending = selection;
   }
 
-  release() { this.pending = undefined; }
-
-  restoreReleasedDraft(accountId: string, revision: string, ids: string[]) {
-    if (this.owner !== accountId || this.selections.has(null) || readChatDraft(accountId, null)?.revision !== revision) return;
-    this.selections.set(null, { ids: validIds(ids) ? ids : [], revision });
+  release(draft?: { accountId: string | null; sessionId: string | null; revision?: string }, targets = this.pending?.ids) {
+    this.pending = undefined;
+    if (!draft?.accountId || draft.sessionId !== null || draft.accountId !== this.owner || !draft.revision
+      || readChatDraft(draft.accountId, null)?.revision !== draft.revision) return;
+    // The editor may have narrowed the selection or explicitly restored the default.
+    const selection = this.selections.get(null);
+    const ids = selection ? selection.ids : targets;
+    if (!ids) return;
+    this.selections.set(null, { ids: validIds(ids) ? ids : [], revision: draft.revision });
     this.publish();
   }
 
@@ -97,7 +101,7 @@ export class ChatTargetPreferences {
     if (receipt) {
       if (receipt.accountId !== this.owner || receipt.targets === undefined) return;
       this.selections.set(sessionId, { ids: validIds(receipt.targets) ? receipt.targets : [] });
-    } else if (pending) this.selections.set(sessionId, pending);
+    } else if (pending) this.selections.set(sessionId, { ids: pending.ids });
     else return;
     if (pending && this.selections.get(null) === pending) this.selections.delete(null);
     this.publish();

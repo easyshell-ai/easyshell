@@ -293,7 +293,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
 
   const { provider, model, reasoningEffort, handleProviderChange, setModel, setReasoningEffort,
     settleModel, observeModelRun, clearModelRun } = useChatModelSelection();
-  const [enableTools, setEnableTools] = useState(true);
   const [connector, setConnector] = useState<{
     view: number; sessionId: string | null; accountId: string | null; epoch: number;
     id: string; queryIds: readonly string[];
@@ -434,10 +433,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     if (!draft.revision && draft.inputVersion === getDraft().version && getDraft().value) setInputValue('');
     if (draft.attachmentKeys.size) updateAttachments(attachmentsRef.current.filter(item => !draft.attachmentKeys.has(item.key)));
   }, [editor, getDraft, setInputValue, updateAttachments]);
-  const releaseSubmissionDraft = useCallback(() => {
+  const releaseSubmissionDraft = useCallback((receipt?: ReturnType<typeof pendingChatDraft>, targets?: string[]) => {
     const draft = submission.draft;
     submission.draft = undefined;
-    runtime.targets.release();
+    const origin = receipt ?? draft;
+    const current = getDraft();
+    runtime.targets.release(current.sessionId || current.revision === origin?.revision ? origin : undefined, targets);
     if (!mountedRef.current || draft?.editor !== editor || draft.generation !== attachmentGenerationRef.current) return;
     if (draft.hiddenText && draft.inputVersion === getDraft().version && restoreDraft(draft.hiddenText, draft.transient)) return;
     if (draft.connector) {
@@ -613,7 +614,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
   }, [sessionEpoch]);
   const securityInvestigation = recoveredLinks?.securityInvestigation || session?.securityInvestigation;
   const findingGeneration = recoveredLinks?.findingGeneration || session?.findingGeneration;
-  const connectorAllowed = enableTools && executionMode === 'BUILD' && !opsSession
+  const connectorAllowed = executionMode === 'BUILD' && !opsSession
     && (!currentSessionId || (!!session && !session.reviewOnly && !securityInvestigation && !findingGeneration
       && !session.parentSessionId && !reviewSessions.has(currentSessionId)));
   const activeConnector = connector?.view === chatView && connector.sessionId === currentSessionId
@@ -1223,30 +1224,11 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       forgetDraft(sessionId);
       setSessions(prev => prev.filter(session => session.id !== sessionId));
       void loadSessions();
-      if (currentSessionIdRef.current === sessionId) {
-        clearTitleRefresh();
-        setReadingHistory(false);
-        setRunState(undefined);
-        setRunIssue(undefined);
-        clearAttachments();
-        viewVersionRef.current++;
-        setChatView(view => view + 1);
-        currentSessionIdRef.current = null;
-        detachStream();
-        resetStreamingUI();
-        setCurrentSessionId(null);
-        setMessages([]);
-        setMessagePagination(null);
-        setCompaction(null);
-        setTerminalReply();
-        clearPendingOutgoing();
-        setProcessDataMap({});
-      }
+      if (currentSessionIdRef.current === sessionId) handleNewChat();
     };
     runtime.onDelete.add(onDelete);
     return () => { runtime.onDelete.delete(onDelete); };
-  }, [detachStream, resetStreamingUI, loadSessions, clearPendingOutgoing, setMessagePagination, forgetDraft,
-    clearAttachments, clearTitleRefresh, setMessages, setTerminalReply]);
+  }, [forgetDraft, handleNewChat, loadSessions]);
 
   const handleDeleteSession = useCallback(async (sessionId: string) => {
     if (runtime.active && (!runtime.active.sessionId || runtime.active.sessionId === sessionId)) {
@@ -1473,12 +1455,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
   const prepareTurn = useCallback((text: string, kind: 'direct' | 'followUp', files: PendingChatAttachment[]) => {
     const scope = turnScope(text, kind);
     const request = composeTurn(text, {
-      provider, model, reasoningEffort: reasoningEffort || undefined, executionMode, enableTools,
+      provider, model, reasoningEffort: reasoningEffort || undefined, executionMode,
       // Leave a direct default to the server. Freeze the visible executor for deferred delivery.
       agentKey: kind === 'direct' ? selectedAgentKey : agentKey,
     }, scope, files);
     return { request, scope };
-  }, [turnScope, provider, model, reasoningEffort, executionMode, enableTools, selectedAgentKey, agentKey]);
+  }, [turnScope, provider, model, reasoningEffort, executionMode, selectedAgentKey, agentKey]);
   const latestTurn = useRef({ prepareTurn, turnScope });
   useLayoutEffect(() => { latestTurn.current = { prepareTurn, turnScope }; }, [prepareTurn, turnScope]);
   const buildQueueRequest = useCallback((text: string) =>
@@ -1727,11 +1709,9 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         // Same-view failures already have their files in memory. After reload, fetch
         // metadata by opaque ID and only restore files still available to this draft.
         const currentDraft = getDraft();
-        if (releasedDraft?.targets && pending?.sessionId === null && pending.revision
-          && (currentDraft.sessionId || currentDraft.revision === pending.revision)) {
-          runtime.targets.restoreReleasedDraft(pending.accountId, pending.revision, releasedDraft.targets);
-        }
-        if (releasedDraft && submission.draft?.editor !== editor && !attachmentsRef.current.length
+        const restoreFiles = submission.draft?.editor !== editor;
+        if (resolve || releasedDraft) releaseSubmissionDraft(pending, releasedDraft?.targets);
+        if (releasedDraft && restoreFiles && !attachmentsRef.current.length
           && (!pending || (pending.accountId === currentDraft.accountId && pending.sessionId === currentDraft.sessionId
             && pending.revision === currentDraft.revision && (pending.revision || (!currentDraft.value && !currentDraft.dirty))))
           && (releasedDraft.sessionId ?? null) === currentSessionIdRef.current) {
@@ -1757,7 +1737,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
           }
         }
         if (resolve || releasedDraft) {
-          releaseSubmissionDraft();
           message.info(t(releasedDraft?.retired ? 'workspace.submission.retired' : 'workspace.submission.released'));
         }
         submission.clear();
@@ -2032,7 +2011,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     submitting, submissionPending, submissionCanRetire, submissionChecking, handleResolveSubmission,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
     handleAddAttachments, handleReuseAttachments, handleRemoveAttachment,
-    provider, model, setModel, reasoningEffort, setReasoningEffort, enableTools, setEnableTools,
+    provider, model, setModel, reasoningEffort, setReasoningEffort,
     connectorId: activeConnector?.id, connectorQueryIds: activeConnector?.queryIds,
     connectorAllowed, setConnectorId, consumeConnector,
     reviewOnly: !!currentSessionId && (!!session?.reviewOnly || reviewSessions.has(currentSessionId)),

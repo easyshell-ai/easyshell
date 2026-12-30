@@ -1340,7 +1340,6 @@ describe('durable steer timeline', () => {
       hook.result.current.handleProviderChange('openai');
       hook.result.current.setModel('gpt');
       hook.result.current.setExecutionMode('PLAN');
-      hook.result.current.setEnableTools(false);
     });
 
     let applied: unknown;
@@ -1913,6 +1912,10 @@ describe('deletion and completion races', () => {
     expect(second.result.current.currentSessionId).toBeNull();
     expect(second.result.current.messages).toEqual([]);
     expect(mocks.send).not.toHaveBeenCalled();
+    expect(second.result.current.loadingMessages).toBe(false);
+    act(() => second.result.current.setInputValue('next'));
+    act(() => second.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ message: 'next', sessionId: undefined });
   });
 
   it('does not broadcast a business-level delete failure', async () => {
