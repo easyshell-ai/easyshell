@@ -69,7 +69,7 @@
   },
   "overrides": {
     "esbuild": "^0.28.1",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.25",
     "cross-spawn": "^7.1.2"
   }
 }
