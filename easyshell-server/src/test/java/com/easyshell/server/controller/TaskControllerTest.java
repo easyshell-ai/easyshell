@@ -187,11 +187,15 @@ class TaskControllerTest {
     void ownPlaceholderIncludesConfirmationAfterDispatch() {
         var task = taskOwnedBy(42L);
         task.setStatus(0);
+        task.setSource("ai_auto");
+        task.setRiskLevel("HIGH");
         when(taskAccessQueries.detail(42L, "task_x")).thenReturn(Optional.of(new TaskDetailVO(task, List.of(), null)));
-        var summary = new TaskDetailVO.Confirmation("grant", "confirmed", "actual", null, false, 42L, List.of(), 60, "preview");
+        var summary = new TaskDetailVO.Confirmation("grant", "confirmed", "actual", null, false, 42L, List.of(), 60, "preview",
+                "ai_auto", null, new TaskDetailVO.SignedIntent(null, "HIGH"));
         when(taskService.confirmationSummary("task_x")).thenReturn(summary);
         assertThat(controller.detail("task_x", user(42L)).getData().getConfirmation()).isSameAs(summary);
-        var mismatched = new TaskDetailVO.Confirmation("grant", "pending", null, null, true, 99L, List.of(), 60, "private");
+        var mismatched = new TaskDetailVO.Confirmation("grant", "pending", null, null, true, 99L, List.of(), 60, "private",
+                "ai_auto", null, summary.intent());
         when(taskAccessQueries.detail(42L, "task_x")).thenReturn(Optional.of(new TaskDetailVO(task, List.of(), null)));
         when(taskService.confirmationSummary("task_x")).thenReturn(mismatched);
         assertThat(controller.detail("task_x", user(42L)).getData().getConfirmation()).isNull();

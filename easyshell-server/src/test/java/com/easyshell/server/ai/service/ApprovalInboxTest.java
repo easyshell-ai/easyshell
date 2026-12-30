@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.model.vo.ApprovalTaskVO;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.model.vo.TaskDetailVO.Confirmation;
+import com.easyshell.server.model.vo.TaskDetailVO.SignedIntent;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.TaskService;
@@ -38,16 +39,18 @@ class ApprovalInboxTest extends MigratedH2TestSupport {
                 mock(AuditLogService.class), new SessionApprovalQuery(db));
         var now = LocalDateTime.now().withNano(0);
         db.batchUpdate("""
-                INSERT INTO task(id,name,status,timeout_seconds,created_at,created_by,approval_status,script_content)
-                VALUES(?,'review',6,60,?,7,?,'unsigned')
+                INSERT INTO task(id,name,status,timeout_seconds,created_at,created_by,approval_status,script_content,source,risk_level)
+                VALUES(?,'review',6,60,?,7,?,'unsigned','ai_auto','HIGH')
                 """, IntStream.range(0, 105).mapToObj(i -> new Object[]{"item-" + i, now.plusSeconds(i),
                 i == 104 ? "approved" : "pending"}).toList());
-        var proof = new Confirmation("signed", "pending", null, now.plusHours(1), true, 7L, List.of(), 60, "preview");
+        var proof = new Confirmation("signed", "pending", null, now.plusHours(1), true, 7L, List.of(), 60, "preview",
+                "ai_auto", null, new SignedIntent(null, "HIGH"));
         db.update("""
                 INSERT INTO task(id,name,status,timeout_seconds,created_at,created_by,approval_status)
                 VALUES('other','other',6,60,?,8,'pending')
                 """, now.plusDays(1));
-        var mismatched = new Confirmation("other", "pending", null, now.plusHours(1), true, 8L, List.of(), 60, "private");
+        var mismatched = new Confirmation("other", "pending", null, now.plusHours(1), true, 8L, List.of(), 60, "private",
+                "ai_auto", null, proof.intent());
         when(service.confirmationSummaries(anyCollection())).thenReturn(Map.of("item-0", proof, "item-103", mismatched));
         var stats = factory.unwrap(SessionFactory.class).getStatistics();
         stats.clear();

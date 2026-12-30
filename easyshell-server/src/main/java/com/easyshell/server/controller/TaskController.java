@@ -114,7 +114,7 @@ public class TaskController {
         Task task = detail.getTask();
         if (Objects.equals(actor.id(), task.getCreatedBy())) {
             var summary = taskService.confirmationSummary(task.getId());
-            if (summary != null && actor.id().equals(summary.submittedBy())) detail.setConfirmation(summary);
+            if (summary != null && summary.matches(task)) detail.setConfirmation(summary);
         }
         var nodes = nodeRunRepository.findByTaskId(task.getId());
         if (nodes != null && !nodes.isEmpty()) {

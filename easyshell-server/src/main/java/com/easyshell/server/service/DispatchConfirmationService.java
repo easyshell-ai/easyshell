@@ -423,6 +423,9 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             occurrence = scheduled.waiting(c, scheduledScope(c));
         }
         boolean repair = AiOpsRepairService.SOURCE.equals(c.getSource());
+        if (mode == ApprovalMode.PERSONAL && ("ai_auto".equals(c.getSource()) || "ai-chat".equals(c.getSource()))) {
+            requirePendingScript(c);
+        }
         if (mode == ApprovalMode.OPS_PLAN) {
             if ("ai_auto".equals(c.getSource())) {
                 var proof = provenance(c);
@@ -717,12 +720,11 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                 if (target == null || !agents.add(target.agentId())) return null;
             }
         }
-        var repair = valid && AiOpsRepairService.SOURCE.equals(c.getSource())
-                ? new TaskDetailVO.RepairIntent(provenance(c).sessionId(), c.getRiskLevel()) : null;
+        var intent = valid ? new TaskDetailVO.SignedIntent(c.getProvenanceJson(), c.getRiskLevel()) : null;
         return new TaskDetailVO.Confirmation(c.getId(), status, c.getDispatchedTaskId(), c.getExpiresAt(), confirmable,
                 valid ? c.getSubmittedBy() : null, signedTargets,
                 valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null,
-                valid ? c.getSource() : null, confirmable ? collector : null, repair);
+                valid ? c.getSource() : null, confirmable ? collector : null, intent);
     }
 
     private record Prepared(String id, Object transactionMarker) implements PreparedEvidence { }

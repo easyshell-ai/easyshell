@@ -418,7 +418,7 @@ class AiOpsRepairIntegrationTest {
         var pending = propose(incident).admission().confirmationTaskId();
         var binding = incident.binding();
         var target = new com.easyshell.server.model.dto.TaskTargetSnapshot.Target(binding.agentId(), binding.generation());
-        var risk = approvals.summary(pending).repairIntent().riskLevel();
+        var risk = approvals.summary(pending).intent().riskLevel();
         var expired = new AiOpsRepairService.ReviewRequest(binding.sessionId(), binding.actorId(), risk, target, false);
         org.mockito.Mockito.clearInvocations(scopeOwner);
         for (var different : List.of(
@@ -876,7 +876,7 @@ class AiOpsRepairIntegrationTest {
             assertThat(mismatch.repairReuseBlock()).isNull();
             assertThat(mismatch.repairEvidence()).isNull();
         });
-        assertThat(json.valueToTree(approvals.summary(task)).has("repairIntent")).isFalse();
+        assertThat(json.valueToTree(approvals.summary(task)).has("intent")).isFalse();
         org.mockito.Mockito.clearInvocations(risks);
         assertBlocked(incident, proposal, RepairReuseBlock.RISK_NOT_REUSABLE);
         org.mockito.Mockito.verifyNoInteractions(risks);

@@ -8,7 +8,7 @@ import com.easyshell.server.repository.TaskRepository.InboxTask;
 public record ApprovalTaskVO(String id, String name, Long createdBy, String createdAt, String source,
                              String approvalStatus, String riskLevel, String scriptContent, Confirmation confirmation) {
     public static ApprovalTaskVO from(InboxTask task, Confirmation confirmation) {
-        if (confirmation != null && (task.createdBy() == null || !task.createdBy().equals(confirmation.submittedBy()))) {
+        if (confirmation != null && !confirmation.matches(task.createdBy(), task.source(), task.riskLevel(), task.provenanceJson())) {
             confirmation = null;
         }
         String script = confirmation == null ? null : confirmation.scriptPreview();

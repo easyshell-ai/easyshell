@@ -525,6 +525,19 @@ class ChatShellApprovalIntegrationTest {
                     .isInstanceOf(AiChatContinuationService.WaitConflict.class);
             assertThat(continuations.findByWaitRef(approvalId).state()).isEqualTo("WAITING");
             HttpRequest decision = buildRequest(bearer, CHAT + "/approve/" + approvalId, Map.of("decision", "ONCE"));
+            assertThat(pending.required("canConfirm").asBoolean()).isTrue();
+            assertThat(jdbc.update("UPDATE task SET risk_level='LOW' WHERE id=?", approvalId)).isOne();
+            try {
+                var changed = request(bearer, session + "/approvals", null).required(0);
+                assertThat(changed.required("canConfirm").asBoolean()).isFalse();
+                assertThat(request(bearer, session + "/approval-history", null)).isEmpty();
+                assertThatThrownBy(() -> approvals.confirm(approvalId, actor.getId()))
+                        .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(449));
+                assertThat(countJobs(agentId)).isZero();
+                assertThat(continuations.findByWaitRef(approvalId).state()).isEqualTo("WAITING");
+            } finally {
+                jdbc.update("UPDATE task SET risk_level=? WHERE id=?", pending.required("riskLevel").asText(), approvalId);
+            }
             var first = http.sendAsync(decision, HttpResponse.BodyHandlers.ofString());
             var second = http.sendAsync(decision, HttpResponse.BodyHandlers.ofString());
             continuations.repairOrphanedWaitingRuns();

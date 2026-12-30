@@ -170,14 +170,11 @@ public class AiExecutionService {
             var task = candidate.task();
             if (!AiOpsRepairService.SOURCE.equals(task.getSource())) continue;
             var signed = confirmations.get(task.getId());
-            if (signed == null || signed.repairIntent() == null
-                    || !candidate.sessionId().equals(signed.repairIntent().sessionId())
-                    || !signed.repairIntent().riskLevel().equals(task.getRiskLevel())
-                    || !task.getCreatedBy().equals(signed.submittedBy()) || signed.targets() == null
+            if (signed == null || !signed.matches(task) || signed.targets() == null
                     || signed.targets().size() != 1 || signed.dispatchedTaskId() != null
                     || !("pending".equals(signed.status()) || "expired".equals(signed.status()))) continue;
             requests.put(task.getId(), new AiOpsRepairService.ReviewRequest(candidate.sessionId(), task.getCreatedBy(),
-                    signed.repairIntent().riskLevel(), signed.targets().get(0),
+                    signed.intent().riskLevel(), signed.targets().get(0),
                     signed.confirmable() && "pending".equals(task.getApprovalStatus())));
         }
         return requests.isEmpty() ? Map.of() : opsRepairs.reviews(requests);
@@ -187,16 +184,17 @@ public class AiExecutionService {
                                            AiOpsRepairService.ApprovalReview repair) {
         Task task = candidate.task();
         boolean repairTask = AiOpsRepairService.SOURCE.equals(task.getSource());
-        boolean canConfirm = confirmation != null && confirmation.confirmable() && "pending".equals(task.getApprovalStatus())
-                && (repairTask ? repair != null && repair.canConfirm() : !AiOpsRepairService.SOURCE.equals(confirmation.source()));
+        boolean mismatch = confirmation != null && !confirmation.matches(task);
+        boolean canConfirm = confirmation != null && !mismatch && confirmation.confirmable()
+                && "pending".equals(task.getApprovalStatus()) && (!repairTask || repair != null && repair.canConfirm());
         return new PendingApprovalVO(
-                task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
+                task.getId(), task.getName(), mismatch ? null : task.getRiskLevel(), task.getApprovalStatus(),
                 ChatTimestamps.toOffsetIso(task.getCreatedAt()), candidate.sessionId(),
-                confirmation == null ? null : confirmation.id(),
-                confirmation == null ? task.getApprovalStatus() : confirmation.status(),
-                confirmation == null ? null : ChatTimestamps.toOffsetIso(confirmation.expiresAt()),
+                confirmation == null || mismatch ? null : confirmation.id(),
+                confirmation == null ? task.getApprovalStatus() : mismatch ? "invalid" : confirmation.status(),
+                confirmation == null || mismatch ? null : ChatTimestamps.toOffsetIso(confirmation.expiresAt()),
                 canConfirm,
-                confirmation == null ? null : confirmation.dispatchedTaskId(),
+                confirmation == null || mismatch ? null : confirmation.dispatchedTaskId(),
                 task.getSource(), canConfirm && repair != null && repair.eligible(),
                 repair == null ? null : repair.repairEvidence(), candidate.opsSession(),
                 repair == null ? null : repair.repairReuseBlock());
