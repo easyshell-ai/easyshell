@@ -113,7 +113,7 @@ vi.mock('../../../hooks/useAiChat', () => ({
       reloadCurrentSessionHistory: state.reloadContext,
       handleSuggestedPrompt: state.suggested, handleRetry: state.retry,
       setEnableTools: state.tools,
-      pendingApprovals: [],
+      pendingApprovals: [], rememberOpsSession: vi.fn(),
       handleSelectSession: (id: string) => { state.select(id); if (state.rejectSelect) return false; setSession(id); },
       handleNewChat: () => { state.newChat(); setSession(null); },
     };
@@ -143,8 +143,8 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <button onClick={() => props.onRetry(0)}>Retry</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
   <button onClick={() => props.onReject('pending-task')}>Reject pending task</button>
-  {props.pendingApprovals.filter(approval => approval.eligible).map(approval =>
-    <button key={approval.taskId} onClick={() => props.onAlwaysApprove(approval.taskId)}>Always allow {approval.taskId}</button>)}
+  {props.pendingApprovals.map(approval =>
+    <button key={approval.taskId} onClick={() => props.onAlwaysApprove(approval.taskId)}>Request reuse {approval.taskId}</button>)}
   <button disabled={props.contextActionsDisabled} onClick={() => props.onRevertMessage(21)}>Revert message</button>
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(21, 'BEFORE')}>Branch before</button>
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(22, 'THROUGH')}>Branch through</button>
@@ -831,21 +831,20 @@ describe('resource session admission', () => {
     expect(state.send).toHaveBeenCalledOnce();
   });
 
-  it('leaves AI operations approvals out of the risk policy and sends ALWAYS only on explicit selection', async () => {
+  it('rejects unsupported reuse at the decision boundary even if a stale card requests ALWAYS', async () => {
     const sessionId = 'ops_incident_example';
     state.opsSession = 'INCIDENT';
-    state.approvals = [{
-      id: 'repair', sessionId, name: 'Proposed repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true,
-    }, {
-      id: 'once-only', sessionId, name: 'Other pending change', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: false,
-    }];
-    localStorage.setItem('easyshell-chat-auto-approve:user:1', JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
+    const repair = { id: 'repair', sessionId, name: 'Proposed repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true };
+    state.approvals = [repair, { ...repair, id: 'once-only', eligible: false },
+      { ...repair, id: 'unknown-origin', source: undefined },
+      { ...repair, id: 'missing', eligible: undefined }, { ...repair, id: 'blocked', repairReuseBlock: 'SCOPE_CHANGED' },
+      { ...repair, id: 'collector', source: 'ai_ops_collector' }, { ...repair, id: 'script', source: 'ai_auto' }];
     state.restored = sessionId;
     mount(`/ai/chat?session=${sessionId}`);
     await waitFor(() => expect(screen.queryByText('workspace.resourceSessionLoading')).toBeNull());
     expect(screen.getByTestId('scope-locked').textContent).toBe('true');
-    const always = await screen.findByRole('button', { name: 'Always allow repair' });
-    expect(screen.queryByRole('button', { name: 'Always allow once-only' })).toBeNull();
+    const always = await screen.findByRole('button', { name: 'Request reuse repair' });
+    for (const item of state.approvals.slice(1)) fireEvent.click(screen.getByText(`Request reuse ${item.id}`));
     expect(state.approve).not.toHaveBeenCalled();
     fireEvent.click(always);
     expect(state.approve).toHaveBeenCalledExactlyOnceWith('repair', undefined, 'ALWAYS');

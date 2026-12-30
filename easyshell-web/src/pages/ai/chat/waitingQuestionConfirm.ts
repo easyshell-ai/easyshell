@@ -1,6 +1,39 @@
 import { Modal } from 'antd';
 import type { ChatQuestion } from '../../../api/questions';
 import type { AiChatRequest } from '../../../types';
+import type { WorkspaceSessionStatus } from '../../../api/workspaceStatus';
+import type { useChatSnapshot } from '../../../hooks/useChatSnapshot';
+import { decidedApproval } from './approvalProjection';
+import type { ChatRunState } from './types';
+
+export function selectTurnWait({ sessionId, run, workspace, workspaceRunning, snapshot, protectedWait, allowReplacement, operations }: {
+  sessionId: string | null;
+  run?: ChatRunState;
+  workspace?: WorkspaceSessionStatus;
+  workspaceRunning: boolean;
+  snapshot: Pick<ReturnType<typeof useChatSnapshot>, 'questions' | 'history' | 'approvalHistory' | 'answering'>;
+  protectedWait: boolean;
+  allowReplacement: boolean;
+  operations: boolean;
+}) {
+  const suspended = run?.sessionId === sessionId && run.status === 'WAITING_INPUT' ? run.runId : undefined;
+  const workspaceWait = workspace?.runStatus === 'WAITING_INPUT';
+  const waiting = workspaceWait || workspace?.turnStatus === 'WAITING_QUESTION'
+    || (!!suspended && !workspaceRunning && !snapshot.history.some(item => item.runId === suspended && item.state !== 'PENDING'));
+  // A historical approval may outlive its turn. Only a current wait can block ASK replacement.
+  const locked = protectedWait || !!snapshot.answering || workspace?.turnStatus === 'WAITING_APPROVAL'
+    || workspace?.turnStatus === 'RESUMING';
+  const question = questionForNewTurn(sessionId, snapshot.questions, waiting, locked,
+    suspended ?? (workspaceWait ? workspace.runId : undefined));
+  const resolvedApprovalRunId = operations && suspended && snapshot.approvalHistory.some(item =>
+    item.runId === suspended && decidedApproval(item)) ? suspended : undefined;
+  return {
+    question,
+    waitBlocked: question === false || (!!question && !allowReplacement),
+    waitingForInput: waiting || question !== undefined,
+    resolvedApprovalRunId,
+  };
+}
 
 /** Undefined means no wait. False means protected, ambiguous, or not yet hydrated. */
 export function questionForNewTurn(sessionId: string | null, questions: ChatQuestion[], waiting: boolean,

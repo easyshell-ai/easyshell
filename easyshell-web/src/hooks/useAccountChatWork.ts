@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { getSessionEpoch } from '../api/request';
 import { actOnChatWork, getChatWork, type ChatWorkAction, type ChatWorkView } from '../api/work';
 import { useChatRead, useVisibleChatPoll, type ChatReadReason } from './chatRead';
@@ -8,8 +8,7 @@ const WORK_POLL_MS = 15_000;
 const VIEW_SETTLE_MS = 3_000;
 
 /** The sidebar belongs to the account, including while the selected chat is a draft. */
-export function useAccountChatWork(epoch: number) {
-  const account = useMemo(() => ({ epoch }), [epoch]);
+export function useAccountChatWork(account: { epoch: number; userId?: number }) {
   const owner = useRef<typeof account | null>(null);
   const [loaded, setLoaded] = useState<{ account: typeof account; states: Record<string, ChatWorkView> }>();
   const timer = useRef<number | undefined>(undefined);
@@ -60,6 +59,6 @@ export function useAccountChatWork(epoch: number) {
     }
   }, [account, refresh]);
 
-  const workStates = loaded?.account === account && epoch === getSessionEpoch() ? loaded.states : EMPTY_WORK;
+  const workStates = loaded?.account === account && account.epoch === getSessionEpoch() ? loaded.states : EMPTY_WORK;
   return { workStates, refresh, act };
 }

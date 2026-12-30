@@ -19,6 +19,14 @@ interface ResumeDetail {
   afterRunId?: string;
 }
 
+interface ResumeCursor {
+  sessionId: string | null;
+  streaming?: boolean;
+  reader?: string;
+  requestedRun?: string;
+  requestedAfter?: string;
+}
+
 function emitResume(detail: ResumeDetail) {
   window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail }));
 }
@@ -35,80 +43,59 @@ export function useChatResumeSignals({
   sessionId, isStreaming, hasPendingQueue, waitingForInput, workspaceStatus, streamingRunId, settledRunId,
   resolvedApprovalRunId, disabled,
 }: ChatResumeSignalOptions) {
-  const previousSession = useRef<string | null>(null);
-  const wasStreaming = useRef(false);
-  const lastRunId = useRef<string | null>(null);
-  const attachedRunId = useRef<string | null>(null);
-  const endedRunId = useRef<string | null>(null);
+  const cursor = useRef<ResumeCursor>({ sessionId });
+  const afterApproval = resolvedApprovalRunId === settledRunId ? settledRunId : undefined;
+  const running = workspaceStatus?.sessionId === sessionId && workspaceStatus.runId !== settledRunId
+    && (workspaceStatus.runStatus === 'RUNNING' || workspaceStatus.runStatus === 'STOPPING')
+    ? workspaceStatus.runId ?? undefined : undefined;
 
   useEffect(() => {
-    if (previousSession.current === sessionId) return;
-    previousSession.current = sessionId;
-    wasStreaming.current = false;
-    lastRunId.current = null;
-    attachedRunId.current = null;
-    endedRunId.current = null;
-  }, [sessionId]);
+    if (cursor.current.sessionId !== sessionId) cursor.current = { sessionId };
+    if (!sessionId || disabled) return;
+    // The local decision response can signal a successor before history catches up.
+    const remember = (event: Event) => {
+      const detail = (event as CustomEvent<ResumeDetail>).detail;
+      if (detail?.sessionId !== sessionId) return;
+      if (detail.afterRunId) cursor.current.requestedAfter = detail.afterRunId;
+      if (detail.runId) cursor.current.requestedRun = detail.runId;
+    };
+    window.addEventListener('easyshell:chat-resumed', remember);
+    return () => window.removeEventListener('easyshell:chat-resumed', remember);
+  }, [sessionId, disabled]);
 
   useEffect(() => {
     // Stop detaches the reader before the server has finished. Defer both the
     // same-run and the next-run decision until status verification completes.
-    if (disabled) {
-      attachedRunId.current = null;
+    const state = cursor.current;
+    if (!sessionId || disabled) {
+      state.requestedRun = undefined;
       return;
     }
-    const endedRunAfterStream = wasStreaming.current && !isStreaming;
-    if (endedRunAfterStream) {
-      const afterRunId = lastRunId.current;
-      attachedRunId.current = null;
-      const disconnected = workspaceStatus?.runId === afterRunId && afterRunId !== settledRunId
-        && (workspaceStatus?.runStatus === 'RUNNING' || workspaceStatus?.runStatus === 'STOPPING');
-      const key = sessionId && afterRunId ? `${sessionId}:${afterRunId}` : null;
-      if (!disconnected && sessionId && hasPendingQueue && !waitingForInput && afterRunId
-          && endedRunId.current !== key) {
-        endedRunId.current = key;
-        emitResume({ sessionId, afterRunId });
-      }
-    }
-    if (isStreaming && streamingRunId) lastRunId.current = streamingRunId;
-    wasStreaming.current = isStreaming;
-  }, [isStreaming, sessionId, hasPendingQueue, waitingForInput, workspaceStatus, streamingRunId, settledRunId, disabled]);
-
-  // A server-approved continuation may start and finish entirely between workspace polls.
-  // Ask recovery for a successor, never replay the submission or decide the task here.
-  const afterApproval = resolvedApprovalRunId && settledRunId === resolvedApprovalRunId ? settledRunId : undefined;
-  useEffect(() => {
-    if (disabled || !sessionId || !afterApproval || isStreaming) return;
-    const key = `${sessionId}:${afterApproval}`;
-    if (endedRunId.current === key) return;
-    endedRunId.current = key;
-    emitResume({ sessionId, afterRunId: afterApproval });
-  }, [afterApproval, disabled, isStreaming, sessionId]);
-
-  useEffect(() => {
-    if (disabled || afterApproval || !sessionId || !workspaceStatus?.runId || workspaceStatus.sessionId !== sessionId) return;
-    const running = workspaceStatus.runStatus === 'RUNNING' || workspaceStatus.runStatus === 'STOPPING';
-    if (!running || settledRunId === workspaceStatus.runId) return;
     if (isStreaming) {
-      lastRunId.current = streamingRunId || workspaceStatus.runId;
-      attachedRunId.current = lastRunId.current;
+      state.reader = streamingRunId || (state.streaming && state.reader) || running;
+      state.streaming = true;
+      state.requestedRun = state.reader;
       return;
     }
-    lastRunId.current = workspaceStatus.runId;
-    if (attachedRunId.current === workspaceStatus.runId) return;
-    attachedRunId.current = workspaceStatus.runId;
-    emitResume({ sessionId, runId: workspaceStatus.runId });
-  }, [sessionId, isStreaming, workspaceStatus, streamingRunId, settledRunId, disabled, afterApproval]);
+    const ended = state.streaming ? state.reader : undefined;
+    if (state.streaming) state.requestedRun = undefined;
+    state.streaming = false;
+    const queued = ended && ended !== running && hasPendingQueue && !waitingForInput ? ended : undefined;
+    // A server decision can complete between polls. A known running successor and
+    // the end of its predecessor describe a single recovery read.
+    const afterRunId = afterApproval || queued;
+    if (afterRunId && state.requestedAfter === afterRunId) return;
+    if (running && running === state.requestedRun) return;
+    if (afterRunId || running) emitResume({ sessionId, ...(afterRunId && { afterRunId }), ...(running && { runId: running }) });
+  }, [isStreaming, sessionId, hasPendingQueue, waitingForInput, running, streamingRunId, disabled, afterApproval]);
 
   // The attach GET has a bounded budget. A later poll or foreground wake may
   // need to attach the same run again if no reader ever became active.
   useEffect(() => {
     if (disabled || !sessionId || isStreaming) return;
-    const runId = workspaceStatus?.sessionId === sessionId && workspaceStatus.runId !== settledRunId
-      && ['RUNNING', 'STOPPING'].includes(workspaceStatus.runStatus) ? workspaceStatus.runId ?? undefined : undefined;
-    if (!afterApproval && !runId) return;
+    if (!afterApproval && !running) return;
     const wake = () => {
-      if (!document.hidden) emitResume(afterApproval ? { sessionId, afterRunId: afterApproval } : { sessionId, runId });
+      if (!document.hidden) emitResume(afterApproval ? { sessionId, afterRunId: afterApproval } : { sessionId, runId: running });
     };
     const timer = window.setInterval(wake, 20_000);
     window.addEventListener('online', wake);
@@ -118,5 +105,5 @@ export function useChatResumeSignals({
       window.removeEventListener('online', wake);
       document.removeEventListener('visibilitychange', wake);
     };
-  }, [sessionId, isStreaming, workspaceStatus?.sessionId, workspaceStatus?.runId, workspaceStatus?.runStatus, settledRunId, disabled, afterApproval]);
+  }, [sessionId, isStreaming, running, disabled, afterApproval]);
 }

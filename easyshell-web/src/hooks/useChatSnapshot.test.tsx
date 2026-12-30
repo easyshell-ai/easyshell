@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { StrictMode } from 'react';
+import { VerifiedSessionContext } from '../contexts/verifiedSession';
 import { ChatQuestionTimelineCard } from '../pages/ai/chat/ChatQuestionsDock';
 import { CHAT_SNAPSHOT_REFRESH_EVENT, useChatSnapshot } from './useChatSnapshot';
 
@@ -184,6 +185,54 @@ describe('local question timing', () => {
 });
 
 describe('session reads and account work', () => {
+  it('replaces the owner of pending decisions, Shell receipts and work even when the epoch and locator match', async () => {
+    const delayed = deferred();
+    const decision = deferred();
+    const fresh = deferred();
+    let userId = 11;
+    const wrapper = ({ children }: React.PropsWithChildren) =>
+      <VerifiedSessionContext.Provider value={{ epoch: mocks.epoch, userId }}>{children}</VerifiedSessionContext.Provider>;
+    mocks.work.mockResolvedValueOnce({ code: 200, data: [{ sessionId: 'chat', state: 'DONE' }] })
+      .mockReturnValueOnce(fresh.promise);
+    mocks.snapshot.mockResolvedValueOnce({ code: 200, data: { opsSession: 'INCIDENT', questions: [pendingQuestion],
+      history: [], approvals: [{ id: 'same', sessionId: 'chat' }] } }).mockReturnValueOnce(delayed.promise)
+      .mockResolvedValue({ code: 200, data: { approvals: [{ id: 'same', sessionId: 'chat' }], questions: [], history: [] } });
+    mocks.approvalHistory.mockResolvedValueOnce({ code: 200, data: [{ taskId: 'old', approvalStatus: 'approved' }] })
+      .mockResolvedValue({ code: 200, data: [] });
+    mocks.shellInvocations.mockResolvedValueOnce({ code: 200, data: [
+      { invocationId: 'old', toolName: 'executeScript', command: 'old', executionStatus: 'SUCCESS', receiptAvailable: true },
+    ] }).mockResolvedValue({ code: 200, data: [] });
+    mocks.approve.mockReturnValueOnce(decision.promise);
+    const hook = renderHook(() => useChatSnapshot('chat', false), { wrapper });
+    await act(async () => {});
+    const first = hook.result.current;
+    expect(first.workStates.chat.state).toBe('DONE');
+    expect(first.shellInvocations).toHaveLength(1);
+    expect(first.opsSession).toBe('INCIDENT');
+    act(() => { void first.refresh(); void first.approve('same'); });
+    expect(hook.result.current.decidingTaskIds.has('same')).toBe(true);
+    userId = 22;
+    hook.rerender();
+    expect(hook.result.current.workStates).toEqual({});
+    expect(hook.result.current.decidingTaskIds.size).toBe(0);
+    expect(hook.result.current.shellInvocations).toEqual([]);
+    await act(async () => {
+      fresh.resolve({ code: 200, data: [{ sessionId: 'chat', state: 'IN_WORK' }] });
+      delayed.resolve({ code: 200, data: { opsSession: 'INCIDENT', questions: [pendingQuestion], approvals: [], history: [] } });
+      decision.resolve({ code: 200 });
+    });
+    expect(hook.result.current.opsSession).toBeUndefined();
+    expect(hook.result.current.questions).toEqual([]);
+    expect(hook.result.current.approvalHistory).toEqual([]);
+    expect(hook.result.current.workStates.chat.state).toBe('IN_WORK');
+    await expect(first.act('chat', 'DONE')).resolves.toBe(false);
+    await expect(first.reject('same')).resolves.toMatchObject({ ok: false });
+    expect(mocks.act).not.toHaveBeenCalled();
+    expect(mocks.reject).not.toHaveBeenCalled();
+    await act(async () => { expect(await hook.result.current.approve('same')).toMatchObject({ ok: true }); });
+    expect(mocks.approve).toHaveBeenCalledTimes(2);
+  });
+
   it('reopens an exhausted history after a full window turns over, even during an earlier page read', async () => {
     const page = (start: number) => Array.from({ length: 200 }, (_, i) => ({ ...pendingQuestion,
       id: `q-${start + i}`, state: 'ANSWERED' }));

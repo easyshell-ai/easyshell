@@ -125,13 +125,11 @@ describe('useChatResumeSignals', () => {
       workspaceStatus: status('run-2', 'RUNNING'),
     });
 
-    expect(events).toEqual([
-      { sessionId: 'chat', afterRunId: 'run-1' },
-      { sessionId: 'chat', runId: 'run-2' },
-    ]);
+    expect(events).toEqual([{ sessionId: 'chat', afterRunId: 'run-1', runId: 'run-2' }]);
   });
 
-  it('does not signal or attach when WAITING_INPUT ends the run', () => {    const view = renderHook((props: Parameters<typeof useChatResumeSignals>[0]) => useChatResumeSignals(props), {
+  it('does not signal or attach when WAITING_INPUT ends the run', () => {
+    const view = renderHook((props: Parameters<typeof useChatResumeSignals>[0]) => useChatResumeSignals(props), {
       initialProps: {
         sessionId: 'chat', isStreaming: true, hasPendingQueue: true, waitingForInput: false,
         workspaceStatus: status('run-1', 'RUNNING'),

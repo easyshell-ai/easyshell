@@ -55,7 +55,6 @@ afterEach(async () => {
   Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -118,6 +117,74 @@ function setupTimeline() {
   };
   return { reads, sessionId, sessionPath, sessionsPath, session, messages };
 }
+
+it('retires the whole chat view when a different verified user restores the same URL in the same epoch', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const epoch = getSessionEpoch();
+  const question = { id: 'ask', sessionId, runId: 'old', version: 1, state: 'PENDING',
+    question: 'Private question', options: ['one'], createdAt: '2026-11-23 10:00:04' };
+  reads[`${sessionPath}/snapshot`] = { opsSession: 'INCIDENT', questions: [question],
+    approvals: [{ id: 'pending', sessionId, name: 'Private operation', canConfirm: true, source: 'ai_ops' }],
+    history: [{ ...question, id: 'prior', state: 'ANSWERED', question: 'Private history' }], workStates: [] };
+  reads[`${sessionPath}/approval-history`] = [{ taskId: 'done', name: 'Private receipt', approvalStatus: 'approved', state: 'SUCCESS' }];
+  reads[`${sessionPath}/shell-invocations`] = [{ invocationId: 'invocation', toolName: 'executeScript',
+    command: 'private-command', executionStatus: 'SUCCESS', receiptAvailable: true }];
+  reads[`${sessionPath}/trace`] = [{ id: 1, role: 'tool_call', toolName: 'executeScript', toolArgs: '{"command":"private-trace"}' }];
+  let switched = false;
+  let restore!: () => void;
+  const restoring = new Promise<void>(resolve => { restore = resolve; });
+  const nextMessages = [{ id: 3, sessionId, role: 'assistant', content: 'New owner reply', createdAt: '2026-11-23 10:00:12' }];
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (switched && (path.startsWith(`${sessionPath}/`) || path === `/v1/ai/chat/context/${sessionId}`)) {
+      await restoring;
+      if (path.endsWith('/recovery')) return { code: 200, data: { sessionId, messages: nextMessages, run: null } };
+      if (path.endsWith('/snapshot')) return { code: 200, data: { approvals: [], questions: [], history: [], workStates: [] } };
+      if (path.endsWith('/' + sessionId)) return { code: 200, data: { sessionId, revision: 2, activeMessages: nextMessages } };
+      return { code: 200, data: [] };
+    }
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200 });
+  const page = (userId: number) => <VerifiedSessionContext.Provider value={{ epoch, userId }}>
+    <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+  </VerifiedSessionContext.Provider>;
+  const mounted = await act(async () => render(page(1)));
+  const openShell = async () => {
+    if (!screen.queryByRole('complementary', { name: 'workspace.shellExecution' })) {
+      await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'workspace.shellExecution' })[0]); });
+    }
+  };
+  await openShell();
+  const privateText = ['Private operation', 'Private question', 'Private history', 'Private receipt',
+    'private-command', 'private-trace', 'Earlier answer'];
+  const visiblePrivate = () => privateText.filter(text => document.body.textContent?.includes(text));
+  expect(visiblePrivate()).toEqual(privateText);
+  const old = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  expect(old.opsIncident).toBe(true);
+  const renderStart = vi.mocked(ChatMessages).mock.calls.length;
+  switched = true;
+  get.mockClear();
+  await act(async () => mounted.rerender(page(2)));
+  await openShell();
+  expect(visiblePrivate()).toEqual([]);
+  expect(get.mock.calls.some(([path]) => path === `${sessionPath}/recovery`)).toBe(true);
+  for (const [props] of vi.mocked(ChatMessages).mock.calls.slice(renderStart)) {
+    expect(props.opsIncident).toBe(false);
+    expect(props.pendingApprovals).toEqual([]);
+    expect(props.pendingQuestions).toEqual([]);
+    expect(props.questionHistory).toEqual([]);
+    expect(props.approvalHistory).toEqual([]);
+    expect(props.shellInvocations).toEqual([]);
+  }
+  await act(async () => { old.onApprove('pending'); });
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => restore());
+  expect(visiblePrivate()).toEqual([]);
+  expect(screen.getByText('New owner reply')).toBeTruthy();
+  const current = vi.mocked(useAiChat).mock.results.at(-1);
+  expect(current?.type).toBe('return');
+  if (current?.type === 'return') expect(current.value.opsSession).toBeFalsy();
+});
 
 it('joins slow queue polls, defers hidden queue events and restarts the interval after one reconciliation', async () => {
   const { reads, sessionId } = setupTimeline();
@@ -279,7 +346,10 @@ it('uses only queue IDs to reconcile identical steers after a server event', asy
   const pending = () => vi.mocked(ChatMessages).mock.calls.at(-1)![0].pendingMessages?.map(item => item.queueItemId);
   expect(pending()).toEqual([18, 19]);
   reads[queuePath] = [rows[0]];
-  await act(async () => send.mock.calls[0][1]({ type: 'STEER_APPLIED', sessionId, messageId: 700, content: 'same steer' }));
+  await act(async () => {
+    send.mock.calls[0][1]({ type: 'STEER_APPLIED', sessionId, messageId: 700, content: 'same steer' });
+    vi.advanceTimersToNextFrame();
+  });
   expect(pending()).toEqual([18]);
   expect(document.querySelectorAll('.workspace-queued-item')).toHaveLength(1);
   expect(screen.getAllByText('same steer').filter(node => node.closest('.workspace-user-message'))).toHaveLength(2);
@@ -668,14 +738,16 @@ it('can read an original answer from legacy recovery while the active context is
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it.each(['direct', 'queue'])('uses the incident binding for %s follow-ups despite retired target preferences', async delivery => {
+it.each([['direct', 'recovery'], ['queue', 'recovery'], ['direct', 'snapshot'], ['queue', 'snapshot']])(
+  'uses the incident binding for %s follow-ups from %s despite retired target preferences', async (delivery, source) => {
   const { sessionId, sessionPath, reads, messages } = setupTimeline();
   sessionStorage.setItem('easyshell-chat-target-preferences', JSON.stringify({ accountId: '1',
     sessions: [{ sessionId, ids: ['retired-host'], persistence: 'session' }] }));
   const run = delivery === 'queue' ? { sessionId, runId: 'ongoing', status: 'RUNNING', content: '', contentTruncated: false,
     oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] } : null;
-  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, opsSession: 'INCIDENT' };
-  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, opsSession: source === 'recovery' ? 'INCIDENT' : undefined };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [],
+    opsSession: source === 'snapshot' ? 'INCIDENT' : undefined };
   vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
   const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
   const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: {
@@ -708,7 +780,10 @@ it('serializes keyboard and button follow-ups, including while the reader reconn
   let finish!: (value: unknown) => void;
   const post = vi.spyOn(request, 'post').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
-  act(() => send.mock.calls[0][8]?.(true));
+  act(() => {
+    send.mock.calls[0][8]?.(true);
+    vi.advanceTimersToNextFrame();
+  });
   expect(screen.getByText('workspace.queue.reconnecting')).toBeTruthy();
   const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
   fireEvent.change(input, { target: { value: 'one' } });
@@ -916,9 +991,10 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   reads['/v1/ai/auto-approve'] = { mode: 'FRONTEND', levels: ['LOW'], version: 5 };
   reads[`${sessionPath}/snapshot`] = { securityInvestigation: false, approvals: [
     { id: 'repair', sessionId, name: 'Repair service', riskLevel: 'LOW', approvalStatus: 'pending',
-      canConfirm: true, source: 'ai_ops', eligible: true },
+      canConfirm: true, source: 'ai_ops', eligible: true, confirmationId: 'signed' },
   ], questions: [], history: [], workStates: [] };
-  reads['/v1/task/repair'] = { confirmation: { scriptPreview: 'check service', targets: [{ agentId: 'host-1' }] } };
+  reads['/v1/task/repair'] = { task: { id: 'repair' }, confirmation: { id: 'signed', confirmable: true,
+    status: 'pending', scriptPreview: 'check service', targets: [{ agentId: 'host-1' }] } };
   vi.spyOn(request, 'get').mockImplementation(async path => (
     Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
   ));
@@ -935,6 +1011,70 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).not.toHaveBeenCalled();
   await act(async () => { fireEvent.click(within(review).getByRole('button', { name: 'common.confirm' })); });
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
+});
+
+it('keeps the incident repair restriction on the folded receipt after ONCE, a late result and a reload', async () => {
+  const { reads, session, sessionId, sessionPath, messages } = setupTimeline();
+  session.opsSession = 'INCIDENT';
+  const run = { sessionId, runId: 'origin', status: 'WAITING_INPUT', finalized: true, assistantMessageId: 2 };
+  messages[1] = { ...messages[1], content: '', segments: [
+    { kind: 'tool', toolCallId: 'hosts', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+    { kind: 'tool', toolCallId: 'fix', toolName: 'proposeRepair', toolArgs: '{}', approvalTaskId: 'repair' },
+  ] };
+  const facts = { name: 'Service recovery', source: 'ai_ops', riskLevel: 'HIGH', repairReuseBlock: 'RISK_NOT_REUSABLE' };
+  const pending = { ...facts, id: 'repair', sessionId, opsSession: 'INCIDENT', approvalStatus: 'pending',
+    eligible: false, canConfirm: true };
+  const history = { ...facts, taskId: 'repair', runId: run.runId, assistantMessageId: 2, toolCallId: 'fix' };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, assistantMessageId: 2, responseSource: 'MESSAGE' };
+  reads[`${sessionPath}/snapshot`] = { opsSession: 'INCIDENT', approvals: [pending], questions: [], history: [], workStates: [] };
+  reads[`${sessionPath}/approval-history`] = [{ ...history, approvalStatus: 'pending', state: 'PENDING_CONFIRMATION' }];
+  reads[`/v1/ai/ops/sessions/${sessionId}/plan-approval`] = { sessionId, planId: 22,
+    approvals: { version: 2, approvalRevision: 0, levels: ['LOW', 'MEDIUM'], incidentScriptLevels: ['LOW', 'MEDIUM'] } };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200,
+    data: { suspended: true, suspendedRunId: 'origin', resumedRunId: 'successor' } });
+  const signals: unknown[] = [];
+  const record = (event: Event) => signals.push((event as CustomEvent).detail);
+  const page = () => <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>;
+  const mounted = await act(async () => render(page()));
+  const reason = 'aiOps.repairReuseBlock.RISK_NOT_REUSABLE';
+  const dock = within(screen.getByRole('region', { name: 'workspace.pendingApprovalsTitle' }));
+  expect(dock.getByRole<HTMLButtonElement>('button', { name: 'aiOps.alwaysAllow' }).disabled).toBe(true);
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryByText('aiOps.allowPlanRisk')).toBeNull();
+  expect(screen.queryByText('aiOps.alwaysAllowHint')).toBeNull();
+  const receipt = () => {
+    expect(screen.getByText(reason).closest('[data-approval-inline-task-id="repair"]')).toBeTruthy();
+    expect(screen.queryByText('aiOps.alwaysAllow')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'workspace.pendingApprovalsTitle' })).toBeNull();
+  };
+  window.addEventListener('easyshell:chat-resumed', record);
+  try {
+    await act(async () => { fireEvent.click(dock.getByRole('button', { name: /aiOps\.allowOnce/ })); });
+    expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ONCE' });
+    receipt();
+    reads[`${sessionPath}/approval-history`] = [{ ...history, approvalStatus: 'approved', state: 'SUCCESS', dispatchedTaskId: 'exec' }];
+    const restored = [...messages, { id: 3, sessionId, role: 'assistant', content: 'Recovery verified', createdAt: '2026-11-23 10:00:12' }];
+    reads[`${sessionPath}/recovery`] = { sessionId, messages: restored, assistantMessageId: 3, responseSource: 'MESSAGE',
+      run: { ...run, runId: 'successor', status: 'COMPLETED', assistantMessageId: 3 } };
+    reads[`/v1/ai/chat/context/${sessionId}`] = { sessionId, revision: 8, canRestore: false, activeMessages: restored, revertedMessages: [] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(8100); });
+    receipt();
+    expect(screen.getByText('Recovery verified')).toBeTruthy();
+    expect(signals).toEqual([{ sessionId, afterRunId: 'origin', runId: 'successor' }]);
+  } finally {
+    window.removeEventListener('easyshell:chat-resumed', record);
+  }
+  mounted.unmount();
+  await act(async () => { render(page()); });
+  receipt();
+  fireEvent.click(document.querySelector('.workspace-tool-group > button')!);
+  receipt();
+  expect(document.querySelector('[data-approval-inline-task-id="repair"] [data-approval-task-state="SUCCESS"]')).toBeTruthy();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])('sends the exact one-turn source from the composer without changing scope (bound: %s)', async bound => {
@@ -1096,7 +1236,6 @@ it('renders a rule approval streamed by the server and retires a decision the se
 
 it('renders only the live reply for CONTENT, updates approvals, and hands off to history without a gap', async () => {
   const { reads, sessionId, sessionPath, messages } = setupTimeline();
-  vi.stubEnv('MODE', 'production'); // Exercise the existing cadence, not the hook's test-mode immediate flush.
   const unexpectedReads: string[] = [];
   const contextPath = `/v1/ai/chat/context/${sessionId}`;
   const messagesPagePath = `${sessionPath}/messages/page`;

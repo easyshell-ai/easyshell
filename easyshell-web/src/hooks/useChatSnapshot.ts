@@ -6,8 +6,9 @@ import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sess
 import { getShellInvocations, type ShellInvocation } from '../api/shellInvocations';
 import { decideChatQuestion, earlierQuestions, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
 import type { ChatWorkAction } from '../api/work';
-import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
-import { useChatRead, useVisibleChatPoll, type ChatReadReason } from './chatRead';
+import { getSessionEpoch } from '../api/request';
+import { useVerifiedSession } from '../contexts/verifiedSession';
+import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from './chatRead';
 import { createQuestionTiming, questionClock } from './chatQuestionTiming';
 import { useAccountChatWork } from './useAccountChatWork';
 import {
@@ -61,12 +62,13 @@ function isPendingApproval(item: SessionApproval) {
 }
 
 /** Independent reads share a visible session's cadence, never its slowest response. */
-export function useChatSnapshot(sessionId: string | null, running: boolean, streamingRunId?: string | null) {
-  const renderEpoch = getSessionEpoch();
-  // A new login must select its own locator before polling can resume.
-  const view = useMemo(() => ({ sessionId, epoch: getSessionEpoch() }), [sessionId]);
+export function useChatSnapshot(selected: string | null, running: boolean, streamingRunId?: string | null) {
+  const { epoch: renderEpoch, sessionId } = useChatSessionScope(selected);
+  const userId = useVerifiedSession()?.userId;
+  const account = useMemo(() => ({ epoch: renderEpoch, userId }), [renderEpoch, userId]);
+  const view = useMemo(() => ({ sessionId, account, epoch: account.epoch }), [sessionId, account]);
   const [projectionView, setProjectionView] = useState(view);
-  const projectionCurrent = view === projectionView && renderEpoch === view.epoch;
+  const projectionCurrent = view === projectionView;
   const [investigation, setInvestigation] = useState<{
     sessionId: string;
     epoch: number;
@@ -95,13 +97,17 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   /** Holds SSE-announced pending approvals across stream teardown until a causally newer snapshot completes. */
   const bridgedApprovalsRef = useRef<Map<string, { item: SessionApproval; minSeq: number; expiresAt: number }>>(new Map());
   const requestSeqRef = useRef(0);
-  const { workStates, refresh: refreshWork, act: actOnWork } = useAccountChatWork(renderEpoch);
+  const { workStates, refresh: refreshWork, act: actOnWork } = useAccountChatWork(account);
   const viewRef = useRef<typeof view | null>(null);
   const readSnapshot = useChatRead(view);
   const readApprovalHistory = useChatRead(view);
   const readShell = useChatRead(view);
   const observedRun = useRef<{ view: typeof view; runId: string; signalled: boolean } | null>(null);
   if (projectionView !== view) {
+    if (projectionView.account !== account) {
+      setShellCache(new Map());
+      setDecisionOwners(new Map());
+    }
     setProjectionView(view);
     setApprovals([]);
     setInvestigation(null);
@@ -361,7 +367,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     }));
   }, [history, isCurrentView, running, sessionId, streamingRunId, view]);
 
-  useVisibleChatPoll(refreshView, sessionId && view.epoch === renderEpoch ? (running ? 3000 : 8000) : null);
+  useVisibleChatPoll(refreshView, sessionId ? (running ? 3000 : 8000) : null);
   useLayoutEffect(() => {
     const onRefreshHint = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: string; optimisticApproval?: SessionApproval }>).detail;
@@ -386,25 +392,11 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     return () => window.removeEventListener(CHAT_SNAPSHOT_REFRESH_EVENT, onRefreshHint);
   }, [isCurrentView, refreshView, sessionId]);
 
-  useLayoutEffect(() => subscribeSessionEpoch(() => {
-    answerOwner.current = null;
-    observedRun.current = null;
+  useLayoutEffect(() => {
     decidedApprovalsRef.current.clear();
     shellCacheRef.current = new Map();
-    setShellCache(shellCacheRef.current);
-    bridgedApprovalsRef.current.clear();
     decisionOwnersRef.current.clear();
-    setDecisionOwners(new Map());
-    setApprovals([]);
-    setInvestigation(null);
-    setQuestions([]);
-    setHistory([]);
-    setBefore(undefined);
-    setPaging(false);
-    setApprovalHistory([]);
-    setAnswering(null);
-    setRunEnded(false);
-  }), []);
+  }, [account]);
 
   const decideApproval = useCallback(async (
     taskId: string,
@@ -414,7 +406,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   ): Promise<ChatApprovalDecisionResult> => {
     if (renderEpoch !== getSessionEpoch() || viewRef.current !== view) return { ok: false };
     const automatic = typeof permission === 'object' ? permission : undefined;
-    if (automatic && (!sessionId || document.hidden || decision !== 'approved' || view.epoch !== renderEpoch
+    if (automatic && (!sessionId || document.hidden || decision !== 'approved'
       || loaded !== currentSnapshot.current
       || !Number.isSafeInteger(automatic.version) || automatic.version <= 0
       || !loaded?.approvals?.some(item => item.id === taskId && item.sessionId === sessionId
