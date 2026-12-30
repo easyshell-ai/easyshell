@@ -8,6 +8,7 @@ import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import { mergeTimelineApprovals } from './timeline';
+import { projectShellApprovalHistory } from './shellInvocations';
 import type { ApprovalRequest } from './types';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
 import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
@@ -273,14 +274,17 @@ it('gives a matching plan script a bounded decision window without delaying unco
   } });
   const script = { sessionId, opsSession: 'INCIDENT' as const, name: 'Read status', source: 'ai_auto', canConfirm: true };
   state.approvals = [{ ...script, id: 'covered', riskLevel: 'MEDIUM' }, { ...script, id: 'manual', riskLevel: 'HIGH' }];
-  state.approvalHistory = ['covered', 'history-only'].map(taskId =>
-    ({ taskId, source: 'ai_auto', state: 'PENDING_CONFIRMATION', riskLevel: 'MEDIUM' }));
+  state.approvalHistory = projectShellApprovalHistory(['covered', 'history-only'].map(taskId =>
+    ({ taskId, source: 'ai_auto', state: 'PENDING_CONFIRMATION', riskLevel: 'MEDIUM' })), [{
+    invocationId: 'call', toolName: 'executeScript', command: 'df', approvalTaskId: 'shell-first',
+    approvalStatus: 'pending', executionStatus: 'PENDING_CONFIRMATION', receiptAvailable: false,
+  }]);
   mount(`/ai/chat?session=${sessionId}`);
   const shown = () => screen.getByTestId('approvals').textContent;
   await waitFor(() => expect(shown()).toBe('manual'));
   fireEvent.click(screen.getAllByRole('button', { name: 'workspace.shellExecution' })[0]);
   expect((await screen.findByTestId('shell-approvals')).textContent).toBe('manual');
-  await waitFor(() => expect(shown()).toBe('covered,history-only,manual'), { timeout: 3000 });
+  await waitFor(() => expect(shown()).toBe('covered,history-only,manual,shell-first'), { timeout: 3000 });
   expect(screen.getByTestId('shell-approvals').textContent).toBe('covered,manual');
   expect(state.approve).not.toHaveBeenCalled();
 });

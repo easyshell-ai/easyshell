@@ -844,28 +844,39 @@ const AiChat: React.FC = () => {
     if (planScripts?.length) {
       const known = new Set(mergedApprovals.map(a => a.taskId));
       for (const item of snapshotApprovalHistory ?? []) {
-        if (!known.has(item.taskId) && !hydrationExpiredIds.has(item.taskId) && item.source === 'ai_auto'
-            && (!item.riskLevel || selected(item.riskLevel)) && approvalRequestFromHistory(item)?.status === 'pending') {
-          ids.add(item.taskId);
-        }
+        if (known.has(item.taskId) || hydrationExpiredIds.has(item.taskId)) continue;
+        // A Shell receipt may precede both the snapshot and the history carrying source and risk.
+        const shellOnly = !item.source && !item.riskLevel && !!item.toolCallId;
+        if (!shellOnly && (item.source !== 'ai_auto' || (item.riskLevel && !selected(item.riskLevel)))) continue;
+        if (approvalRequestFromHistory(item)?.status === 'pending') ids.add(item.taskId);
       }
     }
     return ids;
   }, [autoApproveLevels, autoApproveFailedIds, mergedApprovals, hydrationExpiredIds, planScripts, readableSessionId,
     resourceScopeLocked, snapshotApprovalHistory]);
-  const deferredKey = deferred.size ? JSON.stringify([...deferred].sort()) : '';
+  const decisionTimers = useRef(new Map<string, number>());
   useEffect(() => {
-    if (!deferredKey) return;
-    const ids: string[] = JSON.parse(deferredKey);
-    const timer = window.setTimeout(() => {
-      setHydrationExpiredIds(previous => {
-        const next = new Set(previous);
-        for (const id of ids) next.add(id);
-        return next;
-      });
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [approvalScope, deferredKey]);
+    const timers = decisionTimers.current;
+    return () => {
+      timers.forEach(timer => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, [approvalScope]);
+  useEffect(() => {
+    const timers = decisionTimers.current;
+    for (const [id, timer] of timers) {
+      if (deferred.has(id)) continue;
+      window.clearTimeout(timer);
+      timers.delete(id);
+    }
+    for (const id of deferred) {
+      if (timers.has(id)) continue;
+      timers.set(id, window.setTimeout(() => {
+        timers.delete(id);
+        setHydrationExpiredIds(previous => new Set(previous).add(id));
+      }, 1500));
+    }
+  }, [approvalScope, deferred]);
 
   useEffect(() => {
     if (!autoCandidates.size || approvalVersion == null || !chat.currentSessionId) return;
