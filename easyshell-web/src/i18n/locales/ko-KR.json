@@ -96,6 +96,7 @@
     "allIncidents": "전체 장애",
     "approvalScope": "이 계획에서 선택한 위험 수준의 주기적 수집, 장애 조사 스크립트 및 일회성 복구를 대기 중인 요청까지 자동 승인합니다. 페이지를 닫아도 적용됩니다.",
     "allowPlanRisk": "이 계획의 {{level}} 작업을 항상 허용",
+    "planRiskEnabled": "이 계획에서 해당 위험 등급의 자동 승인이 켜져 있습니다. 실행 전에 범위와 권한을 확인합니다.",
     "incidentScript": "장애 조사 · 호스트 스크립트 실행",
     "affectedPlans": "장애가 발생한 계획",
     "setupFailures": "AI 설정 실패",

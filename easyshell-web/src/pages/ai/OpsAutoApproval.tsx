@@ -51,7 +51,7 @@ export function OpsApprovalField({ value = [], onChange, disabled, inline, compo
     </ComposerSheet>
   </div>;
   if (inline) return <div className="ops-approval-control">
-    <Popover trigger="click" placement={composer ? 'top' : 'bottomRight'} content={fields}>
+    <Popover trigger="click" placement={composer ? 'top' : 'bottomRight'} content={fields} open={open} onOpenChange={setOpen}>
       <Button type="text" size="small" title={enabled ? value.map(label).join(' / ') : undefined}>
         {title}<DownOutlined aria-hidden />
       </Button>
@@ -67,5 +67,5 @@ export function OpsApprovalField({ value = [], onChange, disabled, inline, compo
 
 export default function OpsAutoApproval(props: PlanPolicy) {
   const { save, disabled } = usePlanApprovalSave(props);
-  return <OpsApprovalField inline value={props.settings.levels} disabled={disabled} onChange={save} />;
+  return <OpsApprovalField key={props.planId} inline value={props.settings.levels} disabled={disabled} onChange={save} />;
 }

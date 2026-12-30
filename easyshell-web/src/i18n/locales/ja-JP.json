@@ -96,6 +96,7 @@
     "allIncidents": "すべての障害",
     "approvalScope": "このプランで選択したリスクレベルの定期収集、障害調査スクリプト、単発の修復を、承認待ちのものも含め自動承認します。ページを閉じても有効です。",
     "allowPlanRisk": "このプランの「{{level}}」操作を常に許可",
+    "planRiskEnabled": "このプランではこのリスクレベルの自動承認が有効です。実行前に対象範囲と権限を確認します。",
     "incidentScript": "障害調査 · ホストでスクリプトを実行",
     "affectedPlans": "障害発生中のプラン",
     "setupFailures": "AI 設定失敗",

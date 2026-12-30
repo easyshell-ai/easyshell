@@ -96,6 +96,7 @@
     "allIncidents": "Todos os incidentes",
     "approvalScope": "Aprovar automaticamente coletas periódicas, scripts de incidentes e reparos pontuais deste plano para os níveis de risco selecionados, inclusive solicitações pendentes, mesmo após fechar a página.",
     "allowPlanRisk": "Sempre permitir neste plano: {{level}}",
+    "planRiskEnabled": "Este plano aprova automaticamente este nível de risco. O escopo e as permissões ainda precisam ser verificados.",
     "incidentScript": "Investigação do incidente · Executar script no host",
     "affectedPlans": "Planos com incidentes abertos",
     "setupFailures": "Falhas na configuração de IA",

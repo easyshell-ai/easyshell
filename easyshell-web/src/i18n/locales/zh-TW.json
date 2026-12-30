@@ -96,6 +96,7 @@
     "allIncidents": "全部故障",
     "approvalScope": "自動核准此計畫所選風險等級的週期收集、故障對話指令碼與單次修復，包含待審核與未來的請求。關閉頁面後仍生效。",
     "allowPlanRisk": "一律允許此計畫的{{level}}操作",
+    "planRiskEnabled": "此計畫已開啟該等級的自動核准，執行前仍須通過範圍及權限檢查。",
     "incidentScript": "故障排查 · 執行主機指令碼",
     "affectedPlans": "有故障的計畫",
     "setupFailures": "AI 設定失敗",

@@ -21,6 +21,7 @@ it('reviews the plan risk separately from repair reuse and discards the review i
   expect(screen.queryByRole('button')).toBeNull();
   page.rerender(view('current', 1, 'LOW'));
   expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('aiOps.planRiskEnabled');
   page.rerender(view('current', 1));
   const open = () => fireEvent.click(screen.getByRole('button', { name: 'aiOps.allowPlanRisk' }));
   open();

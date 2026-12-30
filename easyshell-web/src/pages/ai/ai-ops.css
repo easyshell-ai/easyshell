@@ -92,6 +92,7 @@
 .ops-approval-options p { margin: 0; font-size: 14px; color: var(--es-color-text-secondary); }
 .workspace-composer-sheet .ops-approval-options .ant-checkbox-wrapper { min-height: 44px; align-items: center; }
 .ops-approval-options .ant-checkbox-group { gap: 4px 12px; }
+.ops-risk-enabled { order: 1; color: var(--es-color-text-secondary); font-size: var(--es-font-size-sm); overflow-wrap: anywhere; }
 .ops-script-source .ant-form-item-control-input-content { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .ops-script-source .ops-raw pre { max-block-size: 240px; overflow: auto; }
 .ops-script-source .ant-select { width: 100%; }

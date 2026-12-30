@@ -96,6 +96,7 @@
     "allIncidents": "Alle Störungen",
     "approvalScope": "Regelmäßige Erfassungen, Vorfallskripte und einmalige Reparaturen dieses Plans für die gewählten Risikostufen automatisch genehmigen, auch für offene Anfragen und nach Schließen der Seite.",
     "allowPlanRisk": "Für diesen Plan immer erlauben: {{level}}",
+    "planRiskEnabled": "Diese Risikostufe ist im Plan automatisch genehmigt. Umfang und Berechtigungen werden weiterhin geprüft.",
     "incidentScript": "Vorfall untersuchen · Hostskript ausführen",
     "affectedPlans": "Pläne mit offenen Störungen",
     "setupFailures": "KI-Einrichtung fehlgeschlagen",

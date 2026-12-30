@@ -96,6 +96,7 @@
     "allIncidents": "All incidents",
     "approvalScope": "Automatically approve pending and future recurring collections, incident scripts and one-time repairs at the selected risk levels for this plan, even after you close the page.",
     "allowPlanRisk": "Always allow {{level}} actions for this plan",
+    "planRiskEnabled": "This plan auto-approves this risk level. Scope and permissions must still be verified.",
     "incidentScript": "Incident investigation · Run a host script",
     "affectedPlans": "Plans with open incidents",
     "setupFailures": "AI setup failed",
