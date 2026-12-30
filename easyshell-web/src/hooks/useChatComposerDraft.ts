@@ -56,18 +56,19 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     return next;
   }, [targets]);
 
+  const detachDraft = useCallback(() => {
+    const previous = editor.current;
+    flush(previous);
+    publish({ epoch: previous.epoch, accountId: previous.accountId, slot: previous.slot, version: previous.version + 1,
+      value: '', transient: false, dirty: false });
+  }, [flush, publish]);
+
   // Select synchronously: callers can select a session and apply a starter in
   // the same event. A superseded debounce must never write to the next editor.
-  const selectDraft = useCallback((slot: DraftSlot, associate = false, detachRevision?: string) => {
+  const selectDraft = useCallback((slot: DraftSlot, associate = false) => {
     const previous = editor.current;
     if (previous.epoch !== getSessionEpoch()) return;
-    if (previous.slot === slot) {
-      if (detachRevision && previous.revision === detachRevision) {
-        publish({ ...previous, revision: undefined, baseRevision: undefined, version: previous.version + 1,
-          value: '', transient: false, dirty: false });
-      }
-      return;
-    }
+    if (previous.slot === slot) return;
     const destination = associate && typeof slot === 'string' && typeof previous.slot !== 'string'
       && previous.dirty && previous.value && !previous.transient ? openEditor(previous, slot) : null;
     if (typeof slot === 'string' && destination && !destination.dirty && !destination.value) {
@@ -198,5 +199,5 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
   }, [openEditor, publish]);
 
   return { draftSlot: input.slot, inputValue: input.value, inputVersion: input.version, inputRevision: input.revision, getDraft, setInputValue, setTransientInputValue,
-    selectDraft, pinDraft, restoreDraft, forgetDraft, isCurrentEditor };
+    selectDraft, detachDraft, pinDraft, restoreDraft, forgetDraft, isCurrentEditor };
 }

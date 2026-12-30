@@ -272,7 +272,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   }, [sessionEpoch]);
   const targetPreferencesLoaded = !!accountId && accountId === runtime.targets.accountId;
   const { draftSlot, inputValue, inputVersion, inputRevision, getDraft, setInputValue, setTransientInputValue, selectDraft, pinDraft,
-    restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId,
+    detachDraft, restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId,
     options?.resourceSession?.sessionId ?? options?.projectId ?? null, runtime.targets);
   const activeWorkspaceClusterId = currentSessionId
     ? session?.workspaceClusterId ?? null
@@ -1206,9 +1206,15 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     return () => { disposed = true; if (timer) clearTimeout(timer); };
   }, [currentSessionId, sessionEpoch, compaction?.status, compaction?.id, runUnavailable]);
 
-  const handleNewChat = useCallback((workspace: number | null = null) => {
+  const handleNewChat = useCallback((workspace: number | null = null, host?: string) => {
     deferredSelection.current = null;
-    selectDraft(workspace, false, submission.draft?.revision ?? pendingChatDraft()?.revision);
+    const sameSlot = getDraft().slot === workspace;
+    selectDraft(workspace);
+    const draft = getDraft();
+    const hidden = sameSlot && draft.revision && draft.revision === (submission.draft?.revision ?? pendingChatDraft()?.revision);
+    // A host shortcut is an explicit destination, never consent to retarget an existing message.
+    const selected = runtime.targets.get(workspace).ids;
+    if (hidden || (host && (selected?.length !== 1 || selected[0] !== host))) detachDraft();
     if (getDraft().accountId && !getDraft().value && !getDraft().revision) runtime.targets.openDraft(workspace);
     clearTitleRefresh();
     setReadingHistory(false);
@@ -1229,7 +1235,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     setCompaction(null);
     setTerminalReply();
     clearPendingOutgoing();
-  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft, getDraft,
+    return !getDraft().value && !getDraft().revision;
+  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft, detachDraft, getDraft,
     clearAttachments, clearTitleRefresh, detachStream, setMessages]);
 
   useEffect(() => {

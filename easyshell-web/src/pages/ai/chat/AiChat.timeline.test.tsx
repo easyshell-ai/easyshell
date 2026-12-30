@@ -1013,6 +1013,33 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
 });
 
+it.each([
+  { ids: ['a'] }, { ids: null }, { ids: ['a'], inventory: true }, { ids: ['a'], files: ['reuse:f1'] },
+  { delayed: true }, { ids: ['b'] },
+])('binds a host entry to its displayed target without retargeting another draft ($ids, $inventory, $files, $delayed)',
+  async ({ ids, inventory, files, delayed }) => {
+    const { reads } = setupTimeline();
+    if (ids !== undefined) writeChatDraft('1', null, 'saved', crypto.randomUUID(), ids, files);
+    reads['/v1/host/list'] = [{ id: 'a', hostname: 'Alpha' }, { id: 'b', hostname: 'Bravo' }];
+    let ready!: () => void;
+    const catalog = new Promise<void>(resolve => { ready = resolve; });
+    vi.spyOn(request, 'get').mockImplementation(async path => {
+      if (delayed && path === '/v1/host/list') await catalog;
+      return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+    });
+    const route = '/ai/chat?targetHost=b' + (inventory ? '&inventory=investigate' : '');
+    await act(async () => { render(<MemoryRouter initialEntries={[route]}><AiChat /></MemoryRouter>); });
+    const input = screen.getByRole('textbox', { name: 'workspace.messageInput' }) as HTMLTextAreaElement;
+    expect(input.value === 'saved').toBe(ids?.[0] === 'b');
+    if (inventory) expect(input.value).toContain('Host software discovery');
+    fireEvent.change(input, { target: { value: 'new instruction' } });
+    if (delayed) await act(async () => ready());
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
+    const body = vi.mocked(sendChatRunStream).mock.calls[0]?.[0];
+    expect(body).toMatchObject({ message: 'new instruction', workspaceClusterId: null, targetAgentIds: ['b'] });
+    expect(body).not.toHaveProperty('attachmentIds');
+  });
+
 it.each([{ ids: [] }, { ids: ['b'] }, { ids: undefined }])('uses project members only for a fresh target route ($ids)', async ({ ids }) => {
   const { reads } = setupTimeline();
   reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];

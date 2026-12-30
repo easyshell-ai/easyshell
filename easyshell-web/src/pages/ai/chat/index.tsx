@@ -108,6 +108,8 @@ function AccountChat() {
   const workspaceLocator = routeParams.get('workspace');
   const targetProject = !routeParams.has('targetHost') && routeParams.getAll('targetCluster').length === 1
     ? parseWorkspaceId(routeParams.get('targetCluster')) : null;
+  const requestedHost = !routeParams.has('targetCluster') && routeParams.getAll('targetHost').length === 1
+    ? routeParams.get('targetHost') || undefined : undefined;
   const projectId = targetProject ?? (routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null);
   const draftRoute = routeSessionId ? undefined : location.key;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
@@ -480,7 +482,9 @@ function AccountChat() {
     || (chat.activeWorkspaceClusterId != null && chat.targetsStatus !== 'ready')
     || !validSelection
   );
-  const targetBlocked = hasTargetQuery || invalidSelection || (!!activeTargetContext && (
+  const hostMismatch = activeTargetContext?.hostId && (chat.selectedTargetIds.length !== 1
+    || chat.selectedTargetIds[0] !== activeTargetContext.hostId);
+  const targetBlocked = hasTargetQuery || invalidSelection || !!hostMismatch || (!!activeTargetContext && (
     activeTargetContext.status !== 'ready' || chat.targetsStatus !== 'ready'
   ));
   const pendingSelection = useRef<{ id: string | null } | null>(null);
@@ -543,13 +547,14 @@ function AccountChat() {
     if (!request || request.key !== location.key || request.epoch !== renderEpoch) {
       targetRequest.current = { key: location.key, epoch: renderEpoch, started: false, finished: false };
     }
-    if (targetRequest.current?.finished) return;
+    if (targetRequest.current?.finished || chat.targetPreferencesLoading) return;
+    let empty = !chat.inputValue.trim() && !chat.attachments?.length;
     if (!targetRequest.current?.started) {
       targetRequest.current = { key: location.key, epoch: renderEpoch, started: true, finished: false };
       // A dashboard target starts a clean conversation, never a restored live one.
       synced.current = { locationKey: location.key, sessionId: null, resetting: false };
       pendingSelection.current = { id: null };
-      chat.handleNewChat(targetProject);
+      empty = chat.handleNewChat(targetProject, requestedHost) ?? empty;
       chat.setSelectedTargetIds([], 'prefill');
     }
     if (!activeTargetContext || activeTargetContext.status === 'loading') return;
@@ -559,9 +564,9 @@ function AccountChat() {
       params.set('workspace', String(clusterId));
     } else params.delete('workspace');
     if (status === 'ready') {
-      chat.setSelectedTargetIds(ids, 'prefill');
+      chat.setSelectedTargetIds(ids, hostId ? undefined : 'prefill');
       const requestInventory = params.getAll('inventory').length === 1 && params.get('inventory') === 'investigate';
-      if (hostId && requestInventory && !chat.inputValue.trim() && !chat.attachments?.length
+      if (hostId && requestInventory && empty
           && !chat.submissionPending && !chat.submitting) {
         inventoryDraft.current = { host: hostId, discard: chat.setTransientInputValue(inventoryStarter) };
       }
@@ -572,7 +577,7 @@ function AccountChat() {
     params.delete('session');
     params.delete('inventory');
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : '', hash: location.hash }, { replace: true });
-  }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate, targetProject]);
+  }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate, targetProject, requestedHost]);
 
   // The URL binds the project. Catalog readiness validates it without reopening the editor.
   const previousDraftRoute = useRef(draftRoute);
