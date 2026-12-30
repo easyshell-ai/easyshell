@@ -19,6 +19,7 @@ export interface ChatQuestion {
   requestType?: string;
   skillExecution?: SkillExecution | null;
   automaticallyApproved?: boolean;
+  canReplaceWithMessage?: boolean;
   options: string[];
   multiple: boolean;
   allowText: boolean;

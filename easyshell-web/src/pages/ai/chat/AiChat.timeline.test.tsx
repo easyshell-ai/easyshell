@@ -716,7 +716,8 @@ it.each(['composer', 'queued'] as const)('requires exact ASK consent for a %s se
   const ask = { id: 'ask-1', version: 7, sessionId, runId: run.runId, state: 'PENDING', requestType: 'ASK', question: 'Choose a host',
     options: ['First', 'Second'], allowText: true, createdAt: '2026-11-23 10:00:03', expiresAt: new Date(Date.now() + 60_000).toISOString() };
   reads[`${sessionPath}/recovery`] = { sessionId, messages, run, responseSource: 'MESSAGE' };
-  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [ask], history: [ask], workStates: [] };
+  const participantAsk = { ...ask, canReplaceWithMessage: false };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [participantAsk], history: [], workStates: [] };
   reads['/v1/ai/chat/queue'] = [{ id: 12, sessionId, state: 'PENDING', delivery: 'queue', message: 'queued text' }];
   vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
   const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: {
@@ -736,6 +737,15 @@ it.each(['composer', 'queued'] as const)('requires exact ASK consent for a %s se
     });
   };
   await open();
+  expect(screen.queryByRole('button', { name: 'workspace.queue.cancelQuestionConfirm' })).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  const ownerAsk = { ...ask, canReplaceWithMessage: true };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [ownerAsk], history: [], workStates: [] };
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('easyshell:chat-snapshot-refresh', { detail: { sessionId } }));
+  });
+  await open();
   expect(send).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
   await act(async () => {
@@ -748,7 +758,7 @@ it.each(['composer', 'queued'] as const)('requires exact ASK consent for a %s se
   expect(post).not.toHaveBeenCalled();
   await open();
   // A poll replacing the question while the dialog is open invalidates consent.
-  const replacement = { ...ask, version: ask.version + 1 };
+  const replacement = { ...ownerAsk, version: ask.version + 1 };
   reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [replacement], history: [replacement], workStates: [] };
   await act(async () => {
     window.dispatchEvent(new CustomEvent('easyshell:chat-snapshot-refresh', { detail: { sessionId } }));

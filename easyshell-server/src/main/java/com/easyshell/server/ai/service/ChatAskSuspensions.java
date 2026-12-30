@@ -41,6 +41,14 @@ public final class ChatAskSuspensions {
             c.parent_link_required=FALSE AND c.parent_continuation_id IS NULL
             """;
     static final String ASK_WAITING = QUESTION_BINDING + " AND " + ASK_UNANSWERED + " AND " + ASK_LINKED;
+    // A participant may answer their question without owning the right to supersede the turn.
+    static final String REPLACEABLE_ASK_SCOPE = """
+            q.request_type='ASK' AND q.run_id IS NOT NULL AND q.run_id<>''
+            AND NOT EXISTS (SELECT 1 FROM ai_ops_start WHERE run_id=q.run_id)
+            AND NOT EXISTS (SELECT 1 FROM host_security_scan WHERE ai_run_id=q.run_id)
+            AND EXISTS (SELECT 1 FROM ai_chat_session s WHERE s.id=q.session_id AND s.user_id=q.requested_by
+                AND s.parent_session_id IS NULL AND s.archived_at IS NULL
+            """ + ChatSessionLinks.UNMANAGED + ")";
     static final String ASK_COMMITTED = QUESTION_BINDING + " AND ((" + ASK_UNANSWERED + """
             ) OR (q.state IN ('ANSWERED','SKIPPED','REJECTED') AND q.resolved_by=c.user_id
                 AND c.answer_json IS NOT NULL AND (

@@ -11,7 +11,8 @@ export function questionForNewTurn(sessionId: string | null, questions: ChatQues
   const question = pending[0];
   if (pending.length !== 1 || !sessionId || question.sessionId !== sessionId || question.state !== 'PENDING'
     || (waitingRunId && question.runId !== waitingRunId)
-    || question.requestType !== 'ASK' || !question.id?.trim() || !Number.isSafeInteger(question.version) || question.version < 0) return false;
+    || question.requestType !== 'ASK' || question.canReplaceWithMessage !== true
+    || !question.id?.trim() || !Number.isSafeInteger(question.version) || question.version < 0) return false;
   return { id: question.id, version: question.version };
 }
 

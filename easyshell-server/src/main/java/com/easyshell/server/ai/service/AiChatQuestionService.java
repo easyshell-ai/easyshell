@@ -101,7 +101,7 @@ public class AiChatQuestionService {
                                List<String> options, boolean multiple, boolean allowText, boolean allowSkip,
                                String state, long version, String createdAt, String expiresAt,
                                List<String> answerValues, String answerText, Long resolvedBy, String requestType,
-                               boolean automaticallyApproved, SkillExecution skillExecution) {}
+                               boolean automaticallyApproved, SkillExecution skillExecution, boolean canReplaceWithMessage) {}
     public record SkillExecution(String skillId, String name, long revision, String path, String language,
                                  String digest, String inputJson) {}
     public record SkillClaim(SkillExecution execution, List<String> resources, BooleanSupplier withdrawn) {}
@@ -660,7 +660,9 @@ public class AiChatQuestionService {
 
     private List<QuestionView> pending(MapSqlParameterSource params) {
         return reads.query("""
-                SELECT q.* FROM ai_chat_question q
+                SELECT q.*, CASE WHEN q.requested_by=:actor AND
+                """ + ChatAskSuspensions.REPLACEABLE_ASK_SCOPE + """
+                THEN TRUE ELSE FALSE END AS can_replace FROM ai_chat_question q
                 WHERE q.session_id IN (:sessions) AND q.state='PENDING' AND q.expires_at>:cutoff
                   AND (q.request_type NOT IN ('ASK','SKILL_APPROVAL') OR (q.request_type='ASK' AND q.run_id IS NULL) OR EXISTS (
                     SELECT 1 FROM ai_chat_continuation c WHERE c.user_id=:actor AND
@@ -668,7 +670,7 @@ public class AiChatQuestionService {
                   ))
                   AND (q.request_type<>'MCP_APPROVAL' OR (q.requested_by=:actor AND
                 """ + MCP_WAITING + ")) AND NOT " + CLOSED + " ORDER BY q.created_at, q.id",
-                params, (rs, n) -> view(row(rs)));
+                params, (rs, n) -> view(row(rs), rs.getString("state"), rs.getBoolean("can_replace")));
     }
 
     private List<QuestionView> history(MapSqlParameterSource params) {
@@ -759,6 +761,10 @@ public class AiChatQuestionService {
     }
 
     private QuestionView view(Row row, String state) {
+        return view(row, state, false);
+    }
+
+    private QuestionView view(Row row, String state, boolean canReplaceWithMessage) {
         JsonNode schema = schema(row);
         List<String> options = new ArrayList<>();
         schema.path("options").forEach(node -> { if (node.isTextual()) options.add(node.asText()); });
@@ -782,7 +788,7 @@ public class AiChatQuestionService {
                 schema.path("allowSkip").asBoolean(false), state, row.version(),
                 ChatTimestamps.toOffsetIso(row.createdAt()), ChatTimestamps.toOffsetIso(row.expiresAt()),
                 answerValues, answerText, row.resolvedBy(),
-                row.requestType(), automaticallyApproved, skill == null ? null : skill.review());
+                row.requestType(), automaticallyApproved, skill == null ? null : skill.review(), canReplaceWithMessage);
     }
 
     private JsonNode schema(Row row) {

@@ -151,6 +151,19 @@ class AiChatQuestionServiceTest {
                 "call-1", "askUser", payload(), "fp", q.deadline());
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {1L, 2L})
+    void onlyTheOwnerCanReplaceAnOtherwiseAnswerableSharedAsk(long creator) {
+        var q = stage(creator);
+        publish(q, q.tx());
+        restart(q, "WAITING_INPUT");
+        assertThat(service.snapshot(new AiChatReadScope("chat_1", 1L, Set.of("chat_1"))).pending())
+                .singleElement().satisfies(card -> {
+                    assertThat(card.id()).isEqualTo(q.id());
+                    assertThat(card.canReplaceWithMessage()).isEqualTo(creator == 1L);
+                });
+    }
+
     private Staged dueAsk() {
         return dueAsk(1L);
     }

@@ -25,8 +25,10 @@ describe('confirmCancelWaitingQuestion', () => {
   });
 
   it('admits only one versioned pending ordinary question owned by this session', () => {
-    const ask = { sessionId: 'a', id: 'question', version: 0, state: 'PENDING', requestType: 'ASK' } as ChatQuestion;
+    const ask = { sessionId: 'a', id: 'question', version: 0, state: 'PENDING', requestType: 'ASK', canReplaceWithMessage: true } as ChatQuestion;
     expect(questionForNewTurn('a', [ask], true, false)).toEqual({ id: 'question', version: 0 });
+    expect(questionForNewTurn('a', [{ ...ask, canReplaceWithMessage: false }], true, false)).toBe(false);
+    expect(questionForNewTurn('a', [{ ...ask, canReplaceWithMessage: undefined }], true, false)).toBe(false);
     expect(questionForNewTurn('a', [{ ...ask, runId: 'earlier' }], true, false, 'current')).toBe(false);
     expect(questionForNewTurn('a', [{ ...ask, runId: 'current' }], true, false, 'current')).toEqual({ id: 'question', version: 0 });
     expect(questionForNewTurn('a', [], false, false)).toBeUndefined();

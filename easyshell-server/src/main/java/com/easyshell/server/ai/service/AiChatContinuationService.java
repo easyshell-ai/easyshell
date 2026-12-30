@@ -770,11 +770,9 @@ public class AiChatContinuationService {
         var expiresAt = locked.get(0);
         // Read business links in both directions without reversing the business -> session lock order.
         if (!jdbc.queryForList("""
-                SELECT s.id FROM ai_chat_session s WHERE s.id=? AND s.user_id=?
-                    AND s.parent_session_id IS NULL AND s.archived_at IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM ai_ops_start WHERE run_id=?)
-                    AND NOT EXISTS (SELECT 1 FROM host_security_scan WHERE ai_run_id=?)
-                """ + ChatSessionLinks.UNMANAGED, String.class, sessionId, actor, origin, origin)
+                SELECT q.session_id FROM ai_chat_question q WHERE q.id=? AND q.session_id=?
+                    AND q.requested_by=? AND q.run_id=? AND
+                """ + ChatAskSuspensions.REPLACEABLE_ASK_SCOPE, String.class, cancel.id(), sessionId, actor, origin)
                 .equals(List.of(sessionId))) throw waitConflict();
         var waits = jdbc.query("""
                 SELECT id,session_id,wait_ref,suspended_run_id,version,user_id,state,wait_kind,loop_kind,pending_tool_name,
