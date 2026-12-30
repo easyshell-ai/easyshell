@@ -295,15 +295,115 @@ async function submitDelayed(sessionId?: string, ids?: string[], workspace?: num
   return { hook, post, controller: vi.mocked(sendChatRunStream).mock.results[0].value as AbortController };
 }
 
-async function reloadChat(hook: { unmount(): void }) {
+async function reloadChat(hook: { unmount(): void }, projectId: number | null = null) {
   hook.unmount();
   const storage = Object.entries(sessionStorage);
   chatRuntime.reset();
   for (const [key, value] of storage) sessionStorage.setItem(key, value);
-  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  const next = renderHook(() => useAiChat({ projectId }), { wrapper: layout });
   await act(async () => {});
   return next;
 }
+
+it.each([[], ['host-a']].map(ids => ({ ids })))('reopens rejected global text only with its own scope $ids', async ({ ids }) => {
+  const { hook, post } = await submitDelayed(undefined, ids);
+  act(() => {
+    hook.result.current.handleNewChat();
+    hook.result.current.setActiveWorkspaceClusterId(42);
+  });
+  await act(async () => post.resolve({ code: 400 }));
+  hook.unmount();
+  const next = renderHook(() => useAiChat({ projectId: 42 }), { wrapper: layout });
+  await act(async () => {});
+  expect(next.result.current.inputValue).toBe('');
+  act(() => next.result.current.handleNewChat());
+  act(() => next.result.current.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[1]?.[0]).toMatchObject({
+    message: 'original', targetAgentIds: ids, workspaceClusterId: null,
+  });
+});
+
+it.each(['ABANDONED', 'RETIRED'])('returns released files and text to their project after global reload: %s', async status => {
+  const file = { id: 'f1', name: 'note', mediaType: 'text/plain', sizeBytes: 2, createdAt: '', inUse: true };
+  const get = vi.mocked(request.get).getMockImplementation()!;
+  vi.mocked(request.get).mockImplementation((path, config) => path.endsWith('/f1')
+    ? Promise.resolve({ code: 200, data: { ...file, sessionId: 'source', messageId: 1 } }) : get(path, config));
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+  act(() => {
+    hook.result.current.handleReuseAttachments([file]);
+    hook.result.current.setInputValue('project only');
+  });
+  vi.mocked(sendChatRunStream).mockImplementationOnce(original.sendChatRunStream);
+  await act(async () => hook.result.current.handleSend());
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ workspaceClusterId: 42, attachmentIds: ['reuse:f1'] });
+  act(() => hook.result.current.handleNewChat());
+  const next = await reloadChat(hook);
+  await act(async () => receipt.resolve({ code: 200, data: { status } }));
+  expect(next.result.current).toMatchObject({ inputValue: '', attachments: [], activeWorkspaceClusterId: null });
+  await act(async () => next.result.current.setActiveWorkspaceClusterId(42));
+  expect(next.result.current.inputValue).toBe('project only');
+  act(() => next.result.current.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[1]?.[0]).toMatchObject({
+    message: 'project only', workspaceClusterId: 42, attachmentIds: ['reuse:f1'],
+  });
+});
+
+function failDraftWrite(matches: (record: { value?: string }) => boolean) {
+  const write = Storage.prototype.setItem;
+  let failed = false;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (!failed && key.startsWith('easyshell.chat.draft:') && matches(JSON.parse(value))) {
+      failed = true;
+      throw new DOMException('', 'QuotaExceededError');
+    }
+    write.call(this, key, value);
+  });
+  return () => failed;
+}
+
+it.each(['pin', 'consume'])('never reopens accepted text after a failed %s write', async phase => {
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => hook.result.current.handleSelectSession('a'));
+  act(() => {
+    hook.result.current.setSelectedTargetIds([]);
+    hook.result.current.setInputValue('once');
+  });
+  window.dispatchEvent(new Event('pagehide'));
+  const failed = failDraftWrite(r => phase === 'pin' ? r.value === 'once' : r.value === undefined);
+  vi.mocked(sendChatRunStream).mockImplementationOnce(original.sendChatRunStream);
+  const run = { ...activeRun, sessionId: 'a', status: 'COMPLETED', finalized: true, presentationEvents: [] };
+  await act(async () => {
+    hook.result.current.handleSend();
+    receipt.resolve({ code: 200, data: { status: 'ASSOCIATED', runId: run.runId, sessionId: 'a', run } });
+  });
+  expect(failed()).toBe(true);
+  expect(sessionStorage.getItem(marker)).toBeNull();
+  const next = await reloadChat(hook);
+  await act(async () => next.result.current.handleSelectSession('a'));
+  expect(next.result.current).toMatchObject({ inputValue: '', targetSelectionMode: 'explicit-empty' });
+});
+
+it('keeps an unmounted project edit after a failed final save and a background global acceptance', async () => {
+  const { hook, post } = await submitDelayed(undefined, ['host-a']);
+  act(() => {
+    hook.result.current.handleNewChat();
+    hook.result.current.setActiveWorkspaceClusterId(42);
+  });
+  act(() => {
+    hook.result.current.setSelectedTargetIds([]);
+    hook.result.current.setInputValue('project');
+  });
+  const failed = failDraftWrite(r => r.value === 'project');
+  hook.unmount();
+  expect(failed()).toBe(true);
+  const run = { ...activeRun, sessionId: 'created', status: 'COMPLETED', finalized: true, presentationEvents: [] };
+  await act(async () => post.resolve({ code: 200, data: { status: 'ASSOCIATED', runId: run.runId, sessionId: run.sessionId, run } }));
+  const next = renderHook(() => useAiChat({ projectId: 42, draftRoute: 'project' }), { wrapper: layout });
+  await act(async () => {});
+  expect(next.result.current).toMatchObject({ inputValue: 'project', targetSelectionMode: 'explicit-empty', activeWorkspaceClusterId: 42 });
+});
 
 it.each([{ ids: undefined }, { ids: ['host-a'] }, { ids: ['host-a'], pending: true }])(
   'retries a scope-only edit after a failed write (ids=$ids, pending=$pending)', async ({ ids, pending }) => {
@@ -418,7 +518,7 @@ it.each([{ ids: [] }, { ids: ['host-a'] }, { ids: ['host-a'], edit: [] },
     });
     if (quota) vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new DOMException('', 'QuotaExceededError'); });
     await act(async () => hook.result.current.handleSelectSession('other'));
-    if (quota) expect(readChatDraft('1', null)?.value).toBe('original');
+    if (quota) expect(JSON.parse(sessionStorage.getItem('easyshell.chat.draft:["1",null]')!).value).toBe('original');
     const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
       content: 'answer', presentationEvents: [] };
     await act(async () => post.resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } }));

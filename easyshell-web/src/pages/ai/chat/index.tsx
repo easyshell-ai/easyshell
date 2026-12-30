@@ -580,8 +580,8 @@ function AccountChat() {
     const previous = previousDraftRoute.current;
     previousDraftRoute.current = draftRoute;
     if (previous && draftRoute && previous !== draftRoute && !hasTargetQuery && !chat.currentSessionId
-      && (chat.isStreaming || chat.submissionChecking)) chat.handleNewChat();
-  }, [draftRoute, hasTargetQuery, chat]);
+      && (chat.isStreaming || chat.submissionChecking)) chat.handleNewChat(projectId);
+  }, [draftRoute, hasTargetQuery, chat, projectId]);
   const bindProject = chat.setActiveWorkspaceClusterId;
   const projectPending = !hasTargetQuery && !routeSessionId && !chat.currentSessionId
     && !chat.targetPreferencesLoading && chat.activeWorkspaceClusterId !== projectId;
@@ -623,7 +623,7 @@ function AccountChat() {
         pendingSelection.current = null;
         if (chat.currentSessionId) {
           pendingSelection.current = { id: null };
-          chat.handleNewChat();
+          chat.handleNewChat(projectId);
         }
         return;
       }
@@ -663,7 +663,6 @@ function AccountChat() {
   const resetToGlobalDraft = () => {
     chat.handleNewChat();
     chat.setActiveWorkspaceClusterId?.(null);
-    chat.resetTargetSelection?.();
     clearTarget();
     const search = new URLSearchParams(location.search);
     ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
@@ -711,9 +710,8 @@ function AccountChat() {
 
   const handleNewChatInProject = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
-    chat.handleNewChat();
+    chat.handleNewChat(parseWorkspaceId(id));
     chat.setActiveWorkspaceClusterId?.(parseWorkspaceId(id));
-    chat.resetTargetSelection?.();
     clearTarget();
     const search = new URLSearchParams(location.search);
     ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));

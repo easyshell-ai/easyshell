@@ -14,7 +14,7 @@ import { useChatComposerDraft } from './useChatComposerDraft';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
 import { copyText } from '../utils/copyText';
 import { markRecentSession } from '../utils/recentSessions';
-import { consumeChatDraft, pendingChatDraft, subscribeDraftReceipts } from '../utils/chatDraft';
+import { consumeChatDraft, pendingChatDraft, readChatDraft, subscribeDraftReceipts, writeChatDraft } from '../utils/chatDraft';
 import { deliveryStore, type FollowUpDelivery, type FollowUpMode } from './chatDelivery';
 import { hasResourceDirective, splitDraftResources } from '../utils/chatResources';
 import { isConnectorSelection, validConnectorQuery } from '../api/availableConnectors';
@@ -151,6 +151,15 @@ const EMPTY_PARALLEL_PROGRESS: NonNullable<ChatStream['parallelProgress']> = [];
 
 const { submission } = runtime;
 
+function rememberReleasedFiles(draft: Pick<SubmissionDraft, 'accountId' | 'sessionId' | 'workspaceClusterId' | 'revision'>,
+  ids: string[] | undefined) {
+  if (!draft.accountId || !draft.revision || !ids?.length) return;
+  const slot = draft.sessionId ?? draft.workspaceClusterId ?? null;
+  const saved = readChatDraft(draft.accountId, slot);
+  if (saved?.revision !== draft.revision) return;
+  writeChatDraft(draft.accountId, slot, saved.value, saved.revision, saved.targetIds, ids);
+}
+
 type StreamStart = {
   request: AiChatRequest;
   userMessage: AiChatMessage;
@@ -167,12 +176,10 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   // Read admission at dispatch time, including from callbacks retained by children.
   const resourceSessionRef = useRef(options?.resourceSession);
   const draftRoute = useRef(options?.draftRoute);
-  const projectId = useRef(options?.projectId);
   useLayoutEffect(() => {
     resourceSessionRef.current = options?.resourceSession;
     draftRoute.current = options?.draftRoute;
-    projectId.current = options?.projectId;
-  }, [options?.resourceSession, options?.draftRoute, options?.projectId]);
+  }, [options?.resourceSession, options?.draftRoute]);
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const mountedRef = useRef(false);
@@ -248,6 +255,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   const [accountRevision, setAccountRevision] = useState(0);
   const deferredSelection = useRef<string | null>(null);
   const accountId = useChatAccount(sessionEpoch);
+  const [, refreshTargets] = useState(0);
+  useLayoutEffect(() => {
+    const unsubscribe = runtime.targets.subscribe(() => refreshTargets(value => value + 1));
+    if (accountId && sessionEpoch === getSessionEpoch()) runtime.bind(accountId);
+    return unsubscribe;
+  }, [sessionEpoch, accountId]);
   const session = sessions.find(item => item.id === currentSessionId);
   const [recoveryLinks, setRecoveryLinks] = useReducer(mergeRecoveryLinks, undefined);
   const recoveredLinks = recoveryLinks?.epoch === sessionEpoch && recoveryLinks.sessionId === currentSessionId
@@ -258,13 +271,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     setRecoveryLinks({ sessionId, epoch: sessionEpoch, opsSession: binding });
   }, [sessionEpoch]);
   const targetPreferencesLoaded = !!accountId && accountId === runtime.targets.accountId;
-  const [draftWorkspace, setDraftWorkspace] = useState<{ accountId: string; id: number } | null>(null);
+  const { draftSlot, inputValue, inputVersion, inputRevision, getDraft, setInputValue, setTransientInputValue, selectDraft, pinDraft,
+    restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId,
+    options?.resourceSession?.sessionId ?? options?.projectId ?? null, runtime.targets);
   const activeWorkspaceClusterId = currentSessionId
     ? session?.workspaceClusterId ?? null
-    : draftWorkspace?.accountId === accountId ? draftWorkspace.id : null;
-  const { inputValue, inputVersion, inputRevision, getDraft, setInputValue, setTransientInputValue, selectDraft, pinDraft,
-    restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId,
-    options?.resourceSession?.sessionId ?? null, runtime.targets);
+    : typeof draftSlot === 'number' ? draftSlot : null;
   const [editor] = useState(() => Symbol());
   const { state: submissionState, check } = useSyncExternalStore(submission.subscribe, submission.read);
   const submitting = targetPreferencesLoaded && submissionState.phase === 'sending';
@@ -308,11 +320,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   const [loadingSessions, setLoadingSessions] = useState(true);
   const workspaceIdRef = useRef(activeWorkspaceClusterId);
   useLayoutEffect(() => { workspaceIdRef.current = activeWorkspaceClusterId; }, [activeWorkspaceClusterId]);
-  const setActiveWorkspaceClusterId = useCallback((id: number | null) => {
-    if (!isCurrentEditor() || !accountId || accountId !== runtime.targets.accountId) return;
-    if (currentSessionIdRef.current == null) workspaceIdRef.current = id;
-    setDraftWorkspace(id == null ? null : { accountId, id });
-  }, [isCurrentEditor, accountId]);
   const [selectedAgentKey, setSelectedAgentKey] = useState<WorkspaceAgentKey>();
   const [agentOptions, setAgentOptions] = useState<Array<{
     value: WorkspaceAgentKey; label: string; isDefault: boolean; binding?: { provider: string; model: string };
@@ -322,8 +329,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     if (isCurrentEditor()) setSelectedAgentKey(key);
   }, [isCurrentEditor]);
 
-  const [, refreshTargets] = useState(0);
-  const targetSelection = !opsSession && targetPreferencesLoaded ? runtime.targets.get(currentSessionId) : undefined;
+  const targetSelection = !opsSession && targetPreferencesLoaded ? runtime.targets.get(draftSlot) : undefined;
   const selectionIds = targetSelection?.ids ?? null;
   const selectedTargetIds = selectionIds ?? [];
   const targetSelectionMode: 'default' | 'selected' | 'explicit-empty' = selectionIds === null
@@ -332,13 +338,13 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     [isCurrentEditor, accountId]);
   const setSelectedTargetIds = useCallback((value: React.SetStateAction<string[]>) => {
     if (!canEditTargets()) return;
-    const key = currentSessionIdRef.current;
+    const key = getDraft().slot;
     const ids = typeof value === 'function' ? value(runtime.targets.get(key).ids ?? []) : value;
     runtime.targets.select(key, ids);
-  }, [canEditTargets]);
+  }, [canEditTargets, getDraft]);
   const resetTargetSelection = useCallback(() => {
-    if (canEditTargets()) runtime.targets.select(currentSessionIdRef.current, null);
-  }, [canEditTargets]);
+    if (canEditTargets()) runtime.targets.select(getDraft().slot, null);
+  }, [canEditTargets, getDraft]);
   const { catalog, targetTreeData, loadingTargets, targetsStatus } = useChatTargets(sessionEpoch, accountId);
   const activeWorkspace = activeWorkspaceClusterId == null ? undefined : catalog?.clusters.get(activeWorkspaceClusterId);
 
@@ -410,6 +416,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     titleTimers.current = [];
   }, []);
   const attachedStreamRef = useRef<ChatStream | null>(null);
+  // Only intentional view changes reset scrolling, not send/stop or draft association.
+  const [chatView, setChatView] = useState(0);
   const [attachments, setAttachments] = useState<PendingChatAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
   const attachmentGenerationRef = useRef(0);
@@ -429,10 +437,18 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     attachmentControllersRef.current.clear();
     updateAttachments([]);
   }, [updateAttachments]);
+  const setActiveWorkspaceClusterId = useCallback((id: number | null) => {
+    if (!canEditTargets() || currentSessionIdRef.current || getDraft().slot === id) return;
+    workspaceIdRef.current = id;
+    selectDraft(id);
+    clearAttachments();
+    viewVersionRef.current++;
+    setChatView(view => view + 1);
+  }, [canEditTargets, clearAttachments, getDraft, selectDraft]);
   const consumeSubmissionDraft = useCallback(() => {
     const draft = submission.draft;
     submission.draft = undefined;
-    if (draft?.accountId && draft.revision) consumeChatDraft(draft.accountId, draft.sessionId, draft.revision);
+    if (draft?.accountId && draft.revision) consumeChatDraft(draft.accountId, draft.sessionId ?? draft.workspaceClusterId ?? null, draft.revision);
     if (draft?.editor !== editor || draft.generation !== attachmentGenerationRef.current || !mountedRef.current) return;
     if (draft.connector) setConnector(current => current === draft.connector ? undefined : current);
     if (!draft.revision && draft.inputVersion === getDraft().version && getDraft().value) setInputValue('');
@@ -441,6 +457,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   const releaseSubmissionDraft = useCallback(() => {
     const draft = submission.draft;
     submission.draft = undefined;
+    if (draft) rememberReleasedFiles(draft, draft.attachmentIds?.filter(id => !draft.fileEdits?.removed.has(id)));
     if (!mountedRef.current || draft?.editor !== editor || draft.generation !== attachmentGenerationRef.current) return;
     if (draft.hiddenText && draft.inputVersion === getDraft().version && restoreDraft(draft.hiddenText, draft.transient)) return;
     if (draft.connector) {
@@ -542,8 +559,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   }, [loading, liveReplyStore]);
 
   const inputRef = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
-  // Only intentional view changes reset scrolling, not send/stop or draft association.
-  const [chatView, setChatView] = useState(0);
   const stopReceipt = runState && runtime.stopReceipts.get(runState);
   useEffect(() => {
     if (!stopReceipt || !runState || runState.sessionId !== currentSessionId || runUnavailable) return;
@@ -798,15 +813,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     setSessions([]);
     setProcessDataMap({});
     resetStreamingUI();
-    setDraftWorkspace(null);
   }), [clearAttachments, clearModelRun, clearPendingOutgoing, clearTitleRefresh, detachStream, setMessages,
     sessionList, setMessagePagination, setTerminalReply, resetStreamingUI]);
-
-  useLayoutEffect(() => {
-    const unsubscribe = runtime.targets.subscribe(() => refreshTargets(value => value + 1));
-    if (accountId && sessionEpoch === getSessionEpoch()) runtime.bind(accountId);
-    return unsubscribe;
-  }, [sessionEpoch, accountId]);
 
   const releaseView = useCallback(() => {
     clearTitleRefresh();
@@ -1196,14 +1204,15 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     return () => { disposed = true; if (timer) clearTimeout(timer); };
   }, [currentSessionId, sessionEpoch, compaction?.status, compaction?.id, runUnavailable]);
 
-  const handleNewChat = useCallback(() => {
+  const handleNewChat = useCallback((workspace: number | null = null) => {
     deferredSelection.current = null;
-    selectDraft(null);
+    selectDraft(workspace);
+    if (!getDraft().value && !getDraft().revision) runtime.targets.forget(workspace);
     clearTitleRefresh();
     setReadingHistory(false);
     setRunState(undefined);
     setRunIssue(undefined);
-    setDraftWorkspace(null);
+    workspaceIdRef.current = workspace;
     clearAttachments();
     viewVersionRef.current++;
     setChatView(view => view + 1);
@@ -1218,7 +1227,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     setCompaction(null);
     setTerminalReply();
     clearPendingOutgoing();
-  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft,
+  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft, getDraft,
     clearAttachments, clearTitleRefresh, detachStream, setMessages]);
 
   useEffect(() => {
@@ -1447,7 +1456,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   const turnScope = useCallback((text: string, kind: 'direct' | 'followUp') => {
     const editable = canEditTargets();
     const selection = !editable || opsSession || resourceSessionRef.current?.status === 'bound'
-      ? undefined : runtime.targets.get(currentSessionId);
+      ? undefined : runtime.targets.get(currentSessionId ?? activeWorkspaceClusterId);
     const targets = turnTargets(text, kind, selection, activeWorkspace?.agents.length === 0);
     const valid = editable && (!selection || (workspaceIdRef.current === activeWorkspaceClusterId
       && validChatTargets(activeWorkspaceClusterId, activeWorkspace, targets, catalog?.byId)));
@@ -1519,6 +1528,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
       route: currentSessionId ? undefined : draftRoute.current,
       generation: attachmentGenerationRef.current,
       accountId, sessionId: currentSessionId,
+      workspaceClusterId: request.workspaceClusterId,
+      attachmentIds: request.attachmentIds,
       targets: currentSessionId ? undefined : request.targetAgentIds,
       // A pre-existing marker belongs to an earlier send, even for revisionless prompts.
       settleModel: !pendingChatDraft() ? settleModel : undefined,
@@ -1674,24 +1685,57 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     if (otherDraft) void loadSessions();
   }, [accountId, currentSessionId, submittedRun, loadSessions]);
 
+  const restoreFiles = useCallback(async (fileIds: string[], signal: AbortSignal) => {
+    const draft = getDraft();
+    const session = currentSessionIdRef.current;
+    const generation = attachmentGenerationRef.current;
+    const ids = [...new Set(fileIds)].slice(0, MAX_CHAT_ATTACHMENTS);
+    const originals = ids.map(id => id.replace(/^reuse:/, ''));
+    const uploads = await Promise.allSettled(originals.map(id => getChatAttachment(id, signal)));
+    const current = getDraft();
+    if (signal.aborted || draft.slot !== current.slot || draft.version !== current.version
+      || (draft.accountId && draft.accountId !== current.accountId) || draft.epoch !== getSessionEpoch() || !mountedRef.current
+      || generation !== attachmentGenerationRef.current || attachmentsRef.current.length) return;
+    const restored = uploads.flatMap((upload, index): PendingChatAttachment[] => {
+      if (upload.status !== 'fulfilled' || upload.value?.code !== 200) return [];
+      const attachment = upload.value.data;
+      const reused = originals[index] !== ids[index];
+      return attachment?.id === originals[index] && hasStoredOriginal(attachment) && (reused || (attachment.messageId == null
+        && (attachment.sessionId == null || attachment.sessionId === session)))
+        ? [{ key: newIdempotencyKey(), name: attachment.name, status: 'ready', attachment, ...(reused ? { reused } : {}) }] : [];
+    });
+    updateAttachments(restored);
+    if (restored.length !== ids.length) message.warning(t('chat.attachments.uploadFailed'));
+  }, [getDraft, t, updateAttachments]);
+
+  useEffect(() => {
+    if (!accountId || !inputRevision || submission.busy || attachmentsRef.current.length) return;
+    const saved = readChatDraft(accountId, draftSlot);
+    if (saved?.revision !== inputRevision || !saved.attachmentIds?.length) return;
+    const controller = new AbortController();
+    void restoreFiles(saved.attachmentIds, controller.signal);
+    return () => controller.abort();
+  }, [accountId, draftSlot, inputRevision, submissionState, check, restoreFiles]);
+
   const loadSubmission = useCallback(async (controller: AbortController, action: 'recover' | 'check' | 'retire') => {
     const epoch = getSessionEpoch();
     const version = viewVersionRef.current;
     const resolve = action !== 'recover';
     const pending = pendingChatDraft();
+    const pendingSlot = pending?.sessionId ?? pending?.workspaceClusterId ?? null;
     const owner = getDraft().accountId;
     const settleSubmissionDraft = (revision?: string) => {
       const local = submission.draft;
       // An older marker can block a later POST before admission. Recovering the
       // older request must reveal the blocked draft, never consume it.
-      if (local && pending && (pending.accountId !== local.accountId || pending.sessionId !== local.sessionId
+      if (local && pending && (pending.accountId !== local.accountId || pendingSlot !== (local.sessionId ?? local.workspaceClusterId ?? null)
         || pending.revision !== local.revision)) releaseSubmissionDraft();
       if (pending && revision !== pending.revision) return;
       if (submission.draft) {
         consumeSubmissionDraft();
         return local;
       }
-      if (pending && revision) consumeChatDraft(pending.accountId, pending.sessionId, revision);
+      if (pending && revision) consumeChatDraft(pending.accountId, pendingSlot, revision);
     };
     const valid = () => !controller.signal.aborted && mountedRef.current && epoch === getSessionEpoch()
       && (!owner || owner === getDraft().accountId);
@@ -1712,32 +1756,15 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
         // Same-view failures already have their files in memory. After reload, fetch
         // metadata by opaque ID and only restore files still available to this draft.
         const currentDraft = getDraft();
-        const restoreFiles = submission.draft?.editor !== editor;
+        const detached = submission.draft?.editor !== editor && !submission.draft?.revision;
         if (resolve || releasedDraft) releaseSubmissionDraft();
-        if (releasedDraft && restoreFiles && !attachmentsRef.current.length
-          && (!pending || (pending.accountId === currentDraft.accountId && pending.sessionId === currentDraft.sessionId
+        if (pending?.revision && releasedDraft) rememberReleasedFiles(pending, releasedDraft.attachmentIds);
+        else if (releasedDraft && detached && !attachmentsRef.current.length
+          && (!pending || (pending.accountId === currentDraft.accountId && pendingSlot === currentDraft.slot
             && pending.revision === currentDraft.revision && (pending.revision || (!currentDraft.value && !currentDraft.dirty))))
           && (releasedDraft.sessionId ?? null) === currentSessionIdRef.current) {
-          const draftSession = currentSessionIdRef.current;
-          const draftVersion = currentDraft.version;
-          const generation = attachmentGenerationRef.current;
-          const ids = [...new Set(releasedDraft.attachmentIds)].slice(0, MAX_CHAT_ATTACHMENTS);
-          const originalIds = ids.map(id => id.replace(/^reuse:/, ''));
-          const uploads = await Promise.allSettled(originalIds.map(id => getChatAttachment(id, controller.signal)));
+          await restoreFiles(releasedDraft.attachmentIds, controller.signal);
           if (!valid()) return;
-          if (currentSessionIdRef.current === draftSession && generation === attachmentGenerationRef.current && draftVersion === getDraft().version
-            && !attachmentsRef.current.length) {
-            const restored = uploads.flatMap((upload, index): PendingChatAttachment[] => {
-              if (upload.status !== 'fulfilled' || upload.value.code !== 200) return [];
-              const attachment = upload.value.data;
-              const reused = originalIds[index] !== ids[index];
-              return attachment?.id === originalIds[index] && hasStoredOriginal(attachment) && (reused || (attachment.messageId == null
-                && (attachment.sessionId == null || attachment.sessionId === draftSession)))
-                ? [{ key: newIdempotencyKey(), name: attachment.name, status: 'ready', attachment, ...(reused ? { reused } : {}) }] : [];
-            });
-            updateAttachments(restored);
-            if (restored.length !== ids.length) message.warning(t('chat.attachments.uploadFailed'));
-          }
         }
         if (resolve || releasedDraft) {
           message.info(t(releasedDraft?.retired ? 'workspace.submission.retired' : 'workspace.submission.released'));
@@ -1761,8 +1788,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
         observeModelRun(run, submitted.settleModel);
       }
       const current = currentSessionIdRef.current;
-      const differentProject = !resolve && !current && projectId.current !== undefined
-        && (pending?.workspaceClusterId ?? null) !== projectId.current;
+      const differentProject = !resolve && !current && (pending?.workspaceClusterId ?? null) !== getDraft().slot;
       submission.associate(run, submitted?.route ?? (differentProject ? undefined : draftRoute.current));
       // Automatic recovery must not change an explicit route or navigation that won the race.
       if (differentProject || version !== viewVersionRef.current && current !== run.sessionId
@@ -1782,7 +1808,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
       submission.finishCheck(controller);
     }
   }, [consumeSubmissionDraft, editor, getDraft, handleSelectSession, loadMessages, loadingMessages, releaseSubmissionDraft,
-    rememberReviewSession, observeModelRun, selectDraft, t, updateAttachments]);
+    rememberReviewSession, observeModelRun, selectDraft, t, restoreFiles]);
   const loadSubmissionRef = useRef(loadSubmission);
   useLayoutEffect(() => { loadSubmissionRef.current = loadSubmission; }, [loadSubmission]);
 

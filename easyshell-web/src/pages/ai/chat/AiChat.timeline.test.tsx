@@ -1069,11 +1069,11 @@ it.each([
 ])('retains project scope while editing before catalog load ($ids, $status, $action)', async ({ ids, status, action, delayed }) => {
   const { reads } = setupTimeline();
   const revision = crypto.randomUUID();
-  writeChatDraft('1', null, 'inspect', revision, status ? undefined : ids);
+  writeChatDraft('1', status ? null : 42, 'inspect', revision, status ? undefined : ids);
   if (status) {
     sessionStorage.setItem('easyshell-chat-submission-generation', 'g');
     sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key: crypto.randomUUID(), accountId: '1',
-      generation: 'g', draftRevision: revision, targetAgentIds: ids }));
+      generation: 'g', draftRevision: revision, targetAgentIds: ids, workspaceClusterId: 42 }));
     reads['/v1/ai/chat/runs/submission'] = { status };
   }
   reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }];

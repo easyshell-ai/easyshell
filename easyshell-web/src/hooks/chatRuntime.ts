@@ -17,6 +17,8 @@ export interface HistoryPage {
 export interface SubmissionDraft {
   editor: symbol;
   route?: string;
+  workspaceClusterId?: number | null;
+  attachmentIds?: string[];
   generation: number;
   accountId: string | null;
   sessionId: string | null;
@@ -207,7 +209,7 @@ class ChatRuntime {
 }
 
 export const chatRuntime = new ChatRuntime();
-subscribeDraftReceipts((accountId, sessionId, revision) => {
-  if (sessionId === null) chatRuntime.targets.consumeDraft(accountId, revision);
+subscribeDraftReceipts((accountId, slot, revision) => {
+  chatRuntime.targets.consumeDraft(accountId, slot, revision);
 });
 subscribeSessionEpoch(() => chatRuntime.reset());

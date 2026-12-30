@@ -32,7 +32,8 @@ it('never pairs a previous value with a new revision if a write fails, or consum
   const first = readChatDraft('1', 'a')!;
   vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
   expect(writeChatDraft('1', 'a', 'replacement')).toBe(false);
-  expect(readChatDraft('1', 'a')).toEqual(first);
+  expect(JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!)).toMatchObject({ value: 'same', revision: first.revision });
+  expect(readChatDraft('1', 'a')?.value).toBe('replacement');
   writeChatDraft('1', 'a', 'same');
   const second = readChatDraft('1', 'a')!;
   expect(second.revision).not.toBe(first.revision);
