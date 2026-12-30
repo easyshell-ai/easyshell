@@ -835,6 +835,30 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.model).toBe('next-choice');
   });
 
+  it('keeps the confirmed run model on sealed assistants through steers and both replay formats', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const used: AgentEvent = { type: 'MODEL_USED', sessionId: run.sessionId, actualModel: 'worker-model' };
+    const seal = (id: number): AgentEvent => ({
+      type: 'STEER_ADMITTED', messageId: id, content: 'partial',
+      admittedSteers: [{ messageId: id + 1, content: 'follow-up' }],
+    });
+    act(() => {
+      event({ ...used, sessionId: 'foreign' });
+      event(seal(10));
+    });
+    expect(hook.result.current.messages.find(message => message.id === 10)?.actualModel).toBeUndefined();
+    act(() => snapshot({ ...run, latestSequence: 2, events: sequenced([used, seal(10)]) }));
+    act(() => event(seal(12)));
+    act(() => snapshot({ ...run, oldestSequence: 4, latestSequence: 5, presentationEvents: [used, seal(14)] }));
+    expect(hook.result.current.messages.filter(message => message.id >= 10)
+      .map(({ id, actualModel }) => [id, actualModel])).toEqual([
+      [10, 'worker-model'], [11, undefined], [12, 'worker-model'], [13, undefined], [14, 'worker-model'], [15, undefined],
+    ]);
+    expect(hook.result.current.liveReply.getSnapshot().actualModel).toBe('worker-model');
+  });
+
   it('loads the model of each saved answer across operations session switches and re-entry', async () => {
     const config = 'ops_config_test';
     const incident = 'ops_incident_test';

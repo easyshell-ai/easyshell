@@ -58,28 +58,27 @@ public class AiMessageContextRepository {
         var models = new HashMap<Long, String>();
         for (int offset = 0; offset < ids.size(); offset += 500) {
             var batch = ids.subList(offset, Math.min(offset + 500, ids.size()));
+            var bindings = answerRuns(session, batch);
+            var runs = bindings.values().stream().distinct().toList();
+            if (runs.isEmpty()) continue;
+            // Read each invocation once even when many steers split the same run.
+            var byRun = new HashMap<String, String>();
             var sql = """
-                    SELECT a.assistant_message_id,a.session_id,a.run_id,a.turn_id,t.id AS turn_key,
+                    SELECT a.session_id,a.run_id,a.turn_id,t.id AS turn_key,
                            t.session_id AS turn_session,e.session_id AS request_session,e.run_id AS request_run,
                            e.turn_id AS request_turn,e.invocation_id,u.invocation_id AS usage_id,
                            u.session_id AS usage_session,u.model
-                      FROM (
-                          SELECT assistant_message_id,session_id,run_id,turn_id,attempt_no,
-                                 COUNT(*) OVER (PARTITION BY assistant_message_id) AS bindings
-                            FROM ai_chat_run_attempt
-                           WHERE session_id=? AND assistant_message_id IN (%s)
-                      ) a
+                      FROM ai_chat_run_attempt a
                       JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=a.session_id
                       JOIN ai_chat_request_evidence e ON e.session_id=a.session_id AND e.turn_id=a.turn_id
                            AND e.attempt_no=a.attempt_no AND e.run_id=a.run_id AND e.actor_id=t.user_id
                       JOIN ai_chat_actual_usage u ON u.invocation_id=e.invocation_id AND u.session_id=e.session_id
-                     WHERE a.bindings=1 AND e.response_received=TRUE AND u.outcome IN ('RUNNING','UNKNOWN','REPORTED')
-                       AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.session_id=a.session_id
-                           AND r.assistant_message_id=a.assistant_message_id AND r.run_id<>a.run_id)
-                    """.formatted(String.join(",", Collections.nCopies(batch.size(), "?")));
-            var args = new ArrayList<Object>(batch.size() + 1);
+                     WHERE a.session_id=? AND a.run_id IN (%s)
+                       AND e.response_received=TRUE AND u.outcome IN ('RUNNING','UNKNOWN','REPORTED')
+                    """.formatted(String.join(",", Collections.nCopies(runs.size(), "?")));
+            var args = new ArrayList<Object>(runs.size() + 1);
             args.add(session);
-            args.addAll(batch);
+            args.addAll(runs);
             jdbc.query(sql, rs -> {
                 // Database collations can accept case and accent aliases for identifiers.
                 if (!session.equals(rs.getString("session_id")) || !session.equals(rs.getString("turn_session"))
@@ -89,13 +88,57 @@ public class AiMessageContextRepository {
                         || !rs.getString("run_id").equals(rs.getString("request_run"))
                         || !rs.getString("invocation_id").equals(rs.getString("usage_id"))) return;
                 String model = rs.getString("model");
-                models.merge(rs.getLong("assistant_message_id"), model == null ? "" : model,
+                byRun.merge(rs.getString("run_id"), model == null ? "" : model,
                         (previous, next) -> previous.equals(next) ? previous : "");
             }, args.toArray());
+            bindings.forEach((id, run) -> {
+                var model = byRun.get(run);
+                if (model != null && !model.isBlank()) models.put(id, PromptSettings.safeText(model));
+            });
         }
-        models.values().removeIf(String::isBlank);
-        models.replaceAll((id, model) -> PromptSettings.safeText(model));
         return models;
+    }
+
+    /** A steer binds its sealed answer to evidence before the attempt has a final message. */
+    private Map<Long, String> answerRuns(String session, List<Long> ids) {
+        var sql = """
+                SELECT b.message_id,b.session_id,b.run_id,b.turn_id,b.user_id,
+                       a.run_id AS attempt_run,a.turn_id AS attempt_turn,a.session_id AS attempt_session,
+                       t.id AS turn_key,t.session_id AS turn_session,t.user_id AS actor,r.run_id AS saved_run
+                  FROM (
+                      SELECT assistant_message_id AS message_id,session_id,run_id,turn_id,NULL AS user_id
+                        FROM ai_chat_run_attempt WHERE session_id=? AND assistant_message_id IN (%1$s)
+                      UNION ALL
+                      SELECT message_id,session_id,run_id,turn_id,user_id
+                        FROM ai_chat_evidence_ref WHERE session_id=? AND message_id IN (%1$s)
+                         AND answer_final=TRUE AND kind<>'FORM'
+                  ) b
+                  LEFT JOIN ai_chat_run_attempt a ON a.run_id=b.run_id AND a.session_id=b.session_id
+                  LEFT JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=a.session_id
+                  LEFT JOIN ai_chat_run_snapshot r ON r.session_id=b.session_id AND r.assistant_message_id=b.message_id
+                """.formatted(String.join(",", Collections.nCopies(ids.size(), "?")));
+        var args = new ArrayList<Object>(2 * (ids.size() + 1));
+        args.add(session);
+        args.addAll(ids);
+        args.add(session);
+        args.addAll(ids);
+        var result = new HashMap<Long, String>();
+        jdbc.query(sql, rs -> {
+            String run = rs.getString("run_id");
+            String turn = rs.getString("turn_id");
+            Long actor = rs.getObject("user_id", Long.class);
+            String saved = rs.getString("saved_run");
+            boolean valid = session.equals(rs.getString("session_id")) && session.equals(rs.getString("attempt_session"))
+                    && session.equals(rs.getString("turn_session")) && run.equals(rs.getString("attempt_run"))
+                    && turn != null && turn.equals(rs.getString("attempt_turn")) && turn.equals(rs.getString("turn_key"))
+                    && (actor == null || actor.equals(rs.getObject("actor", Long.class)))
+                    && (saved == null || saved.equals(run));
+            // Repeated cards are one binding. A conflicting or orphaned binding vetoes the answer.
+            result.merge(rs.getLong("message_id"), valid ? run : "",
+                    (previous, next) -> previous.equals(next) ? previous : "");
+        }, args.toArray());
+        result.values().removeIf(String::isBlank);
+        return result;
     }
 
     /** Read only on-page input references, never the current plan definition. */

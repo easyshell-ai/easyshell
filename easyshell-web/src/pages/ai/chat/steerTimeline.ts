@@ -14,9 +14,17 @@ function insertServerMessage(
   const existingIdx = messages.findIndex(message => message.id === incoming.id);
   if (existingIdx >= 0) {
     const existing = messages[existingIdx];
-    if (!existing.segments?.length && incoming.segments?.length) {
+    const addSegments = !existing.segments?.length && incoming.segments?.length;
+    const addModel = incoming.actualModel && existing.actualModel === undefined && existing.role === 'assistant'
+      && existing.sessionId === incoming.sessionId
+      && (existing.sourceSessionId ?? existing.sessionId) === incoming.sessionId;
+    if (addSegments || addModel) {
       const updated = [...messages];
-      updated[existingIdx] = { ...existing, segments: incoming.segments };
+      updated[existingIdx] = {
+        ...existing,
+        ...(addSegments ? { segments: incoming.segments } : {}),
+        ...(addModel ? { actualModel: incoming.actualModel } : {}),
+      };
       return { messages: updated, changed: true };
     }
     return { messages, changed: false };
@@ -68,6 +76,7 @@ export function applySteerAdmitted(
   event: AgentEvent,
   sessionId: string,
   fallbackCreatedAt = new Date().toISOString(),
+  actualModel?: string,
 ): SteerTimelineResult {
   if (event.type !== 'STEER_ADMITTED') {
     return { messages, inserted: false };
@@ -82,6 +91,7 @@ export function applySteerAdmitted(
         sessionId,
         role: 'assistant',
         content: event.content ?? '',
+        ...(actualModel ? { actualModel } : {}),
         ...(event.segments?.length ? { segments: event.segments } : {}),
         createdAt: event.sealedCreatedAt || '',
       },

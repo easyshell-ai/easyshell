@@ -4,6 +4,7 @@ import com.easyshell.server.ai.context.AiMessageContextService;
 import com.easyshell.server.ai.context.AiMessageContextRepository;
 import com.easyshell.server.ai.context.SessionMutationLease;
 import com.easyshell.server.ai.attachment.AttachmentService;
+import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.common.exception.BusinessException;
@@ -243,6 +244,52 @@ class AiChatMessagePaginationTest {
                 """);
         assertThat(service.getSessionMessagesPage("s", 3L, 2, 1L).getItems()).extracting(AiChatMessageVO::getActualModel)
                 .containsExactly(null, null);
+    }
+
+    @Test void sealedSteersShareOnlyTheirOwnConfirmedRunModelBeforeAndAfterFinalization() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,provider,message_count) VALUES('s',1,'chat','default',6)");
+        views(6);
+        jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status) VALUES('t','s',1,'RUNNING')");
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status)
+                VALUES('r','t','s',1,'RUNNING')
+                """);
+        jdbc.update("""
+                INSERT INTO ai_chat_actual_usage(invocation_id,session_id,provider,model,started_at,outcome)
+                VALUES('call','s','gateway','worker',NOW(),'UNKNOWN')
+                """);
+        jdbc.update("""
+                INSERT INTO ai_chat_request_evidence(invocation_id,session_id,actor_id,run_id,turn_id,
+                    attempt_no,iteration_no,retry_no,snapshot_json,snapshot_sha256)
+                VALUES('call','s',1,'r','t',1,1,0,'{}',?)
+                """, "0".repeat(64));
+        var evidence = new ChatEvidence(jdbc, null, null, null, null, null, null, null, null);
+        for (long id : List.of(2L, 4L)) {
+            jdbc.update("""
+                    INSERT INTO ai_chat_evidence_ref(session_id,run_id,user_id,kind,card_json)
+                    VALUES('s','r',1,'TRACE','{}'),('s','r',1,'SITE','{}')
+                    """);
+            evidence.bind("s", "r", id, true);
+        }
+        assertThat(service.getSessionMessagesPage("s", 3L, 2, 1L).getItems()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, null);
+        jdbc.update("UPDATE ai_chat_request_evidence SET response_received=TRUE WHERE invocation_id='call'");
+        assertThat(service.getSessionMessagesPage("s", 3L, 2, 1L).getItems()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "worker");
+        jdbc.update("UPDATE ai_chat_run_attempt SET assistant_message_id=6,status='COMPLETED' WHERE run_id='r'");
+        jdbc.update("""
+                INSERT INTO ai_chat_evidence_ref(session_id,run_id,turn_id,user_id,message_id,kind,card_json,answer_final)
+                VALUES('s','r','t',1,6,'TRACE','{}',TRUE),('other','foreign','t',1,2,'TRACE','{}',TRUE)
+                """);
+        assertThat(service.recoverySnapshot("s", 1L, 6).messages()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "worker", null, "worker", null, "worker");
+        jdbc.update("""
+                INSERT INTO ai_chat_evidence_ref(session_id,run_id,turn_id,user_id,message_id,kind,card_json,answer_final)
+                VALUES('s','r','t',2,2,'TRACE','{}',TRUE),('s','r','other',1,4,'TRACE','{}',TRUE),
+                      ('s','orphan','t',1,6,'TRACE','{}',TRUE)
+                """);
+        assertThat(service.recoverySnapshot("s", 1L, 6).messages()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, null, null, null, null, null);
     }
 
     @Test void recoverySortsBeforeTakingTheNewestPage() {

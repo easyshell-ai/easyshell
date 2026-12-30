@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AiChatMessage } from '../../../types';
+import type { AgentEvent, AiChatMessage } from '../../../types';
 import { appendSteerApplied, applySteerAdmitted } from './steerTimeline';
 
 const existing: AiChatMessage = { id: 7, sessionId: 'chat', role: 'user', content: 'original secret', createdAt: '' };
@@ -73,6 +73,17 @@ describe('appendSteerApplied', () => {
 });
 
 describe('applySteerAdmitted', () => {
+  it('does not replace a saved model or attach one to a foreign or non-assistant row on replay', () => {
+    const event: AgentEvent = { type: 'STEER_ADMITTED', messageId: 2, content: 'part' };
+    const saved: AiChatMessage = { id: 2, sessionId: 's', role: 'assistant', content: 'part', createdAt: '' };
+    for (const message of [{ ...saved, actualModel: 'saved' }, { ...saved, sessionId: 'other' },
+      { ...saved, sourceSessionId: 'parent' }, { ...saved, actualModel: null },
+      { ...saved, role: 'user' as const }]) {
+      const history = [message];
+      expect(applySteerAdmitted(history, event, 's', '', 'live').messages).toBe(history);
+    }
+  });
+
   it('seals pre-steer assistant with tool segments before inserting the admitted user steer', () => {
     const initial: AiChatMessage[] = [
       { id: 654, sessionId: 'chat_492', role: 'user', content: '看一下磁盘占用', createdAt: '2026-11-23T22:40:29' },

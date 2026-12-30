@@ -2160,6 +2160,7 @@ export function useAiChat(options?: {
               event,
               singletonState.sessionId,
               nextOptimisticCreatedAt(singletonState.messages),
+              singletonState.actualModel,
             );
             if (admitted.inserted) {
               singletonState.messages = admitted.messages;
