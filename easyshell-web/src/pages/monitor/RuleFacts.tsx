@@ -56,7 +56,9 @@ export function Reading({ row, metricKey }: { row: MonitorRow; metricKey?: strin
       {t('monitorRules.reporting', { covered, expected })}
     </span>}
     {row.sampleAt && !row.trusted && !recorded && <span className="monitor-meta">{t('monitorRules.unverified')}</span>}
-    {recorded && <span className="monitor-meta">{t('monitor.lastRun')}: {sample}</span>}
+    {recorded && sampleAt && <span className="monitor-meta">
+      {t(!row.sampleAt ? 'monitor.lastRun' : row.trusted ? 'monitorRules.trusted' : 'monitorRules.unverified')}: {sample}
+    </span>}
   </div>;
 }
 

@@ -375,10 +375,12 @@ it('keeps a confirmed host alarm visible when a second instance has a different 
 it('does not claim eligibility across mismatched wake snapshots or substitute response time for HTTP status', async () => {
   const source = sharedSource();
   source.points = [{ metricKey: 'response_ms', value: 60, recordedAt: source.sampleAt! }];
-  source.ruleReadings = [{ metricKey: 'status_code', value: 503, recordedAt: source.sampleAt! }];
+  source.ruleReadings = [{ metricKey: 'status_code', value: 503, recordedAt: '2026-12-14T14:31:00' }];
   source.rules[0].subscriptions[1] = { ...source.rules[0].subscriptions[1], eligible: true, enabled: true, reason: undefined };
   openShared(source, { wakeEnabled: false, wakeVersion: 8 });
   const sample = within((await screen.findByText('503')).closest('dl')!);
+  expect(sample.getByText('monitorRules.trusted: 12-14 14:32:00')).toBeTruthy();
+  expect(sample.queryByText('monitor.lastRun: 12-14 14:32:00')).toBeNull();
   expect(sample.getByText('aiOps.monitoringUnconfirmed')).toBeTruthy();
   expect(sample.queryByText('aiOps.status.ACTIVE')).toBeNull();
   expect(sample.queryByText('60 ms')).toBeNull();
