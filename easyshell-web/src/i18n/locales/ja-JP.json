@@ -413,6 +413,11 @@
     "libraryScript": "ライブラリのスクリプトを開く",
     "allowOnce": "今回のみ許可",
     "alwaysAllow": "常に許可",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "今回の修復はリスクが高いため、このスクリプトの自動再利用は許可できません。",
+      "INDEPENDENT_CAUSE_REQUIRED": "このスクリプトを自動で再利用するには、障害の原因を別途確認する必要があります。",
+      "SCOPE_CHANGED": "修復条件が変わったため、このスクリプトの実行や自動再利用は承認できません。"
+    },
     "alwaysAllowHint": "同じ問題がこのホストで再発したときに、このバージョンのスクリプトを許可します。初回の復旧を確認した後に有効になり、いつでも取り消せます。"
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "出願の承認なし",
     "approveAndContinue": "承認し、続行する",
     "reject": "リジェクト",
-    "approvalContinuePrompt": "承認が付与されました。 承認されたタスク結果を読み、残りの作業を続行します。",
     "archived": "アーカイブ",
     "rename": "お名前(必須)",
     "renameTitle": "会話の名前を変更",

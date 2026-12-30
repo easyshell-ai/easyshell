@@ -16,8 +16,11 @@ vi.mock('../../../api/ai', () => ({
 vi.mock('../../../api/shellInvocations', () => ({
   getShellInvocations: (...args: unknown[]) => getShellInvocations(...args),
 }));
-vi.mock('./components', () => ({
-  ApprovalScriptDetails: () => null,
+vi.mock('../../../api/task', () => ({
+  getTaskDetail: vi.fn(async () => ({ code: 200, data: {
+    task: { id: 'repair' }, confirmation: { id: 'signed', status: 'pending', confirmable: true,
+      scriptPreview: 'check service', targets: [{ agentId: 'host-1' }] },
+  } })),
 }));
 
 beforeEach(() => {
@@ -200,10 +203,44 @@ describe('SessionShellInline', () => {
       onApprove={vi.fn()} onAlwaysApprove={vi.fn()} onReject={onReject} />);
     fireEvent.click(await screen.findByText('workspace.approvalsTab 1'));
     const card = within((await screen.findByText(approval.name)).closest<HTMLElement>('.workspace-approval-card')!);
-    expect(card.getAllByRole('button')).toHaveLength(2);
+    expect(card.queryByRole('button', { name: 'aiOps.alwaysAllow' })).toBeNull();
     expect(card.getByRole<HTMLButtonElement>('button', { name: 'aiOps.allowOnce' }).disabled).toBe(true);
     fireEvent.click(card.getByRole('button', { name: 'workspace.reject' }));
     expect(onReject).toHaveBeenCalledExactlyOnceWith(approval.id);
+  });
+
+  it('distinguishes reviewed repair reuse from a blocked repair and its read-only receipt', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const repair = { id: 'repair', sessionId: 'incident', name: 'Repair', source: 'ai_ops', eligible: true, confirmationId: 'signed',
+      approvalStatus: 'pending', canConfirm: true };
+    const blocked = { ...repair, id: 'high', name: 'Other repair', eligible: false, riskLevel: 'HIGH',
+      repairReuseBlock: 'RISK_NOT_REUSABLE' as const };
+    const onAlwaysApprove = vi.fn();
+    const onApprove = vi.fn();
+    render(<SessionShellInline sessionId={repair.sessionId} approvals={[repair, blocked]} approvalLoading={false}
+      approvalHistory={[{ taskId: 'old', name: 'Old repair', state: 'SUCCESS', approvalStatus: 'approved',
+        source: 'ai_ops', repairReuseBlock: 'RISK_NOT_REUSABLE' }]}
+      onApprove={onApprove} onAlwaysApprove={onAlwaysApprove} onReject={vi.fn()} />);
+    fireEvent.click(await screen.findByText('workspace.approvalsTab 3'));
+    const card = (name: string) => within(screen.getByText(name).closest<HTMLElement>('.workspace-approval-card')!);
+    const always = (name: string) => card(name).getByRole<HTMLButtonElement>('button', { name: 'aiOps.alwaysAllow' });
+    expect(always(blocked.name).disabled).toBe(true);
+    const reason = 'aiOps.repairReuseBlock.RISK_NOT_REUSABLE';
+    expect(always(blocked.name).getAttribute('aria-describedby')).toBe(card(blocked.name).getByText(reason).id);
+    const receipt = within(screen.getByText('Old repair').closest<HTMLElement>('.workspace-shell-item')!);
+    expect(receipt.getByText(reason)).toBeTruthy();
+    expect(receipt.queryByRole('button')).toBeNull();
+    fireEvent.click(card(blocked.name).getByRole('button', { name: 'aiOps.allowOnce' }));
+    expect(onApprove).toHaveBeenCalledExactlyOnceWith(blocked.id);
+    fireEvent.click(always(repair.name));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(await dialog.findByText('check service')).toBeTruthy();
+    expect(onAlwaysApprove).not.toHaveBeenCalled();
+    const confirm = dialog.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' });
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    expect(onAlwaysApprove).toHaveBeenCalledExactlyOnceWith(repair.id);
   });
 
   it('renders one pending approval card per task even when the server projection duplicates it', async () => {

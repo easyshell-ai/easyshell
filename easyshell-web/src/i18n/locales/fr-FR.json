@@ -413,6 +413,11 @@
     "libraryScript": "Ouvrir le script dans la bibliothèque",
     "allowOnce": "Autoriser une fois",
     "alwaysAllow": "Toujours autoriser",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "Cette réparation est trop risquée pour autoriser la réutilisation automatique du script.",
+      "INDEPENDENT_CAUSE_REQUIRED": "La cause doit être confirmée de manière indépendante avant toute réutilisation automatique du script.",
+      "SCOPE_CHANGED": "Les conditions de réparation ont changé. L’exécution et la réutilisation automatique de ce script ne peuvent plus être approuvées."
+    },
     "alwaysAllowHint": "Autorise cette version exacte du script si le même problème se reproduit sur cet hôte. L’autorisation prend effet après le premier rétablissement vérifié et peut être révoquée."
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "Pas d ' homologation en attente",
     "approveAndContinue": "Approuver et poursuivre",
     "reject": "Rejet",
-    "approvalContinuePrompt": "L'approbation a été accordée. Lisez le résultat de la tâche approuvée et continuez le travail restant.",
     "archived": "Archivé",
     "rename": "Renommer",
     "renameTitle": "Renommer la conversation",

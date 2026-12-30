@@ -1,7 +1,8 @@
 import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent, ChatFacts, OpsSession } from '../../../types';
+import type { RepairReuse } from '../../../api/aiOps';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
-export interface ApprovalRequest {
+export interface ApprovalRequest extends RepairReuse {
   taskId: string;
   description: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
@@ -12,7 +13,6 @@ export interface ApprovalRequest {
   canConfirm?: boolean;
   source?: string | null;
   opsSession?: OpsSession | null;
-  eligible?: boolean;
   dispatchedTaskId?: string | null;
   /** Execution state from approval history, kept distinct from approval decision. */
   taskState?: string | null;

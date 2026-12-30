@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Tabs, Tag, Typography } from 'antd';
+import { Alert, Tabs, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { getChatTrace, getChildChatSessions, type SessionApproval } from '../../../api/ai';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import { getShellInvocations, type ShellInvocation } from '../../../api/shellInvocations';
-import { subscribeSessionEpoch } from '../../../api/request';
+import { useVerifiedSession } from '../../../contexts/verifiedSession';
 import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
 import type { AiChatMessage, AiChatSession, AiToolCall, ChatTraceEntry } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { knownChildren } from '../../../components/conversation/childSessions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
-import { ApprovalScriptDetails } from './components';
-import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
-import OpsApprovalExtras from './OpsApprovalExtras';
+import { ApprovalScriptDetails, ApprovalStatusTag, ScriptApprovalActions } from './components';
+import { isCollectorApproval } from '../../../api/aiOps';
+import { RepairReuseReason } from './OpsApprovalExtras';
 import { sessionShellRows } from './sessionShellRows';
 import { formatShellStatus } from './shellStatus';
 import { EMPTY_SHELL_INVOCATIONS, mergeShellInvocations, shellApprovalStatus } from './shellInvocations';
@@ -26,13 +26,11 @@ interface ShellSource {
   trace: ChatTraceEntry[];
   invocations: ShellInvocation[];
 }
-interface ShellPanelState { sources: ShellSource[]; failed: boolean; }
+export interface ShellPanelState { sources: ShellSource[]; failed: boolean; }
 
 const EMPTY_SOURCES: ShellSource[] = [];
 const EMPTY_HISTORY: ApprovalHistoryItem[] = [];
 const IN_FLIGHT_SHELL_STATUSES = new Set(['PENDING', 'RUNNING', 'DISPATCHED', 'PENDING_CONFIRMATION', 'WAITING_CONFIRMATION']);
-const sessionShellCache = new Map<string, ShellPanelState>();
-subscribeSessionEpoch(() => sessionShellCache.clear());
 
 function statusDotState(status: string): 'done' | 'failed' | 'pending' {
   if (status === 'SUCCESS' || status === 'COMPLETED' || status === 'RECORDED') return 'done';
@@ -40,18 +38,12 @@ function statusDotState(status: string): 'done' | 'failed' | 'pending' {
   return 'pending';
 }
 
-function stateTone(state?: string | null) {
-  if (state === 'SUCCESS' || state === 'approved' || state === 'COMPLETED') return 'green';
-  if (state === 'FAILED' || state === 'rejected' || state === 'REJECTED') return 'red';
-  if (state === 'PENDING_CONFIRMATION' || state === 'pending' || state === 'expired' || state === 'EXPIRED' || state === 'PARTIAL') return 'orange';
-  return 'default';
-}
-
 const SessionShellInline = React.memo(function SessionShellInline({
-  sessionId: selected, isStreaming = false, approvals, approvalHistory = EMPTY_HISTORY, invocations = EMPTY_SHELL_INVOCATIONS,
+  sessionId: selected, cache, isStreaming = false, approvals, approvalHistory = EMPTY_HISTORY, invocations = EMPTY_SHELL_INVOCATIONS,
   messages, completeMessages, liveCalls, approvalLoading, decidingTaskIds, onApprove, onAlwaysApprove, onReject, sessions, workspaceStatus,
 }: {
   sessionId: string | null;
+  cache?: Map<string, ShellPanelState>;
   sessions?: AiChatSession[];
   workspaceStatus?: WorkspaceStatusSnapshot;
   isStreaming?: boolean;
@@ -68,11 +60,14 @@ const SessionShellInline = React.memo(function SessionShellInline({
   onReject: (taskId: string) => void;
 }) {
   const { t } = useTranslation();
-  const view = useChatSessionScope(selected);
+  const locator = useChatSessionScope(selected);
+  const userId = useVerifiedSession()?.userId;
+  const view = useMemo(() => ({ ...locator, userId }), [locator, userId]);
   const { sessionId, epoch } = view;
   const inventory = useRef({ sessions, workspaceStatus });
   useLayoutEffect(() => { inventory.current = { sessions, workspaceStatus }; }, [sessions, workspaceStatus]);
-  const scope = sessionId ? `${epoch}:${sessionId}` : null;
+  const scope = sessionId ? JSON.stringify([epoch, userId, sessionId]) : null;
+  const sessionShellCache = useMemo(() => cache ?? new Map<string, ShellPanelState>(), [cache]);
   const [loaded, setLoaded] = useState<{ scope: string; state: ShellPanelState } | null>(null);
   const visible = scope && (loaded?.scope === scope ? loaded.state : sessionShellCache.get(scope));
   const sources = (visible && visible.sources) || EMPTY_SOURCES;
@@ -117,7 +112,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
       if (sessionShellCache.size > 30) sessionShellCache.delete(sessionShellCache.keys().next().value!);
       setLoaded({ scope, state });
     }, reason);
-  }, [read, scope, sessionId]);
+  }, [read, scope, sessionId, sessionShellCache]);
 
   const childRows = useMemo(() => sources.filter(source => source.id !== sessionId), [sources, sessionId]);
   const rows = useMemo(() => {
@@ -169,10 +164,10 @@ const SessionShellInline = React.memo(function SessionShellInline({
       && (prior.approvalSignature !== approvalSignature || (prior.isStreaming && !isStreaming))) void load('hint');
   }, [approvalSignature, hasInFlightRows, isStreaming, load, view]);
 
-  const approved = useMemo(() => approvalHistory.filter(item => {
-    const status = (item.approvalStatus || '').toLowerCase();
-    if (status) return status !== 'pending';
-    return !['PENDING', 'PENDING_CONFIRMATION', 'UNKNOWN'].includes(item.state);
+  const approved = useMemo(() => approvalHistory.flatMap(item => {
+    const status = shellApprovalStatus(item.approvalStatus);
+    if (status === 'pending' || (!status && ['PENDING', 'PENDING_CONFIRMATION', 'UNKNOWN'].includes(item.state))) return [];
+    return [{ item, status } as const];
   }), [approvalHistory]);
 
   const tabItems = useMemo(() => {
@@ -197,7 +192,6 @@ const SessionShellInline = React.memo(function SessionShellInline({
       {!pendingApprovals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals')}</Typography.Text>
         : <div className="workspace-approval-list">{pendingApprovals.map(approval => {
           const collectorApproval = isCollectorApproval(approval);
-          const opsApproval = isOpsApproval(approval);
           const deciding = decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading;
           return <div key={approval.id} className="workspace-approval-card">
             {!collectorApproval && <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>}
@@ -213,24 +207,8 @@ const SessionShellInline = React.memo(function SessionShellInline({
                 <div style={{ marginTop: 4 }}>
                   <ApprovalScriptDetails taskId={approval.id} />
                 </div>
-                <div className={opsApproval ? 'ops-chat-actions' : undefined}
-                  style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-                  <Button size="small" type="primary"
-                    loading={deciding}
-                    disabled={approval.canConfirm !== true}
-                    title={approval.canConfirm !== true ? t('task.confirmation.unavailable') : undefined}
-                    onClick={() => onApprove(approval.id)}>
-                    {t(opsApproval ? 'aiOps.allowOnce' : 'workspace.approveAndContinue')}
-                  </Button>
-                  {opsApproval && approval.canConfirm === true && <OpsApprovalExtras loading={deciding} approval={approval}
-                      reviewScript={onReady => <ApprovalScriptDetails taskId={approval.id} initiallyOpen onReady={onReady} />}
-                      onAlwaysApprove={approval.eligible && onAlwaysApprove ? () => onAlwaysApprove(approval.id) : undefined} />}
-                  <Button size="small" danger
-                    loading={deciding}
-                    onClick={() => onReject(approval.id)}>
-                    {t('workspace.reject')}
-                  </Button>
-                </div>
+                <ScriptApprovalActions compact approval={approval} taskId={approval.id} loading={deciding}
+                  onApprove={onApprove} onAlwaysApprove={onAlwaysApprove} onReject={onReject} />
               </>}
           </div>;
         })}</div>}
@@ -239,16 +217,15 @@ const SessionShellInline = React.memo(function SessionShellInline({
         <Tag>{approved.length}</Tag>
       </div>
       {!approved.length ? <Typography.Text type="secondary">{t('workspace.noApproved')}</Typography.Text>
-        : <div className="workspace-approval-list">{approved.map(item => <div key={item.taskId} className="workspace-shell-item">
+        : <div className="workspace-approval-list">{approved.map(({ item, status }) => <div key={item.taskId} className="workspace-shell-item">
           <div className="workspace-shell-meta">
-            <Tag color={stateTone(item.approvalStatus || item.state)}>{item.approvalStatus || item.state}</Tag>
+            {status && <ApprovalStatusTag status={status} />}
             {item.riskLevel && <Tag color={riskLevelMap[item.riskLevel]?.color || 'default'}>{t(riskLevelMap[item.riskLevel]?.text || item.riskLevel)}</Tag>}
-            {item.dispatchedTaskId && <>
-              <span>{formatShellStatus(item.state, t)}</span>
-              <a href={`/task?taskId=${encodeURIComponent(item.dispatchedTaskId)}`}><code>{item.dispatchedTaskId}</code></a>
-            </>}
+            {(!status || item.dispatchedTaskId) && <span>{formatShellStatus(item.state, t)}</span>}
+            {item.dispatchedTaskId && <a href={`/task?taskId=${encodeURIComponent(item.dispatchedTaskId)}`}><code>{item.dispatchedTaskId}</code></a>}
           </div>
           <div style={{ marginTop: 3, overflowWrap: 'anywhere' }}>{maskChatSecrets(item.name || item.taskId)}</div>
+          <RepairReuseReason approval={item} />
         </div>)}</div>}
     </div>;
 

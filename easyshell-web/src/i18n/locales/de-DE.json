@@ -413,6 +413,11 @@
     "libraryScript": "Skript in der Bibliothek öffnen",
     "allowOnce": "Einmal erlauben",
     "alwaysAllow": "Immer erlauben",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "Das Risiko dieser Reparatur ist zu hoch, um das Skript automatisch erneut auszuführen.",
+      "INDEPENDENT_CAUSE_REQUIRED": "Vor einer automatischen Wiederverwendung des Skripts muss die Ursache unabhängig bestätigt werden.",
+      "SCOPE_CHANGED": "Die Reparaturbedingungen haben sich geändert. Ausführung und automatische Wiederverwendung des Skripts können nicht mehr genehmigt werden."
+    },
     "alwaysAllowHint": "Erlaubt genau diese Skriptversion, wenn dasselbe Problem auf diesem Host erneut auftritt. Die Berechtigung gilt ab der ersten bestätigten Wiederherstellung und kann widerrufen werden."
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "Keine ausstehenden Genehmigungen",
     "approveAndContinue": "Genehmigen und fortfahren",
     "reject": "Ablehnen",
-    "approvalContinuePrompt": "Die Genehmigung wurde erteilt. Lesen Sie das genehmigte Aufgabenergebnis und setzen Sie die verbleibende Arbeit fort.",
     "archived": "Archiviert",
     "rename": "Umbenennen",
     "renameTitle": "Unterhaltung umbenennen",

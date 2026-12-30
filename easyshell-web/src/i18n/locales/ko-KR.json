@@ -413,6 +413,11 @@
     "libraryScript": "라이브러리 스크립트 열기",
     "allowOnce": "한 번만 허용",
     "alwaysAllow": "항상 허용",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "이번 복구는 위험도가 높아 이 스크립트의 자동 재사용을 허용할 수 없습니다.",
+      "INDEPENDENT_CAUSE_REQUIRED": "이 스크립트를 자동으로 재사용하려면 장애 원인을 독립적으로 확인해야 합니다.",
+      "SCOPE_CHANGED": "복구 조건이 변경되어 이 스크립트의 실행이나 자동 재사용을 승인할 수 없습니다."
+    },
     "alwaysAllowHint": "이 호스트에서 같은 문제가 다시 발생하면 정확히 이 버전의 스크립트를 허용합니다. 첫 복구를 검증한 후 권한이 적용되며 언제든 철회할 수 있습니다."
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "출원 중",
     "approveAndContinue": "Approve 및 계속",
     "reject": "제품 설명",
-    "approvalContinuePrompt": "승인이 부여되었습니다. 승인 된 작업 결과를 읽고 나머지 작업을 계속하십시오.",
     "archived": "팟캐스트",
     "rename": "이름 변경",
     "renameTitle": "Rename conversation",

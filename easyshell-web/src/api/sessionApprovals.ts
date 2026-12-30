@@ -1,10 +1,12 @@
 import request from './request';
 import type { ApiResponse } from '../types';
+import type { RepairReuseBlock } from './aiOps';
 
 export interface ApprovalHistoryItem {
   taskId: string;
   name?: string | null;
   source?: string | null;
+  repairReuseBlock?: RepairReuseBlock | null;
   state: string;
   approvalStatus?: string | null;
   riskLevel?: string | null;

@@ -1,8 +1,9 @@
-import { useCallback, useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
 import { getTaskDetail } from '../../../api/task';
+import { useSessionEpoch } from '../../../hooks/useSessionOwner';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '../../../contexts/themeContext';
 import { Button, Spin, Tag, Tooltip, theme } from 'antd';
@@ -32,11 +33,8 @@ import { formatTime } from '../../../utils/format';
 import { isShellTool, shellApprovalStatus, shellExecutionStatus } from './shellInvocations';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
-import OpsApprovalExtras from './OpsApprovalExtras';
+import OpsApprovalExtras, { RepairReuseReason } from './OpsApprovalExtras';
 import CollectorApprovalReview from './CollectorApprovalReview';
-
-const TASK_DETAIL_CACHE_MAX = 64;
-const taskDetailCache = new Map<string, TaskDetail>();
 
 function parseTargetIds(raw?: string): string[] {
   if (!raw) return [];
@@ -49,51 +47,42 @@ function parseTargetIds(raw?: string): string[] {
   return [];
 }
 
-/** Lazy, one-shot Shell script detail disclosure for confirmation cards (never polls). */
-export const ApprovalScriptDetails: React.FC<{
-  taskId: string; initiallyOpen?: boolean; onReady?: (ready: boolean) => void;
-}> = ({ taskId, initiallyOpen = false, onReady }) => {
+type ScriptDetailsProps = {
+  taskId: string;
+  review?: { confirmationId?: string | null; onReady: (ready: boolean) => void };
+};
+
+export function ApprovalScriptDetails(props: ScriptDetailsProps) {
+  const epoch = useSessionEpoch();
+  return <ScriptDisclosure key={`${epoch}:${props.taskId}`} {...props} />;
+}
+
+/** Keep a successful read for this disclosure only. A grant always opens a fresh review. */
+function ScriptDisclosure({ taskId, review }: ScriptDetailsProps) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const [open, setOpen] = useState(initiallyOpen);
-  const [fetchState, setFetchState] = useState<{
-    taskId: string;
-    detail: TaskDetail | null;
-    loading: boolean;
-    failed: boolean;
-  }>(() => ({ taskId, detail: taskDetailCache.get(taskId) ?? null, loading: initiallyOpen && !taskDetailCache.has(taskId), failed: false }));
-
-  const current = fetchState.taskId === taskId
-    ? fetchState
-    : { taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false };
-  const detail = current.detail ?? taskDetailCache.get(taskId) ?? null;
-
-  const fetchDetail = useCallback(() => {
-    void getTaskDetail(taskId).then(res => {
-      if (res.code === 200 && res.data) {
-        if (taskDetailCache.size >= TASK_DETAIL_CACHE_MAX) {
-          const firstKey = taskDetailCache.keys().next().value;
-          if (firstKey) taskDetailCache.delete(firstKey);
-        }
-        taskDetailCache.set(taskId, res.data);
-        setFetchState({ taskId, detail: res.data, loading: false, failed: false });
-      } else {
-        setFetchState({ taskId, detail: null, loading: false, failed: true });
-      }
-    }).catch(() => {
-      setFetchState({ taskId, detail: null, loading: false, failed: true });
-    });
-  }, [taskId]);
+  const [open, setOpen] = useState(!!review);
+  const [detail, setDetail] = useState<TaskDetail | null>();
+  const onReady = review?.onReady;
+  const confirmationId = review?.confirmationId;
 
   useEffect(() => {
-    if (initiallyOpen && !taskDetailCache.has(taskId)) fetchDetail();
-  }, [fetchDetail, initiallyOpen, taskId]);
+    if (!open || detail !== undefined) return;
+    let active = true;
+    void getTaskDetail(taskId).then(({ code, data }) => {
+      if (!active) return;
+      const signed = data?.confirmation;
+      const valid = code === 200 && data?.task?.id === taskId && (!onReady ||
+        (confirmationId && signed?.id === confirmationId && signed.confirmable && signed.status === 'pending'
+          && signed.scriptPreview?.trim() && signed.targets?.length));
+      setDetail(valid ? data : null);
+    }).catch(() => { if (active) setDetail(null); });
+    return () => { active = false; };
+  }, [open, detail, taskId, confirmationId, onReady]);
 
   const toggle = () => {
+    if (detail === null) setDetail(undefined);
     setOpen(!open);
-    if (open || detail || current.loading) return;
-    setFetchState({ taskId, detail: null, loading: true, failed: false });
-    fetchDetail();
   };
 
   const scriptText = detail?.confirmation?.scriptPreview || detail?.task?.scriptContent || '';
@@ -103,8 +92,7 @@ export const ApprovalScriptDetails: React.FC<{
       ? detail.jobs.map(job => job.agentId)
       : parseTargetIds(detail?.task?.targetAgentIds);
   const timeoutSeconds = detail?.confirmation?.timeoutSeconds ?? detail?.task?.timeoutSeconds;
-  const ready = !!scriptText && targets.length > 0;
-  useEffect(() => { onReady?.(ready); }, [onReady, ready]);
+  useEffect(() => { onReady?.(!!detail); }, [onReady, detail]);
 
   return (
     <div className="workspace-approval-script-details" data-approval-details-task-id={taskId}>
@@ -119,9 +107,9 @@ export const ApprovalScriptDetails: React.FC<{
       </button>
       {open && (
         <div className="workspace-approval-details-body">
-          {current.loading ? (
+          {detail === undefined ? (
             <div style={{ padding: '4px 0' }}><Spin size="small" /></div>
-          ) : current.failed ? (
+          ) : detail === null ? (
             <div style={{ fontSize: 12, color: token.colorError }}>{t('task.detailLoadFailed')}</div>
           ) : (
             <>
@@ -146,7 +134,7 @@ export const ApprovalScriptDetails: React.FC<{
       )}
     </div>
   );
-};
+}
 
 export const StepStatusIcon: React.FC<{ status: string }> = ({ status }) => {
   const { token } = theme.useToken();
@@ -233,6 +221,14 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
   );
 };
 
+export function ApprovalStatusTag({ status }: { status: ApprovalRequest['status'] }) {
+  const { t } = useTranslation();
+  const label = status === 'pending' ? t('components.approval.needConfirm')
+    : status === 'expired' ? t('components.approval.expired') : t(`approval.filter.${status}`);
+  const color = status === 'approved' ? 'green' : status === 'rejected' ? 'red' : 'orange';
+  return <Tag color={color} style={{ margin: 0, fontSize: 12 }}>{label}</Tag>;
+}
+
 export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ approval }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -241,12 +237,6 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
   const execution = !collector && approval.status === 'approved' && approval.dispatchedTaskId
     ? shellExecutionStatus({ approvalStatus: approval.status, dispatchedTaskId: approval.dispatchedTaskId,
       executionStatus: approval.taskState || 'DISPATCHED' }) : null;
-  const label = approval.status === 'approved' ? t('approval.filter.approved')
-    : approval.status === 'rejected' ? t('approval.filter.rejected')
-      : approval.status === 'expired' ? t('components.approval.expired')
-        : t('components.approval.needConfirm');
-  const tone = approval.status === 'approved' ? 'green'
-    : approval.status === 'rejected' ? 'red' : 'orange';
   const StatusIcon = approval.status === 'approved' ? CheckCircleOutlined
     : approval.status === 'rejected' ? StopOutlined
       : approval.status === 'expired' ? ClockCircleOutlined : ExclamationCircleOutlined;
@@ -262,7 +252,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
       >
         <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
         <StatusIcon style={{ color: iconColor, flexShrink: 0 }} />
-        <Tag color={tone} style={{ margin: 0, fontSize: 12 }}>{label}</Tag>
+        <ApprovalStatusTag status={approval.status} />
         {approval.riskLevel && (
           <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'} style={{ margin: 0, fontSize: 12 }}>
             {t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}
@@ -275,6 +265,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
           <span className="tool-call-status" data-approval-task-state={execution}>{formatShellStatus(execution, t)}</span>
         )}
       </button>
+      {approval.status !== 'pending' && <RepairReuseReason approval={approval} />}
       {open && (
         <div className="tool-call-body workspace-approval-inline-body">
           {approval.description && (
@@ -553,16 +544,49 @@ export const AgentStatusHeader: React.FC<{ agent: string; stepDescription: strin
   );
 };
 
-export const ApprovalCard: React.FC<{
-  approval: ApprovalRequest;
+interface ApprovalActions {
   onApprove: (taskId: string) => void;
   onAlwaysApprove?: (taskId: string) => void;
   onReject: (taskId: string) => void;
   loading: boolean;
-}> = ({ approval, onApprove, onAlwaysApprove, onReject, loading }) => {
+}
+
+export function ScriptApprovalActions({ approval, taskId, compact, onApprove, onAlwaysApprove, onReject, loading }: ApprovalActions & {
+  approval: Pick<ApprovalRequest, 'source' | 'opsSession' | 'sessionId' | 'riskLevel' | 'canConfirm'
+    | 'confirmationId' | 'eligible' | 'repairReuseBlock'>;
+  taskId: string;
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { isDark } = useTheme();
+  const ops = isOpsApproval(approval);
+  const epoch = useSessionEpoch();
+  const confirmable = approval.canConfirm === true;
+  const size = compact ? 'small' : 'middle';
+  return <div className={ops ? 'workspace-script-actions ops-chat-actions' : 'workspace-script-actions'}>
+    <Button size={size} type="primary" icon={!compact && <CheckCircleOutlined />}
+      onClick={() => onApprove(taskId)} loading={loading} disabled={!confirmable}
+      title={!confirmable ? t('task.confirmation.unavailable') : undefined}
+      style={compact || !confirmable ? undefined : isDark
+        ? { background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, color: token.colorSuccessText }
+        : { background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid }}>
+      {t(ops ? 'aiOps.allowOnce' : compact ? 'workspace.approveAndContinue' : 'components.approval.confirmExecute')}
+    </Button>
+    {ops && (confirmable ? <OpsApprovalExtras key={JSON.stringify([epoch, approval.sessionId, taskId, approval.confirmationId])}
+      approval={approval} loading={loading}
+      reviewScript={onReady => <ApprovalScriptDetails taskId={taskId} review={{ confirmationId: approval.confirmationId, onReady }} />}
+      onAlwaysApprove={onAlwaysApprove && (() => onAlwaysApprove(taskId))} />
+      : <RepairReuseReason pending approval={approval} />)}
+    <Button size={size} danger icon={!compact && <StopOutlined />} onClick={() => onReject(taskId)} loading={loading}>
+      {t(compact ? 'workspace.reject' : 'components.approval.cancelExecute')}
+    </Button>
+  </div>;
+}
+
+export const ApprovalCard: React.FC<ApprovalActions & { approval: ApprovalRequest }> = ({ approval, ...actions }) => {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
   if (approval.status !== 'pending') {
     return <ApprovalInlineRow approval={approval} />;
   }
@@ -570,7 +594,6 @@ export const ApprovalCard: React.FC<{
   const confirmable = approval.canConfirm === true;
   const collectorApproval = isCollectorApproval(approval);
   const opsApproval = isOpsApproval(approval);
-  const canAlwaysApprove = confirmable && approval.eligible === true && onAlwaysApprove;
   const confirmationStatus = approval.confirmationStatus?.toLowerCase();
   const showConfirmationStatus = !!confirmationStatus
     && ['pending', 'approved', 'rejected', 'expired', 'cancelled'].includes(confirmationStatus)
@@ -580,7 +603,7 @@ export const ApprovalCard: React.FC<{
   if (collectorApproval) return <div className="ops-approval-card ops-collector-card">
     <CollectorApprovalReview taskId={approval.taskId} sessionId={approval.sessionId}
       confirmationId={approval.confirmationId} canConfirm={confirmable}
-      expiresAt={approval.expiresAt} riskLevel={risk} loading={loading} onApprove={onApprove} onReject={onReject} />
+      expiresAt={approval.expiresAt} riskLevel={risk} loading={actions.loading} onApprove={actions.onApprove} onReject={actions.onReject} />
   </div>;
   return (
     <div className={opsApproval ? 'ops-approval-card workspace-script-approval' : 'workspace-script-approval'} style={{
@@ -630,34 +653,8 @@ export const ApprovalCard: React.FC<{
           {formatTime(approval.expiresAt)}</time></span>}
       </div>
       <ApprovalScriptDetails taskId={approval.taskId} />
-      {canAlwaysApprove && <div style={{ color: token.colorTextSecondary }}>{t('aiOps.alwaysAllowHint')}</div>}
       </div>
-      <div className={opsApproval ? 'ops-chat-actions' : undefined} style={opsApproval ? undefined : { display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <Button
-          type="primary"
-          icon={<CheckCircleOutlined />}
-          onClick={() => onApprove(approval.taskId)}
-          loading={loading}
-          disabled={!confirmable}
-          title={!confirmable ? t('task.confirmation.unavailable') : undefined}
-          style={isDark
-            ? { background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, color: token.colorSuccessText }
-            : { background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid }}
-        >
-          {t(opsApproval ? 'aiOps.allowOnce' : 'components.approval.confirmExecute')}
-        </Button>
-        {opsApproval && confirmable && <OpsApprovalExtras key={approval.taskId} approval={approval} loading={loading}
-          reviewScript={onReady => <ApprovalScriptDetails taskId={approval.taskId} initiallyOpen onReady={onReady} />}
-          onAlwaysApprove={canAlwaysApprove ? () => canAlwaysApprove(approval.taskId) : undefined} />}
-        <Button
-          danger
-          icon={<StopOutlined />}
-          onClick={() => onReject(approval.taskId)}
-          loading={loading}
-        >
-          {t('components.approval.cancelExecute')}
-        </Button>
-      </div>
+      <ScriptApprovalActions taskId={approval.taskId} approval={approval} {...actions} />
     </div>
   );
 };

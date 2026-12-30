@@ -1,5 +1,5 @@
-import request from './request';
-import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
+import request, { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
+import type { RepairReuse } from './aiOps';
 import i18n from '../i18n';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
 import { matchesSubmissionTarget, type ReviewFork } from './chatEvidence';
@@ -426,7 +426,7 @@ export function getPendingApprovals(status: 'pending' | 'approved' | 'rejected' 
   return request.get('/v1/ai/chat/pending-approvals', { params: { status }, signal });
 }
 
-export interface SessionApproval {
+export interface SessionApproval extends RepairReuse {
   id: string;
   name: string;
   riskLevel?: string | null;
@@ -441,7 +441,6 @@ export interface SessionApproval {
   dispatchedTaskId?: string | null;
   /** Server-assigned provenance; AI operations never use the risk-based page policy. */
   source?: string | null;
-  eligible?: boolean;
 }
 
 /** Session-scoped pending approvals; the server derives them from frozen provenance. */

@@ -6,6 +6,25 @@ import OpsApprovalExtras from './OpsApprovalExtras';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it.each(['RISK_NOT_REUSABLE', 'INDEPENDENT_CAUSE_REQUIRED', 'SCOPE_CHANGED'] as const)(
+  'explains %s without offering a grant or trusting a conflicting eligibility flag', repairReuseBlock => {
+    const grant = vi.fn();
+    const review = vi.fn();
+    const props = { loading: false, onAlwaysApprove: grant, reviewScript: review };
+    const page = render(<OpsApprovalExtras {...props} approval={{ source: 'ai_ops', repairReuseBlock, eligible: true }} />);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'aiOps.alwaysAllow' });
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-describedby')).toBe(screen.getByText(`aiOps.repairReuseBlock.${repairReuseBlock}`).id);
+    fireEvent.click(button);
+    expect(review).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+    for (const source of ['ai_ops_collector', 'ai_auto']) {
+      page.rerender(<OpsApprovalExtras {...props} approval={{ source, repairReuseBlock, eligible: true }} />);
+      expect(page.container.childElementCount).toBe(0);
+    }
+  },
+);
+
 it('extends only the reviewed script level on a pre-upgrade plan', () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const save = vi.fn();

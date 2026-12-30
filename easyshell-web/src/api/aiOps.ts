@@ -413,8 +413,19 @@ export function revokeOpsAuthorization(id: number): Promise<ApiResponse<void>> {
   return request.post(`${root}/authorizations/${id}/revoke`);
 }
 
-export function isOpsApproval(approval: { opsSession?: OpsSession | null; source?: string | null; eligible?: boolean }): boolean {
-  return approval.opsSession != null || approval.source === 'ai_ops' || approval.eligible === true;
+export type RepairReuseBlock = 'RISK_NOT_REUSABLE' | 'INDEPENDENT_CAUSE_REQUIRED' | 'SCOPE_CHANGED';
+
+export interface RepairReuse {
+  eligible?: boolean;
+  repairReuseBlock?: RepairReuseBlock | null;
+}
+
+export function canReuseRepair(approval: RepairReuse & { source?: string | null }) {
+  return approval.source === 'ai_ops' && approval.eligible === true && approval.repairReuseBlock == null;
+}
+
+export function isOpsApproval(approval: { opsSession?: OpsSession | null; source?: string | null }): boolean {
+  return approval.opsSession != null || approval.source === 'ai_ops';
 }
 
 export const isCollectorApproval = (approval: { source?: string | null }) => approval.source === 'ai_ops_collector';

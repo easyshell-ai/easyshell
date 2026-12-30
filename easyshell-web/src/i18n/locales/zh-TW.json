@@ -413,6 +413,11 @@
     "libraryScript": "開啟指令碼庫項目",
     "allowOnce": "允許一次",
     "alwaysAllow": "一律允許",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "此次修復風險過高，無法授權日後自動重複使用這版指令碼。",
+      "INDEPENDENT_CAUSE_REQUIRED": "故障原因尚未獲得獨立確認，無法授權自動重複使用這版指令碼。",
+      "SCOPE_CHANGED": "修復條件已變更，無法再核准執行或自動重複使用這版指令碼。"
+    },
     "alwaysAllowHint": "此主機再次發生同一問題時，可執行此確切版本的指令碼。授權會在首次確認復原後生效，且可撤銷。"
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "無待核準",
     "approveAndContinue": "核准和繼續",
     "reject": "拒絕",
-    "approvalContinuePrompt": "批准決定。 閱讀核定任務結果,繼續開展剩餘工作.",
     "archived": "已存檔",
     "rename": "重新命名( E)",
     "renameTitle": "重新命名對白",

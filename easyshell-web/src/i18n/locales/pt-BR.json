@@ -413,6 +413,11 @@
     "libraryScript": "Abrir script na biblioteca",
     "allowOnce": "Permitir uma vez",
     "alwaysAllow": "Permitir sempre",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "O risco deste reparo é alto demais para permitir a reutilização automática do script.",
+      "INDEPENDENT_CAUSE_REQUIRED": "A causa precisa de confirmação independente antes que o script possa ser reutilizado automaticamente.",
+      "SCOPE_CHANGED": "As condições do reparo mudaram. Não é mais possível aprovar a execução nem a reutilização automática deste script."
+    },
     "alwaysAllowHint": "Permite esta versão exata do script se o mesmo problema voltar a ocorrer neste host. A permissão entra em vigor após a primeira recuperação verificada e pode ser revogada."
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "Sem aprovações pendentes",
     "approveAndContinue": "Aprovar e continuar",
     "reject": "Rejeitar",
-    "approvalContinuePrompt": "A aprovação foi concedida. Leia o resultado da tarefa aprovada e continue o trabalho restante.",
     "archived": "Arquivado",
     "rename": "Renomear",
     "renameTitle": "Mudar o Nome da Conversa",

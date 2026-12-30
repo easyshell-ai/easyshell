@@ -2,6 +2,7 @@ import type { AiChatMessage } from '../../../types';
 import type { ChatQuestion } from '../../../api/questions';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import type { ApprovalRequest, PendingChatMessage } from './types';
+import { shellApprovalStatus } from './shellInvocations';
 
 /** Milliseconds for display and client clocks. Ordering also needs the fractional remainder. */
 export function parseChatTimestamp(value?: string | null): number {
@@ -114,17 +115,14 @@ function finiteTimestamp(value?: string | null): number | null {
 }
 
 export function approvalRequestFromHistory(item: ApprovalHistoryItem): ApprovalRequest | null {
-  const approvalStatus = (item.approvalStatus || '').toLowerCase();
-  const status = approvalStatus === 'approved' || approvalStatus === 'rejected' || approvalStatus === 'expired'
-    || approvalStatus === 'pending'
-    ? approvalStatus
-    : item.state === 'PENDING_CONFIRMATION' ? 'pending' : null;
+  const status = shellApprovalStatus(item.approvalStatus) ?? (item.state === 'PENDING_CONFIRMATION' ? 'pending' : null);
   // Tasks that never needed approval are not approval cards.
   if (!status) return null;
   return {
     taskId: item.taskId,
     description: item.name || item.taskId,
     source: item.source,
+    repairReuseBlock: item.repairReuseBlock,
     status,
     taskState: item.state || null,
     riskLevel: item.riskLevel ?? null,
@@ -162,6 +160,7 @@ export function mergeTimelineApprovals(
       status,
       canConfirm: status === 'pending' ? approval.canConfirm ?? existing?.canConfirm : false,
       source: approval.source ?? existing?.source,
+      repairReuseBlock: status === 'pending' ? approval.repairReuseBlock : existing?.repairReuseBlock,
       taskState: existing?.taskState ?? approval.taskState ?? null,
       riskLevel: approval.riskLevel ?? existing?.riskLevel ?? null,
       sessionId: approval.sessionId ?? existing?.sessionId ?? null,

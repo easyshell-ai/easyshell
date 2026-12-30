@@ -413,6 +413,11 @@
     "libraryScript": "Abrir script en la biblioteca",
     "allowOnce": "Permitir una vez",
     "alwaysAllow": "Permitir siempre",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "El riesgo de esta reparación es demasiado alto para permitir la reutilización automática del script.",
+      "INDEPENDENT_CAUSE_REQUIRED": "La causa debe confirmarse de forma independiente antes de reutilizar el script automáticamente.",
+      "SCOPE_CHANGED": "Las condiciones de reparación han cambiado. Ya no se puede aprobar la ejecución ni la reutilización automática de este script."
+    },
     "alwaysAllowHint": "Permite esta versión exacta del script si el mismo problema se repite en este host. El permiso entra en vigor tras la primera recuperación verificada y se puede revocar."
   },
   "ruleConditions": {
@@ -1286,7 +1291,6 @@
     "noPendingApprovals": "No hay aprobaciones pendientes",
     "approveAndContinue": "Aprobar y continuar",
     "reject": "Rechazo",
-    "approvalContinuePrompt": "Se concedió la aprobación. Lea el resultado de la tarea aprobado y continúe el trabajo restante.",
     "archived": "Archivado",
     "rename": "Rename",
     "renameTitle": "Renombrar conversación",

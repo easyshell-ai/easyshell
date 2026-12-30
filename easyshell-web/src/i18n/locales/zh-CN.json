@@ -413,6 +413,11 @@
     "libraryScript": "打开脚本库条目",
     "allowOnce": "允许一次",
     "alwaysAllow": "始终允许",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "此次修复风险过高，不能授权以后自动复用这版脚本。",
+      "INDEPENDENT_CAUSE_REQUIRED": "故障原因尚未得到独立确认，不能授权自动复用这版脚本。",
+      "SCOPE_CHANGED": "修复条件已变化，不能再批准执行或自动复用这版脚本。"
+    },
     "alwaysAllowHint": "以后这台主机再遇到同样的问题，可以直接运行这版脚本；首次确认修好后生效，随时可撤销。"
   },
   "ruleConditions": {
@@ -1369,7 +1374,6 @@
     "noPendingApprovals": "暂无待审批",
     "approveAndContinue": "批准并继续",
     "reject": "拒绝",
-    "approvalContinuePrompt": "审批已通过，请读取已批准任务的执行结果并继续完成剩余步骤。",
     "archived": "已归档",
     "rename": "重命名",
     "renameTitle": "重命名会话",

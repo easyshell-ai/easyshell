@@ -413,6 +413,11 @@
     "libraryScript": "Open library script",
     "allowOnce": "Allow once",
     "alwaysAllow": "Always allow",
+    "repairReuseBlock": {
+      "RISK_NOT_REUSABLE": "This repair is too risky to allow automatic reuse of this script.",
+      "INDEPENDENT_CAUSE_REQUIRED": "The cause needs independent confirmation before this script can be reused automatically.",
+      "SCOPE_CHANGED": "The repair conditions changed. This script can no longer be approved for execution or automatic reuse."
+    },
     "alwaysAllowHint": "Allow this exact script version when the same issue returns on this host. Permission takes effect after the first verified recovery and can be revoked."
   },
   "ruleConditions": {
@@ -1369,7 +1374,6 @@
     "noPendingApprovals": "No pending approvals",
     "approveAndContinue": "Approve and continue",
     "reject": "Reject",
-    "approvalContinuePrompt": "The approval was granted. Read the approved task result and continue the remaining work.",
     "archived": "Archived",
     "rename": "Rename",
     "renameTitle": "Rename conversation",

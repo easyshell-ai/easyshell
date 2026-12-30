@@ -1468,14 +1468,15 @@ it('creates a built-in monitoring rule without asking for a name or advanced set
 
 it('limits incident actions to approval decisions and requires review for eligible persistent authorization', async () => {
   vi.mocked(getTaskDetail).mockResolvedValue(ok({
-    confirmation: { targets: [{ agentId: 'host-5' }], scriptPreview: 'printf verified' },
+    task: { id: 'task-5' }, confirmation: { id: 'signed', status: 'pending', confirmable: true,
+      targets: [{ agentId: 'host-5' }], scriptPreview: 'printf verified' },
   }) as never);
   const onApprove = vi.fn();
   const onAlwaysApprove = vi.fn();
   const onReject = vi.fn();
   const props = { onApprove, onAlwaysApprove, onReject, loading: false };
   const approval = { taskId: 'task-5', description: 'Review proposed change', canConfirm: true, status: 'pending' as const,
-    sessionId: 'opaque-incident', opsSession: 'INCIDENT' as const };
+    sessionId: 'opaque-incident', opsSession: 'INCIDENT' as const, source: 'ai_ops', confirmationId: 'signed' };
   const view = render(<ApprovalCard {...props} approval={{ ...approval, eligible: false }} />);
   expect(screen.queryByRole('button', { name: 'aiOps.alwaysAllow' })).toBeNull();
   const actions = () => within(view.container.querySelector<HTMLElement>('.ops-chat-actions')!).getAllByRole('button')

@@ -87,7 +87,6 @@
 .ops-approval-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ops-approval-options p { margin: 0; font-size: 14px; color: var(--es-color-text-secondary); }
 .ops-approval-options .ant-checkbox-group { gap: 4px 12px; }
-.ops-risk-enabled { order: 1; color: var(--es-color-text-secondary); font-size: var(--es-font-size-sm); overflow-wrap: anywhere; }
 .ops-script-source .ant-form-item-control-input-content { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .ops-script-source .ops-raw pre { max-block-size: 240px; overflow: auto; }
 .ops-script-source .ant-select { width: 100%; }
@@ -115,8 +114,7 @@
 
 .ops-work-toolbar,
 .ops-record-actions,
-.ops-detail-actions,
-.ops-chat-actions {
+.ops-detail-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1076,7 +1074,6 @@
   .ops-incident-actions a.es-detail-action,
   .ops-list-toolbar .ant-input-affix-wrapper,
   .ops-report-toolbar .ant-input-affix-wrapper,
-  .ops-chat-actions .ant-btn,
   .ops-editor .ant-modal-footer .ant-btn {
     min-block-size: 44px;
   }
@@ -1126,10 +1123,6 @@
 
   .ops-editor .ant-modal-container {
     padding: 16px;
-  }
-
-  .ops-chat-actions > .ant-btn {
-    flex: 1 1 128px;
   }
 }
 

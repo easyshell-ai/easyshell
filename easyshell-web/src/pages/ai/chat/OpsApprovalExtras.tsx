@@ -1,11 +1,31 @@
-import { useContext, useState, type ReactNode } from 'react';
+import { useContext, useId, useState, type ReactNode } from 'react';
 import { Button, Modal, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { canReuseRepair, type RepairReuse, type RepairReuseBlock } from '../../../api/aiOps';
 import { ALL_AUTO_APPROVE_LEVELS } from '../../../hooks/useAutoApprovePolicy';
 import { OpsChatPolicy } from './opsChatPolicy';
 
+type Repair = RepairReuse & { source?: string | null };
+
+const reasons: Record<RepairReuseBlock, string> = {
+  RISK_NOT_REUSABLE: 'aiOps.repairReuseBlock.RISK_NOT_REUSABLE',
+  INDEPENDENT_CAUSE_REQUIRED: 'aiOps.repairReuseBlock.INDEPENDENT_CAUSE_REQUIRED',
+  SCOPE_CHANGED: 'aiOps.repairReuseBlock.SCOPE_CHANGED',
+};
+
+export function RepairReuseReason({ approval, pending = false }: { approval: Repair; pending?: boolean }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const block = approval.repairReuseBlock;
+  if (approval.source !== 'ai_ops' || !block || !Object.hasOwn(reasons, block)) return null;
+  return <>
+    {pending && <Button disabled aria-describedby={id}>{t('aiOps.alwaysAllow')}</Button>}
+    <div id={id} className="ops-reuse-reason">{t(reasons[block])}</div>
+  </>;
+}
+
 export default function OpsApprovalExtras({ reviewScript, onAlwaysApprove, loading, approval }: {
-  approval: { source?: string | null; sessionId?: string | null; riskLevel?: string | null; opsSession?: string | null };
+  approval: Repair & { sessionId?: string | null; riskLevel?: string | null; opsSession?: string | null };
   reviewScript: (onReady: (ready: boolean) => void) => ReactNode;
   onAlwaysApprove?: () => void;
   loading: boolean;
@@ -29,7 +49,8 @@ export default function OpsApprovalExtras({ reviewScript, onAlwaysApprove, loadi
       title={title} hint={t('aiOps.approvalScope')} loading={loading} disabled={disabled}
       reviewScript={reviewScript} confirm={grant} />;
   }
-  if (!onAlwaysApprove || script) return null;
+  if (!canReuseRepair(approval)) return <RepairReuseReason approval={approval} pending />;
+  if (!onAlwaysApprove) return null;
   return <Review title={t('aiOps.alwaysAllow')} hint={t('aiOps.alwaysAllowHint')} loading={loading}
     reviewScript={reviewScript} confirm={onAlwaysApprove} />;
 }
