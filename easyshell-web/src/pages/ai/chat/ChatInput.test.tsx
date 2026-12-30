@@ -1,7 +1,7 @@
 import { createRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ComponentRef } from 'react';
+import type { ComponentProps, ComponentRef, PropsWithChildren } from 'react';
 import { ConfigProvider, Input } from 'antd';
 import ChatInput from './ChatInput';
 import { referencePickerLabels } from './ReferencePicker';
@@ -10,6 +10,7 @@ import { getKnowledgeBases } from '../../../api/customKnowledge';
 import request, { getSessionEpoch } from '../../../api/request';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
 import { chatConnectorLabels } from '../../../i18n/chatConnectors';
+import libraryLabels from '../../../i18n/attachmentLibrary.json';
 import { SUPPORTED_LANGUAGES } from '../../../i18n/localeResources';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -31,21 +32,38 @@ const props = () => ({ provider: 'default', model: '', enableTools: true, inputV
   onEnableToolsChange: vi.fn(), onInputChange: vi.fn(), onSelectedTargetIdsChange: vi.fn(), onSend: vi.fn(),
   onStop: vi.fn(), onKeyDown: vi.fn(), onAddAttachments: vi.fn(), onRemoveAttachment: vi.fn() });
 
+const addContext = () => screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.composer.addContext' });
+const add = () => fireEvent.click(addContext());
+const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' });
+const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+const send = () => screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' });
+
+// jsdom does not complete the modal's CSS exit animation, which gates focus restoration.
+function NoMotion({ children }: PropsWithChildren) {
+  return <ConfigProvider theme={{ token: { motion: false } }}>{children}</ConfigProvider>;
+}
+
 async function openResourceSelect() {
-  const select = await screen.findByRole('combobox', { name: 'workspace.composer.selectResource' });
-  await waitFor(() => expect((select as HTMLInputElement).disabled).toBe(false));
+  const select = await screen.findByRole<HTMLInputElement>('combobox', { name: 'workspace.composer.selectResource' });
+  await waitFor(() => expect(select.disabled).toBe(false));
   fireEvent.mouseDown(select);
 }
 
-function renderDraft(callbacks: ReturnType<typeof props>) {
-  function Composer() {
-    const [value, setValue] = useState(callbacks.inputValue);
-    return <ChatInput {...callbacks} inputValue={value} onInputChange={next => {
-      setValue(next);
-      callbacks.onInputChange(next);
-    }} />;
-  }
-  return render(<Composer />);
+async function selectDirective(menu: string, label: string) {
+  add();
+  fireEvent.click(await screen.findByRole('menuitem', { name: `workspace.composer.${menu}` }));
+  await openResourceSelect();
+  fireEvent.click(await screen.findByText(label));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(document.activeElement).toBe(message()));
+}
+
+function ControlledDraft(props: ComponentProps<typeof ChatInput>) {
+  const [value, setValue] = useState(props.inputValue);
+  return <ChatInput {...props} inputValue={value} onInputChange={next => {
+    setValue(next);
+    props.onInputChange(next);
+  }} />;
 }
 
 describe('one-question external source', () => {
@@ -53,23 +71,18 @@ describe('one-question external source', () => {
   const source = { selection: 'docs_1:9007199254740993', name: 'Team docs', description: 'token=private-description', queryIds: ['502', 'ECONNRESET'] };
   const second = { selection: 'other:7', name: 'On call', queryIds: ['502', 'nginx'] };
   const term = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
-  const add = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-  const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' });
 
   function controlledSource() {
-    const callbacks = { ...props(), onConnectorChange: vi.fn() };
+    const callbacks = { ...props(), inputValue: 'Where is password=private-question?', onConnectorChange: vi.fn() };
     function Composer({ chatView = 1, locked = false }) {
       const [connectorId, setId] = useState<string>();
       const [connectorQueryIds, setQueryIds] = useState<readonly string[]>();
-      const [value, setValue] = useState('Where is password=private-question?');
-      return <ChatInput {...callbacks} inputValue={value} onInputChange={next => {
-        callbacks.onInputChange(next);
-        setValue(next);
-      }} chatView={chatView} resourceScopeLocked={locked} connectorId={connectorId} connectorQueryIds={connectorQueryIds} onConnectorChange={(id, ids) => {
-        callbacks.onConnectorChange(id, ids);
-        setId(id);
-        setQueryIds(ids);
-      }} />;
+      return <ControlledDraft {...callbacks} chatView={chatView} resourceScopeLocked={locked}
+        connectorId={connectorId} connectorQueryIds={connectorQueryIds} onConnectorChange={(id, ids) => {
+          callbacks.onConnectorChange(id, ids);
+          setId(id);
+          setQueryIds(ids);
+        }} />;
     }
     return { callbacks, Composer };
   }
@@ -77,8 +90,8 @@ describe('one-question external source', () => {
   it('uses the authenticated picker only on demand, confirms an opaque selection and never changes or submits the draft', async () => {
     const get = vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [source, { ...second, name: 'On call token=private-name' }] });
     const { callbacks, Composer } = controlledSource();
-    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
-    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+    const view = render(<Composer />, { wrapper: NoMotion });
+    const input = message();
     add();
     const choice = await screen.findByRole('menuitem', { name: labels.useSource });
     expect(get).not.toHaveBeenCalled();
@@ -117,12 +130,12 @@ describe('one-question external source', () => {
     fireEvent.change(input, { target: { value: '@knowledge:kb_team question' } });
     expect(within(view.container).getByText(labels.conflict)).toBeTruthy();
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(true);
+    expect(send().disabled).toBe(true);
     fireEvent.click(remove);
     expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined, undefined);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('question');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(false);
+    expect(send().disabled).toBe(false);
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
   });
@@ -133,8 +146,8 @@ describe('one-question external source', () => {
     if (mobile) vi.stubGlobal('innerWidth', 320);
     const get = vi.spyOn(request, 'get').mockImplementationOnce(() => new Promise(() => {}));
     const { callbacks, Composer } = controlledSource();
-    render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
-    const trigger = screen.getByRole('button', { name: 'workspace.composer.addContext' });
+    render(<Composer />, { wrapper: NoMotion });
+    const trigger = addContext();
     trigger.focus();
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole(mobile ? 'button' : 'menuitem', { name: labels.useSource }));
@@ -155,7 +168,7 @@ describe('one-question external source', () => {
     const { callbacks, Composer } = controlledSource();
     const view = render(<Composer locked />);
     async function choose(name: string, query: string) {
-      screen.getByRole('button', { name: 'workspace.composer.addContext' }).focus();
+      addContext().focus();
       add();
       fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
       expect(document.activeElement).toBe(screen.getByText(labels.sharing, { selector: 'p' }));
@@ -164,8 +177,7 @@ describe('one-question external source', () => {
       fireEvent.click(term(query));
       fireEvent.click(confirm());
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
-      await waitFor(() => expect(document.activeElement).toBe(input));
+      await waitFor(() => expect(document.activeElement).toBe(message()));
     }
     await choose(source.name, '502');
     await choose(second.name, 'nginx');
@@ -275,7 +287,7 @@ describe('one-question external source', () => {
       { inputValue: '', attachments: [{ key: 'pdf', name: 'report.pdf', status: 'ready' as const }] },
     ]) {
       view.rerender(<ChatInput {...callbacks} connectorId={source.selection} {...blocked} />);
-      const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+      const input = message();
       fireEvent.keyDown(input, { key: 'Enter' });
       fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, shiftKey: true });
       expect(screen.getByRole<HTMLButtonElement>('button', { name: /workspace\.(send|queue)Message/ }).disabled).toBe(true);
@@ -295,7 +307,6 @@ describe('one-question external source', () => {
 
 describe('read-only references', () => {
   const labels = referencePickerLabels('en-US');
-  const add = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
 
   it.each([false, true])('keeps the exact reference through question edits without changing host or tool scope (mobile: %s)', async mobile => {
     if (mobile) vi.stubGlobal('innerWidth', 375);
@@ -306,14 +317,9 @@ describe('read-only references', () => {
     const post = vi.spyOn(request, 'post').mockImplementation(async path => ({ code: 200, data: { items: [
       path === '/v1/knowledge/retrieve' ? { blockRef: value, source: 'LOCAL', title: label } : { ref: value, title: label },
     ] } }));
-    function Composer() {
-      const [value, setValue] = useState('review');
-      return <ChatInput {...callbacks} inputValue={value} extensionsAllowed={false}
-        resourceScopeLocked={mobile} executionMode={mobile ? 'PLAN' : 'BUILD'} enableTools={!mobile}
-        onInputChange={next => { callbacks.onInputChange(next); setValue(next); }} />;
-    }
-    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
-    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+    const view = render(<ControlledDraft {...callbacks} extensionsAllowed={false}
+      resourceScopeLocked={mobile} executionMode={mobile ? 'PLAN' : 'BUILD'} enableTools={!mobile} />, { wrapper: NoMotion });
+    const input = message();
     add();
     const role = mobile ? 'button' : 'menuitem';
     expect(post).not.toHaveBeenCalled();
@@ -336,7 +342,7 @@ describe('read-only references', () => {
     await waitFor(() => expect(document.activeElement).toBe(input));
     fireEvent.change(input, { target: { value: 'review tomorrow' } });
     expect(callbacks.onInputChange).toHaveBeenLastCalledWith(`${marker} review tomorrow`);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(false);
+    expect(send().disabled).toBe(false);
     add();
     for (const name of [chatConnectorLabels('en-US').useSource, 'workspace.composer.useSkill', 'workspace.composer.useMcp', 'workspace.composer.useKnowledge']) {
       const choice = await screen.findByRole(role, { name });
@@ -377,8 +383,8 @@ describe('read-only references', () => {
       { inputValue: `${block} review`, connectorId: 'external' },
     ]) {
       view.rerender(<ChatInput {...callbacks} {...invalid} />);
-      fireEvent.keyDown(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { key: 'Enter', metaKey: true });
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(true);
+      fireEvent.keyDown(message(), { key: 'Enter', metaKey: true });
+      expect(send().disabled).toBe(true);
     }
     expect(screen.getByRole('button', { name: `common.remove: ${labels.block}` })).toBeTruthy();
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
@@ -386,102 +392,110 @@ describe('read-only references', () => {
   });
 });
 
-describe('attachment composer', () => {
+describe('context menu', () => {
   it('groups attachment upload and MCP, Skill, and knowledge choices in the plus menu', async () => {
     const callbacks = props();
-    const view = render(<ChatInput {...callbacks} />);
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.upload' }));
+    render(<ChatInput {...callbacks} />);
+    add();
+    expect(await screen.findByRole('menuitem', { name: 'workspace.composer.useMcp' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useSkill' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useKnowledge' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'workspace.composer.upload' }));
     fireEvent.change(screen.getByLabelText('chat.attachments.add', { selector: 'input' }), {
       target: { files: [new File(['log'], 'server.log')] },
     });
     expect(callbacks.onAddAttachments).toHaveBeenCalledOnce();
-
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-    expect(await screen.findByRole('menuitem', { name: 'workspace.composer.useMcp' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useSkill' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useKnowledge' })).toBeTruthy();
-    view.unmount();
   });
 
-  it('uses a selected Skill directive in the current draft', async () => {
-    vi.mocked(getChatSkills).mockResolvedValue({ code: 200, data: [
-      { id: `ext_${'a'.repeat(40)}`, name: 'handoff' },
-    ], message: '' });
-    const callbacks = props();
-    const view = renderDraft(callbacks);
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useSkill' }));
-    await openResourceSelect();
-    fireEvent.click(await screen.findByText('handoff'));
-    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
-    expect(callbacks.onInputChange).toHaveBeenCalledWith(`@skill:ext_${'a'.repeat(40)} review`);
-    const composer = within(view.container);
-    expect(composer.getByText('handoff', { selector: '.ant-tag' })).toBeTruthy();
-    const input = composer.getByRole('textbox', { name: 'workspace.messageInput' }) as HTMLTextAreaElement;
-    expect(input.value).toBe('review');
-    fireEvent.change(input, { target: { value: 'review next shift' } });
-    expect(callbacks.onInputChange).toHaveBeenLastCalledWith(`@skill:ext_${'a'.repeat(40)} review next shift`);
-    fireEvent.click(composer.getByLabelText('common.remove: handoff'));
-    expect(callbacks.onInputChange).toHaveBeenLastCalledWith('review next shift');
-    expect(composer.queryByText('handoff')).toBeNull();
-  });
+  const id = `ext_${'a'.repeat(40)}`;
+  const skill = { id, name: 'handoff' };
+  const mcp = { id, name: 'Public catalog' };
+  const knowledge = { id: 'kb_team', scope: 'SHARED' as const, ownerUserId: null, name: 'Team handbook', description: null,
+    enabled: true, readonly: false, agentKeys: [], entryCount: 2, version: 1, createdAt: null, updatedAt: null };
 
-  it('adds only a chat-eligible MCP connection and preserves the tool preference', async () => {
-    const id = `ext_${'b'.repeat(40)}`;
-    vi.mocked(getChatMcpConnections).mockResolvedValue({ code: 200, data: [{ id, name: 'Public catalog' }], message: '' });
+  it.each([
+    ['useSkill', skill, `@skill:${id}`],
+    ['useMcp', mcp, `@mcp:${id}`],
+    ['useKnowledge', knowledge, '@knowledge:kb_team'],
+  ] as const)('keeps the selected %s directive through edits and removes it independently', async (menu, item, marker) => {
+    vi.mocked(getChatSkills).mockResolvedValue({ code: 200, data: [skill], message: '' });
+    vi.mocked(getChatMcpConnections).mockResolvedValue({ code: 200, data: [mcp], message: '' });
+    vi.mocked(getKnowledgeBases).mockResolvedValue({ code: 200, data: [knowledge], message: '' });
     const callbacks = props();
-    const view = renderDraft(callbacks);
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useMcp' }));
-    await openResourceSelect();
-    fireEvent.click(await screen.findByText('Public catalog'));
-    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+    const view = render(<ControlledDraft {...callbacks} />, { wrapper: NoMotion });
+    await selectDirective(menu, item.name);
     expect(callbacks.onEnableToolsChange).not.toHaveBeenCalled();
-    expect(callbacks.onInputChange).toHaveBeenCalledWith(`@mcp:${id} review`);
-    expect(within(view.container).getByText('Public catalog', { selector: '.ant-tag' })).toBeTruthy();
+    expect(callbacks.onInputChange).toHaveBeenCalledExactlyOnceWith(`${marker} review`);
+    const composer = within(view.container);
+    expect(composer.getByText(item.name, { selector: '.ant-tag' })).toBeTruthy();
+    expect(message().value).toBe('review');
+    fireEvent.change(message(), { target: { value: 'review next shift' } });
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith(`${marker} review next shift`);
+    fireEvent.click(composer.getByLabelText(`common.remove: ${item.name}`));
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith('review next shift');
+    expect(composer.queryByText(item.name)).toBeNull();
   });
 
-  it('adds a selected knowledge base and explicit search-by-id guidance', async () => {
-    vi.mocked(getKnowledgeBases).mockResolvedValue({ code: 200, data: [
-      { id: 'kb_team', scope: 'SHARED', ownerUserId: null, name: 'Team handbook', description: null,
-        enabled: true, readonly: false, agentKeys: [], entryCount: 2, version: 1, createdAt: null, updatedAt: null },
-    ], message: '' });
+  it('keeps equal extension IDs distinct and discards their display names on a chat switch', async () => {
+    vi.mocked(getChatSkills).mockResolvedValue({ code: 200, data: [skill], message: '' });
+    vi.mocked(getChatMcpConnections).mockResolvedValue({ code: 200, data: [mcp], message: '' });
     const callbacks = props();
-    const view = renderDraft(callbacks);
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useKnowledge' }));
-    await openResourceSelect();
-    fireEvent.click(await screen.findByText('Team handbook'));
-    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
-    expect(callbacks.onInputChange).toHaveBeenCalledWith('@knowledge:kb_team review');
-    expect(within(view.container).getByText('Team handbook', { selector: '.ant-tag' })).toBeTruthy();
+    const view = render(<ControlledDraft {...callbacks} chatView={1} />, { wrapper: NoMotion });
+    await selectDirective('useSkill', skill.name);
+    await selectDirective('useMcp', mcp.name);
+    const composer = within(view.container);
+    expect(composer.getByLabelText(`common.remove: ${skill.name}`)).toBeTruthy();
+    expect(composer.getByLabelText(`common.remove: ${mcp.name}`)).toBeTruthy();
+    view.rerender(<ControlledDraft {...callbacks} chatView={2} />);
+    expect(composer.getByLabelText('common.remove: workspace.composer.useSkill')).toBeTruthy();
+    expect(composer.getByLabelText('common.remove: workspace.composer.useMcp')).toBeTruthy();
+    expect(callbacks.onInputChange).toHaveBeenCalledTimes(2);
   });
+});
+
+describe('target scope', () => {
+  const targets = () => screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.chooseTargets' });
 
   it('keeps one host entry with a clear global or cluster default and a selected count', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} />);
-    expect(screen.getByRole('button', { name: 'workspace.chooseTargets' }).textContent).toContain('workspace.targetScope.global');
+    expect(targets().textContent).toContain('workspace.targetScope.global');
     view.rerender(<ChatInput {...callbacks} defaultTargetScope="cluster" />);
-    expect(screen.getByRole('button', { name: 'workspace.chooseTargets' }).textContent).toContain('workspace.targetScope.cluster');
+    expect(targets().textContent).toContain('workspace.targetScope.cluster');
     view.rerender(<ChatInput {...callbacks} selectedTargetIds={['host']} targetSelectionMode="selected" />);
-    expect(screen.getByRole('button', { name: 'workspace.chooseTargets' }).textContent).toContain('workspace.targetScope.selected');
+    expect(targets().textContent).toContain('workspace.targetScope.selected');
     expect(screen.queryByText(/workspace.targetScope.once|workspace.targetScope.session/)).toBeNull();
   });
   it('keeps the host selector mounted without flicker while session admission is loading', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} resourceScopeLocked resourceScopeLoading />);
-    const btn = screen.getByRole('button', { name: 'workspace.chooseTargets' }) as HTMLButtonElement;
+    const btn = targets();
     expect(btn.disabled).toBe(true);
     view.rerender(<ChatInput {...callbacks} resourceScopeLocked={false} resourceScopeLoading={false} />);
-    expect((screen.getByRole('button', { name: 'workspace.chooseTargets' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(targets()).toBe(btn);
+    expect(btn.disabled).toBe(false);
+  });
+  it.each([false, true])('closes an open chooser when the target is locked and never reopens it implicitly (mobile: %s)', async mobile => {
+    if (mobile) vi.stubGlobal('innerWidth', 375);
+    const callbacks = props();
+    const view = render(<ChatInput {...callbacks} />);
+    fireEvent.click(targets());
+    expect(await screen.findByRole('button', { name: 'workspace.targetScope.clear' })).toBeTruthy();
+    view.rerender(<ChatInput {...callbacks} resourceScopeLocked lockedTargetLabel="Incident target" />);
+    const locked = screen.getByRole<HTMLButtonElement>('button', { name: 'Incident target' });
+    expect(locked.disabled).toBe(true);
+    expect(locked.textContent).toBe('Incident target');
+    fireEvent.click(locked);
+    view.rerender(<ChatInput {...callbacks} />);
+    expect(targets().getAttribute('aria-expanded')).toBe('false');
+    expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
   });
   it('shows chat-only selection and exposes clear and default without a persistence switch', () => {
     const callbacks = props();
     const reset = vi.fn();
     render(<ChatInput {...callbacks} targetSelectionMode="explicit-empty" onResetTargetSelection={reset} />);
     expect(screen.getByText(/workspace.targetScope.explicit-empty/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.chooseTargets' }));
+    fireEvent.click(targets());
     fireEvent.click(screen.getByRole('button', { name: 'workspace.targetScope.clear' }));
     expect(callbacks.onSelectedTargetIdsChange).toHaveBeenCalledWith([]);
     fireEvent.click(screen.getByRole('button', { name: 'workspace.targetScope.reset' }));
@@ -507,7 +521,7 @@ describe('attachment composer', () => {
         onSelectedTargetIdsChange={next => { setIds(next); callbacks.onSelectedTargetIdsChange(next); }} />;
     }
     render(<Picker />);
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.chooseTargets' }));
+    fireEvent.click(targets());
     fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'chat.selectTargets' }));
     const toggle = (title: string) => fireEvent.click(screen.getByText(title, { selector: '.ant-select-tree-title' }));
     toggle('First');
@@ -517,11 +531,32 @@ describe('attachment composer', () => {
     toggle('Second');
     expect(callbacks.onSelectedTargetIdsChange).toHaveBeenLastCalledWith(['ungrouped']);
   });
+});
+
+describe('attachment composer', () => {
+  it.each([false, true])('reuses library files without uploading and restores draft focus (mobile: %s)', async mobile => {
+    if (mobile) vi.stubGlobal('innerWidth', 375);
+    const file = { id: 'stored', name: 'server.log', mediaType: 'text/plain', sizeBytes: 4,
+      createdAt: '2026-12-01T00:00:00Z', inUse: true };
+    vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: { items: [file], total: 1, totalBytes: 4, matches: 1 } });
+    const callbacks = { ...props(), onReuseAttachments: vi.fn() };
+    render(<ChatInput {...callbacks} />, { wrapper: NoMotion });
+    add();
+    fireEvent.click(await screen.findByRole(mobile ? 'button' : 'menuitem', { name: libraryLabels['en-US'].title }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: file.name }));
+    expect(send().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /common.add/ }));
+    expect(callbacks.onReuseAttachments).toHaveBeenCalledExactlyOnceWith([file]);
+    expect(callbacks.onAddAttachments).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(message()));
+    expect(send().disabled).toBe(false);
+  });
+
   it('accepts picker/drop files and exposes upload status/removal while preventing send and Enter', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} attachments={[{ key: 'pending', name: 'server.log', status: 'uploading' }]} />);
-    expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(send().disabled).toBe(true);
+    fireEvent.keyDown(message(), { key: 'Enter' });
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
     expect(screen.getByText('chat.attachments.uploading')).toBeTruthy();
     expect(screen.getByText('chat.attachments.taskRequired')).toBeTruthy();
@@ -536,10 +571,9 @@ describe('attachment composer', () => {
   it('blocks sending and explains why when AI is not ready', () => {
     const callbacks = props();
     render(<ChatInput {...callbacks} blocked blockedHint="Configure AI providers to start chatting" />);
-    const send = screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
-    expect(screen.getByRole('textbox').getAttribute('placeholder')).toBe('workspace.aiBlockedPlaceholder');
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(send().disabled).toBe(true);
+    expect(message().placeholder).toBe('workspace.aiBlockedPlaceholder');
+    fireEvent.keyDown(message(), { key: 'Enter' });
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
   });
@@ -548,9 +582,9 @@ describe('attachment composer', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} attachments={[{ key: 'bad', name: 'photo.png', status: 'failed', error: 'unsupported' }]} />);
     expect(screen.getByText('chat.attachments.unsupported')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(send().disabled).toBe(true);
     view.rerender(<ChatInput {...callbacks} inputValue="" />);
-    expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(send().disabled).toBe(true);
   });
 
   it('keeps a limited original sendable and requires a structured result for the image hint', () => {
@@ -563,7 +597,7 @@ describe('attachment composer', () => {
     } }]} />);
     expect(screen.getByRole('button', { name: attachment.name, description: 'chat.attachments.sizeLimit' })).toBeTruthy();
     expect(screen.queryByText('chat.attachments.imageModelHint')).toBeNull();
-    expect(screen.getByRole('button', { name: 'workspace.sendMessage' })).toMatchObject({ disabled: false });
+    expect(send().disabled).toBe(false);
     view.rerender(<ChatInput {...callbacks} attachments={[{ ...item, attachment: { ...attachment, parseStatus: 'IMAGE_READY' } }]} />);
     expect(screen.getByText('chat.attachments.unverified')).toBeTruthy();
     expect(screen.queryByText('chat.attachments.imageModelHint')).toBeNull();
@@ -578,7 +612,7 @@ describe('attachment composer', () => {
     const callbacks = props();
     render(<ChatInput {...callbacks} inputValue="" attachments={[{ key: 'pdf', name: 'report.pdf', status: 'ready' }]} />);
     expect(screen.getByText('chat.attachments.taskRequired')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(send().disabled).toBe(false);
   });
 });
 
@@ -693,7 +727,7 @@ describe('follow-up composer', () => {
   it('allows queue but blocks steer shortcuts and buttons without a verified run ID', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} isStreaming steerBlocked />);
-    const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+    const input = message();
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
     expect(callbacks.onKeyDown).not.toHaveBeenCalled();
@@ -705,7 +739,7 @@ describe('follow-up composer', () => {
   it('blocks IME confirmation, key repeats and clicks in flight but keeps the draft editable', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} isStreaming />);
-    const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+    const input = message();
     const button = screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.queueMessage' });
     fireEvent.compositionStart(input);
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
@@ -772,7 +806,7 @@ describe('execution mode composer', () => {
     expect(onExecutionModeChange).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('radio', { name: 'workspace.executionMode.BUILD' }));
     expect(onExecutionModeChange).toHaveBeenLastCalledWith('BUILD');
-    fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
+    fireEvent.click(send());
     expect(callbacks.onSend).toHaveBeenCalledOnce();
   });
 
