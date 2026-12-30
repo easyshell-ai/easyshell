@@ -51,6 +51,34 @@ it('recovers a code span in a header without double-escaping existing GFM escape
   expect(container.querySelector('pre code')?.textContent).toContain('a | `leave || intact`');
 });
 
+it('recovers a quoted table with an unescaped pipe in a header code span', () => {
+  const { container } = render(<MarkdownContent content={[
+    '> | Name | `a | b` |',
+    '> | --- | --- |',
+    '> | Check | OK |',
+  ].join('\n')} />);
+  expect(container.querySelector('blockquote th code')?.textContent).toBe('a | b');
+  expect(Array.from(container.querySelectorAll('blockquote td'), cell => cell.textContent)).toEqual(['Check', 'OK']);
+});
+
+it('keeps nested quote boundaries, link filtering and adjacent text when repairing a header', () => {
+  const { container } = render(<MarkdownContent hideImages content={[
+    'Before `x | y`',
+    '',
+    '> > | Name | `a || b` |',
+    '>> | :--- | ---: |',
+    '> > | `x | y` | [link](javascript:alert) ![img](https://example.org/tracker) |',
+    'After `c | d`',
+  ].join('\r\n')} />);
+  const table = container.querySelector('blockquote > blockquote table');
+  expect(table?.querySelector('th code')?.textContent).toBe('a || b');
+  expect(table?.querySelector('td code')?.textContent).toBe('x | y');
+  expect(table?.querySelector('a')?.getAttribute('href')).toBe('');
+  expect(container.querySelector('img')).toBeNull();
+  expect(Array.from(container.querySelectorAll('.markdown-container > p'), p => p.textContent))
+    .toEqual(['Before x | y', 'After c | d']);
+});
+
 it('preserves ordinary delimiters, escaped backticks, incomplete spans and nested tables', () => {
   const { container } = render(<MarkdownContent content={[
     '> | Name | Value |',

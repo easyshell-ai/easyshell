@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import type { PluggableList, Plugin } from 'unified';
 import type { Root } from 'mdast';
-import { visit } from 'unist-util-visit';
+import { visitParents } from 'unist-util-visit-parents';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { useTranslation } from 'react-i18next';
@@ -101,7 +101,7 @@ const tableCodePipes: Plugin<[], Root> = function () {
     const line = `x ${row}`;
     let result = '';
     let cursor = 0;
-    visit(this.parse(line) as Root, 'inlineCode', code => {
+    visitParents(this.parse(line) as Root, 'inlineCode', code => {
       const start = code.position?.start.offset;
       const end = code.position?.end.offset;
       if (start == null || end == null || !code.value.includes('|')) return;
@@ -117,22 +117,37 @@ const tableCodePipes: Plugin<[], Root> = function () {
     if (!source.includes('`') || !source.includes('|')) return;
     let result = '';
     let cursor = 0;
-    visit(tree, ['tableRow', 'paragraph'], node => {
+    visitParents(tree, ['tableRow', 'paragraph'], (node, parents) => {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start == null || end == null) return;
       const raw = source.slice(start, end);
       if (node.type === 'paragraph') {
         // A pipe in the header can prevent recognition of the entire table.
-        const delimiter = raw.split(/\r\n?|\n/, 2)[1];
-        if (!delimiter?.includes('|') || !/^[ \t:|-]+$/.test(delimiter)) return;
-      } else if (node.type === 'tableRow' && !node.children.some(cell =>
-        cell.children.some(child => child.type === 'text' && child.value.includes('`')))) return;
-      const fixed = node.type === 'tableRow' ? escapeRow(raw) : raw.replace(/[^\r\n]+/g, escapeRow);
-      if (fixed === raw) return;
-      if (node.type === 'paragraph' && (this.parse(fixed) as Root).children[0]?.type !== 'table') return;
-      result += source.slice(cursor, start) + fixed;
-      cursor = end;
+        const [header, delimiter] = raw.split(/\r\n?|\n/, 2);
+        if (!delimiter?.includes('|') || !/^[ \t>:|-]+$/.test(delimiter)) return;
+        const fixedHeader = escapeRow(header);
+        if (fixedHeader === header) return;
+
+        // Only the first line's quote markers are outside the paragraph range.
+        const depth = parents.filter(parent => parent.type === 'blockquote').length;
+        const candidate = '>'.repeat(depth) + fixedHeader + raw.slice(header.length);
+        let table = (this.parse(candidate) as Root).children[0];
+        while (table?.type === 'blockquote') table = table.children[0];
+        if (table?.type !== 'table' || table.position?.end.offset == null) return;
+
+        // Lazy continuation lines can fall outside the table after the header is fixed.
+        const tableEnd = end - (candidate.length - table.position.end.offset);
+        const body = source.slice(start + header.length, tableEnd);
+        result += source.slice(cursor, start) + fixedHeader + body.replace(/[^\r\n]+/g, escapeRow);
+        cursor = tableEnd;
+      } else if (node.type === 'tableRow' && node.children.some(cell =>
+        cell.children.some(child => child.type === 'text' && child.value.includes('`')))) {
+        const fixed = escapeRow(raw);
+        if (fixed === raw) return;
+        result += source.slice(cursor, start) + fixed;
+        cursor = end;
+      }
     });
     if (cursor) return this.parse(result + source.slice(cursor)) as Root;
   };
