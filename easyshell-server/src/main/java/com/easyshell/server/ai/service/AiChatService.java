@@ -12,7 +12,6 @@ import com.easyshell.server.ai.diagnostics.ChatReadTrace;
 import com.easyshell.server.ai.diagnostics.ChatReadTrace.Phase;
 import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.evidence.IncidentReviews;
-import com.easyshell.server.ai.knowledge.external.ConnectorService;
 import com.easyshell.server.ai.memory.SessionSummarizer;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
@@ -25,7 +24,6 @@ import com.easyshell.server.ai.model.vo.ChatTargetRef;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
 import com.easyshell.server.ai.orchestrator.ChatResourceSelection;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
-import com.easyshell.server.ai.orchestrator.ContinuationResume;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
@@ -60,6 +58,8 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import com.easyshell.server.ai.service.SubagentTerminalNotificationService.Notification;
+
+import static com.easyshell.server.ai.service.ChatRunPreparation.*;
 
 @Slf4j
 @Service
@@ -159,6 +159,10 @@ public class AiChatService {
             if (lifetime != null) return;
             if (id == null) finalized.completeExceptionally(failure);
             else settled.completeExceptionally(failure);
+        }
+
+        Flux<AgentEvent> protect(Flux<AgentEvent> source) {
+            return source.doOnNext(ChatMessageServerSegments::protectEvidence).doOnError(this::failBeforeStart);
         }
 
         void settle(Throwable error) {
@@ -294,7 +298,7 @@ public class AiChatService {
         if (request == null) throw new BusinessException(400, "Chat request required");
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
         sessionAccess.requireOrdinaryTurn(request.getSessionId());
-        var site = validateSiteSelection(request, false);
+        var site = validateDraft(request, ChatLaunch.Entry.ORDINARY);
         if (request.isSiteSubmission() && (request.getIncidentRef() != null || site.links().incidentRef() != null)) {
             liteUsers.requireActive(userId);
             // Only subscription may reserve a review session. An implicit follow-up may still use explicit hosts.
@@ -309,7 +313,7 @@ public class AiChatService {
             sessionWorkspaces.initializeRoot(new AiChatSession(), request.getWorkspaceClusterId(), userId);
         }
         var targets = requireTargetAccess(request.getTargetAgentIds(), userId);
-        attachments.resolveForChat(attachmentIds(request), normalizedSessionId(request.getSessionId()), userId);
+        attachments.resolveForChat(site.attachmentIds(), normalizedSessionId(request.getSessionId()), userId);
         if (admission.session() != null && continuations != null) {
             continuations.checkMessage(admission.session().getId(), userId, request.getCancelQuestion());
         }
@@ -439,9 +443,6 @@ public class AiChatService {
 
     private StartedRun startRun(AiChatRequest request, Long userId, String sourceIp,
                                 SubmissionBinding bindBeforeExecution, ChatLaunch launch, StreamAdmission stream) {
-        boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
-        var investigation = launch instanceof ChatLaunch.Investigation start ? start : null;
-        var generation = launch instanceof ChatLaunch.Generation start ? start.ref() : null;
         if (request.isRelayChat() && (launch != ChatLaunch.Entry.ORDINARY || bindBeforeExecution == null
                 || request.isSiteSubmission())) {
             throw new ChatAdmissionRejection(403, "Invalid relay submission");
@@ -449,91 +450,12 @@ public class AiChatService {
         if (request.getAutoApprove() != null && (launch != ChatLaunch.Entry.ORDINARY || bindBeforeExecution == null
                 || !request.isInteractiveChat() || request.isQueuedChat() || request.getIncidentRef() != null
                 || normalizedSessionId(request.getSessionId()) != null)) throw approvalRequiresSubmission();
-        if (investigation == null) sessionAccess.requireOrdinaryTurn(request.getSessionId());
+        if (!(launch instanceof ChatLaunch.Investigation)) sessionAccess.requireOrdinaryTurn(request.getSessionId());
         var prepared = prepareChatRun(request, userId, sourceIp, launch, stream);
-        var registered = prepared.owner();
-        var saved = new AtomicReference<AiChatMessage>();
-        Flux<AgentEvent> source = Flux.defer(() -> {
-                    if (investigation != null) {
-                        var scan = sessionAccess.requireInvestigationRun(investigation.scanId(),
-                                prepared.sessionId(), registered.id, userId);
-                        var turn = chatTurns.findByRun(registered.id);
-                        if (turn == null || !turn.id().equals(scan.getAiTurnId()) || !userId.equals(turn.userId())
-                                || !prepared.sessionId().equals(turn.sessionId()) || !"RUNNING".equals(turn.status())
-                                || !registered.id.equals(turn.activeRunId())) {
-                            throw new BusinessException(409, "SCAN_RUN_BINDING_CONFLICT");
-                        }
-                    }
-                    return prepared.source().apply(saved.get());
-                })
-                .doOnNext(ChatMessageServerSegments::protectEvidence)
-                .doOnError(registered::failBeforeStart);
         try {
-            // A scan may have reserved this transcript during preparation. Reject before even
-            // the run snapshot or submission association exists.
-            if (investigation == null) sessionAccess.requireOrdinaryTurn(prepared.sessionId());
-            var review = prepared.review();
-            boolean isolated = review != null || generation != null;
-            boolean ordinary = investigation == null && !isolated;
-            var reviewFrom = review == null || review.fromSessionId() == null ? null
-                    : new ReviewOrigin(review.fromSessionId(), review.ref());
-            var cancel = request.getCancelQuestion();
-            if (cancel != null && (!ordinary || !prepared.sessionId().equals(request.getSessionId()))) {
-                throw AiChatContinuationService.waitConflict();
-            }
-            if (ordinary && continuations != null && normalizedSessionId(request.getSessionId()) != null) {
-                continuations.checkMessage(prepared.sessionId(), userId, cancel);
-            }
-            var publish = new AtomicReference<Runnable>();
-            var snapshot = chatRuns.startAdmitted(prepared.sessionId(), source, registered.settled,
-                    () -> registered.lifetime, runId -> {
-                        Runnable bind = bindBeforeExecution == null ? null
-                                : () -> bindBeforeExecution.bind(runId, prepared.sessionId(), reviewFrom);
-                        if (ordinary && continuations != null) {
-                            // Operations owns the plan -> incident -> start -> session lock order.
-                            if (operationsStartup) bind.run();
-                            publish.set(continuations.admitMessage(prepared.sessionId(), userId, cancel, runId,
-                                    prepared.lifetime().getContinuationAuthorizationDigest(),
-                                    prepared.lifetime().getContinuationRuntimeDigest(), operationsStartup ? null : bind));
-                        } else {
-                            // A scan retry checks the new snapshot and associated submission against
-                            // the previous failed turn. Do not create the successor until it succeeds.
-                            if (investigation != null) {
-                                sessionAccess.lockInvestigationStart(investigation);
-                            }
-                            if (generation != null || review != null && review.session() == null) {
-                                // The follow-up turn uses JDBC, so flush its new root in this same transaction.
-                                if (generation != null && sessionRepository.existsById(prepared.sessionId())) {
-                                    throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
-                                }
-                                sessionRepository.saveAndFlush(newSession(prepared.sessionId(), userId,
-                                        prepared.lifetime().getProvider(), null, review == null ? null : review.ref()));
-                            }
-                            if (!isolated && bind != null) bind.run();
-                            var scan = investigation == null ? null : sessionAccess.requireInvestigationRun(
-                                    investigation.scanId(), prepared.sessionId(), runId, userId);
-                            if (investigation != null || generation != null || chatTurns != null) {
-                                var started = chatTurns.startFollowUp(prepared.sessionId(), prepared.userId(), runId);
-                                if (investigation != null) sessionAccess.bindInvestigationTurn(investigation, scan, started.id());
-                                publish.set(() -> chatTurns.publish(started));
-                            }
-                            if (isolated && bind != null) bind.run();
-                            if (generation != null) bindGeneration(prepared, runId);
-                        }
-                        // The first approval policy must exist before the first message. A report's
-                        // own binding already wrote its trusted history instead of a user message.
-                        if (prepared.input() != null) saved.set(writeInput(prepared, runId, launch));
-                    }, prepared.deliverySettings(), runId -> {
-                        registered.register(runId, null);
-                        if (publish.get() != null) publish.get().run();
-                        if (prepared.input() != null) workStates.touchUserMessage(prepared.sessionId(), userId);
-                        if (ordinary && bindBeforeExecution != null && launch == ChatLaunch.Entry.ORDINARY) {
-                            humanTurns.register(request, userId, prepared.sessionId(), runId, registered.finalized);
-                        }
-                    });
-            return new StartedRun(snapshot, registered);
+            return new RunAdmission(prepared, launch, request, bindBeforeExecution).start();
         } catch (RuntimeException | Error failure) {
-            registered.failBeforeStart(failure);
+            prepared.owner().failBeforeStart(failure);
             if (failure instanceof InputRejected) {
                 try {
                     auditLogService.logSync(userId, liteUsers.requireActive(userId).getUsername(), "AI_CHAT",
@@ -544,6 +466,123 @@ public class AiChatService {
                 }
             }
             throw failure;
+        }
+    }
+
+    /** One admission owns the transactional write and the post-commit handoff to subscription. */
+    private final class RunAdmission {
+        private final PreparedRun prepared;
+        private final ChatLaunch launch;
+        private final AiChatRequest request;
+        private final SubmissionBinding submission;
+        private final AiChatRequest.CancelQuestion cancel;
+        private final RegisteredRun registered;
+        private volatile AiChatMessage saved;
+        private volatile Runnable publish;
+
+        RunAdmission(PreparedRun prepared, ChatLaunch launch, AiChatRequest request, SubmissionBinding submission) {
+            this.prepared = prepared;
+            this.launch = launch;
+            this.request = request;
+            this.submission = submission;
+            this.cancel = request.getCancelQuestion();
+            this.registered = prepared.owner();
+        }
+
+        private boolean isolated() {
+            return prepared.review() != null || launch instanceof ChatLaunch.Generation;
+        }
+
+        private boolean ordinary() {
+            return !(launch instanceof ChatLaunch.Investigation) && !isolated();
+        }
+
+        StartedRun start() {
+            // A scan may have reserved this transcript during preparation.
+            if (!(launch instanceof ChatLaunch.Investigation)) sessionAccess.requireOrdinaryTurn(prepared.sessionId());
+            if (cancel != null && (!ordinary() || !prepared.sessionId().equals(request.getSessionId()))) {
+                throw AiChatContinuationService.waitConflict();
+            }
+            if (ordinary() && continuations != null && normalizedSessionId(request.getSessionId()) != null) {
+                continuations.checkMessage(prepared.sessionId(), prepared.userId(), cancel);
+            }
+            var source = registered.protect(Flux.defer(this::subscribe));
+            var snapshot = chatRuns.startAdmitted(prepared.sessionId(), source, registered.settled,
+                    () -> registered.lifetime, this::admit, prepared.deliverySettings(), this::afterAdmission);
+            return new StartedRun(snapshot, registered);
+        }
+
+        private Flux<AgentEvent> subscribe() {
+            if (launch instanceof ChatLaunch.Investigation investigation) {
+                var userId = prepared.userId();
+                var scan = sessionAccess.requireInvestigationRun(investigation.scanId(),
+                        prepared.sessionId(), registered.id, userId);
+                var turn = chatTurns.findByRun(registered.id);
+                if (turn == null || !turn.id().equals(scan.getAiTurnId()) || !userId.equals(turn.userId())
+                        || !prepared.sessionId().equals(turn.sessionId()) || !"RUNNING".equals(turn.status())
+                        || !registered.id.equals(turn.activeRunId())) {
+                    throw new BusinessException(409, "SCAN_RUN_BINDING_CONFLICT");
+                }
+            }
+            return prepared.source().apply(saved);
+        }
+
+        private void admit(String runId) {
+            var review = prepared.review();
+            var reviewFrom = review == null || review.fromSessionId() == null ? null
+                    : new ReviewOrigin(review.fromSessionId(), review.ref());
+            Runnable bind = submission == null ? null : () -> submission.bind(runId, prepared.sessionId(), reviewFrom);
+            if (ordinary() && continuations != null) {
+                // Operations owns the plan -> incident -> start -> session lock order.
+                boolean startup = launch == ChatLaunch.Entry.OPERATIONS;
+                if (startup) bind.run();
+                publish = continuations.admitMessage(prepared.sessionId(), prepared.userId(), cancel, runId,
+                        prepared.lifetime().getContinuationAuthorizationDigest(),
+                        prepared.lifetime().getContinuationRuntimeDigest(), startup ? null : bind);
+            } else {
+                admitFollowUp(runId, bind);
+            }
+            // Binding establishes approval policy first. Reports write trusted history in their own binding.
+            if (prepared.input() != null) saved = writeInput(prepared, runId, launch);
+        }
+
+        private void admitFollowUp(String runId, Runnable bind) {
+            var investigation = launch instanceof ChatLaunch.Investigation start ? start : null;
+            boolean generation = launch instanceof ChatLaunch.Generation;
+            var review = prepared.review();
+            var userId = prepared.userId();
+            // A scan retry checks the new snapshot and associated submission against
+            // the previous failed turn. Do not create the successor until it succeeds.
+            if (investigation != null) {
+                sessionAccess.lockInvestigationStart(investigation);
+            }
+            if (generation || review != null && review.session() == null) {
+                // The follow-up turn uses JDBC, so flush its new root in this same transaction.
+                if (generation && sessionRepository.existsById(prepared.sessionId())) {
+                    throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
+                }
+                sessionRepository.saveAndFlush(newSession(prepared.sessionId(), userId,
+                        prepared.lifetime().getProvider(), null, review == null ? null : review.ref()));
+            }
+            if (!isolated() && bind != null) bind.run();
+            var scan = investigation == null ? null : sessionAccess.requireInvestigationRun(
+                    investigation.scanId(), prepared.sessionId(), runId, userId);
+            if (investigation != null || generation || chatTurns != null) {
+                var started = chatTurns.startFollowUp(prepared.sessionId(), prepared.userId(), runId);
+                if (investigation != null) sessionAccess.bindInvestigationTurn(investigation, scan, started.id());
+                publish = () -> chatTurns.publish(started);
+            }
+            if (isolated() && bind != null) bind.run();
+            if (generation) bindGeneration(prepared, runId);
+        }
+
+        private void afterAdmission(String runId) {
+            registered.register(runId, null);
+            if (publish != null) publish.run();
+            if (prepared.input() != null) workStates.touchUserMessage(prepared.sessionId(), prepared.userId());
+            if (ordinary() && submission != null && launch == ChatLaunch.Entry.ORDINARY) {
+                humanTurns.register(request, prepared.userId(), prepared.sessionId(), runId, registered.finalized);
+            }
         }
     }
 
@@ -710,8 +749,6 @@ public class AiChatService {
     private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp,
             RegisteredRun registered, ChatLaunch launch, StreamAdmission stream) {
         boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
-        var report = launch instanceof ChatLaunch.Report delivery ? delivery.notification() : null;
-        boolean taskStart = operationsStartup || launch instanceof ChatLaunch.Investigation;
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
         var orchRequest = new OrchestratorRequest();
         if (launch instanceof ChatLaunch.DraftReceipt receipt) {
@@ -720,14 +757,11 @@ public class AiChatService {
         if (launch instanceof ChatLaunch.Generation generation) {
             return prepareGeneration(request, generation, sourceIp, orchRequest, registered);
         }
-        ChatAdmission admission;
-        Map<String, Long> admittedTargets;
-        boolean configurationFollowUp;
+        ChatRunPreparation site;
         IncidentReviews.Admission incident;
-        SiteInput site;
-        List<String> attachmentIds = attachmentIds(request);
+        StreamAdmission admitted;
         try {
-            site = validateSiteSelection(request, taskStart);
+            site = validateDraft(request, launch);
             if (operationsStartup) site.links().requireUnboundStart(userId);
             if (launch instanceof ChatLaunch.Investigation start) site.links().requireInvestigation(start);
             if (!operationsStartup && request.isSiteSubmission()) {
@@ -735,122 +769,107 @@ public class AiChatService {
             }
             incident = !operationsStartup && request.isSiteSubmission()
                     ? incidentReviews.reserve(request, userId, registered.finalized, site.links()) : null;
-        } catch (BusinessException rejection) {
-            if (rejection.getCode() < 400 || rejection.getCode() >= 500) throw rejection;
-            throw new ChatAdmissionRejection(rejection.getCode(), rejection.getMessage());
-        }
-        String filteredMessage = site.filtered();
-        if (incident != null && incident.reviewOnly()) {
-            return prepareReview(request, filteredMessage, incident, userId, sourceIp, orchRequest, registered);
-        }
-        try {
-            admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
-                    request.getTargetAgentIds(), userId, sourceIp);
-            if (operationsStartup && (admission.session() == null || admission.session().getResourceAgentId() != null
-                    || admission.session().getWorkspaceClusterId() != null || request.getTargetAgentIds() != null
-                    || request.getWorkspaceClusterId() != null || !attachmentIds.isEmpty())) {
-                throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
-            }
-            if (admission.session() != null && admission.session().getReviewIncidentRef() != null) {
-                throw new ChatAdmissionRejection(403, "Interactive review required");
-            }
-            configurationFollowUp = !operationsStartup && site.links().configuration();
-            if (admission.session() != null) {
-                sessionWorkspaces.requireCompatible(admission.session(), request.getWorkspaceClusterId(), userId);
-                // Leave the session lease available for the worker when it has yet to start.
-                if (configurationFollowUp && (chatTurns == null || chatTurns.current(admission.session().getId()) == null)) {
-                    throw new BusinessException(409, "The operations configuration has not started yet");
-                }
-            }
-            attachments.resolveForChat(attachmentIds, normalizedSessionId(request.getSessionId()), userId);
-            admittedTargets = requireTargetAccess(request.getTargetAgentIds(), userId);
-            if (stream != null && !Objects.equals(stream.targets(), admittedTargets)) {
-                throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
+            if (incident != null && incident.reviewOnly()) {
+                admitted = null;
+            } else {
+                admitted = admitScope(site, userId, sourceIp, stream);
             }
         } catch (BusinessException rejection) {
             if (rejection.getCode() < 400 || rejection.getCode() >= 500) throw rejection;
             // These checks precede any session write, cancellation or dispatch.
             throw new ChatAdmissionRejection(rejection.getCode(), rejection.getMessage());
         }
-        String originalMessage = request.getMessage();
-        var selection = taskStart ? ChatResourceSelection.literal(filteredMessage) : ChatResourceSelection.parse(filteredMessage);
-        if (selection.selected() && selection.query().isBlank()) {
-            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(400, "Enter a message to use the selected resources");
+        if (admitted == null) {
+            return prepareReview(request, site.filtered(), incident, userId, sourceIp, orchRequest, registered);
         }
-        boolean extensionSelection = selection.skillId() != null || selection.mcpId() != null;
-        if (extensionSelection && (!(admission instanceof ChatAdmission.GlobalChat)
-                || executionMode(request) != ChatExecutionMode.BUILD && (selection.skillId() != null || !request.isSiteSubmission())
-                || request.getTargetAgentIds() != null
-                || request.getWorkspaceClusterId() != null
-                || (admission.session() != null && admission.session().getWorkspaceClusterId() != null))) {
-            throw new ChatAdmissionRejection(403, "Extension selection unavailable for this scope or mode");
-        }
-        if (Boolean.FALSE.equals(request.getEnableTools()) && (selection.mcpId() != null || selection.knowledgeId() != null)) {
-            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(403, "Enable chat tools to use the selected MCP connection or knowledge base");
-        }
-        applySiteSelection(orchRequest, request, taskStart);
-        orchRequest.setInvestigationRetry(launch instanceof ChatLaunch.Investigation start && start.failedRunId() != null);
-        orchRequest.setRelayChat(request.isRelayChat() && ChatSessionLinks.NONE.equals(site.links())
-                && !Boolean.FALSE.equals(request.getEnableTools()));
-        if (admission instanceof ChatAdmission.BoundChat bound) {
-            reserveChatRun(bound.session().getId(), registered.finalized, configurationFollowUp, report);
-            UserInput input = report == null ? new UserInput(originalMessage, attachmentIds,
-                    capturedTargetRefs(bound.context()), executionMode(request), site.links(),
-                    runId -> {
-                        site.links().requireCurrent(jdbc, bound.session().getId());
-                        sessionAccess.requireBoundAdmission(bound, userId, sourceIp);
-                    }) : null;
-            return new PreparedRun(bound.session().getId(), userId, input,
-                    boundChatSource(request, bound, userId, sourceIp, filteredMessage, orchRequest, registered, report, site.links()),
-                    orchRequest, registered, deliverySettings(request, bound.session(), bound.context()), null);
-        }
-        AiChatSession existingSession = admission.session();
-
-        final String sid;
-        AiChatSession session;
-
-        if (request.getSessionId() == null || request.getSessionId().isBlank()) {
-            session = sessionRepository.save(newSession(newSessionId(), userId, request.getProvider(),
-                    request.getWorkspaceClusterId(), null));
-            sid = session.getId();
-        } else {
-            sid = request.getSessionId();
-            session = existingSession;
-        }
-
-        if (incident == null) reserveChatRun(sid, registered.finalized, configurationFollowUp, report);
-        String providerKey = request.getProvider() != null ? request.getProvider() : session.getProvider();
-        boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
-
-        final WorkspaceTargetResolver.Capture workspaceCapture =
-                workspaceTargets.capture(session, request.getTargetAgentIds(), userId, sourceIp);
-        if (admittedTargets != null) requireExactSelection(workspaceCapture, admittedTargets);
-
-        orchRequest.setExecutionMode(executionMode(request));
-        orchRequest.setSessionId(sid);
-        orchRequest.setUserMessage(report == null ? filteredMessage : "");
+        site.requireScope(admitted.context());
         orchRequest.setUserId(userId);
         orchRequest.setSourceIp(sourceIp);
-        orchRequest.setProvider(providerKey);
-        orchRequest.setModel(request.getModel());
-        orchRequest.setReasoningEffort(request.getReasoningEffort());
-        orchRequest.setAgentKey(request.getAgentKey());
-        orchRequest.setEnableTools(enableTools);
-        orchRequest.setInteractiveChat(request.isInteractiveChat() && session.getParentSessionId() == null
-                && session.getWorkspaceClusterId() == null && session.getResourceAgentId() == null
-                && workspaceCapture == null && request.getTargetAgentIds() == null);
-        orchRequest.setInteractiveHostInventory(request.isInteractiveChat() && workspaceCapture != null
-                && isSingleHostInventorySession(session, workspaceCapture.context()));
-        if (workspaceCapture != null) {
-            orchRequest.setToolContext(workspaceCapture.context().withExecutionMode(executionMode(request)));
-            orchRequest.setEnableTools(enableTools && (workspaceCapture.hasHosts() || orchRequest.isSiteInteractive()
-                    || orchRequest.isRelayChat()));
+        if (admitted.context() instanceof ChatAdmission.BoundChat bound) {
+            return prepareBound(site, bound, orchRequest, registered);
         }
+        return prepareGlobal(site, admitted, incident, orchRequest, registered);
+    }
 
+    private ChatRunPreparation validateDraft(AiChatRequest request, ChatLaunch launch) {
+        return ChatRunPreparation.validate(request, launch, continuations != null, sensitiveDataFilter, jdbc);
+    }
+
+    private StreamAdmission admitScope(ChatRunPreparation site, Long userId, String sourceIp, StreamAdmission stream) {
+        var request = site.request();
+        var admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
+                request.getTargetAgentIds(), userId, sourceIp);
+        if (site.launch() == ChatLaunch.Entry.OPERATIONS && (admission.session() == null || admission.session().getResourceAgentId() != null
+                || admission.session().getWorkspaceClusterId() != null || request.getTargetAgentIds() != null
+                || request.getWorkspaceClusterId() != null || !site.attachmentIds().isEmpty())) {
+            throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
+        }
+        if (admission.session() != null && admission.session().getReviewIncidentRef() != null) {
+            throw new ChatAdmissionRejection(403, "Interactive review required");
+        }
+        if (admission.session() != null) {
+            sessionWorkspaces.requireCompatible(admission.session(), request.getWorkspaceClusterId(), userId);
+            // Leave the session lease available for the worker when it has yet to start.
+            if (site.configurationFollowUp() && (chatTurns == null || chatTurns.current(admission.session().getId()) == null)) {
+                throw new BusinessException(409, "The operations configuration has not started yet");
+            }
+        }
+        attachments.resolveForChat(site.attachmentIds(), normalizedSessionId(request.getSessionId()), userId);
+        var admittedTargets = requireTargetAccess(request.getTargetAgentIds(), userId);
+        if (stream != null && !Objects.equals(stream.targets(), admittedTargets)) {
+            throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
+        }
+        return new StreamAdmission(admission, admittedTargets);
+    }
+
+    private PreparedRun prepareBound(ChatRunPreparation site, ChatAdmission.BoundChat bound,
+                                     OrchestratorRequest turn, RegisteredRun registered) {
+        String sid = bound.session().getId();
+        Long userId = turn.getUserId();
+        String sourceIp = turn.getSourceIp();
+        reserveChatRun(sid, registered.finalized, site);
+        site.populate(turn, bound.session());
+        UserInput input = site.report() ? null : new UserInput(site.request().getMessage(), site.attachmentIds(),
+                capturedTargetRefs(bound.context()), turn.getExecutionMode(), site.links(), runId -> {
+                    site.links().requireCurrent(jdbc, sid);
+                    sessionAccess.requireBoundAdmission(bound, userId, sourceIp);
+                });
+        Function<AiChatMessage, Flux<AgentEvent>> source = saved -> {
+            site.links().requireCurrent(jdbc, sid);
+            sessionAccess.revalidateChatContext(bound, userId, sourceIp);
+            String username = liteUsers.requireActive(userId).getUsername();
+            return executeRegistered(registered, turn, username, () -> {
+                var current = (ChatAdmission.BoundChat) sessionAccess.revalidateChatContext(bound, userId, sourceIp);
+                turn.setToolContext(current.context().withExecutionMode(turn.getExecutionMode()).withLinks(site.links()));
+                loadHistory(turn, HistoryScope.BOUND);
+                if (!site.report()) humanTurns.bind(turn, saved, registered.finalized);
+                return processChat(turn, true);
+            });
+        };
+        return new PreparedRun(sid, userId, input, source, turn, registered,
+                deliverySettings(site.request(), bound.session(), bound.context()), null);
+    }
+
+    private PreparedRun prepareGlobal(ChatRunPreparation site, StreamAdmission admitted, IncidentReviews.Admission incident,
+                                      OrchestratorRequest orchRequest, RegisteredRun registered) {
+        var request = site.request();
+        Long userId = orchRequest.getUserId();
+        String sourceIp = orchRequest.getSourceIp();
+        boolean operationsStartup = site.launch() == ChatLaunch.Entry.OPERATIONS;
+        var existingSession = admitted.context().session();
+        var session = normalizedSessionId(request.getSessionId()) == null
+                ? sessionRepository.save(newSession(newSessionId(), userId, request.getProvider(), request.getWorkspaceClusterId(), null))
+                : existingSession;
+        String sid = session.getId();
+        if (incident == null) reserveChatRun(sid, registered.finalized, site);
+        var workspaceCapture = workspaceTargets.capture(session, request.getTargetAgentIds(), userId, sourceIp);
+        site.populate(orchRequest, session);
+        boolean enableTools = orchRequest.isEnableTools();
+        site.applyWorkspace(orchRequest, session, workspaceCapture, admitted.targets());
         String username = liteUsers.requireActive(userId).getUsername();
         Long workspaceClusterId = session.getWorkspaceClusterId();
         var subscriptionAdmission = new ChatAdmission.GlobalChat(session);
-        UserInput input = report == null ? new UserInput(originalMessage, attachmentIds,
+        UserInput input = site.report() ? null : new UserInput(request.getMessage(), site.attachmentIds(),
                 capturedTargetRefs(workspaceCapture == null ? null : workspaceCapture.context()),
                 orchRequest.getExecutionMode(), site.links(), runId -> {
                     if (operationsStartup) site.links().requireStarted(jdbc, sid, userId, runId, true);
@@ -862,7 +881,7 @@ public class AiChatService {
                     }
                     if (incident != null) incidentReviews.requireBinding(current, userId, incident.ref());
                     if (workspaceCapture != null) workspaceTargets.revalidateInCurrentTransaction(current, workspaceCapture);
-                }) : null;
+                });
         Function<AiChatMessage, Flux<AgentEvent>> source = saved -> {
             var links = operationsStartup ? site.links().requireStarted(jdbc, sid, userId, registered.id, false)
                     : site.links().requireCurrent(jdbc, sid);
@@ -884,91 +903,26 @@ public class AiChatService {
                     subscriptionRequest.getHistory().add(0, new SystemMessage(
                             com.easyshell.server.ai.chat.BuiltinPrompt.EMPTY_TARGETS.content()));
                 }
-                if (report == null) humanTurns.bind(subscriptionRequest, saved, registered.finalized);
+                if (!site.report()) humanTurns.bind(subscriptionRequest, saved, registered.finalized);
                 if (existingSession == null) triggerPreviousSessionSummarization(userId, sid);
-                return Flux.defer(() -> orchestratorEngine.process(subscriptionRequest, subscriptionRequest.getRun()))
-                        .onErrorResume(error -> {
-                            subscriptionRequest.getRun().fail();
-                            log.error("AI_CHAT_STREAM_FAILED session={} exceptionClass={}", sid, error.getClass().getName());
-                            return Flux.just(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
-                        });
+                return processChat(subscriptionRequest, false);
             });
         };
         return new PreparedRun(sid, userId, input, source, orchRequest, registered,
                 deliverySettings(request, session, orchRequest.getToolContext()), incident);
     }
 
-    // Malformed legacy directives are plain text to ChatResourceSelection, but never an external query.
-    private static final java.util.regex.Pattern RESOURCE_DIRECTIVE =
-            java.util.regex.Pattern.compile("@(?:skill|mcp|knowledge|record|block):");
-
-    private record SiteInput(String filtered, ChatSessionLinks links) {}
-
-    /** Reject incompatible drafts before an incident reservation, attachment lookup or session mutation. */
-    private SiteInput validateSiteSelection(AiChatRequest request, boolean startup) {
-        if (Boolean.TRUE.equals(request.getPlanConfirmed())) throw new ChatAdmissionRejection(409, "CHAT_PLAN_RETIRED");
-        if (request.getDeliveryKey() != null) throw new ChatAdmissionRejection(400, "Queue delivery key not valid for runs");
-        if (request.getExpectedRunId() != null) throw new ChatAdmissionRejection(400, "expectedRunId requires a steer");
-        if (request.getCancelQuestion() != null && (continuations == null || startup
-                || normalizedSessionId(request.getSessionId()) == null || request.getIncidentRef() != null)) {
-            throw AiChatContinuationService.waitConflict();
-        }
-        if (request.getAutoApprove() != null) AiAutoApproveService.validate(request.getAutoApprove(), true);
-        String zone = request.getViewerZone();
-        if (!startup && request.isSiteSubmission() && zone != null && !zone.isBlank()) {
-            com.easyshell.server.common.time.ScheduleCalendar.region(zone);
-        }
-        var selection = startup ? ChatResourceSelection.literal(request.getMessage()) : ChatResourceSelection.parse(request.getMessage());
-        if (selection.invalidReference()) throw new ChatAdmissionRejection(400, "INVALID_CHAT_REFERENCE");
-        String connector = request.getConnectorId();
-        if ((selection.referenceSelected() || request.getIncidentRef() != null || connector != null)
-                && (startup || !request.isSiteSubmission())) {
-            throw new ChatAdmissionRejection(403, "Interactive selection required");
-        }
-        if (selection.referenceSelected()) {
-            if (Boolean.FALSE.equals(request.getEnableTools())) {
-                throw new ChatAdmissionRejection(403, "Enable chat tools to use a reference");
-            }
-            if (selection.query().isBlank() || connector != null || request.getIncidentRef() != null
-                    || !attachmentIds(request).isEmpty()) {
-                throw new ChatAdmissionRejection(400, "INVALID_CHAT_REFERENCE");
-            }
-        }
-        if (connector != null && (!ConnectorService.validSelection(connector)
-                || Boolean.FALSE.equals(request.getEnableTools())
-                || !attachmentIds(request).isEmpty()
-                || selection.selected() || selection.query().isBlank()
-                || RESOURCE_DIRECTIVE.matcher(selection.query().stripLeading()).lookingAt()
-                || request.getIncidentRef() != null)) {
-            throw new ChatAdmissionRejection(400, "Invalid knowledge source selection");
-        }
-        String filtered = sensitiveDataFilter.filter(request.getMessage());
-        if (selection.referenceSelected()) {
-            // Redaction must never turn a read-only draft into an ordinary Build instruction.
-            var effective = ChatResourceSelection.parse(filtered);
-            if (effective.invalidReference() || effective.query().isBlank()
-                    || !Objects.equals(selection.recordRef(), effective.recordRef())
-                    || !Objects.equals(selection.blockRef(), effective.blockRef())) {
-                throw new ChatAdmissionRejection(400, "INVALID_CHAT_REFERENCE");
-            }
-        }
-        var links = ChatSessionLinks.read(jdbc, request.getSessionId());
-        if (links.generation() != null) throw new ChatAdmissionRejection(409, "FINDING_GENERATION_PROTECTED");
-        if (request.getCancelQuestion() != null && !links.equals(ChatSessionLinks.NONE)) {
-            throw AiChatContinuationService.waitConflict();
-        }
-        if (links.incidentRef() != null) {
-            if (!startup && !request.isSiteSubmission()) throw new ChatAdmissionRejection(403, "Interactive review required");
-            if (connector != null) throw new ChatAdmissionRejection(400, "Invalid knowledge source selection");
-        }
-        return new SiteInput(filtered, links);
-    }
-
-    private static void applySiteSelection(OrchestratorRequest target, AiChatRequest request, boolean startup) {
-        if (startup || !request.isSiteSubmission()) return;
-        target.setSiteInteractive(true);
-        target.setViewerZone(request.getViewerZone());
-        target.setConnectorId(request.getConnectorId());
+    private Flux<AgentEvent> processChat(OrchestratorRequest turn, boolean bound) {
+        var events = Flux.defer(() -> orchestratorEngine.process(turn, turn.getRun()));
+        if (bound) events = events.doOnNext(event -> {
+            if (event.getType() == AgentEvent.Type.ERROR) turn.getRun().fail();
+        });
+        return events.onErrorResume(error -> {
+            turn.getRun().fail();
+            if (!bound) log.error("AI_CHAT_STREAM_FAILED session={} exceptionClass={}",
+                    turn.getSessionId(), error.getClass().getName());
+            return Flux.just(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
+        });
     }
 
     private PreparedRun prepareDraftReceipt(ChatLaunch.DraftReceipt receipt, OrchestratorRequest turn,
@@ -1039,7 +993,7 @@ public class AiChatService {
                                       RegisteredRun registered) {
         var selection = ChatResourceSelection.parse(filtered);
         if (selection.query().isBlank() || selection.mcpId() != null || selection.skillId() != null
-                || request.getConnectorId() != null || !attachmentIds(request).isEmpty()
+                || request.getConnectorId() != null || request.getAttachmentIds() != null && !request.getAttachmentIds().isEmpty()
                 || Boolean.FALSE.equals(request.getEnableTools()) && selection.knowledgeId() != null) {
             throw new ChatAdmissionRejection(400, "Incident review requires a question and local references only");
         }
@@ -1097,18 +1051,17 @@ public class AiChatService {
         private ReportDeferred() { super(409, "Parent session is busy"); }
     }
 
-    private void reserveChatRun(String sessionId, java.util.concurrent.CompletableFuture<Void> finalized,
-                                boolean configurationFollowUp, Notification report) {
+    private void reserveChatRun(String sessionId, CompletableFuture<Void> finalized, ChatRunPreparation site) {
         try {
             sessionMutationLease.reserveUntilFinalized(sessionId, finalized);
         } catch (BusinessException busy) {
-            if (report != null && busy.getCode() == 409) throw new ReportDeferred();
-            if (configurationFollowUp && busy.getCode() == 409) {
+            if (site.report() && busy.getCode() == 409) throw new ReportDeferred();
+            if (site.configurationFollowUp() && busy.getCode() == 409) {
                 throw new ChatAdmissionRejection(409, busy.getMessage());
             }
             throw busy;
         }
-        if (!configurationFollowUp) return;
+        if (!site.configurationFollowUp()) return;
 
         // The worker and continuation runner share this lease. Check the owning initial turn before
         // registering a run or cancelling a wait, including while a suspended attempt is finalizing
@@ -1125,29 +1078,6 @@ public class AiChatService {
         }
     }
 
-    private static List<String> deliveryTargets(AiChatSession session, AiToolContext context) {
-        // Resource chats require their binding alone. A workspace instead inherits exactly the
-        // captured members, including zero, so a queued steer cannot pick up later additions.
-        if (session.getResourceAgentId() != null || context == null || context.scope() instanceof AiToolContext.Global) {
-            return null;
-        }
-        return ResourceScopes.selectedHosts(context.scope()).stream().map(host -> host.hostId()).toList();
-    }
-
-    private static AiChatRuns.DeliverySettings deliverySettings(AiChatRequest request,
-            AiChatSession session, AiToolContext context) {
-        String provider = request.getProvider() != null && !request.getProvider().isBlank()
-                ? request.getProvider() : session.getProvider();
-        return new AiChatRuns.DeliverySettings(provider, request.getModel(),
-                deliveryTargets(session, context),
-                executionMode(request).name(), request.getAgentKey(), request.getEnableTools());
-    }
-
-    private static AiChatRuns.DeliverySettings deliverySettings(OrchestratorRequest request, List<String> targets) {
-        return new AiChatRuns.DeliverySettings(request.getProvider(), request.getModel(),
-                targets, request.getExecutionMode() == null ? null : request.getExecutionMode().name(),
-                request.getAgentKey(), request.isEnableTools());
-    }
 
     /**
      * Starts one new run for a claimed READY continuation. Revalidation happens before any run
@@ -1176,113 +1106,22 @@ public class AiChatService {
             return null;
         }
         sessionAccess.requireContinuation(row.sessionId(), row.userId(), row.suspendedRunId());
-        boolean delegated = "SUBAGENT".equals(row.loopKind());
-        OrchestratorRequest request;
-        AiChatRuns.DeliverySettings settings;
         InvestigationHandoff.Binding binding = null;
-        String username;
+        ResumeAdmission admission;
         try {
             ContinuationPayload payload = continuations.payload(row);
             var saved = payload.turnState();
             binding = InvestigationHandoff.resolve(jdbc, row, saved == null ? null : saved.links(), false);
-            var links = binding.links();
-            username = liteUsers.requireActive(row.userId()).getUsername();
+            var recovery = new ContinuationRecovery(row, payload, binding.links());
+            String username = liteUsers.requireActive(row.userId()).getUsername();
             var session = sessionAccess.requireReadable(row.sessionId(), row.userId());
-            if (delegated != (payload.subAgent() != null) || delegated != (session.getParentSessionId() != null)
-                    || delegated && !row.userId().equals(session.getUserId())) {
-                throw new BusinessException(409, "Continuation session ownership changed");
-            }
-            if (delegated && !ChatSessionLinks.NONE.equals(links)) {
-                throw new BusinessException(409, "SESSION_BINDING_CONFLICT");
-            }
-            AiToolContext context = payload.toolContext(row.sessionId(), row.userId()).withLinks(links);
-            if (links.generation() != null) {
-                if (saved == null || !links.equals(saved.links()) || !"MAIN".equals(row.loopKind())
-                        || !(context.scope() instanceof AiToolContext.Global) || context.executionMode() != ChatExecutionMode.BUILD
-                        || !payload.enableTools() || !row.userId().equals(session.getUserId())) {
-                    throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
-                }
-                links.requireGenerationTurn(jdbc, row.sessionId(), row.userId(), row.suspendedRunId(), false);
-            }
-            List<String> toolNames = payload.subAgent() == null
-                    ? payload.selectedMcpId() == null && payload.selectedKnowledgeBaseId() == null
-                            ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), payload.agentKey())
-                            : orchestratorEngine.filteredToolNames(context, payload.enableTools(), payload.agentKey(),
-                                    payload.selectedMcpId(), payload.selectedKnowledgeBaseId())
-                    : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions(),
-                            payload.subAgent().name());
-            String agentHash = payload.subAgent() == null
-                    ? orchestratorEngine.agentHash(payload.agentKey()) : payload.subAgent().hash();
-            var fingerprint = continuations.fingerprintParts(context, payload.agentKey(),
-                    agentHash, toolNames, payload.provider(), payload.model());
-            boolean authorizationMatches = row.authorizationDigest() != null
-                    ? fingerprint.authorizationDigest().equals(row.authorizationDigest())
-                    : fingerprint.combined().equals(row.contextFingerprint());
-            boolean runtimeDrift = row.runtimeDigest() != null
-                    && !fingerprint.runtimeDigest().equals(row.runtimeDigest());
-            if (!authorizationMatches) {
-                // Legacy rows have no split digest. A risk confirmation is already an approved
-                // platform action, so retain the old compatibility behavior for that one case.
-                if (row.authorizationDigest() == null && "RISK_CONFIRMATION".equals(row.waitKind())) {
-                    log.warn("CONTINUATION_LEGACY_FINGERPRINT_DRIFT_RESUME session={} continuation={}",
-                            row.sessionId(), row.id());
-                } else {
-                    throw new BusinessException(409, "Continuation authorization changed");
-                }
-            } else if (runtimeDrift) {
-                // Tool catalog/agent/model drift is rebound; security scope already matched.
-                log.info("CONTINUATION_RUNTIME_DRIFT_REBOUND session={} continuation={}",
-                        row.sessionId(), row.id());
-            }
-            if (saved != null && saved.relayChat() && (delegated || !payload.enableTools()
-                    || !ChatSessionLinks.NONE.equals(links) || saved.siteInteractive() || saved.interactiveChat()
-                    || saved.interactiveHostInventory() || saved.incidentRef() != null || saved.connectorId() != null)) {
-                throw new BusinessException(409, "Invalid relay continuation");
-            }
-            if (saved != null && saved.siteInteractive()) {
-                if (session.getParentSessionId() != null || payload.subAgent() != null) {
-                    throw new BusinessException(409, "Invalid interactive continuation");
-                }
-                if (saved.incidentRef() != null) {
-                    incidentReviews.revalidate(session, row.userId(), saved.incidentRef(), payload.enableTools());
-                }
-            }
-            var history = ResumeHistory.read(jdbc, sessionAccess, row, links, session.getParentSessionId(), payload);
-            List<Message> messages = resumeMessages(payload, row, history);
-            Map<String, String> completed = new LinkedHashMap<>();
-            for (ContinuationPayload.ToolResponsePayload response : payload.completedResponses()) {
-                completed.put(response.id(), response.replayData());
-            }
-            ContinuationResume resume = new ContinuationResume(row.id(), row.waitKind(),
-                    row.pendingToolCallId(), row.pendingToolName(), row.answerJson(),
-                    payload.loop().iteration(), payload.loop().totalToolCalls(),
-                    payload.turnToolCalls(), completed, saved, messages,
-                    payload.subAgent(), payload.pendingInvocationId());
-
-            request = new OrchestratorRequest();
-            request.setOperationsStartup(links.startupTurn(jdbc, row.sessionId(), row.userId(), row.suspendedRunId()));
-            request.setInvestigationRetry(history.investigationRetry());
-            request.setSessionId(row.sessionId());
-            request.setUserId(row.userId());
-            request.setSourceIp(payload.sourceIp());
-            request.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.valueOf(payload.executionMode()));
-            request.setToolContext(context);
-            request.setInteractiveHostInventory(isSingleHostInventorySession(session, context));
-            request.setAgentKey(payload.agentKey());
-            request.setProvider(payload.provider());
-            request.setModel(payload.model());
-            request.setReasoningEffort(payload.loop().reasoningEffort());
-            request.setEnableTools(payload.enableTools());
-            request.setSelectedMcpId(payload.selectedMcpId());
-            request.setSelectedKnowledgeBaseId(payload.selectedKnowledgeBaseId());
-            request.setContinuationFingerprint(fingerprint.combined());
-            request.setContinuationAuthorizationDigest(fingerprint.authorizationDigest());
-            request.setContinuationRuntimeDigest(fingerprint.runtimeDigest());
-            request.setResume(resume);
-            if (saved != null) {
-                request.setResumedTasks(payload.loop().taskObservations());
-            }
-            settings = deliverySettings(request, deliveryTargets(session, context));
+            var context = recovery.requireContext(session, jdbc);
+            var fingerprint = recovery.reauthorize(context, orchestratorEngine, continuations);
+            recovery.requireInteraction(session, incidentReviews);
+            var history = ResumeHistory.read(jdbc, sessionAccess, row, binding.links(), session.getParentSessionId(), payload);
+            var request = recovery.restore(context, fingerprint, resumeMessages(payload, row, history), jdbc, history, session);
+            admission = new ResumeAdmission(row, binding.investigation(), request, username,
+                    deliverySettings(request, deliveryTargets(session, context)));
         } catch (InvestigationHandoff.Conflict changed) {
             throw changed;
         } catch (BusinessException rejected) {
@@ -1295,72 +1134,82 @@ public class AiChatService {
             stale(row, binding);
             return null;
         }
-        var investigation = binding.investigation();
-        var turnService = Objects.requireNonNull(chatTurns, "Continuation admission requires turn storage");
-        var registered = new RegisteredRun(delegated);
-        sessionMutationLease.reserveUntilFinalized(row.sessionId(), registered.finalized);
-        Flux<AgentEvent> source = executeRegistered(registered, request, username, () -> {
-                    var links = request.getToolContext().links().requireCurrent(jdbc, row.sessionId());
-                    if (links.generation() != null) {
-                        links.requireGenerationTurn(jdbc, row.sessionId(), row.userId(), registered.id, false);
-                    }
-                    if (investigation != null) investigation.requireSuccessor(jdbc, row, registered.id);
-                    if (request.isOperationsStartup() != links.startupTurn(jdbc, row.sessionId(), row.userId(), registered.id)) {
-                        throw new BusinessException(409, "SESSION_BINDING_CONFLICT");
-                    }
-                    humanTurns.bindDraftSuccessor(request, registered.finalized);
-                    return orchestratorEngine.process(request, request.getRun());
-                })
-                .doOnNext(ChatMessageServerSegments::protectEvidence)
-                .doOnError(registered::failBeforeStart);
-        var turn = new java.util.concurrent.atomic.AtomicReference<ChatTurnService.Turn>();
-        String sourceIp = request.getSourceIp();
-        try {
-            var admitted = chatRuns.startContinuation(row, source, registered.settled,
-                    () -> registered.lifetime, runId -> {
-                        AiChatRuns.TerminalAction outcome = delegated
-                                ? (snapshot, response) -> recordChildOutcome(row, snapshot.runId(), snapshot.status(),
-                                        response, sourceIp) : null;
-                        registered.register(runId, outcome);
-                        turnService.publish(turn.get());
-                    }, settings, runId -> {
-                        var links = request.getToolContext().links();
-                        if (investigation == null) links.requireCurrent(jdbc, row.sessionId());
-                        if (!continuations.bindSuccessor(row, runId, investigation)) return false;
-                        turn.set(turnService.registerResume(row, runId,
-                                request.getContinuationAuthorizationDigest(), request.getContinuationRuntimeDigest()));
-                        if (links.generation() != null) {
-                            links.requireGenerationTurn(jdbc, row.sessionId(), row.userId(), runId, false);
-                        }
-                        if (investigation != null) {
-                            investigations.markTurnRunning(investigation.scan().scanId(), runId, turn.get().id(), sourceIp);
-                            investigation.requireSuccessor(jdbc, row, runId);
-                        }
-                        return true;
-                    });
-            if (admitted != null) return admitted.runId();
-            try { continuations.revertToReady(row); }
-            finally { registered.finalized.complete(null); }
-            return null;
-        } catch (ChatTurnService.SupersededResume superseded) {
-            // The strict registration and successor binding were rolled back together.
-            try {
-                continuations.cancelClaim(row);
-            } finally {
-                registered.finalized.complete(null);
-            }
-            return null;
-        } catch (RuntimeException | Error failure) {
-            registered.failBeforeStart(failure);
-            throw failure;
-        }
+        // Storage and scheduling failures after this boundary must never invalidate a valid wait.
+        return admission.start();
     }
 
-    private static boolean isSingleHostInventorySession(AiChatSession session, AiToolContext context) {
-        return session.getParentSessionId() == null && session.getResourceAgentId() == null
-                && session.getWorkspaceClusterId() == null
-                && context.scope() instanceof AiToolContext.Hosts hosts
-                && hosts.value().selectedHosts().size() == 1;
+    @RequiredArgsConstructor
+    private final class ResumeAdmission {
+        private final AiChatContinuationService.Row row;
+        private final InvestigationHandoff investigation;
+        private final OrchestratorRequest request;
+        private final String username;
+        private final AiChatRuns.DeliverySettings settings;
+        private volatile ChatTurnService.Turn turn;
+
+        String start() {
+            Objects.requireNonNull(chatTurns, "Continuation admission requires turn storage");
+            var registered = new RegisteredRun(request.getResume().subAgent() != null);
+            sessionMutationLease.reserveUntilFinalized(row.sessionId(), registered.finalized);
+            try {
+                var source = registered.protect(executeRegistered(registered, request, username, () -> subscribe(registered)));
+                var admitted = chatRuns.startContinuation(row, source, registered.settled,
+                        () -> registered.lifetime, runId -> afterAdmission(registered, runId), settings, this::bind);
+                if (admitted != null) return admitted.runId();
+                try { continuations.revertToReady(row); }
+                finally { registered.finalized.complete(null); }
+                return null;
+            } catch (ChatTurnService.SupersededResume superseded) {
+                // The strict registration and successor binding were rolled back together.
+                try {
+                    continuations.cancelClaim(row);
+                } finally {
+                    registered.finalized.complete(null);
+                }
+                return null;
+            } catch (RuntimeException | Error failure) {
+                registered.failBeforeStart(failure);
+                throw failure;
+            }
+        }
+
+        private boolean bind(String runId) {
+            var links = request.getToolContext().links();
+            if (investigation == null) links.requireCurrent(jdbc, row.sessionId());
+            if (!continuations.bindSuccessor(row, runId, investigation)) return false;
+            turn = chatTurns.registerResume(row, runId,
+                    request.getContinuationAuthorizationDigest(), request.getContinuationRuntimeDigest());
+            if (links.generation() != null) {
+                links.requireGenerationTurn(jdbc, row.sessionId(), row.userId(), runId, false);
+            }
+            if (investigation != null) {
+                investigations.markTurnRunning(investigation.scan().scanId(), runId, turn.id(), request.getSourceIp());
+                investigation.requireSuccessor(jdbc, row, runId);
+            }
+            return true;
+        }
+
+        private void afterAdmission(RegisteredRun registered, String runId) {
+            String sourceIp = request.getSourceIp();
+            AiChatRuns.TerminalAction outcome = registered.delegated
+                    ? (snapshot, response) -> recordChildOutcome(row, snapshot.runId(), snapshot.status(),
+                            response, sourceIp) : null;
+            registered.register(runId, outcome);
+            chatTurns.publish(turn);
+        }
+
+        private Flux<AgentEvent> subscribe(RegisteredRun registered) {
+            var links = request.getToolContext().links().requireCurrent(jdbc, row.sessionId());
+            if (links.generation() != null) {
+                links.requireGenerationTurn(jdbc, row.sessionId(), row.userId(), registered.id, false);
+            }
+            if (investigation != null) investigation.requireSuccessor(jdbc, row, registered.id);
+            if (request.isOperationsStartup() != links.startupTurn(jdbc, row.sessionId(), row.userId(), registered.id)) {
+                throw new BusinessException(409, "SESSION_BINDING_CONFLICT");
+            }
+            humanTurns.bindDraftSuccessor(request, registered.finalized);
+            return orchestratorEngine.process(request, request.getRun());
+        }
     }
 
     private List<Message> resumeMessages(ContinuationPayload payload, AiChatContinuationService.Row row,
@@ -1486,45 +1335,6 @@ public class AiChatService {
     }
 
     /** Both bound transports share the existing lease, run and quiescence finalizer. */
-    private Function<AiChatMessage, Flux<AgentEvent>> boundChatSource(AiChatRequest request,
-            com.easyshell.server.ai.security.ChatAdmission.BoundChat admitted,
-            Long userId, String sourceIp, String message, OrchestratorRequest lifetime,
-            RegisteredRun registered, Notification report, ChatSessionLinks links) {
-        String provider = request.getProvider() != null ? request.getProvider() : admitted.session().getProvider();
-        String model = request.getModel();
-        boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
-        String sid = admitted.context().sessionId();
-        var mode = executionMode(request);
-        lifetime.setUserId(userId);
-        lifetime.setSourceIp(sourceIp);
-        lifetime.setSessionId(sid);
-        lifetime.setUserMessage(report == null ? message : "");
-        lifetime.setExecutionMode(mode);
-        lifetime.setAgentKey(request.getAgentKey());
-        lifetime.setProvider(provider);
-        lifetime.setModel(model);
-        lifetime.setReasoningEffort(request.getReasoningEffort());
-        lifetime.setEnableTools(enableTools);
-        return saved -> {
-            links.requireCurrent(jdbc, sid);
-            sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
-            String username = liteUsers.requireActive(userId).getUsername();
-            return executeRegistered(registered, lifetime, username, () -> {
-                var current = (com.easyshell.server.ai.security.ChatAdmission.BoundChat)
-                        sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
-                lifetime.setToolContext(current.context().withExecutionMode(mode).withLinks(links));
-                loadHistory(lifetime, HistoryScope.BOUND);
-                if (report == null) humanTurns.bind(lifetime, saved, registered.finalized);
-                return Flux.defer(() -> orchestratorEngine.process(lifetime, lifetime.getRun()))
-                        .doOnNext(event -> { if (event.getType() == AgentEvent.Type.ERROR) lifetime.getRun().fail(); })
-                        .onErrorResume(error -> {
-                            lifetime.getRun().fail();
-                            return Flux.just(AgentEvent.failure(AgentEvent.Failure.CHAT_RUN_FAILED));
-                        });
-            });
-        };
-    }
-
     static com.easyshell.server.ai.context.ChatExecutionMode executionMode(AiChatRequest request) {
         return request.getExecutionMode() == null ? com.easyshell.server.ai.context.ChatExecutionMode.BUILD
                 : request.getExecutionMode();
@@ -1533,18 +1343,6 @@ public class AiChatService {
     private Map<String, Long> requireTargetAccess(List<String> ids, long userId) {
         // Session admission already validates the actor. Null means no explicit selection.
         return ids == null ? null : hostAclService.requireActiveGenerations(userId, ids);
-    }
-
-    private static void requireExactSelection(WorkspaceTargetResolver.Capture capture, Map<String, Long> admitted) {
-        var scope = capture == null ? null : capture.context().scope();
-        if (!(scope instanceof AiToolContext.Hosts || scope instanceof AiToolContext.Selected)) {
-            throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
-        }
-        var selected = ResourceScopes.selectedHosts(scope);
-        if (selected.size() != admitted.size() || selected.stream().anyMatch(host ->
-                !Objects.equals(admitted.get(host.hostId()), host.generation()))) {
-            throw BusinessException.coded(409, "HOST_SELECTION_CHANGED");
-        }
     }
 
     public List<AiChatSessionVO> listSessions(Long userId) {
@@ -1829,14 +1627,6 @@ public class AiChatService {
                             host.generation(), cluster == null ? null : cluster.resourceId(), null,
                             cluster == null ? null : cluster.membershipRevision());
                 }).toList();
-    }
-
-    private static String normalizedSessionId(String sessionId) {
-        return sessionId == null || sessionId.isBlank() ? null : sessionId;
-    }
-
-    private static List<String> attachmentIds(AiChatRequest request) {
-        return request.getAttachmentIds() == null ? List.of() : new ArrayList<>(request.getAttachmentIds());
     }
 
     private static UserMessage durableUser(AiChatMessage message, String text) {

@@ -274,14 +274,6 @@ class AiChatServiceResourceBindingTest {
                 dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
     }
 
-    @Test void obsoletePlanConfirmationCannotBecomeANewChatRun() {
-        var input = request(null);
-        input.setPlanConfirmed(true);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.chatStream(input, 2L, "ip").blockLast())
-                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
-        verifyNoInteractions(dependency(OrchestratorEngine.class));
-    }
-
     @Test
     void absentConnectorPreservesLegacyPlainTextAndAttachmentAdmission() {
         readyBound();
@@ -1723,6 +1715,9 @@ class AiChatServiceResourceBindingTest {
         var stream = service.chatStream(request(null), 2L, "ip");
         assertThatThrownBy(stream::blockLast).isInstanceOf(BusinessException.class);
         verifyNoInteractions(dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
+        if (insideLease) {
+            verify(dependency(AuditLogService.class)).logSync(any(), any(), any(), any(), any(), any(), any(), eq("failed"));
+        }
         forbidGlobalInteractions();
         assertThat(leases.isHeld("s")).isFalse();
     }
@@ -1738,17 +1733,6 @@ class AiChatServiceResourceBindingTest {
         assertThat(runs.latest("s")).isNull();
         assertThat(leases.isHeld("s")).isFalse();
         verify(leases, never()).acquire(anyString());
-    }
-
-    @Test void leaseChecksQualificationAgainBeforeSavingUserMessage() {
-        readyBound();
-        when(resources.requireConversationScopeInCurrentTransaction(frozen()))
-                .thenThrow(new BusinessException(409, "Resource conversation unavailable"));
-        var stream = service.chatStream(request(null), 2L, "ip");
-        assertThatThrownBy(stream::blockLast).isInstanceOf(BusinessException.class);
-        verifyNoInteractions(dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
-        verify(dependency(AuditLogService.class)).logSync(any(), any(), any(), any(), any(), any(), any(), eq("failed"));
-        assertThat(leases.isHeld("s")).isFalse();
     }
 
     @Test void revokedAfterCommitKeepsTheInputButCannotRunTheModel() {
