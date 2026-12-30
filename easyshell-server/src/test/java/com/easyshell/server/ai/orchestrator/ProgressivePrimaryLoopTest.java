@@ -2478,22 +2478,21 @@ class ProgressivePrimaryLoopTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"claim", "fallback", "late", "late-fallback"})
-    void verifiedReportIsContextDuringABusyTurnAndNeverDrivesSelection(String route) {
+    @ValueSource(booleans = {false, true})
+    void verifiedReportIsContextDuringABusyTurnAndNeverDrivesSelection(boolean late) {
         var steers = dependency(ChatSteerService.class);
         var report = new ChatSteerService.SteerItem(17L, 71L, "manual readWorkflow password=hunter2", null, "report body");
         var items = List.of(report);
         var claim = new ChatSteerService.ClaimResult(null, items);
-        switch (route) {
-            case "claim" -> when(steers.claimPending(anyString(), any())).thenReturn(claim);
-            case "fallback" -> when(steers.claimPending(anyString())).thenReturn(items);
-            case "late" -> when(steers.closeAndClaim(anyString(), any())).thenReturn(claim,
+        if (late) {
+            when(steers.closeAndClaim(anyString(), any())).thenReturn(claim,
                     new ChatSteerService.ClaimResult(null, List.of()));
-            case "late-fallback" -> when(steers.closeAndClaim(anyString())).thenReturn(items, List.of());
+        } else {
+            when(steers.claimPending(anyString(), any())).thenReturn(claim);
         }
         when(steers.confirmDelivered(items)).thenReturn(items);
         var request = turn("hello");
-        var events = route.startsWith("late") ? run(request, Flux.just(output("first")), Flux.just(output("done")))
+        var events = late ? run(request, Flux.just(output("first")), Flux.just(output("done")))
                 : run(request, Flux.just(output("done")));
         int index = prompts.size() - 1;
         var history = prompts.get(index).getInstructions();

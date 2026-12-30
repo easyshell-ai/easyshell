@@ -8,8 +8,8 @@ import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.capability.CapabilityRegistry.ScopeKind;
 import com.easyshell.server.ai.capability.SessionToolBindings;
 import com.easyshell.server.ai.capability.ToolSnapshot;
-import com.easyshell.server.ai.usage.ActualUsageRecorder;
 import com.easyshell.server.ai.capability.TurnToolContext;
+import com.easyshell.server.ai.usage.ActualUsageRecorder;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentExecutionResolver;
 import com.easyshell.server.ai.agent.DelegateTaskTool;
@@ -31,14 +31,12 @@ import com.easyshell.server.ai.service.ShellInvocationService;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.service.TextOnlyModel;
-import com.easyshell.server.ai.service.ModelCapabilities;
 import com.easyshell.server.ai.memory.PinExperienceTool;
 import com.easyshell.server.ai.memory.PinnedExperienceService;
 import com.easyshell.server.ai.tool.*;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.ai.context.ChatExecutionMode;
-import com.easyshell.server.ai.context.PlanToolPolicy;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.service.HostAclService;
@@ -71,10 +69,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
+
+import static com.easyshell.server.ai.orchestrator.TrackedModelStream.*;
 
 @Slf4j
 @Component
@@ -162,10 +159,10 @@ public class OrchestratorEngine {
         this.hostManageTool = hostManageTool;
     }
 
-    private com.easyshell.server.ai.usage.ActualUsageRecorder actualUsageRecorder;
+    private ActualUsageRecorder actualUsageRecorder;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public void setActualUsageRecorder(com.easyshell.server.ai.usage.ActualUsageRecorder recorder) {
+    public void setActualUsageRecorder(ActualUsageRecorder recorder) {
         this.actualUsageRecorder = Objects.requireNonNull(recorder);
     }
     private com.easyshell.server.ai.tool.scope.ScopedReadToolFactory scopedReadTools;
@@ -385,7 +382,7 @@ public class OrchestratorEngine {
             }
         } finally {
             request.getSkillReferences().clear();
-            if (!request.isDraftReceipt()) finishSteerDelivery(request);
+            if (!request.isDraftReceipt()) TurnSteers.finish(chatSteers, request);
         }
     }
 
@@ -440,12 +437,13 @@ public class OrchestratorEngine {
         if (budget != null && !budget.fits()) throw new RequestWindow.Exceeded();
 
         if (receipt) sink.next(AgentEvent.iterationStart(1));
-        var stream = trackedModelStream(() -> {
+        var stream = new TrackedModelStream(actualUsageRecorder, request.getSessionId(),
+                null, resolved.provider(), resolved.model()).stream(() -> {
             // Inside usage admission and the run ticket: either guard may have blocked or lost ownership.
             revalidate.run();
             if (run.isCancelled() || run.isFailed()) throw new CancellationException();
             return client.stream(prompt);
-        }, request.getSessionId(), null, resolved.provider(), resolved.model(), null);
+        }, null);
         var buffer = new StringBuilder();
         // Allow six-character JSON escapes for every UTF-16 unit plus the object envelope.
         int limit = purpose == Explanation.SCRIPT ? 140_000 : MAX_EXPLANATION_CHARS;
@@ -647,26 +645,6 @@ public class OrchestratorEngine {
             }
         }
         messages.add(0, system.assemble(request));
-    }
-
-    /** Run-end safety net; independent of which model loop path ended the turn. */
-    private void finishSteerDelivery(OrchestratorRequest request) {
-        if (chatSteers == null || request.getSessionId() == null) return;
-        var run = request.getRun();
-        String status;
-        boolean stoppedByUser = false;
-        if (run != null && run.isWaitingInput()) status = "WAITING_INPUT";
-        else if (run != null && run.isFailed()) status = "FAILED";
-        else if (run != null && run.isCancelled()) {
-            stoppedByUser = run.isStoppedByUser();
-            status = stoppedByUser ? "CANCELLED" : "INTERRUPTED";
-        } else status = "COMPLETED";
-        try {
-            chatSteers.completeRun(request.getSessionId(), status, stoppedByUser);
-        } catch (RuntimeException failure) {
-            log.warn("Steer run-end cleanup failed for session {}: {}",
-                    request.getSessionId(), failure.getClass().getSimpleName());
-        }
     }
 
     void executeResumed(ChatModel chatModel, OrchestratorRequest request,
@@ -955,10 +933,6 @@ public class OrchestratorEngine {
                 Objects.toString(slot.modelProvider(), ""), Objects.toString(slot.modelName(), ""));
     }
 
-    private static List<String> names(ToolCallback[] callbacks) {
-        return Arrays.stream(callbacks).map(callback -> callback.getToolDefinition().name()).sorted().toList();
-    }
-
     void executeAgenticLoop(
             ChatModel chatModel,
             TurnToolContext tools,
@@ -967,20 +941,79 @@ public class OrchestratorEngine {
             FluxSink<AgentEvent> sink,
             ContinuationResume resume
     ) {
-        log.info("Agentic loop started for session {}", request.getSessionId());
+        new AgenticTurn(chatModel, tools, messages, request, sink).execute(resume);
+    }
 
-        int iteration = resume == null ? 0 : resume.iteration();
-        int totalToolCalls = resume == null ? 0 : resume.totalToolCalls();
-        boolean primary = request.getSubAgent() == null;
-        var modelAnnounced = new AtomicBoolean();
-        // Latch publication independently of effect eligibility. A later site read can also require buffering.
-        boolean guarded = primary && !tools.metricOnly() && (request.isReviewOnly() || AssistantTools.guardExternalAnswer(request)
-                || AssistantTools.guardSelectedBlock(request));
-        boolean allowInteraction = request.isEnableTools() && !request.readOnlyTurn() && !tools.metricOnly();
-        var scoped = boundResource(request) ? new ScopedReply(sensitiveDataFilter) : null;
+    private enum Step { NEXT, DONE, STOP }
 
-        InferenceHistory.ResumedLookup resumedLookup = null;
-        if (resume != null) {
+    /** State shared only by the iterations of one admitted main or child turn. */
+    private final class AgenticTurn {
+        private final ChatModel chatModel;
+        private final TurnToolContext tools;
+        private final List<Message> messages;
+        private final OrchestratorRequest request;
+        private final FluxSink<AgentEvent> sink;
+        private final boolean primary;
+        private final ScopedReply scoped;
+        private final TurnSteers steers = new TurnSteers(chatSteers, sensitiveDataFilter);
+        private final TurnMutations mutations = new TurnMutations();
+        private final AtomicBoolean modelAnnounced = new AtomicBoolean();
+        private boolean guarded;
+        private boolean allowInteraction;
+        private int iteration;
+        private int totalToolCalls;
+
+        AgenticTurn(ChatModel chatModel, TurnToolContext tools, List<Message> messages,
+                    OrchestratorRequest request, FluxSink<AgentEvent> sink) {
+            this.chatModel = chatModel;
+            this.tools = tools;
+            this.messages = messages;
+            this.request = request;
+            this.sink = sink;
+            primary = request.getSubAgent() == null;
+            // Latch publication independently of effect eligibility. A later site read can also require buffering.
+            guarded = primary && !tools.metricOnly() && (request.isReviewOnly() || AssistantTools.guardExternalAnswer(request)
+                    || AssistantTools.guardSelectedBlock(request));
+            allowInteraction = request.isEnableTools() && !request.readOnlyTurn() && !tools.metricOnly();
+            scoped = boundResource(request) ? new ScopedReply(sensitiveDataFilter) : null;
+        }
+
+        void execute(ContinuationResume resume) {
+            log.info("Agentic loop started for session {}", request.getSessionId());
+
+            iteration = resume == null ? 0 : resume.iteration();
+            totalToolCalls = resume == null ? 0 : resume.totalToolCalls();
+            var lookup = resume == null ? null : replay(resume);
+            if (resume != null && (request.getRun().isWaitingInput() || request.getRun().isFailed())) return;
+            boolean backgroundOperations = request.isOperationsStartup() && isOperationsSession(request.getToolContext());
+            var inference = new InferenceHistory(messages, lookup);
+            if (request.getResume() != null || resume != null) {
+                request.getRun().taskObservations().restore(request.getResumedTasks());
+                inference.onResume(() -> tools.metricOnly() ? null : pendingHumanAnswer(request, resume));
+            }
+
+            while (!request.getRun().isCancelled()) {
+                beginIteration();
+                var reply = infer(inference, backgroundOperations);
+                if (reply == null || request.getRun().isCancelled()) break;
+                if (primary) steers.confirm(sink);
+                if (request.getRun().isCancelled()) break;
+                var batch = reply.finish();
+                String text = reply.text();
+                if (scoped != null && !guarded) text = scoped.append(text);
+                Step step = batch.calls().isEmpty() ? answer(reply, text) : dispatch(reply, batch, inference, text);
+                if (step == Step.STOP) return;
+                if (step == Step.DONE) break;
+            }
+            log.info("Session {} completed: {} iterations, {} tool calls",
+                    request.getSessionId(), iteration, totalToolCalls);
+
+            if (request.getRun().isCancelled()) return;
+            if (!primary) requireResourceScope(request.getToolContext());
+            sink.next(AgentEvent.done(request.getSessionId()));
+        }
+
+        private InferenceHistory.ResumedLookup replay(ContinuationResume resume) {
             var originalBatch = tools.replay().dispatch();
             if (generation(request.getToolContext()) && (!originalBatch.containsKey("askUser")
                     || !"askUser".equals(resume.pendingToolName()))) throw generationDenied();
@@ -989,321 +1022,136 @@ public class OrchestratorEngine {
                     && "QUESTION".equals(resume.waitKind())) {
                 originalBatch = tools.freeze().dispatch();
             }
-            resumedLookup = replaySuspendedTurn(resume, originalBatch, messages, request, sink, allowInteraction);
+            var resumedLookup = replaySuspendedTurn(resume, originalBatch, messages, request, sink, allowInteraction);
             // The successor can consume only the approved invocation, never request another from inherited input.
             tools.withdrawSkillScript();
-            if (request.getRun().isWaitingInput() || request.getRun().isFailed()) return;
+            return resumedLookup;
         }
 
-        boolean backgroundOperations = request.isOperationsStartup() && isOperationsSession(request.getToolContext());
-        var inference = new InferenceHistory(messages, resumedLookup);
-        if (request.getResume() != null || resume != null) {
-            request.getRun().taskObservations().restore(request.getResumedTasks());
-            inference.onResume(() -> tools.metricOnly() ? null : pendingHumanAnswer(request, resume));
-        }
-
-        List<ChatSteerService.SteerItem> pendingSteers = new ArrayList<>();
-        var mutations = new TurnMutations();
-        while (!request.getRun().isCancelled()) {
+        private void beginIteration() {
             requireResourceScope(request.getToolContext());
             iteration++;
             sink.next(AgentEvent.iterationStart(iteration));
-            if (primary) pendingSteers.addAll(injectPendingSteers(request, iteration, messages, sink));
-            if (pendingSteers.stream().anyMatch(ChatSteerService.SteerItem::report)) tools.withdrawForms();
-            if (!pendingSteers.isEmpty()) tools.withdrawSkillScript();
-
-            if (pendingSteers.stream().anyMatch(item -> !item.report())) {
-                pendingSteers.stream().filter(item -> !item.report()).forEach(item -> request.getRun().admitSteer(item.messageId()));
-                if (primary && request.isSiteInteractive() && !request.readOnlyTurn()) {
-                    request.setUserMessage(extractLastUserMessage(messages));
-                    if (AssistantTools.retrievalOnly(request)) {
-                        request.setRetrievalOnly(true);
-                        allowInteraction = false;
-                    }
+            if (!primary) return;
+            steers.claim(request, iteration, messages, sink, false);
+            if (steers.admit(request.getRun(), tools) && request.isSiteInteractive() && !request.readOnlyTurn()) {
+                request.setUserMessage(extractLastUserMessage(messages));
+                if (AssistantTools.retrievalOnly(request)) {
+                    request.setRetrievalOnly(true);
+                    allowInteraction = false;
                 }
             }
+        }
+
+        private ModelReply infer(InferenceHistory inference, boolean backgroundOperations) {
             var snapshot = tools.freeze();
-            ToolCallAccumulator accumulator = new ToolCallAccumulator();
-            StringBuilder iterationText = new StringBuilder();
-            boolean bufferForForms = false;
-            boolean rejectBatch = false;
-            boolean offeredFormCalled = false;
-
-            boolean llmSuccess = false;
-            if (!request.getRun().isCancelled()) {
-                int emptyAttempt = 0;
-                while (emptyAttempt <= 1 && !request.getRun().isCancelled()) {
-                    var checked = revalidate(request, messages, tools, snapshot);
-                    snapshot = checked.snapshot();
-                    // Revalidation itself can invalidate a projection, including on a compatibility retry.
-                    guarded |= primary && AssistantTools.guardSiteAnswer(request);
-                    // A provider can claim success in a text chunk before it even requests discovery.
-                    bufferForForms = tools.mayPrepareForm();
-                    final boolean bufferOutput = scoped != null || guarded || bufferForForms;
-                    var reasoningActive = new AtomicBoolean();
-                    var providerFailed = new AtomicBoolean();
-                    var invoked = new AtomicBoolean();
-                    boolean preparingOptions = true;
-                    boolean[] hasActionableOutput = { false };
-                    Set<String> attempted = primary ? new LinkedHashSet<>() : Set.of();
-                    long started = System.nanoTime();
-                    long elapsedNanos = -1;
-                    try {
-                        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, snapshot.callbacks(),
-                                request.getReasoningEffort(), backgroundOperations);
-                        preparingOptions = false;
-                        Prompt base = inference.prompt(chatOptions, emptyAttempt > 0, checked.catalogWithdrawn());
-                        Prompt prompt = request.getRun().taskObservations().include(base, request, snapshot,
-                                taskManageTool, workspaceOperations, agenticConfigService);
-                        var budget = RequestWindow.measure(prompt, snapshot.schemaBytes(), snapshot.dispatch().size(),
-                                request.getCapabilities(), agenticConfigService);
-                        if (budget != null && request.getCompaction() != null) {
-                            var checkpoint = request.getCompaction().apply(budget);
-                            if (checkpoint != null) {
-                                request.setCompaction(null);
-                                inference.apply(checkpoint);
-                                requireResourceScope(request.getToolContext());
-                                continue;
-                            }
-                        }
-                        if (budget != null && !budget.fits()) throw new RequestWindow.Exceeded();
-                        var evidence = actualUsageRecorder == null || request.getRun().runId() == null ? null
-                                : RequestEvidence.capture(request, prompt, snapshot, budget, iteration, emptyAttempt);
-                        Flux<ChatResponse> streamFlux = trackedModelStream(() -> {
-                            // Count even a synchronous failure, but only after usage and run admission.
-                            invoked.set(true);
-                            return chatModel.stream(prompt);
-                        }, request.getSessionId(), request.getAgentKey(), request.getProvider(), request.getModel(), evidence);
-                        if (backgroundOperations) streamFlux = boundOperationsModelStream(streamFlux,
-                                ChatModelFactory.OPERATIONS_MODEL_IDLE_TIMEOUT, ChatModelFactory.OPERATIONS_MODEL_DEADLINE);
-                        // Only an upstream provider error permits a factual fallback. Local access
-                        // checks below must never be mistaken for a failed provider.
-                        streamFlux.doOnError(error -> providerFailed.set(!(error instanceof RecordingFailure))).doOnNext(chunk -> {
-                            if (request.getRun().isCancelled()) return;
-                            if (primary && evidence != null && request.getModel() != null
-                                    && modelAnnounced.compareAndSet(false, true)) {
-                                sink.next(AgentEvent.modelUsed(request.getSessionId(), request.getModel()));
-                            }
-                            accumulator.observe(chunk, chatOptions);
-                            AssistantMessage output = actionableOutput(chunk);
-                            if (output == null) return;
-                            inference.accept(output);
-                            var reasoning = output.getReasoning();
-                            if (org.springframework.util.StringUtils.hasText(output.getText()) || output.hasToolCalls()) {
-                                hasActionableOutput[0] = true;
-                                finishReasoningProgress(sink, reasoningActive);
-                            } else if (!hasActionableOutput[0]
-                                    && reasoning.stream().anyMatch(part -> org.springframework.util.StringUtils.hasText(part.text()))
-                                    && reasoningActive.compareAndSet(false, true)) {
-                                sink.next(AgentEvent.modelReasoning(true));
-                            }
-
-                            if (output.getText() != null && !output.getText().isEmpty()) {
-                                if (bufferOutput) {
-                                    iterationText.append(output.getText());
-                                } else {
-                                    if (!request.getRun().accept(() -> {
-                                        iterationText.append(output.getText());
-                                        request.getRun().append(output.getText());
-                                    })) return;
-                                    sink.next(AgentEvent.content(output.getText()));
-                                }
-                            }
-
-                            if (output.hasToolCalls()) {
-                                if (primary) {
-                                    for (var call : output.getToolCalls()) attempted.add(Objects.toString(call.name(), ""));
-                                }
-                                accumulator.accumulate(output.getToolCalls());
-                            }
-                        }).doOnTerminate(() -> finishReasoningProgress(sink, reasoningActive)).blockLast();
-                        llmSuccess = true;
-                    } catch (Exception e) {
-                        // Exclude evidence rendering and persistence from the failed provider's duration.
-                        elapsedNanos = System.nanoTime() - started;
-                        llmSuccess = false;
-                        if (!request.getRun().isCancelled() && !sink.isCancelled()) {
-                            log.error("LLM streaming failed at iteration {} for session {}", iteration, request.getSessionId());
-                            if (guarded && (preparingOptions || providerFailed.get())
-                                    && !cancelledStream(e) && !request.getRun().isFailed()) {
-                                publishGuardedAnswer(request, sink, iteration, "");
-                            }
-                            request.getRun().fail();
-                            sink.next(AgentEvent.failure(modelFailure(e)));
-                        }
-                        break;
-                    } finally {
-                        if (elapsedNanos < 0) elapsedNanos = System.nanoTime() - started;
-                        finishReasoningProgress(sink, reasoningActive);
-                        if (assistantTools != null && invoked.get()) {
-                            assistantTools.trace(request, iteration, snapshot.names(), accumulator.names(), snapshot.reasons(),
-                                    TimeUnit.NANOSECONDS.toMillis(elapsedNanos), snapshot.schemaBytes());
+            int emptyAttempt = 0;
+            while (!request.getRun().isCancelled()) {
+                var checked = revalidate(request, messages, tools, snapshot);
+                snapshot = checked.snapshot();
+                // Revalidation itself can invalidate a projection, including on a compatibility retry.
+                guarded |= primary && AssistantTools.guardSiteAnswer(request);
+                // A provider can claim success in a text chunk before it even requests discovery.
+                boolean bufferForForms = tools.mayPrepareForm();
+                var reply = new ModelReply(snapshot, primary, scoped != null || guarded || bufferForForms, sink);
+                boolean preparingOptions = true;
+                long started = System.nanoTime();
+                long elapsedNanos = -1;
+                try {
+                    ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, snapshot.callbacks(),
+                            request.getReasoningEffort(), backgroundOperations);
+                    preparingOptions = false;
+                    Prompt base = inference.prompt(chatOptions, emptyAttempt > 0, checked.catalogWithdrawn());
+                    Prompt prompt = request.getRun().taskObservations().include(base, request, snapshot,
+                            taskManageTool, workspaceOperations, agenticConfigService);
+                    var budget = RequestWindow.measure(prompt, snapshot.schemaBytes(), snapshot.dispatch().size(),
+                            request.getCapabilities(), agenticConfigService);
+                    if (budget != null && request.getCompaction() != null) {
+                        var checkpoint = request.getCompaction().apply(budget);
+                        if (checkpoint != null) {
+                            request.setCompaction(null);
+                            inference.apply(checkpoint);
+                            requireResourceScope(request.getToolContext());
+                            continue;
                         }
                     }
-                    if (request.getRun().isCancelled()) return;
-                    // Unoffered names and missing or reused IDs must not hide a read or mixed batch.
-                    if (!attempted.isEmpty()) {
-                        if (guarded || bufferForForms) iterationText.setLength(0);
-                        offeredFormCalled = attempted.stream().map(snapshot.dispatch()::get).anyMatch(Preparation.class::isInstance);
-                        rejectBatch = mixedFormBatch(attempted, offeredFormCalled);
-                        if (offeredFormCalled) {
-                            allowInteraction = false;
-                            break;
+                    if (budget != null && !budget.fits()) throw new RequestWindow.Exceeded();
+                    var evidence = actualUsageRecorder == null || request.getRun().runId() == null ? null
+                            : RequestEvidence.capture(request, prompt, snapshot, budget, iteration, emptyAttempt);
+                    var stream = new TrackedModelStream(actualUsageRecorder, request.getSessionId(),
+                            request.getAgentKey(), request.getProvider(), request.getModel());
+                    reply.collect(stream, evidence, () -> chatModel.stream(prompt), backgroundOperations, chunk -> {
+                        if (request.getRun().isCancelled()) return;
+                        if (primary && evidence != null && request.getModel() != null
+                                && modelAnnounced.compareAndSet(false, true)) {
+                            sink.next(AgentEvent.modelUsed(request.getSessionId(), request.getModel()));
                         }
+                        reply.accept(chunk, chatOptions, inference, request.getRun());
+                    });
+                } catch (Exception e) {
+                    // Exclude evidence rendering and persistence from the failed provider's duration.
+                    elapsedNanos = System.nanoTime() - started;
+                    if (!request.getRun().isCancelled() && !sink.isCancelled()) {
+                        log.error("LLM streaming failed at iteration {} for session {}", iteration, request.getSessionId());
+                        if (guarded && (preparingOptions || reply.providerFailed())
+                                && !cancelledStream(e) && !request.getRun().isFailed()) {
+                            publishGuardedAnswer(request, sink, iteration, "");
+                        }
+                        request.getRun().fail();
+                        sink.next(AgentEvent.failure(modelFailure(e)));
                     }
-                    if (!iterationText.toString().isBlank() || !accumulator.names().isEmpty()) break;
-                    if (emptyAttempt++ >= 1) break;
-                    accumulator.reset();
-                    rejectBatch = false;
-                    iterationText.setLength(0);
+                    return null;
+                } finally {
+                    if (elapsedNanos < 0) elapsedNanos = System.nanoTime() - started;
+                    reply.finishProgress();
+                    if (assistantTools != null && reply.invoked()) {
+                        assistantTools.trace(request, iteration, snapshot.names(), reply.names(), snapshot.reasons(),
+                                TimeUnit.NANOSECONDS.toMillis(elapsedNanos), snapshot.schemaBytes());
+                    }
                 }
+                if (request.getRun().isCancelled()) return null;
+                if (reply.ready(guarded || bufferForForms) || emptyAttempt++ >= 1) return reply;
             }
-            if (!llmSuccess || request.getRun().isCancelled()) break;
+            return null;
+        }
 
-            // Phase B: only a successful model return proves this turn received the steers.
-            // Deletion happens first; STEER_APPLIED follows in the same emitter order.
-            if (primary) applySteerPhaseB(pendingSteers, sink);
-            pendingSteers.clear();
+        private Step answer(ModelReply reply, String text) {
+            if (reply.form()) return publishFormAnswer(request, sink, List.of()) ? Step.DONE : Step.STOP;
+            boolean empty = reply.text().isBlank();
+            if (guarded && !publishGuardedAnswer(request, sink, iteration, empty ? "" : reply.text())) return Step.STOP;
+            if (empty) {
+                request.getRun().fail();
+                sink.next(AgentEvent.failure(AgentEvent.Failure.MODEL_EMPTY_RESPONSE));
+                return Step.DONE;
+            }
+            if (!guarded) {
+                if (scoped != null) {
+                    text = scoped.finish();
+                    requireResourceScope(request.getToolContext());
+                }
+                if (reply.buffered() && !emitAnswer(request, sink, text)) return Step.STOP;
+                persistIterationMessage(request.getSessionId(), iteration, "assistant",
+                        text, null, null, null, "assistant", null);
+            }
+            return primary && steers.claim(request, iteration + 1, messages, sink, true) ? Step.NEXT : Step.DONE;
+        }
 
-            if (request.getRun().isCancelled()) break;
-
-            var assembled = accumulator.finish();
+        private Step dispatch(ModelReply reply, ToolCallAccumulator.Batch assembled, InferenceHistory inference, String text) {
             var toolCalls = assembled.calls();
-
-            String text = iterationText.toString();
-            if (scoped != null && !guarded) text = scoped.append(text);
-
-            if (toolCalls.isEmpty()) {
-                if (offeredFormCalled) {
-                    if (!publishFormAnswer(request, sink, List.of())) return;
-                    break;
-                }
-                boolean empty = iterationText.toString().isBlank();
-                if (guarded && !publishGuardedAnswer(request, sink, iteration, empty ? "" : iterationText.toString())) return;
-                if (empty) {
-                    request.getRun().fail();
-                    sink.next(AgentEvent.failure(AgentEvent.Failure.MODEL_EMPTY_RESPONSE));
-                    break;
-                }
-                if (!guarded) {
-                    if (scoped != null) {
-                        text = scoped.finish();
-                        requireResourceScope(request.getToolContext());
-                    }
-                    if ((scoped != null || bufferForForms) && !emitAnswer(request, sink, text)) return;
-                    persistIterationMessage(request.getSessionId(), iteration, "assistant",
-                            text, null, null, null, "assistant", null);
-                }
-                List<ChatSteerService.SteerItem> lateSteers = primary
-                        ? closeAndClaimSteers(request, iteration + 1, messages, sink) : List.of();
-                if (!lateSteers.isEmpty()) {
-                    pendingSteers = new ArrayList<>(lateSteers);
-                    continue;
-                }
-                break;
-            }
-
             requireResourceScope(request.getToolContext());
             var replayCalls = scoped == null ? toolCalls : toolCalls.stream().map(scoped::project).toList();
             messages.add(inference.assistant(text, replayCalls));
 
-            final int currentIteration = iteration;
-            var offered = snapshot;
-            int[] totalCalls = {totalToolCalls};
-            ToolDispatchLoop.Host host = new ToolDispatchLoop.Host() {
-                private ToolOutcome outcome;
-
-                @Override public boolean permits(AssistantMessage.ToolCall call, ToolCallback callback) {
-                    return mutations.permits(offered, call, callback)
-                            && (!(callback instanceof SkillScriptTools.Run script)
-                            || scriptBound(request, script, offered.identities()) && directSubmission(request));
-                }
-                @Override public String runId() { return request.getRun().runId(); }
-                @Override public boolean cancelled() { return request.getRun().isCancelled(); }
-                @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
-                @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
-                    outcome = null;
-                    totalCalls[0]++;
-                    recordShellCall(request.getToolContext(), request.getRun(), invocationId, call.name(), call.arguments());
-                    String visible = visibleArguments(scoped == null ? call : scoped.project(call));
-                    request.getRun().recordToolCall(invocationId, call.name(), visible);
-                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_call",
-                            null, call.name(), visible, null, "assistant", null, invocationId);
-                    sink.next(AgentEvent.toolCall(call.name(), visible, "assistant", invocationId));
-                }
-                @Override public String execute(ToolCallback callback, AssistantMessage.ToolCall call, String invocationId) {
-                    requireResourceScope(request.getToolContext());
-                    var run = request.getRun();
-                    return run.call(() -> {
-                        var captured = invokeTool(request.getToolContext(), run, callback, call.arguments(), invocationId);
-                        outcome = mutations.observe(offered, call, invocationId, captured);
-                        run.recordToolOutcome(outcome);
-                        if (captured.failure() != null) throw captured.failure();
-                        return captured.value();
-                    });
-                }
-                @Override public void afterReturn(AssistantMessage.ToolCall call, ToolCallback callback,
-                                                  String invocationId, String result, long elapsed) {
-                    requireResourceScope(request.getToolContext());
-                    result = visibleResult(call.name(), result);
-                    if (scoped != null) result = sensitiveDataFilter.filter(result);
-                    AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
-                    resultEvent.setToolOutcome(outcome);
-                    request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
-                    request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult(), outcome);
-                    sink.next(resultEvent);
-                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
-                            null, call.name(), null, result, "assistant", elapsed, invocationId);
-                }
-                @Override public void afterFailure(AssistantMessage.ToolCall call, String invocationId,
-                                                   String error, long elapsed) {
-                    error = visibleResult(call.name(), error);
-                    AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "assistant");
-                    failedResult.setCallId(invocationId);
-                    failedResult.setToolOutcome(outcome);
-                    request.getRun().recordToolResult(invocationId, call.name(), error, outcome);
-                    sink.next(failedResult);
-                    persistIterationMessage(request.getSessionId(), currentIteration, "tool_result",
-                            error, call.name(), null, error, "assistant", elapsed, invocationId);
-                }
-                @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
-                    totalCalls[0]++;
-                    AgentEvent unknownResult = AgentEvent.toolResult(call.name(), error, "assistant");
-                    unknownResult.setCallId(invocationId);
-                    sink.next(unknownResult);
-                }
-                @Override public String unknownResponse(String toolName) {
-                    if (assembled.invalid()) {
-                        return "{\"status\":\"INVALID_TOOL_BATCH\",\"executed\":false,\"retryable\":true,"
-                                + "\"message\":\"No calls ran. Check the finish, call IDs and complete argument objects.\"}";
-                    }
-                    return "{\"status\":\"NOT_BOUND\",\"executed\":false,\"retryable\":false,"
-                            + "\"message\":\"Use only tools offered on the next request.\"}";
-                }
-                @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) {
-                    return ToolDispatchLoop.failureResponse(outcome, failure, offered.isRead(call.name(), call.arguments()),
-                            generation(request.getToolContext()));
-                }
-            };
+            if (reply.form()) allowInteraction = false;
             var toolDispatch = new ToolDispatchLoop(allowInteraction ? questionService : null,
                     tracksInvocation(request.getToolContext(), request.getRun()) ? shellInvocations : null);
-            Map<String, ToolCallback> dispatch = snapshot.dispatch();
-            if (assembled.invalid()) dispatch = Map.of();
-            else if (rejectBatch) {
-                // A mixed form batch cannot execute, but a bound PLAN contract still reports its minimum mode.
-                dispatch = new LinkedHashMap<>(dispatch);
-                dispatch.values().removeIf(callback -> !(callback instanceof CapabilityRegistry.Denial));
-            }
-            ToolDispatchLoop.Batch batch = toolDispatch.dispatch(toolCalls, dispatch,
-                    request.getToolContext(), host,
-                    allowInteraction && continuations != null);
+            var batch = toolDispatch.dispatch(toolCalls, reply.dispatch(assembled.invalid()), request.getToolContext(),
+                    new DispatchHost(reply.offered, assembled.invalid()), allowInteraction && continuations != null);
             // A first site read and a terminal failure can share one batch.
             guarded |= primary && AssistantTools.guardSiteAnswer(request);
-            if (offeredFormCalled) {
+            if (reply.form()) {
                 // The server owns the answer. Do not ask the provider to interpret, repeat or submit a draft.
-                totalToolCalls = totalCalls[0];
-                if (!publishFormAnswer(request, sink, batch.preparations())) return;
-                break;
+                return publishFormAnswer(request, sink, batch.preparations()) ? Step.DONE : Step.STOP;
             }
             if (batch.suspension() != null) {
                 request.setTurnState(primary ? ContinuationPayload.TurnState.capture(request, tools.state())
@@ -1311,23 +1159,95 @@ public class OrchestratorEngine {
                 if (scoped != null && !guarded) {
                     String answer = scoped.finish();
                     requireResourceScope(request.getToolContext());
-                    if (!answer.isBlank() && !emitAnswer(request, sink, answer)) return;
+                    if (!answer.isBlank() && !emitAnswer(request, sink, answer)) return Step.STOP;
                 }
                 suspendMainLoop(batch.suspension(), batch.responses(), replayCalls, messages, request, sink,
-                        currentIteration, totalCalls[0]);
-                return;
+                        iteration, totalToolCalls);
+                return Step.STOP;
             }
-            totalToolCalls = totalCalls[0];
             var results = scoped == null ? batch.responses() : scoped.results(batch.responses());
             messages.add(ToolResponseMessage.builder().responses(results).build());
+            return Step.NEXT;
         }
 
-        log.info("Session {} completed: {} iterations, {} tool calls",
-                request.getSessionId(), iteration, totalToolCalls);
+        @lombok.RequiredArgsConstructor
+        private final class DispatchHost implements ToolDispatchLoop.Host {
+            private final ToolSnapshot offered;
+            private final boolean invalid;
+            private ToolOutcome outcome;
 
-        if (request.getRun().isCancelled()) return;
-        if (!primary) requireResourceScope(request.getToolContext());
-        sink.next(AgentEvent.done(request.getSessionId()));
+            @Override public boolean permits(AssistantMessage.ToolCall call, ToolCallback callback) {
+                return mutations.permits(offered, call, callback)
+                        && (!(callback instanceof SkillScriptTools.Run script)
+                        || scriptBound(request, script, offered.identities()) && directSubmission(request));
+            }
+            @Override public String runId() { return request.getRun().runId(); }
+            @Override public boolean cancelled() { return request.getRun().isCancelled(); }
+            @Override public String newInvocationId() { return request.getRun().newToolInvocationId(); }
+            @Override public void beforeCall(AssistantMessage.ToolCall call, String invocationId) {
+                outcome = null;
+                totalToolCalls++;
+                recordShellCall(request.getToolContext(), request.getRun(), invocationId, call.name(), call.arguments());
+                String visible = visibleArguments(scoped == null ? call : scoped.project(call));
+                request.getRun().recordToolCall(invocationId, call.name(), visible);
+                persistIterationMessage(request.getSessionId(), iteration, "tool_call",
+                        null, call.name(), visible, null, "assistant", null, invocationId);
+                sink.next(AgentEvent.toolCall(call.name(), visible, "assistant", invocationId));
+            }
+            @Override public String execute(ToolCallback callback, AssistantMessage.ToolCall call, String invocationId) {
+                requireResourceScope(request.getToolContext());
+                var run = request.getRun();
+                return run.call(() -> {
+                    var captured = invokeTool(request.getToolContext(), run, callback, call.arguments(), invocationId);
+                    outcome = mutations.observe(offered, call, invocationId, captured);
+                    run.recordToolOutcome(outcome);
+                    if (captured.failure() != null) throw captured.failure();
+                    return captured.value();
+                });
+            }
+            @Override public void afterReturn(AssistantMessage.ToolCall call, ToolCallback callback,
+                                              String invocationId, String result, long elapsed) {
+                requireResourceScope(request.getToolContext());
+                result = visibleResult(call.name(), result);
+                if (scoped != null) result = sensitiveDataFilter.filter(result);
+                AgentEvent resultEvent = AgentEvent.toolResult(callback, result, invocationId, "assistant");
+                resultEvent.setToolOutcome(outcome);
+                request.getRun().recordTrustedToolResult(resultEvent.getWorkflowDraftResult());
+                request.getRun().recordToolResult(invocationId, call.name(), resultEvent.getToolResult(), outcome);
+                sink.next(resultEvent);
+                persistIterationMessage(request.getSessionId(), iteration, "tool_result",
+                        null, call.name(), null, result, "assistant", elapsed, invocationId);
+            }
+            @Override public void afterFailure(AssistantMessage.ToolCall call, String invocationId,
+                                               String error, long elapsed) {
+                error = visibleResult(call.name(), error);
+                AgentEvent failedResult = AgentEvent.toolResult(call.name(), error, "assistant");
+                failedResult.setCallId(invocationId);
+                failedResult.setToolOutcome(outcome);
+                request.getRun().recordToolResult(invocationId, call.name(), error, outcome);
+                sink.next(failedResult);
+                persistIterationMessage(request.getSessionId(), iteration, "tool_result",
+                        error, call.name(), null, error, "assistant", elapsed, invocationId);
+            }
+            @Override public void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error) {
+                totalToolCalls++;
+                AgentEvent unknownResult = AgentEvent.toolResult(call.name(), error, "assistant");
+                unknownResult.setCallId(invocationId);
+                sink.next(unknownResult);
+            }
+            @Override public String unknownResponse(String toolName) {
+                if (invalid) {
+                    return "{\"status\":\"INVALID_TOOL_BATCH\",\"executed\":false,\"retryable\":true,"
+                            + "\"message\":\"No calls ran. Check the finish, call IDs and complete argument objects.\"}";
+                }
+                return "{\"status\":\"NOT_BOUND\",\"executed\":false,\"retryable\":false,"
+                        + "\"message\":\"Use only tools offered on the next request.\"}";
+            }
+            @Override public String failureResponse(AssistantMessage.ToolCall call, Exception failure) {
+                return ToolDispatchLoop.failureResponse(outcome, failure, offered.isRead(call.name(), call.arguments()),
+                        generation(request.getToolContext()));
+            }
+        }
     }
 
     private static boolean cancelledStream(Throwable error) {
@@ -1351,14 +1271,6 @@ public class OrchestratorEngine {
         if (!emitAnswer(request, sink, answer)) return false;
         persistIterationMessage(request.getSessionId(), iteration, "assistant", answer, null, null, null, "assistant", null);
         return true;
-    }
-
-    private static boolean mixedFormBatch(Set<String> attempted, boolean offeredFormCalled) {
-        if (attempted.stream().anyMatch(PlanToolPolicy::retired)) return true;
-        if (attempted.stream().noneMatch(BusinessFormTools::isForm)) return false;
-        // Discovery plus a guess at an unoffered form must still be able to stage the next snapshot.
-        return attempted.stream().anyMatch(name -> !name.isEmpty() && !BusinessFormTools.isForm(name)
-                && (offeredFormCalled || !Set.of("toolCatalog", "manageTools").contains(name)));
     }
 
     private boolean publishFormAnswer(OrchestratorRequest request, FluxSink<AgentEvent> sink,
@@ -1535,7 +1447,6 @@ public class OrchestratorEngine {
                     request.getRun().taskObservations().references());
             var guardState = new ContinuationPayload.GuardPayload(Map.of(), List.of(), request.getTurnState());
             var subAgent = request.getSubAgent();
-            String loopKind = subAgent == null ? "MAIN" : "SUBAGENT";
             var payload = new ContinuationPayload(ContinuationPayload.CURRENT_VERSION,
                     request.getToolContext().sourceIp(), request.getExecutionMode().name(),
                     request.getAgentKey(), request.getProvider(), request.getModel(),
@@ -1553,31 +1464,7 @@ public class OrchestratorEngine {
             if (!SuspendedToolBatch.matches(payload, suspension.waitKind(), suspension.pendingCall().id(),
                     suspension.pendingCall().name())) throw new IllegalStateException("Invalid suspended tool batch");
             requireResourceScope(request.getToolContext());
-            // The confirmation deadline is read under the decision lock during publication.
-            final java.time.LocalDateTime questionDeadline;
-            if ("QUESTION".equals(suspension.waitKind())) {
-                var question = questionService.pendingQuestion(request.getToolContext(), suspension.waitRef());
-                if (question == null || !exactRunId.equals(question.runId())
-                        || !request.getSessionId().equals(question.sessionId())
-                        || !suspension.waitRef().equals(question.questionId()) || question.expiresAt() == null) {
-                    throw new IllegalStateException("Question does not belong to the admitted run");
-                }
-                questionDeadline = question.expiresAt();
-            } else {
-                questionDeadline = null;
-            }
-            publishToolWait(request.getToolContext(), exactRunId, loopKind, suspension,
-                    () -> continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
-                            exactRunId, loopKind, suspension.waitKind(),
-                            suspension.waitRef(), suspension.pendingCall().id(), suspension.pendingCall().name(),
-                            payload, request.continuationFingerprintParts(), questionDeadline));
-            if (questionService != null && suspension.pendingCall().name().startsWith("mcpLookup_")) {
-                try {
-                    questionService.notifyMcpApproval(request.getToolContext(), suspension.waitRef());
-                } catch (RuntimeException unavailable) {
-                    log.warn("MCP approval notification unavailable for session {}", request.getSessionId());
-                }
-            }
+            new ToolWaitPublication(continuations, questionService).publish(request, suspension, payload);
             var event = request.getRun().recordToolWait(suspension.invocationId(), suspension.pendingCall().name(),
                     suspension.waitKind(), suspension.waitRef());
             request.getRun().markWaitingInput();
@@ -1587,33 +1474,6 @@ public class OrchestratorEngine {
             log.error("Continuation persistence failed for session {}", request.getSessionId(), failure);
             request.getRun().fail();
             sink.next(AgentEvent.failure(AgentEvent.Failure.CHAT_CONTINUATION_FAILED));
-        }
-    }
-
-    private void publishToolWait(AiToolContext context, String runId, String loopKind,
-                                 ToolDispatchLoop.Suspension suspension, java.util.function.Supplier<String> publish) {
-        var call = suspension.pendingCall();
-        boolean ask = "QUESTION".equals(suspension.waitKind())
-                && ("askUser".equals(call.name()) || SkillScriptTools.NAME.equals(call.name()));
-        String id;
-        try {
-            id = publish.get();
-        } catch (RuntimeException failure) {
-            if (!ask || questionService == null) throw failure;
-            id = questionService.committedAsk(context, runId, loopKind, suspension.waitKind(),
-                    suspension.waitRef(), call.id(), call.name());
-            if (id == null) throw failure;
-        }
-        if (id == null || id.isBlank()) throw new IllegalStateException("Missing tool continuation");
-        if (ask) notifySuspendedAsk(id);
-    }
-
-    private void notifySuspendedAsk(String continuationId) {
-        if (questionService == null || continuationId == null) return;
-        try {
-            questionService.notifySuspendedAsk(continuationId);
-        } catch (RuntimeException unavailable) {
-            log.warn("Question notification unavailable for continuation {}", continuationId);
         }
     }
 
@@ -2003,28 +1863,6 @@ public class OrchestratorEngine {
         request.setContinuationRuntimeDigest(parts.runtimeDigest());
     }
 
-    /** Providers may return the usable candidate in a later generation; never discard it. */
-    static AssistantMessage actionableOutput(ChatResponse chunk) {
-        AssistantMessage fallback = null;
-        for (var generation : chunk.getResults()) {
-            var output = generation.getOutput();
-            if (output == null) continue;
-            if (fallback == null) fallback = output;
-            if ((output.getText() != null && !output.getText().isBlank()) || output.hasToolCalls()) return output;
-        }
-        return fallback;
-    }
-
-    private static void finishReasoningProgress(FluxSink<AgentEvent> sink, AtomicBoolean active) {
-        if (active.compareAndSet(true, false) && !sink.isCancelled()) sink.next(AgentEvent.modelReasoning(false));
-    }
-
-    static <T> Flux<T> boundOperationsModelStream(Flux<T> stream, Duration idle, Duration total) {
-        var deadline = reactor.core.publisher.Mono.delay(total)
-                .flatMap(tick -> reactor.core.publisher.Mono.error(new TimeoutException("Operations model deadline")));
-        return stream.timeout(idle).takeUntilOther(deadline);
-    }
-
     private record CheckedTools(ToolSnapshot snapshot, boolean catalogWithdrawn) {}
 
     /** Recheck before constructing provider options, including on retries with a previously frozen batch. */
@@ -2048,338 +1886,6 @@ public class OrchestratorEngine {
                         && (!(snapshot.dispatch().get(SkillScriptTools.NAME) instanceof SkillScriptTools.Run script)
                         || scriptBound(request, script, snapshot.identities()))),
                 catalog == SkillReferences.CatalogState.WITHDRAWN);
-    }
-
-    Flux<ChatResponse> trackedModelStream(ChatModel model, Prompt prompt, String sessionId,
-                                         String agentId, String provider, String modelName) {
-        return trackedModelStream(() -> model.stream(prompt), sessionId, agentId, provider, modelName, null);
-    }
-
-    private Flux<ChatResponse> trackedModelStream(Supplier<Flux<ChatResponse>> invoke, String sessionId,
-                                                   String agentId, String provider, String modelName,
-                                                   ActualUsageRecorder.Request evidence) {
-        return Flux.defer(() -> {
-            StreamDiagnostic diagnostic = new StreamDiagnostic();
-            return recordedModelStream(invoke, sessionId, agentId, provider, modelName, evidence)
-                    .doOnNext(diagnostic::accept)
-                    .concatWith(Flux.defer(() -> {
-                        if (diagnostic.reasoningOnlyLength()) return Flux.error(new ReasoningOutputLimitException());
-                        return Flux.empty();
-                    }))
-                    .doFinally(signal -> {
-                        if (diagnostic.firstTextChunks == 0 && diagnostic.firstToolFragments == 0) {
-                            log.warn("{}; terminal={}; sessionId={}; provider={}; model={}", diagnostic.summary(),
-                                    signal.name(), safeDiagnosticIdentifier(sessionId), safeDiagnosticIdentifier(provider), safeDiagnosticIdentifier(modelName));
-                        }
-                    });
-        });
-    }
-
-    private static final class RecordingFailure extends RuntimeException {
-        RecordingFailure(OrchestrationRun lifetime, RuntimeException cause) {
-            super("REQUEST_EVIDENCE_UNAVAILABLE", cause);
-            if (lifetime != null) lifetime.fail();
-        }
-    }
-
-    private Flux<ChatResponse> recordedModelStream(Supplier<Flux<ChatResponse>> invoke, String sessionId,
-                                                    String agentId, String provider, String modelName,
-                                                    ActualUsageRecorder.Request evidence) {
-        // Constructor-only historical tests have no recorder; Spring injection is required.
-        if (actualUsageRecorder == null) return runStream(invoke);
-        return Flux.defer(() -> {
-            String invocation = "chat:" + UUID.randomUUID();
-            java.time.Instant started = java.time.Instant.now();
-            var recorder = actualUsageRecorder;
-            var running = new com.easyshell.server.ai.usage.ActualUsageRecorder.Observation(invocation,
-                    sessionId, agentId, provider, modelName, started,
-                    com.easyshell.server.ai.usage.ActualUsageRecorder.Outcome.RUNNING, null, null);
-            OrchestrationRun lifetime = OrchestrationRun.current();
-            try {
-                if (evidence == null) recorder.record(running);
-                else recorder.admit(running, evidence);
-            } catch (RuntimeException storageFailure) {
-                throw new RecordingFailure(lifetime, storageFailure);
-            }
-            AtomicReference<org.springframework.ai.chat.metadata.Usage> latest = new AtomicReference<>();
-            AtomicBoolean terminal = new AtomicBoolean();
-            AtomicBoolean entered = new AtomicBoolean();
-            AtomicBoolean received = new AtomicBoolean();
-            java.util.function.Consumer<Boolean> settle = completed -> {
-                if (!terminal.compareAndSet(false, true)) return;
-                Long input = null;
-                Long output = null;
-                var usage = latest.get();
-                if (completed && (lifetime == null || !lifetime.isCancelled()) && usage != null) {
-                    Object nativeUsage = usage.getNativeUsage();
-                    boolean present = nativeUsage != null
-                            && (!(nativeUsage instanceof Map<?, ?> map) || !map.isEmpty())
-                            && (!(nativeUsage instanceof String text) || !text.isBlank());
-                    if (present && usage.getPromptTokens() != null && usage.getCompletionTokens() != null
-                            && usage.getTotalTokens() != null) {
-                        long in = usage.getPromptTokens().longValue();
-                        long out = usage.getCompletionTokens().longValue();
-                        long total = usage.getTotalTokens().longValue();
-                        if (in >= 0 && out >= 0 && in <= Long.MAX_VALUE - out && in + out == total) {
-                            input = in;
-                            output = out;
-                        }
-                    }
-                }
-                try {
-                    recorder.record(new com.easyshell.server.ai.usage.ActualUsageRecorder.Observation(invocation,
-                            sessionId, agentId, provider, modelName, started,
-                            !entered.get() ? ActualUsageRecorder.Outcome.NOT_SENT
-                                    : input == null ? ActualUsageRecorder.Outcome.UNKNOWN : ActualUsageRecorder.Outcome.REPORTED,
-                            input, output));
-                } catch (RuntimeException storageFailure) {
-                    throw new RecordingFailure(lifetime, storageFailure);
-                }
-            };
-            long callStarted = System.currentTimeMillis();
-            return runStream(() -> {
-                entered.set(true);
-                return invoke.get();
-            }).doOnNext(chunk -> {
-                if (evidence != null && received.compareAndSet(false, true)) {
-                    try {
-                        recorder.received(invocation);
-                    } catch (RuntimeException storageFailure) {
-                        throw new RecordingFailure(lifetime, storageFailure);
-                    }
-                }
-                var usage = chunk.getMetadata() == null ? null : chunk.getMetadata().getUsage();
-                if (usage != null && usage.getNativeUsage() != null) latest.set(usage);
-            }).doOnComplete(() -> settle.accept(true))
-                    .doOnError(error -> settle.accept(false))
-                    .doOnCancel(() -> settle.accept(false))
-                    .doFinally(signal -> {
-                        if (lifetime != null) lifetime.addModelTime(System.currentTimeMillis() - callStarted);
-                    });
-        });
-    }
-
-    static final class StreamDiagnostic {
-        long chunks, generations, textChunks, toolFragments, reasoningChunks, firstTextChunks, firstToolFragments;
-        boolean lengthFinish;
-        String finish = "unknown";
-        final java.util.Set<String> finishes = new java.util.LinkedHashSet<>();
-        Integer inputTokens, outputTokens;
-
-        void accept(ChatResponse chunk) {
-            chunks++;
-            var usage = chunk.getMetadata() == null ? null : chunk.getMetadata().getUsage();
-            if (usage != null && usage.getNativeUsage() != null) {
-                inputTokens = usage.getPromptTokens();
-                outputTokens = usage.getCompletionTokens();
-            }
-            var first = chunk.getResult();
-            if (first != null && first.getOutput() != null) {
-                var output = first.getOutput();
-                if (output.getText() != null && !output.getText().isBlank()) firstTextChunks++;
-                firstToolFragments += output.getToolCalls().size();
-            }
-            for (var generation : chunk.getResults()) {
-                generations++;
-                String reason = generation.getMetadata().getFinishReason();
-                if (reason != null && !reason.isBlank()) finish = switch (reason.toLowerCase(java.util.Locale.ROOT)) {
-                    case "stop", "length", "tool_calls", "function_call", "content_filter" -> reason.toLowerCase(java.util.Locale.ROOT);
-                    default -> "other";
-                };
-                if ("length".equals(finish)) lengthFinish = true;
-                finishes.add(finish);
-                var output = generation.getOutput();
-                if (output == null) continue;
-                if (output.getText() != null && !output.getText().isBlank()) textChunks++;
-                toolFragments += output.getToolCalls().size();
-                if (output.getReasoning().stream().anyMatch(part -> org.springframework.util.StringUtils.hasText(part.text()))) {
-                    reasoningChunks++;
-                }
-            }
-        }
-
-        boolean reasoningOnlyLength() {
-            return textChunks == 0 && toolFragments == 0 && reasoningChunks > 0 && lengthFinish;
-        }
-
-        boolean unconsumedGenerationOutput() {
-            return firstTextChunks == 0 && firstToolFragments == 0 && (textChunks > 0 || toolFragments > 0);
-        }
-
-        String summary() {
-            return "Empty model output: finish=" + finishes + ", lengthObserved=" + lengthFinish
-                    + ", chunks=" + chunks + ", generations=" + generations + ", textChunks=" + textChunks
-                    + ", toolFragments=" + toolFragments + ", reasoningChunks=" + reasoningChunks
-                    + ", firstTextChunks=" + firstTextChunks + ", firstToolFragments=" + firstToolFragments
-                    + ", inputTokens=" + inputTokens + ", outputTokens=" + outputTokens;
-        }
-    }
-
-    static final class ReasoningOutputLimitException extends RuntimeException {
-    }
-
-    static final class UnconsumedGenerationException extends RuntimeException {
-    }
-
-    private static String safeDiagnosticIdentifier(String value) {
-        return value != null && value.matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}") ? value : "unknown";
-    }
-
-    static AgentEvent.Failure modelFailure(Throwable error) {
-        Throwable current = reactor.core.Exceptions.unwrap(error);
-        var visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
-        for (int depth = 0; current != null && depth < 16 && visited.add(current); depth++) {
-            if (current instanceof ReasoningOutputLimitException) return AgentEvent.Failure.MODEL_REASONING_OUTPUT_LIMIT;
-            if (current instanceof UnconsumedGenerationException) return AgentEvent.Failure.MODEL_UNCONSUMED_GENERATION;
-            if (current instanceof TurnToolContext.OfferTooLarge) return AgentEvent.Failure.MODEL_TOOL_LIMIT_EXCEEDED;
-            if (current instanceof ModelCapabilities.UnsupportedMedia) return AgentEvent.Failure.MODEL_MEDIA_UNSUPPORTED;
-            if (current instanceof RequestWindow.Exceeded) return AgentEvent.Failure.MODEL_CONTEXT_WINDOW_EXCEEDED;
-            if (current instanceof BusinessException business
-                    && AgentEvent.Failure.ATTACHMENT_MATERIAL_UNAVAILABLE.name().equals(business.getErrorCode())) {
-                return AgentEvent.Failure.ATTACHMENT_MATERIAL_UNAVAILABLE;
-            }
-            if (current instanceof TimeoutException || current instanceof java.net.SocketTimeoutException
-                    || current instanceof java.net.http.HttpTimeoutException) return AgentEvent.Failure.MODEL_STREAM_TIMEOUT;
-            current = current.getCause();
-        }
-        return AgentEvent.Failure.MODEL_REQUEST_FAILED;
-    }
-
-    private static Flux<ChatResponse> runStream(Supplier<Flux<ChatResponse>> source) {
-        OrchestrationRun run = OrchestrationRun.current();
-        return run == null ? Flux.defer(source::get) : run.bind(source);
-    }
-
-    private static boolean isRunCancelled() { return isRunCancelled(OrchestrationRun.current()); }
-    private static boolean isRunCancelled(OrchestrationRun run) { return run != null && run.isCancelled(); }
-
-    List<ChatSteerService.SteerItem> injectPendingSteers(String sessionId, List<Message> messages) {
-        if (chatSteers == null || sessionId == null) return List.of();
-        List<ChatSteerService.SteerItem> items;
-        try {
-            items = chatSteers.claimPending(sessionId);
-        } catch (RuntimeException unavailable) {
-            // Phase A failure must not fail the model turn: the rows stay PENDING and are
-            // retried on the next iteration.
-            log.warn("Steer Phase A skipped for session {}: {}",
-                    sessionId, unavailable.getClass().getSimpleName());
-            return List.of();
-        }
-        if (items == null || items.isEmpty()) return List.of();
-        appendSteerItems(sessionId, messages, items);
-        return items;
-    }
-
-    private List<ChatSteerService.SteerItem> injectPendingSteers(OrchestratorRequest request, int iteration,
-                                                                 List<Message> messages, FluxSink<AgentEvent> sink) {
-        String sessionId = request.getSessionId();
-        if (chatSteers == null || sessionId == null) return List.of();
-        ChatSteerService.ClaimResult claimed;
-        try {
-            claimed = chatSteers.claimPending(sessionId, request.getRun()::snapshotSegment);
-        } catch (RuntimeException unavailable) {
-            log.warn("Steer Phase A skipped for session {}: {}",
-                    sessionId, unavailable.getClass().getSimpleName());
-            return List.of();
-        }
-        if (claimed == null) {
-            return injectPendingSteers(sessionId, messages);
-        }
-        return finishSteerAdmission(request, iteration, claimed, messages, sink);
-    }
-
-    boolean hasPendingSteers(String sessionId) {
-        return chatSteers != null && chatSteers.hasPending(sessionId);
-    }
-
-    List<ChatSteerService.SteerItem> closeAndClaimSteers(String sessionId) {
-        if (chatSteers == null || sessionId == null) return List.of();
-        try {
-            List<ChatSteerService.SteerItem> items = chatSteers.closeAndClaim(sessionId);
-            return items == null ? List.of() : items;
-        } catch (RuntimeException unavailable) {
-            // The run-end safety net converts any row the failed claim left behind.
-            log.warn("Steer close-and-claim skipped for session {}: {}",
-                    sessionId, unavailable.getClass().getSimpleName());
-            return List.of();
-        }
-    }
-
-    private List<ChatSteerService.SteerItem> closeAndClaimSteers(OrchestratorRequest request, int nextIteration,
-                                                                 List<Message> messages, FluxSink<AgentEvent> sink) {
-        String sessionId = request.getSessionId();
-        if (chatSteers == null || sessionId == null) return List.of();
-        ChatSteerService.ClaimResult claimed;
-        try {
-            claimed = chatSteers.closeAndClaim(sessionId, request.getRun()::snapshotSegment);
-        } catch (RuntimeException unavailable) {
-            log.warn("Steer close-and-claim skipped for session {}: {}",
-                    sessionId, unavailable.getClass().getSimpleName());
-            return List.of();
-        }
-        if (claimed == null) {
-            List<ChatSteerService.SteerItem> fallback = closeAndClaimSteers(sessionId);
-            if (!fallback.isEmpty()) {
-                appendSteerItems(sessionId, messages, fallback);
-            }
-            return fallback;
-        }
-        return finishSteerAdmission(request, nextIteration, claimed, messages, sink);
-    }
-
-    private List<ChatSteerService.SteerItem> finishSteerAdmission(OrchestratorRequest request, int iteration,
-                                                                  ChatSteerService.ClaimResult claimed,
-                                                                  List<Message> messages, FluxSink<AgentEvent> sink) {
-        if (claimed == null || claimed.isEmpty()) return List.of();
-        var sealed = claimed.sealedAssistant();
-        if (sealed != null) {
-            request.getRun().resetSegmentAfterSeal(sealed.messageId());
-        }
-        List<AgentEvent.AdmittedSteer> admitted = claimed.steers().stream()
-                .map(item -> new AgentEvent.AdmittedSteer(item.messageId(), item.displayText(), item.createdAt(), item.role()))
-                .toList();
-        sink.next(AgentEvent.steerAdmitted(
-                iteration,
-                sealed == null ? null : sealed.messageId(),
-                sealed == null ? null : sealed.content(),
-                sealed == null ? null : sealed.createdAt(),
-                sealed == null ? null : sealed.segments(),
-                admitted));
-        appendSteerItems(request.getSessionId(), messages, claimed.steers());
-        return claimed.steers();
-    }
-
-    /** Phase B: delete after model confirmation, then publish the replayable timeline event. */
-    void applySteerPhaseB(List<ChatSteerService.SteerItem> pending, FluxSink<AgentEvent> sink) {
-        if (chatSteers == null || pending == null || pending.isEmpty()) return;
-        List<ChatSteerService.SteerItem> applied;
-        try {
-            applied = chatSteers.confirmDelivered(List.copyOf(pending));
-        } catch (RuntimeException unavailable) {
-            // History is already written; run-end cleanup marks SENDING FAILED and never
-            // resends. Do not fail the model turn just because the acknowledgement write failed.
-            log.warn("Steer Phase B skipped: {}", unavailable.getClass().getSimpleName());
-            return;
-        }
-        if (applied == null) return;
-        for (ChatSteerService.SteerItem item : applied) {
-            sink.next(AgentEvent.steerApplied(item.messageId(), item.displayText(), item.role()));
-        }
-    }
-
-    /** Only the queue's durable report binding distinguishes context from a human steer. */
-    private void appendSteerItems(String sessionId, List<Message> messages, List<ChatSteerService.SteerItem> items) {
-        for (var item : items) {
-            String text = sensitiveDataFilter.filter(item.text());
-            messages.add(item.report() ? ContinuationPayload.report(sessionId, item.messageId(), text)
-                    : UserMessage.builder().text(text).metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, item.messageId())).build());
-        }
-    }
-
-    void appendSteerMessages(List<Message> messages, List<String> texts) {
-        for (String text : texts) {
-            messages.add(new UserMessage(sensitiveDataFilter.filter(text)));
-        }
     }
 
     private String extractLastUserMessage(List<Message> messages) {

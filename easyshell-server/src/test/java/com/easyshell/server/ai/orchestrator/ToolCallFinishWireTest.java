@@ -125,7 +125,7 @@ class ToolCallFinishWireTest {
         var accumulator = new ToolCallAccumulator();
         model.stream(new Prompt("test", options)).doOnNext(chunk -> {
             accumulator.observe(chunk, options);
-            var output = OrchestratorEngine.actionableOutput(chunk);
+            var output = TrackedModelStream.actionableOutput(chunk);
             if (output != null) accumulator.accumulate(output.getToolCalls());
         }).blockLast(Duration.ofSeconds(8));
         assertThat(accumulator.names()).containsExactly("read");

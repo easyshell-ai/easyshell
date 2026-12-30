@@ -22,14 +22,6 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class ModelStreamDiagnosticTest {
-    private OrchestratorEngine engine(ActualUsageRecorder recorder) throws Exception {
-        var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
-        var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
-                .map(type -> mock(type)).toArray());
-        engine.setActualUsageRecorder(recorder);
-        return engine;
-    }
-
     private Generation generation(String text, String reasoning, String finish) {
         var message = AssistantMessage.builder().content(text);
         if (!reasoning.isEmpty()) message.reasoning(ReasoningPart.of(reasoning));
@@ -38,17 +30,16 @@ class ModelStreamDiagnosticTest {
 
     @Test void reasoningLimitKeepsReportedUsageAndNeverLogsPayload() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var model = mock(ChatModel.class);
         var response = new ChatResponse(List.of(generation("", "private-reasoning-marker", "length")),
                 ChatResponseMetadata.builder().usage(new DefaultUsage(7405, 1024, 8429, Map.of("native", true))).build());
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(response));
-        Logger logger = (Logger) LoggerFactory.getLogger(OrchestratorEngine.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(TrackedModelStream.class);
         var logs = new ListAppender<ILoggingEvent>(); logs.start(); logger.addAppender(logs);
         try {
-            assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("private-prompt-marker"),
-                    "session", "security", "openai", "step-5-preview").blockLast())
-                    .isInstanceOf(OrchestratorEngine.ReasoningOutputLimitException.class);
+            assertThatThrownBy(() -> new TrackedModelStream(recorder, "session", "security", "openai", "step-5-preview")
+                    .stream(() -> model.stream(new Prompt("private-prompt-marker")), null).blockLast())
+                    .isInstanceOf(TrackedModelStream.ReasoningOutputLimitException.class);
             verify(recorder).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.REPORTED
                     && o.inputTokens() == 7405 && o.outputTokens() == 1024));
             verify(recorder, times(2)).record(any());
@@ -64,11 +55,11 @@ class ModelStreamDiagnosticTest {
     @Test void otherGenerationOutputIsConsumedInsteadOfTreatedAsEmpty() {
         var response = new ChatResponse(List.of(
                 generation("", "", "stop"), generation("private-answer-marker", "", "stop")));
-        assertThat(OrchestratorEngine.actionableOutput(response).getText()).isEqualTo("private-answer-marker");
+        assertThat(TrackedModelStream.actionableOutput(response).getText()).isEqualTo("private-answer-marker");
     }
 
     @Test void lengthWithoutReasoningDoesNotInventReasoningExhaustion() {
-        var diagnostic = new OrchestratorEngine.StreamDiagnostic();
+        var diagnostic = new TrackedModelStream.StreamDiagnostic();
         diagnostic.accept(new ChatResponse(List.of(generation("", "", "length"))));
         assertThat(diagnostic.reasoningOnlyLength()).isFalse();
         diagnostic.accept(new ChatResponse(List.of(generation("answer", "private-reasoning", "length"))));
@@ -76,35 +67,35 @@ class ModelStreamDiagnosticTest {
     }
 
     @Test void wrappedKnownFailuresAreRecognizedButArbitraryErrorsAreNotExposed() {
-        var known = new OrchestratorEngine.ReasoningOutputLimitException();
-        assertThat(OrchestratorEngine.modelFailure(new RuntimeException(new RuntimeException(known))))
+        var known = new TrackedModelStream.ReasoningOutputLimitException();
+        assertThat(TrackedModelStream.modelFailure(new RuntimeException(new RuntimeException(known))))
                 .isEqualTo(AgentEvent.Failure.MODEL_REASONING_OUTPUT_LIMIT);
-        assertThat(OrchestratorEngine.modelFailure(new RuntimeException("private-error")))
+        assertThat(TrackedModelStream.modelFailure(new RuntimeException("private-error")))
                 .isEqualTo(AgentEvent.Failure.MODEL_REQUEST_FAILED);
     }
 
     @Test void onlyTypedDeadlinesIndicateATimeoutRegardlessOfProviderWording() {
         var timeout = new java.net.SocketTimeoutException("cancelled");
-        assertThat(OrchestratorEngine.modelFailure(new RuntimeException("Stream failed", timeout)))
+        assertThat(TrackedModelStream.modelFailure(new RuntimeException("Stream failed", timeout)))
                 .isEqualTo(AgentEvent.Failure.MODEL_STREAM_TIMEOUT);
-        assertThat(OrchestratorEngine.modelFailure(new java.io.InterruptedIOException("timeout")))
+        assertThat(TrackedModelStream.modelFailure(new java.io.InterruptedIOException("timeout")))
                 .isEqualTo(AgentEvent.Failure.MODEL_REQUEST_FAILED);
     }
 
     @Test void operationsStreamsHaveSeparateIdleAndTotalDeadlines() {
         var source = Flux.just("reasoning fragment").concatWith(Flux.never());
         var fragments = new java.util.ArrayList<String>();
-        assertThatThrownBy(() -> OrchestratorEngine.boundOperationsModelStream(source,
+        assertThatThrownBy(() -> TrackedModelStream.boundOperationsModelStream(source,
                         java.time.Duration.ofSeconds(1), java.time.Duration.ofMillis(25))
                 .doOnNext(fragments::add).blockLast(java.time.Duration.ofSeconds(3)))
                 .hasRootCauseMessage("Operations model deadline");
         assertThat(fragments).containsExactly("reasoning fragment");
-        assertThatThrownBy(() -> OrchestratorEngine.boundOperationsModelStream(Flux.<String>never(),
+        assertThatThrownBy(() -> TrackedModelStream.boundOperationsModelStream(Flux.<String>never(),
                         java.time.Duration.ofMillis(25), java.time.Duration.ofSeconds(1))
                 .blockLast(java.time.Duration.ofSeconds(3)))
                 .hasRootCauseInstanceOf(java.util.concurrent.TimeoutException.class)
                 .hasMessageNotContaining("Operations model deadline");
-        assertThat(OrchestratorEngine.boundOperationsModelStream(Flux.just("answer"),
+        assertThat(TrackedModelStream.boundOperationsModelStream(Flux.just("answer"),
                 java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(2))
                 .blockLast(java.time.Duration.ofSeconds(3))).isEqualTo("answer");
     }
@@ -112,11 +103,11 @@ class ModelStreamDiagnosticTest {
     @Test void successfulTextProducesNoEmptyDiagnostic() throws Exception {
         var model = mock(ChatModel.class);
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(generation("answer", "", "stop")))));
-        Logger logger = (Logger) LoggerFactory.getLogger(OrchestratorEngine.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(TrackedModelStream.class);
         var logs = new ListAppender<ILoggingEvent>(); logs.start(); logger.addAppender(logs);
         try {
-            engine(mock(ActualUsageRecorder.class)).trackedModelStream(model, new Prompt("task"),
-                    "session", "expert", "openai", "model").blockLast();
+            new TrackedModelStream(mock(ActualUsageRecorder.class), "session", "expert", "openai", "model")
+                    .stream(() -> model.stream(new Prompt("task")), null).blockLast();
             assertThat(logs.list).isEmpty();
         } finally { logger.detachAppender(logs); logs.stop(); }
     }

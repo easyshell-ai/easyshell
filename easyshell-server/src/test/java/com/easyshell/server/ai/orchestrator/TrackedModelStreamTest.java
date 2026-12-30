@@ -14,7 +14,6 @@ import reactor.core.publisher.Flux;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -23,12 +22,9 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class TrackedModelStreamTest {
-    private OrchestratorEngine engine(ActualUsageRecorder recorder) throws Exception {
-        var constructor = OrchestratorEngine.class.getDeclaredConstructors()[0];
-        var engine = (OrchestratorEngine) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
-                .map(type -> mock(type)).toArray());
-        engine.setActualUsageRecorder(recorder);
-        return engine;
+    private Flux<ChatResponse> stream(ActualUsageRecorder recorder, ChatModel model) {
+        return new TrackedModelStream(recorder, "session", "expert", null, null)
+                .stream(() -> model.stream(new Prompt("task")), null);
     }
 
     private ChatResponse chunk(int input, int output, Object nativeUsage) {
@@ -44,12 +40,12 @@ class TrackedModelStreamTest {
 
     @Test void lastCumulativeUsageIsRecordedOnceWithStableIdentity() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var model = mock(ChatModel.class);
         var first = chunk(4, 2, Map.of("native", true));
         var last = chunk(4, 5, Map.of("native", true));
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(first, last));
-        engine.trackedModelStream(model, new Prompt("task"), "session", "expert", "provider", "model").blockLast();
+        new TrackedModelStream(recorder, "session", "expert", "provider", "model")
+                .stream(() -> model.stream(new Prompt("task")), null).blockLast();
         var observations = ArgumentCaptor.forClass(ActualUsageRecorder.Observation.class);
         verify(recorder, times(2)).record(observations.capture());
         var start = observations.getAllValues().get(0);
@@ -66,7 +62,6 @@ class TrackedModelStreamTest {
 
     @Test void copilotReportsExplicitZeroButLeavesPartialUsageUnknown() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var reports = new ArrayDeque<>(List.of(
                 "{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}",
                 "{\"input_tokens\":5}"));
@@ -90,8 +85,8 @@ class TrackedModelStreamTest {
             var model = new CopilotResponsesChatModel("http://127.0.0.1:" + server.getAddress().getPort(),
                     "test-token", "test-model");
             for (int i = 0; i < 2; i++) {
-                var text = engine.trackedModelStream(model, new Prompt("task"), "session", "expert",
-                                "github-copilot", "test-model")
+                var text = new TrackedModelStream(recorder, "session", "expert", "github-copilot", "test-model")
+                        .stream(() -> model.stream(new Prompt("task")), null)
                         .map(chunk -> chunk.getResult().getOutput().getText()).collectList().block();
                 assertThat(text).containsExactly("answer", "");
             }
@@ -112,23 +107,21 @@ class TrackedModelStreamTest {
 
     @Test void emptyNativeUsageAndTransportFailureRemainUnknown() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var model = mock(ChatModel.class);
         var emptyUsage = chunk(0, 0, Map.of());
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(emptyUsage));
-        engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast();
+        stream(recorder, model).blockLast();
         when(model.stream(any(Prompt.class))).thenReturn(Flux.error(new IllegalStateException("transport")));
-        assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast());
+        assertThatThrownBy(() -> stream(recorder, model).blockLast());
         verify(recorder, times(2)).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.UNKNOWN
                 && o.inputTokens() == null && o.outputTokens() == null));
     }
 
     @Test void storageFailurePropagatesAndAdmissionFailurePreventsDispatch() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var model = mock(ChatModel.class);
         doThrow(new IllegalStateException("storage")).when(recorder).record(any());
-        assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast())
+        assertThatThrownBy(() -> stream(recorder, model).blockLast())
                 .hasMessage("REQUEST_EVIDENCE_UNAVAILABLE").hasRootCauseMessage("storage");
         verifyNoInteractions(model);
         reset(recorder);
@@ -136,19 +129,19 @@ class TrackedModelStreamTest {
         when(model.stream(any(Prompt.class))).thenReturn(Flux.just(reportedUsage));
         doThrow(new IllegalStateException("terminal storage")).when(recorder)
                 .record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.REPORTED));
-        assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast())
+        assertThatThrownBy(() -> stream(recorder, model).blockLast())
                 .hasMessage("REQUEST_EVIDENCE_UNAVAILABLE").hasRootCauseMessage("terminal storage");
         verify(model).stream(any(Prompt.class));
     }
 
     @Test void cancellationRecordsUnknownAndDoesNotReuseInvocationForNextRequest() throws Exception {
         var recorder = mock(ActualUsageRecorder.class);
-        var engine = engine(recorder);
         var model = mock(ChatModel.class);
         when(model.stream(any(Prompt.class))).thenReturn(Flux.never());
-        var subscription = engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).subscribe();
+        var source = stream(recorder, model);
+        var subscription = source.subscribe();
         subscription.dispose();
-        var next = engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).subscribe();
+        var next = source.subscribe();
         next.dispose();
         var observations = ArgumentCaptor.forClass(ActualUsageRecorder.Observation.class);
         verify(recorder, times(4)).record(observations.capture());
