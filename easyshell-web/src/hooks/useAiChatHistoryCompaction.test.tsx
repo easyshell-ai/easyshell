@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import type { AiChatCompaction } from '../pages/ai/chat/types';
 import type { AiChatMessage } from '../types';
@@ -40,11 +40,9 @@ vi.mock('../api/ai', () => ({
   getChatMessages: mocks.messages,
   getChatCompaction: mocks.compaction,
   sendChatRunStream: mocks.send,
-  sendChatStream: vi.fn(),
+  acknowledgeChatSubmission: vi.fn(),
   stopChatRun: vi.fn().mockResolvedValue({ code: 200 }),
   deleteChatSession: vi.fn(),
-  approveExecution: vi.fn(), rejectExecution: vi.fn(),
-  saveProcessData: vi.fn().mockResolvedValue({ code: 200 }),
   decidePlatformOperation: vi.fn(),
 }));
 vi.mock('../api/cluster', () => ({ getChatClusterTargets: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
@@ -115,7 +113,7 @@ describe('history pagination', () => {
     expect(hook.result.current.messages.map(item => item.id)).toEqual([51, 52]);
     expect(hook.result.current.hasOlderMessages).toBe(true);
     expect(hook.result.current.loadingOlderMessages).toBe(false);
-    expect(hook.result.current.oldestMessageId).toBe(51);
+    expect(hook.result.current.history?.messages[0].id).toBe(51);
   });
 
   it('uses the page endpoint when recovery is unavailable', async () => {
@@ -127,7 +125,7 @@ describe('history pagination', () => {
     expect(mocks.page).toHaveBeenCalledWith('session', { limit: 50 });
     expect(hook.result.current.messages.map(item => item.id)).toEqual([10, 11]);
     expect(hook.result.current.hasOlderMessages).toBe(true);
-    expect(hook.result.current.oldestMessageId).toBe(10);
+    expect(hook.result.current.history?.messages[0].id).toBe(10);
   });
 
   it('retains the server order and cursor even when source IDs and timestamps disagree', async () => {
@@ -145,7 +143,7 @@ describe('history pagination', () => {
     });
     const hook = renderHook(() => useAiChat());
     await act(async () => { await hook.result.current.handleSelectSession('session'); });
-    expect(hook.result.current.oldestMessageId).toBe(10);
+    expect(hook.result.current.history?.messages[0].id).toBe(10);
 
     await act(async () => { await hook.result.current.loadOlderMessages('session'); });
     expect(mocks.page).toHaveBeenCalledWith('session', { beforeId: 10, expectedRevision: 9, limit: 50 });
@@ -170,7 +168,7 @@ describe('history pagination', () => {
     expect(hook.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4]);
     expect(hook.result.current.messages.filter(item => item.id === 3)).toHaveLength(1);
     expect(hook.result.current.hasOlderMessages).toBe(false);
-    expect(hook.result.current.oldestMessageId).toBe(1);
+    expect(hook.result.current.history?.messages[0].id).toBe(1);
   });
 
   it.each(['context first', 'older first'])('preserves expanded pages and their cursor when context arrives (%s)', async order => {
@@ -327,7 +325,7 @@ describe('history pagination', () => {
 
     await act(async () => { await hook.result.current.handleSelectSession('b'); });
     expect(hook.result.current.hasOlderMessages).toBe(false);
-    expect(hook.result.current.oldestMessageId).toBe(9);
+    expect(hook.result.current.history?.messages[0].id).toBe(9);
 
     // A page request for the hidden session cannot prepend into B.
     await act(async () => { await hook.result.current.loadOlderMessages('a'); });
@@ -338,7 +336,7 @@ describe('history pagination', () => {
     await act(async () => { await hook.result.current.handleSelectSession('a'); });
     expect(hook.result.current.messages.map(item => item.id)).toEqual([1, 2, 3, 4]);
     expect(hook.result.current.hasOlderMessages).toBe(false);
-    expect(hook.result.current.oldestMessageId).toBe(1);
+    expect(hook.result.current.history?.messages[0].id).toBe(1);
   });
 
   it('keeps already-loaded older pages when a resumed run reloads only the newest recovery page', async () => {
@@ -408,7 +406,9 @@ describe('history pagination', () => {
     if (detached) hook.unmount();
     await act(async () => { complete(); });
     const current = detached ? renderHook(() => useAiChat()) : hook;
-    if (!detached) {
+    if (detached) {
+      await waitFor(() => expect(current.result.current.accountId).toBe('1'));
+    } else {
       expect(mocks.page).toHaveBeenLastCalledWith('session', { limit: 50 });
       expect(current.result.current.history).toMatchObject({ revision, nextBeforeId: 2 });
     }
@@ -420,7 +420,7 @@ describe('history pagination', () => {
     expect(mocks.messages).not.toHaveBeenCalled();
     expect(current.result.current.messages.map(item => item.id)).toEqual([2, 3, 4, 5, 6, 7]);
     expect(current.result.current.history).toMatchObject({ revision, nextBeforeId: 2 });
-    expect(current.result.current.oldestMessageId).toBe(2);
+    expect(current.result.current.history?.messages[0].id).toBe(2);
 
     mocks.page.mockResolvedValueOnce({
       code: 200,

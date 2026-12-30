@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { PropsWithChildren } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatSubmissionError, sendChatRunStream } from '../api/ai';
@@ -27,15 +27,22 @@ function deferred() {
 
 const me = '/v1/auth/me';
 const lookup = '/v1/ai/chat/runs/submission';
+const marker = 'easyshell-chat-submission';
+const original = await vi.importActual<typeof import('../api/ai')>('../api/ai');
+const activeRun = { sessionId: 'b', runId: 'other', status: 'RUNNING', oldestSequence: 1, latestSequence: 0,
+  content: '', contentTruncated: false, recoveryScope: 'PROCESS_LOCAL', events: [] } as const;
+let runningSession: string | undefined;
 let receipt: ReturnType<typeof deferred>;
 beforeEach(() => {
   userId = 1;
+  runningSession = undefined;
   receipt = deferred();
   vi.spyOn(request, 'get').mockImplementation(async path => {
     if (path === me) return { code: 200, data: { id: userId } };
+    if (path === '/v1/host/list') return { code: 200, data: [{ id: 'host-a' }] };
     if (path === lookup) return await receipt.promise as never;
     const sessionId = path.match(/\/sessions\/([^/]+)\/recovery$/)?.[1];
-    if (sessionId) return { code: 200, data: { sessionId, messages: [], run: null } };
+    if (sessionId) return { code: 200, data: { sessionId, messages: [], run: sessionId === runningSession ? activeRun : null } };
     return { code: 200, data: path.endsWith('/compaction') ? null : [] };
   });
   vi.spyOn(request, 'post').mockImplementation(async () => await receipt.promise as never);
@@ -59,7 +66,8 @@ it('uses verified layout identity synchronously and fences stale text, targets a
   expect(old.inputValue).toBe('first');
   expect(old.selectedTargetIds).toEqual(['host-a']);
   expect(vi.mocked(request.get).mock.calls.filter(([path]) => path === me)).toHaveLength(0);
-  act(() => { void old.handleFollowUp('queue', { message: 'first' }); });
+  act(() => { void old.handleFollowUp('queue', old.buildQueueRequest('first')); });
+  expect(request.post).toHaveBeenCalledOnce();
   userId = 2;
   hook.rerender();
   act(() => {
@@ -73,6 +81,50 @@ it('uses verified layout identity synchronously and fences stale text, targets a
   expect(readChatDraft('1', 'a')).toBeNull();
   expect(readChatDraft('2', 'a')?.value).toBe('second');
   expect(deliveryStore('1', 'a').read()).toEqual([]);
+  act(() => {
+    hook.result.current.setSelectedTargetIds(['host-a']);
+    hook.result.current.handleReuseAttachments([{ id: 'second-file', mediaType: 'text/plain', name: 'note',
+      sizeBytes: 2, createdAt: '', inUse: true }]);
+  });
+  expect(hook.result.current.buildQueueRequest('second')).toMatchObject({
+    targetAgentIds: ['host-a'], attachmentIds: ['reuse:second-file'],
+  });
+  const stale = old.buildQueueRequest('first');
+  expect(stale).not.toHaveProperty('targetAgentIds');
+  expect(stale).not.toHaveProperty('attachmentIds');
+});
+
+it.each(['live', 'completed'] as const)('retires the %s projection on same-epoch account replacement', async stage => {
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => hook.result.current.handleSelectSession('a'));
+  act(() => hook.result.current.handleSuggestedPrompt('private prompt'));
+  const [, event, , complete] = vi.mocked(sendChatRunStream).mock.calls[0];
+  const controller = vi.mocked(sendChatRunStream).mock.results[0].value as AbortController;
+  act(() => event({ type: 'CONTENT', content: 'private answer' }));
+  if (stage === 'completed') {
+    await act(async () => complete());
+    expect(hook.result.current.terminalReply?.message?.content).toBe('private answer');
+  } else {
+    await waitFor(() => expect(hook.result.current.liveReply.getSnapshot().content).toBe('private answer'));
+  }
+  const epoch = getSessionEpoch();
+  userId = 2;
+  hook.rerender();
+  await act(async () => {
+    event({ type: 'CONTENT', content: 'late' });
+    complete();
+  });
+  expect(getSessionEpoch()).toBe(epoch);
+  if (stage === 'live') expect(controller.signal.aborted).toBe(true);
+  expect(hook.result.current.messages).toEqual([]);
+  expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
+  expect(hook.result.current.terminalReply).toBeUndefined();
+  hook.unmount();
+  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => next.result.current.handleSelectSession('a'));
+  expect(next.result.current.messages).toEqual([]);
+  expect(next.result.current.isStreaming).toBe(false);
+  expect(sendChatRunStream).toHaveBeenCalledOnce();
 });
 
 it('retries transient standalone verification, keeps typing usable and does not cache preference failures', async () => {
@@ -130,7 +182,7 @@ it.each(['away', 'returned', 'remounted', 'same text edited again'] as const)(
     await act(async () => hook.result.current.handleSelectSession('a'));
     act(() => {
       hook.result.current.setInputValue('same');
-      void hook.result.current.handleFollowUp('queue', { message: 'same' });
+      void hook.result.current.handleFollowUp('queue', hook.result.current.buildQueueRequest('same'));
     });
     const original = readChatDraft('1', 'a')!;
     await act(async () => hook.result.current.handleSelectSession('b'));
@@ -162,7 +214,7 @@ it('keeps a rejected request independently retryable after editing and a reload'
   await act(async () => hook.result.current.handleSelectSession('a'));
   act(() => {
     hook.result.current.setInputValue('original');
-    void hook.result.current.handleFollowUp('queue', { message: 'original' });
+    void hook.result.current.handleFollowUp('queue', hook.result.current.buildQueueRequest('original'));
     hook.result.current.setInputValue('replacement');
   });
   await act(async () => receipt.resolve({ code: 409 }));
@@ -223,23 +275,155 @@ it('keeps a new file-only submission when a legacy attachment receipt has no dra
   expect(readChatDraft('1', 'a')?.revision).toBe(revision);
 });
 
-it('retires a detached ordinary receipt by its captured revision while a second composer is submitting', async () => {
+async function submitDelayed(sessionId?: string) {
+  vi.mocked(sendChatRunStream).mockImplementationOnce(original.sendChatRunStream);
+  const post = deferred();
+  vi.mocked(request.post).mockImplementationOnce(async () => await post.promise as never);
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => { if (sessionId) hook.result.current.handleSelectSession(sessionId); });
+  act(() => hook.result.current.setInputValue('original'));
+  await act(async () => hook.result.current.handleSend());
+  expect(request.post).toHaveBeenCalledOnce();
+  expect(hook.result.current.submitting).toBe(true);
+  expect(sessionStorage.getItem(marker)).not.toBeNull();
+  return { hook, post, controller: vi.mocked(sendChatRunStream).mock.results[0].value as AbortController };
+}
+
+it('releases a replaced POST into verification when another session resumes and abort never calls back', async () => {
+  const { hook, post, controller } = await submitDelayed('a');
+  runningSession = 'b';
+  await act(async () => hook.result.current.handleSelectSession('b'));
+  expect(controller.signal.aborted).toBe(true);
+  const [, , , complete, recovered] = vi.mocked(sendChatRunStream).mock.calls[1];
+  expect(recovered).toEqual(activeRun);
+  await act(async () => { post.resolve({ code: 400 }); complete(); });
+  expect(hook.result.current.currentSessionId).toBe('b');
+  expect(hook.result.current.isStreaming).toBe(false);
+  expect(hook.result.current.submitting).toBe(false);
+  expect(hook.result.current.submissionPending).toBe(true);
+  act(() => hook.result.current.handleSuggestedPrompt('duplicate'));
+  expect(request.post).toHaveBeenCalledOnce();
+  await act(async () => {
+    hook.result.current.handleResolveSubmission();
+    receipt.resolve({ code: 200, data: { status: 'ABANDONED' } });
+  });
+  expect(hook.result.current.submissionPending).toBe(false);
+  expect(hook.result.current.currentSessionId).toBe('b');
+  expect(readChatDraft('1', 'a')?.value).toBe('original');
+  expect(sessionStorage.getItem(marker)).toBeNull();
+});
+
+it.each(['associated', 'rejected', 'unresolved'] as const)('settles a delayed %s POST in the remounted editor', async outcome => {
+  const { hook, post } = await submitDelayed();
+  hook.unmount();
+  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  expect(next.result.current.isStreaming).toBe(true);
+  expect(next.result.current.submitting).toBe(true);
+  const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
+    content: 'answer', presentationEvents: [] };
+  await act(async () => {
+    if (outcome === 'associated') post.resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } });
+    else if (outcome === 'rejected') post.resolve({ code: 400, message: 'rejected' });
+    else {
+      post.resolve({ code: 503 });
+      receipt.resolve({ code: 200, data: { status: 'UNKNOWN', canRetire: true } });
+    }
+  });
+  expect(next.result.current.isStreaming).toBe(false);
+  expect(next.result.current.submitting).toBe(false);
+  expect(next.result.current.submissionPending).toBe(outcome === 'unresolved');
+  expect(next.result.current.submissionCanRetire).toBe(outcome === 'unresolved');
+  expect(request.post).toHaveBeenCalledOnce();
+  if (outcome === 'associated') {
+    expect(next.result.current.currentSessionId).toBe('created');
+    expect(next.result.current.messages.at(-1)?.content).toBe('answer');
+    expect(readChatDraft('1', null)).toBeNull();
+  } else {
+    expect(next.result.current.messages).toEqual([]);
+    expect(next.result.current.currentSessionId).toBeNull();
+    expect(next.result.current.inputValue).toBe('original');
+  }
+  expect(!!sessionStorage.getItem(marker)).toBe(outcome === 'unresolved');
+});
+
+it('lets a remounted subscriber stop before association and verify once without taking over later navigation', async () => {
+  const { hook, post, controller } = await submitDelayed('a');
+  const stale = hook.result.current;
+  hook.unmount();
+  const next = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => {});
+  act(() => stale.handleStop());
+  expect(controller.signal.aborted).toBe(false);
+  act(() => next.result.current.handleStop());
+  expect(controller.signal.aborted).toBe(true);
+  expect(next.result.current).toMatchObject({ submitting: false, submissionPending: true, isStreaming: false, messages: [] });
+  const run = { sessionId: 'a', runId: 'receipt' };
+  await act(async () => {
+    post.resolve({ code: 400 });
+    next.result.current.handleResolveSubmission();
+    next.result.current.handleResolveSubmission();
+  });
+  expect(next.result.current.submissionChecking).toBe(true);
+  await act(async () => next.result.current.handleSelectSession('b'));
+  act(() => next.result.current.setInputValue('next edit'));
+  await act(async () => receipt.resolve({ code: 200, data: { status: 'ASSOCIATED', ...run, run } }));
+  expect(next.result.current).toMatchObject({ currentSessionId: 'b', inputValue: 'next edit', submissionChecking: false });
+  expect(readChatDraft('1', 'a')).toBeNull();
+  expect(sessionStorage.getItem(marker)).not.toBeNull();
+  await act(async () => next.result.current.handleSelectSession('a'));
+  expect(next.result.current.submissionPending).toBe(false);
+  expect(sessionStorage.getItem(marker)).toBeNull();
+  expect(vi.mocked(request.post).mock.calls.map(([path]) => path)).toEqual(['/v1/ai/chat/runs', `${lookup}/abandon`]);
+  expect(sendChatRunStream).toHaveBeenCalledOnce();
+});
+
+it('fences late submission callbacks after an account change with the same session and epoch', async () => {
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  await act(async () => hook.result.current.handleSelectSession('a'));
+  act(() => hook.result.current.handleSuggestedPrompt('first'));
+  const [, event, fail, complete, , associate] = vi.mocked(sendChatRunStream).mock.calls[0];
+  const first = vi.mocked(sendChatRunStream).mock.results[0].value as AbortController;
+  userId = 2;
+  hook.rerender();
+  await act(async () => {});
+  expect(first.signal.aborted).toBe(true);
+  expect(hook.result.current).toMatchObject({ submitting: false, submissionPending: false });
+  vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  act(() => hook.result.current.setInputValue('second'));
+  act(() => hook.result.current.handleSend());
+  act(() => {
+    event({ type: 'SESSION', sessionId: 'a' });
+    associate!({ ...activeRun, events: [], sessionId: 'a' });
+    fail(new ChatSubmissionError('unresolved'));
+    complete();
+  });
+  expect(hook.result.current).toMatchObject({ submitting: true, submissionPending: false, currentSessionId: 'a' });
+  expect(readChatDraft('2', 'a')?.value).toBe('second');
+  expect(hook.result.current.messages.map(item => item.content)).toEqual(['second']);
+});
+
+it('blocks a second composer until the detached POST is settled without taking navigation', async () => {
   const hook = renderHook(() => useAiChat(), { wrapper: layout });
   for (const sessionId of ['a', 'b']) {
     await act(async () => hook.result.current.handleSelectSession(sessionId));
     act(() => hook.result.current.setInputValue('same'));
     act(() => hook.result.current.handleSend());
   }
-  const [first, second] = vi.mocked(sendChatRunStream).mock.calls;
+  expect(sendChatRunStream).toHaveBeenCalledOnce();
+  const [first] = vi.mocked(sendChatRunStream).mock.calls;
   expect(readChatDraft('1', 'a')?.revision).toBe(first[7]);
-  expect(readChatDraft('1', 'b')?.revision).toBe(second[7]);
   act(() => first[5]!({ sessionId: 'a', runId: 'first', status: 'RUNNING', oldestSequence: 1, latestSequence: 0,
     content: '', contentTruncated: false, recoveryScope: 'PROCESS_LOCAL', events: [] }));
   expect(readChatDraft('1', 'a')).toBeNull();
-  expect(readChatDraft('1', 'b')?.revision).toBe(second[7]);
   expect(hook.result.current.currentSessionId).toBe('b');
-  act(() => second[2](new ChatSubmissionError('rejected')));
   expect(hook.result.current.inputValue).toBe('same');
+  expect(hook.result.current.submitting).toBe(false);
+  await act(async () => hook.result.current.handleResolveSubmission());
+  expect(hook.result.current.currentSessionId).toBe('a');
+  expect(hook.result.current.submissionPending).toBe(false);
+  expect(readChatDraft('1', 'b')?.value).toBe('same');
+  expect(sendChatRunStream).toHaveBeenCalledOnce();
 });
 
 it('retains a newly persisted edit through a delayed ordinary rejection and pagehide', async () => {
@@ -264,9 +448,24 @@ it('keeps composing in memory across session changes when draft writes are unava
   expect(hook.result.current.inputValue).toBe('');
   await act(async () => hook.result.current.handleSelectSession('a'));
   expect(hook.result.current.inputValue).toBe('still editing');
-  await act(async () => { await hook.result.current.handleFollowUp('queue', { message: 'still editing' }); });
+  await act(async () => { await hook.result.current.handleFollowUp('queue', hook.result.current.buildQueueRequest('still editing')); });
   expect(request.post).not.toHaveBeenCalled();
   expect(hook.result.current.inputValue).toBe('still editing');
+});
+
+it.each([{ ids: ['host-a'] }, { ids: [] }])('keeps the first send scope $ids when reload precedes the session receipt', async ({ ids }) => {
+  const first = original.sendChatRunStream({ message: 'inspect', targetAgentIds: ids }, vi.fn(), vi.fn(), vi.fn());
+  await waitFor(() => expect(request.post).toHaveBeenCalledOnce());
+  first.abort();
+
+  const hook = renderHook(() => useAiChat(), { wrapper: layout });
+  const run = { sessionId: 'assigned', runId: 'accepted' };
+  await act(async () => receipt.resolve({ code: 200, data: { status: 'ASSOCIATED', ...run, run } }));
+  expect(hook.result.current.currentSessionId).toBe(run.sessionId);
+  expect(request.post).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(marker)).toBeNull();
+  act(() => hook.result.current.handleSuggestedPrompt('continue'));
+  expect(vi.mocked(sendChatRunStream).mock.calls[0][0]).toMatchObject({ sessionId: run.sessionId, targetAgentIds: ids });
 });
 
 it.each(['associated', 'unavailable', 'newer edit'] as const)(

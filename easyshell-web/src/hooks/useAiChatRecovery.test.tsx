@@ -2,19 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import { getMe } from '../api/auth';
-import { getChatMessages, getChatMessagesPage, getChatSessions, saveProcessData } from '../api/ai';
+import { getChatMessages, getChatMessagesPage, getChatSessions } from '../api/ai';
 import { ChatSubmissionError, type RecoverableChatRun } from '../api/ai';
 import { getChatAttachment, uploadChatAttachment } from '../api/chatAttachments';
+import { getChatClusterTargets } from '../api/cluster';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 import { viewerZone } from '../utils/timeZone';
 import { readChatDraft, writeChatDraft } from '../utils/chatDraft';
 import { deliveryStore } from './chatDelivery';
 import type { AgentEvent, AiChatAttachment } from '../types';
 vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
+vi.mock('./chatPresentationScheduler', () => ({ scheduleChatPresentation: (flush: () => void) => flush() }));
 
 const mocks = vi.hoisted(() => ({
   epoch: 0, listeners: new Set<() => void>(), recovery: vi.fn(), send: vi.fn(), stop: vi.fn(), error: vi.fn(), agentDefaults: vi.fn(),
-  decideOperation: vi.fn(), approveExecution: vi.fn(),
+  decideOperation: vi.fn(),
   resolveSubmission: vi.fn(), steer: vi.fn(), enqueue: vi.fn(), runStatus: vi.fn(),
   http: { get: vi.fn(), post: vi.fn() },
 }));
@@ -24,15 +26,16 @@ vi.mock('../api/request', () => ({ default: mocks.http, getSessionEpoch: () => m
 } }));
 vi.mock('../api/ai', async importOriginal => ({
   ChatSubmissionError: (await importOriginal<typeof import('../api/ai')>()).ChatSubmissionError,
-  associatedChatDraftRevision: (await importOriginal<typeof import('../api/ai')>()).associatedChatDraftRevision,
+  associatedChatDraft: (await importOriginal<typeof import('../api/ai')>()).associatedChatDraft,
   resolveChatSubmission: mocks.resolveSubmission,
   steerChat: mocks.steer, enqueueChatQueue: mocks.enqueue,
   getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }),
   getChatMessages: vi.fn().mockResolvedValue({ code: 200, data: [] }),
   getChatMessagesPage: vi.fn().mockResolvedValue({ code: 503 }),
+  getChatCompaction: vi.fn().mockResolvedValue({ code: 200, data: null }),
   getChatRecovery: mocks.recovery, sendChatRunStream: mocks.send, stopChatRun: mocks.stop, getChatRun: mocks.runStatus,
-  sendChatStream: vi.fn(), deleteChatSession: vi.fn(), approveExecution: mocks.approveExecution, rejectExecution: vi.fn(),
-  saveProcessData: vi.fn().mockResolvedValue({ code: 200 }),
+  acknowledgeChatSubmission: (await importOriginal<typeof import('../api/ai')>()).acknowledgeChatSubmission,
+  deleteChatSession: vi.fn(),
   decidePlatformOperation: mocks.decideOperation,
 }));
 vi.mock('../api/chatAttachments', async importOriginal => ({
@@ -50,6 +53,15 @@ const run: RecoverableChatRun = { runId: 'run', sessionId: 'session', status: 'R
 const sequenced = (events: AgentEvent[]) => events.map((event, index) => ({ sequence: index + 1, event }));
 const operation = (operationId: string): AgentEvent => ({ type: 'PLATFORM_OPERATION_CONFIRMATION',
   platformOperationData: { operationId, action: 'ADD_CLUSTER_MEMBERS' } });
+// Keep the positional transport contract in one place, including malformed event fixtures.
+function streamAt(index = 0) {
+  const [request, onEvent, reject, complete, recovered, onRun, onSnapshot, revision, , fileEdits] = mocks.send.mock.calls[index];
+  return { request, onEvent, reject, complete, recovered, onRun, onSnapshot, revision, fileEdits };
+}
+
+function followUp(chat: ReturnType<typeof useAiChat>, mode: 'queue' | 'steer', text = chat.inputValue, runId?: string) {
+  return chat.handleFollowUp(mode, chat.buildQueueRequest(text), runId);
+}
 beforeEach(() => {
   vi.mocked(getMe).mockReset().mockResolvedValue({ code: 200, data: { id: 1 } } as never);
   mocks.agentDefaults.mockReset().mockResolvedValue({ code: 200, data: {
@@ -69,10 +81,7 @@ beforeEach(() => {
   mocks.stop.mockReset().mockResolvedValue({ code: 200 });
   mocks.runStatus.mockReset().mockResolvedValue({ code: 200, data: { ...run, status: 'CANCELLED', finalized: true } });
   mocks.error.mockReset();
-  for (const decide of [mocks.decideOperation, mocks.approveExecution]) {
-    decide.mockReset().mockResolvedValue({ code: 200 });
-  }
-  vi.mocked(saveProcessData).mockClear();
+  mocks.decideOperation.mockReset().mockResolvedValue({ code: 200 });
 });
 afterEach(() => { cleanup(); act(() => { mocks.epoch++; mocks.listeners.forEach(listener => listener()); }); });
 
@@ -92,7 +101,7 @@ describe('chat run hook recovery', () => {
         hook.result.current.setInputValue('query');
       });
       act(() => hook.result.current.handleSend());
-      const [request, , reject, , , receive] = mocks.send.mock.calls[0];
+      const { request, reject, onRun: receive } = streamAt();
       expect(request).toMatchObject(selected);
       expect(JSON.parse(localStorage.getItem(key)!)).toEqual(previous);
       if (outcome === 'edited') {
@@ -153,7 +162,7 @@ describe('chat run hook recovery', () => {
     it.each([false, true])('waits for the matching stream failure and respects a later same-value edit (%s)', async edited => {
       const hook = await submit(run);
       await act(async () => hook.result.current.handleResolveSubmission());
-      const [, , , , resumed, receive] = mocks.send.mock.calls[1];
+      const { recovered: resumed, onRun: receive } = streamAt(1);
       expect(resumed).toMatchObject(run);
       const failed = { ...run, status: 'FAILED', finalized: true };
       act(() => receive({ ...failed, finalized: false }));
@@ -278,17 +287,81 @@ describe('chat run hook recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { scope: 'default', direct: undefined, deferred: [] },
+    { scope: 'reference', direct: undefined, deferred: undefined },
+    { scope: 'explicitEmpty', direct: [], deferred: [] },
+    { scope: 'selected', direct: ['host-a'], deferred: ['host-a'] },
+    { scope: 'emptyCluster', direct: [], deferred: [] },
+    { scope: 'bound', direct: undefined, deferred: undefined },
+    { scope: 'incident', direct: undefined, deferred: undefined },
+    { scope: 'configuration', direct: undefined, deferred: undefined },
+  ])('uses the admitted $scope scope on direct, queue and steer requests', async ({ scope, direct, deferred }) => {
+    const sessionId = 'session';
+    const opsSession = scope === 'incident' ? 'INCIDENT' : scope === 'configuration' ? 'CONFIGURATION' : undefined;
+    if (scope === 'emptyCluster') {
+      vi.mocked(getChatSessions).mockResolvedValueOnce({ code: 200, message: '', data: [{
+        id: sessionId, title: 'Chat', provider: '', createdAt: '', updatedAt: '', messageCount: 0, workspaceClusterId: 7,
+      }] });
+      vi.mocked(getChatClusterTargets).mockResolvedValueOnce({ code: 200, message: '', data: [
+        { id: 7, name: 'Empty', membershipRevision: 1, agentIds: [] },
+      ] });
+    }
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId, messages: [], run: null, opsSession } });
+    const receipt = { code: 200, data: { id: 1, sessionId } };
+    mocks.steer.mockResolvedValue(receipt);
+    mocks.enqueue.mockResolvedValue(receipt);
+    const hook = renderHook(() => useAiChat({ resourceSession: {
+      sessionId, status: scope === 'bound' ? 'bound' : 'legacy', conversationAvailable: true,
+    } }));
+    await act(async () => hook.result.current.handleSelectSession(sessionId));
+    const text = scope === 'default' ? 'inspect' : '@record:ops_plan:9007199254740993 inspect';
+    act(() => {
+      const chat = hook.result.current;
+      chat.setExecutionMode('PLAN');
+      chat.setEnableTools(false);
+      chat.setReasoningEffort('high');
+      if (scope === 'selected') {
+        chat.setSelectedTargetIds(['host-a']);
+        chat.setAgentKey('security');
+      }
+      if (scope === 'explicitEmpty') chat.setSelectedTargetIds([]);
+      if (opsSession || scope === 'bound') chat.setSelectedTargetIds(['retired']);
+    });
+    for (const mode of ['queue', 'steer'] as const) {
+      act(() => hook.result.current.setInputValue(text));
+      await act(async () => { await followUp(hook.result.current, mode, text, 'origin'); });
+    }
+    act(() => hook.result.current.setInputValue(text));
+    act(() => hook.result.current.handleSend());
+    const sent = streamAt().request;
+    const queued = mocks.enqueue.mock.calls[0][0];
+    const steered = mocks.steer.mock.calls[0][1];
+    for (const request of [sent, queued, steered]) {
+      expect(request).toMatchObject({ sessionId, message: text, executionMode: 'PLAN', enableTools: true,
+        viewerZone: viewerZone(), reasoningEffort: 'high' });
+      const targets = request === sent ? direct : deferred;
+      if (targets === undefined) expect(request).not.toHaveProperty('targetAgentIds');
+      else expect(request.targetAgentIds).toEqual(targets);
+      expect(request.agentKey).toBe(scope === 'selected' ? 'security' : request === sent ? undefined : 'operations');
+      expect(request).not.toHaveProperty('workspaceClusterId');
+    }
+    expect(queued).not.toHaveProperty('expectedRunId');
+    expect(steered.expectedRunId).toBe('origin');
+    expect(steered.deliveryKey).not.toBe(queued.deliveryKey);
+  });
+
   it('reserves one steer/queue slot, keeps the following edit and assigns a fresh key to a deliberate identical message', async () => {
     let resolve!: (response: unknown) => void;
     const receipt = { code: 200, data: { id: 42, sessionId: 'session', delivery: 'steer' } };
     mocks.steer.mockReturnValueOnce(new Promise(done => { resolve = done; })).mockResolvedValue(receipt);
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const request = { message: 'same' };
+    const request = hook.result.current.buildQueueRequest('same');
     act(() => hook.result.current.setInputValue(request.message));
     act(() => {
-      void hook.result.current.handleSteer(request);
-      void hook.result.current.handleSteer(request);
+      void hook.result.current.handleFollowUp('steer', request);
+      void hook.result.current.handleFollowUp('steer', request);
       void hook.result.current.handleFollowUp('queue', request);
     });
     expect(mocks.steer).toHaveBeenCalledOnce();
@@ -299,7 +372,7 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.inputValue).toBe('next');
     expect(readChatDraft('1', 'session')?.value).toBe('next');
     act(() => hook.result.current.setInputValue(request.message));
-    await act(async () => { await hook.result.current.handleSteer(request); });
+    await act(async () => { await hook.result.current.handleFollowUp('steer', request); });
     expect(mocks.steer.mock.calls[0][1].deliveryKey).not.toBe(mocks.steer.mock.calls[1][1].deliveryKey);
     expect(hook.result.current.inputValue).toBe('');
   });
@@ -312,11 +385,14 @@ describe('chat run hook recovery', () => {
     await act(async () => first.result.current.handleSelectSession('session'));
     act(() => {
       first.result.current.setInputValue('  inspect logs\n');
+      first.result.current.setSelectedTargetIds(['host-a']);
+      first.result.current.setAgentKey('security');
       first.result.current.handleReuseAttachments([{ id: 'file', mediaType: 'text/plain', name: 'log', sizeBytes: 5, createdAt: '', inUse: true }]);
     });
-    await act(async () => { await first.result.current.handleFollowUp(mode, { message: '  inspect logs\n', targetAgentIds: ['h1'] }, 'origin'); });
+    await act(async () => { await followUp(first.result.current, mode, first.result.current.inputValue, 'origin'); });
     const original = transport.mock.calls[0].at(-1);
-    expect(original).toMatchObject({ message: '  inspect logs\n', attachmentIds: ['reuse:file'], deliveryKey: expect.stringMatching(/^[a-f\d-]{36}$/) });
+    expect(original).toMatchObject({ message: '  inspect logs\n', targetAgentIds: ['host-a'], agentKey: 'security',
+      attachmentIds: ['reuse:file'], deliveryKey: expect.stringMatching(/^[a-f\d-]{36}$/) });
     if (mode === 'steer') expect(original.expectedRunId).toBe('origin');
     else expect(original).not.toHaveProperty('expectedRunId');
     expect(first.result.current.attachments).toHaveLength(1);
@@ -327,7 +403,11 @@ describe('chat run hook recovery', () => {
     expect(second.result.current.runState?.runId).toBe('next');
     expect(transport).toHaveBeenCalledOnce();
     expect(second.result.current.draftDelivery?.request).toEqual(original);
-    act(() => second.result.current.setInputValue('different question'));
+    act(() => {
+      second.result.current.setInputValue('different question');
+      second.result.current.setSelectedTargetIds([]);
+      second.result.current.setAgentKey('expert');
+    });
     await act(async () => { await second.result.current.handleFollowUp(mode, second.result.current.deliveries[0].request); });
     expect(transport.mock.calls[1].at(-1)).toEqual(original);
     expect(second.result.current.inputValue).toBe('different question');
@@ -340,12 +420,12 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
     act(() => hook.result.current.handleReuseAttachments([{ id: 'file', mediaType: 'text/plain', name: 'log', sizeBytes: 5, createdAt: '', inUse: true }]));
-    await act(async () => { await hook.result.current.handleSteer({ message: 'prompt-a' }, 'origin'); });
+    await act(async () => { await followUp(hook.result.current, 'steer', 'prompt-a', 'origin'); });
     const first = mocks.steer.mock.calls[0][1];
     expect(first).toMatchObject({ message: 'prompt-a', attachmentIds: ['reuse:file'], expectedRunId: 'origin' });
     expect(hook.result.current.draftDelivery?.request).toEqual(first);
     expect(readChatDraft('1', 'session')).toEqual({ value: '', revision: hook.result.current.draftDelivery?.revision });
-    await act(async () => { await hook.result.current.handleFollowUp('queue', { message: 'prompt-b' }); });
+    await act(async () => { await followUp(hook.result.current, 'queue', 'prompt-b'); });
     expect(mocks.enqueue).not.toHaveBeenCalled();
     expect(mocks.steer.mock.calls[1]).toEqual(['session', first]);
     expect(hook.result.current.attachments).toEqual([]);
@@ -361,8 +441,7 @@ describe('chat run hook recovery', () => {
     act(() => hook.result.current.setInputValue(blank));
     await act(async () => {
       hook.result.current.handleSend();
-      hook.result.current.handleSendText(blank);
-      await hook.result.current.handleFollowUp('queue', { message: blank });
+      await followUp(hook.result.current, 'queue', blank);
       expect(hook.result.current.addPendingOutgoing(blank)).toBeNull();
     });
     expect(mocks.send).not.toHaveBeenCalled();
@@ -380,7 +459,7 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
     act(() => hook.result.current.handleReuseAttachments([file]));
-    const request = { message: 'attachment prompt' };
+    const request = hook.result.current.buildQueueRequest('attachment prompt');
     await act(async () => { await hook.result.current.handleFollowUp('queue', request); });
     const original = hook.result.current.deliveries[0].request;
     const staleSend = hook.result.current.handleSend;
@@ -412,15 +491,15 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleSelectSession('session'));
     expect(hook.result.current.inputValue).toBe(message);
     expect(hook.result.current.draftDelivery?.request).toEqual(original);
-    await act(async () => { await hook.result.current.handleFollowUp('queue', { message }); });
+    await act(async () => { await followUp(hook.result.current, 'queue', message); });
     expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(original);
-    const staleSend = hook.result.current.handleFollowUp;
+    const stale = hook.result.current;
     act(() => hook.result.current.setInputValue(message));
     expect(hook.result.current.draftDelivery).toBeUndefined();
-    await act(async () => { await staleSend('queue', { message }); });
-    await act(async () => { await hook.result.current.handleFollowUp('queue', { message: 'before' }); });
+    await act(async () => { await followUp(stale, 'queue', message); });
+    await act(async () => { await followUp(hook.result.current, 'queue', 'before'); });
     expect(mocks.enqueue).toHaveBeenCalledOnce();
-    await act(async () => { await hook.result.current.handleFollowUp('queue', { message }); });
+    await act(async () => { await followUp(hook.result.current, 'queue', message); });
     expect(mocks.enqueue.mock.calls[1][0].message).toBe(message);
     expect(mocks.enqueue.mock.calls[1][0].deliveryKey).not.toBe(original.deliveryKey);
     expect(hook.result.current.deliveries.map(item => item.request)).toEqual([original]);
@@ -432,8 +511,8 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleSelectSession('session'));
     act(() => hook.result.current.setInputValue('stay here'));
     await act(async () => {
-      await hook.result.current.handleSteer({ message: 'stay here' });
-      await hook.result.current.handleSteer({ message: 'stay here', expectedRunId: 'unverified' }, 'verified');
+      await followUp(hook.result.current, 'steer', 'stay here');
+      await hook.result.current.handleFollowUp('steer', { ...hook.result.current.buildQueueRequest('stay here'), expectedRunId: 'unverified' }, 'verified');
     });
     expect(mocks.steer).not.toHaveBeenCalled();
     expect(hook.result.current.inputValue).toBe('stay here');
@@ -459,7 +538,7 @@ describe('chat run hook recovery', () => {
         hook.result.current.handleSend();
         hook.result.current.handleRetry();
         hook.result.current.handleSuggestedPrompt('go');
-        await hook.result.current.handleFollowUp('queue', { message: 'keep draft' });
+        await followUp(hook.result.current, 'queue', 'keep draft');
       });
       await act(async () => vi.advanceTimersByTimeAsync(1000));
       expect(mocks.recovery).toHaveBeenCalledTimes(2);
@@ -471,15 +550,15 @@ describe('chat run hook recovery', () => {
       expect(hook.result.current.inputValue).toBe('keep draft');
       expect(hook.result.current.isStreaming).toBe(true);
       expect(mocks.send).toHaveBeenCalledOnce();
-      expect(mocks.send.mock.calls[0][0]).toBeNull();
-      expect(mocks.send.mock.calls[0][4]).toEqual(run);
+      expect(streamAt().request).toBeNull();
+      expect(streamAt().recovered).toEqual(run);
     } finally { vi.useRealTimers(); }
   });
 
   it('drops a temporary run retry and its late denial across A → B → A', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    act(() => mocks.send.mock.calls[0][2](Object.assign(new Error('Unavailable'), { status: 404, unavailable: true })));
+    act(() => streamAt().reject(Object.assign(new Error('Unavailable'), { status: 404, unavailable: true })));
     expect(hook.result.current.runIssue).toBe('temporary');
     const retry = hook.result.current.retryRun;
     let finish!: (response: unknown) => void;
@@ -503,7 +582,7 @@ describe('chat run hook recovery', () => {
       const hook = renderHook(() => useAiChat());
       await act(async () => hook.result.current.handleSelectSession('session'));
       expect(hook.result.current.messages).toHaveLength(1);
-      act(() => mocks.send.mock.calls[0][2](Object.assign(new Error('Unavailable'), { status: 403, unavailable: true })));
+      act(() => streamAt().reject(Object.assign(new Error('Unavailable'), { status: 403, unavailable: true })));
       expect(hook.result.current.messages).toEqual([]);
       expect(hook.result.current.runIssue).toBe('denied');
       act(() => {
@@ -526,7 +605,7 @@ describe('chat run hook recovery', () => {
       let resolve!: (response: unknown) => void;
       mocks.enqueue.mockReturnValueOnce(new Promise(done => { resolve = done; }));
       act(() => hook.result.current.setInputValue('original'));
-      act(() => { void hook.result.current.handleFollowUp('queue', { message: 'original' }); });
+      act(() => { void followUp(hook.result.current, 'queue', 'original'); });
       if (action === 'switch') {
         await act(async () => hook.result.current.handleSelectSession('b'));
         expect(hook.result.current.inputValue).toBe('');
@@ -610,7 +689,7 @@ describe('chat run hook recovery', () => {
       hook.result.current.setInputValue('What happened?');
     });
     act(() => hook.result.current.handleSend());
-    const [, event, , , , admit] = mocks.send.mock.calls[0];
+    const { onEvent: event, onRun: admit } = streamAt();
     act(() => event({ type: 'SESSION', sessionId: alternate }));
     expect(hook.result.current.currentSessionId).toBe(sessionId);
     await act(async () => admit({ ...run, sessionId: alternate,
@@ -634,7 +713,7 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleSelectSession(fromSessionId));
     act(() => hook.result.current.setInputValue('Question'));
     act(() => hook.result.current.handleSend());
-    const [, event, , done, , admit] = mocks.send.mock.calls[0];
+    const { onEvent: event, complete: done, onRun: admit } = streamAt();
     await act(async () => hook.result.current.handleSelectSession('B'));
     await act(async () => hook.result.current.handleSelectSession(fromSessionId));
     act(() => hook.result.current.setInputValue('Later edit'));
@@ -657,18 +736,18 @@ describe('chat run hook recovery', () => {
       hook.result.current.setInputValue('Search the manual');
     });
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:9007199254740993', connectorQueryIds: ['502', 'nginx'], viewerZone: viewerZone() });
+    expect(streamAt().request).toMatchObject({ connectorId: 'manual:9007199254740993', connectorQueryIds: ['502', 'nginx'], viewerZone: viewerZone() });
     act(() => {
-      mocks.send.mock.calls[0][1]({ type: 'SESSION', sessionId: run.sessionId });
-      mocks.send.mock.calls[0][5](run);
+      streamAt().onEvent({ type: 'SESSION', sessionId: run.sessionId });
+      streamAt().onRun(run);
     });
     expect(hook.result.current.connectorId).toBeUndefined();
-    act(() => mocks.send.mock.calls[0][5]({ ...run, status: 'COMPLETED', finalized: true }));
-    await act(async () => mocks.send.mock.calls[0][3]());
+    act(() => streamAt().onRun({ ...run, status: 'COMPLETED', finalized: true }));
+    await act(async () => streamAt().complete());
     act(() => hook.result.current.setInputValue('Another question'));
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[1][0]).not.toHaveProperty('connectorId');
-    expect(mocks.send.mock.calls[1][0]).not.toHaveProperty('connectorQueryIds');
+    expect(streamAt(1).request).not.toHaveProperty('connectorId');
+    expect(streamAt(1).request).not.toHaveProperty('connectorQueryIds');
   });
 
   it('never backfills a missing, invalid or stale query from the prompt or another connector version', async () => {
@@ -689,7 +768,7 @@ describe('chat run hook recovery', () => {
     act(() => stale());
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:1', connectorQueryIds: ['502'] });
+    expect(streamAt().request).toMatchObject({ connectorId: 'manual:1', connectorQueryIds: ['502'] });
   });
 
   it.each(['steer', 'queue'] as const)('rejects even orphan query IDs in a %s or its persisted retry', async mode => {
@@ -707,7 +786,7 @@ describe('chat run hook recovery', () => {
     store.clear();
   });
 
-  it('requires the exact captured composer text for a connector and preserves it on rejection', async () => {
+  it('rejects stale connector sends after edits and preserves exact composer text on rejection', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     const message = '  query\n\tsecond line\n';
@@ -715,20 +794,20 @@ describe('chat run hook recovery', () => {
       hook.result.current.setConnectorId('manual:1', ['dns']);
       hook.result.current.setInputValue(message);
     });
-    act(() => hook.result.current.handleSendText(message.trim()));
-    expect(mocks.send).not.toHaveBeenCalled();
-    const { handleSend: staleSend, handleSendText: staleText } = hook.result.current;
-    act(() => hook.result.current.setInputValue(message));
-    act(() => { staleSend(); staleText(message); });
-    expect(mocks.send).not.toHaveBeenCalled();
+    const staleSend = hook.result.current.handleSend;
     act(() => {
-      hook.result.current.setInputValue(message);
-      hook.result.current.handleSendText(message);
+      hook.result.current.setInputValue(message.trim());
+      staleSend();
     });
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ message, connectorId: 'manual:1', provider: 'default' });
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setInputValue(message));
+    act(() => staleSend());
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(streamAt().request).toMatchObject({ message, connectorId: 'manual:1', provider: 'default' });
     expect(hook.result.current.messages[0].content).toBe(message);
-    expect(readChatDraft('1', null)).toEqual({ value: message, revision: mocks.send.mock.calls[0][7] });
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    expect(readChatDraft('1', null)).toEqual({ value: message, revision: streamAt().revision });
+    act(() => streamAt().reject(new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe(message);
     expect(hook.result.current.connectorId).toBe('manual:1');
     expect(hook.result.current.connectorQueryIds).toEqual(['dns']);
@@ -746,13 +825,13 @@ describe('chat run hook recovery', () => {
     act(() => sendOld());
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:2', connectorQueryIds: ['502'] });
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    expect(streamAt().request).toMatchObject({ connectorId: 'manual:2', connectorQueryIds: ['502'] });
+    act(() => streamAt().reject(new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe('Look up the manual');
     expect(hook.result.current.connectorId).toBe('manual:2');
     act(() => hook.result.current.handleSend());
     act(() => hook.result.current.setInputValue('new draft'));
-    act(() => mocks.send.mock.calls[1][2](new ChatSubmissionError('rejected')));
+    act(() => streamAt(1).reject(new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe('new draft');
     expect(hook.result.current.connectorId).toBeUndefined();
   });
@@ -768,8 +847,8 @@ describe('chat run hook recovery', () => {
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.setInputValue('Search'));
     act(() => hook.result.current.handleSuggestedPrompt('Search'));
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorQueryIds');
+    expect(streamAt().request).not.toHaveProperty('connectorId');
+    expect(streamAt().request).not.toHaveProperty('connectorQueryIds');
     expect(hook.result.current.inputValue).toBe('Search');
     expect(hook.result.current.connectorId).toBe('manual:2');
   });
@@ -787,8 +866,8 @@ describe('chat run hook recovery', () => {
       hook.result.current.setInputValue('Hello');
     });
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ enableTools: false, viewerZone: viewerZone() });
+    expect(streamAt().request).not.toHaveProperty('connectorId');
+    expect(streamAt().request).toMatchObject({ enableTools: false, viewerZone: viewerZone() });
   });
 
   it('does not give a history retry the current composer query, even for identical text', async () => {
@@ -808,9 +887,9 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.connectorQueryIds).toEqual(['dns']);
     act(() => hook.result.current.handleRetry());
     expect(mocks.send).toHaveBeenCalledOnce();
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId, message });
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorQueryIds');
+    expect(streamAt().request).toMatchObject({ sessionId, message });
+    expect(streamAt().request).not.toHaveProperty('connectorId');
+    expect(streamAt().request).not.toHaveProperty('connectorQueryIds');
   });
 
   it('sends a reference as text with the selected PLAN host, never with other resources or disabled tools', async () => {
@@ -837,11 +916,11 @@ describe('chat run hook recovery', () => {
     act(() => hook.result.current.setExecutionMode('PLAN'));
     act(() => hook.result.current.handleSend());
     expect(mocks.send).toHaveBeenCalledOnce();
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+    expect(streamAt().request).toMatchObject({
       message: text, executionMode: 'PLAN', enableTools: true, targetAgentIds: ['host-a'],
     });
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    expect(streamAt().request).not.toHaveProperty('connectorId');
+    act(() => streamAt().reject(new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe(text);
   });
 
@@ -849,7 +928,7 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
     act(() => hook.result.current.setModel('next-choice'));
-    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const { onEvent: event, onSnapshot: snapshot } = streamAt();
     const reply = hook.result.current.liveReply;
     const used: AgentEvent = { type: 'MODEL_USED', sessionId: run.sessionId, actualModel: 'worker-model' };
     act(() => event(used));
@@ -868,7 +947,7 @@ describe('chat run hook recovery', () => {
   it('keeps the confirmed run model on sealed assistants through steers and both replay formats', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const { onEvent: event, onSnapshot: snapshot } = streamAt();
     const used: AgentEvent = { type: 'MODEL_USED', sessionId: run.sessionId, actualModel: 'worker-model' };
     const seal = (id: number): AgentEvent => ({
       type: 'STEER_ADMITTED', messageId: id, content: 'partial',
@@ -911,7 +990,7 @@ describe('chat run hook recovery', () => {
   it('recovers provider reasoning as progress and clears it before the next answer', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     act(() => onSnapshot({ ...run, oldestSequence: 2, latestSequence: 2,
       presentationEvents: [{ type: 'MODEL_REASONING', reasoningActive: true }] }));
     const reply = hook.result.current.liveReply;
@@ -924,44 +1003,45 @@ describe('chat run hook recovery', () => {
     expect(mocks.error).not.toHaveBeenCalled();
   });
 
-  it('keeps review events only as masked history through replay, live delivery and snapshot replacement', async () => {
+  it.each([false, true])('keeps masked review history on completion (snapshot replacement: %s)', async replace => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const { onEvent: event, onSnapshot: snapshot, complete } = streamAt();
     const start: AgentEvent = { type: 'REVIEW_START', content: 'token=private' };
     const end: AgentEvent = { type: 'REVIEW_COMPLETE', content: 'PASS / 失败 / PARTIAL password=private' };
     act(() => snapshot({ ...run, latestSequence: 1, events: sequenced([start]) }));
     act(() => event(end));
-    expect(hook.result.current.streamingThinkingLog).toEqual([
+    if (replace) act(() => snapshot({ ...run, oldestSequence: 3, latestSequence: 3, presentationEvents: [{ type: 'REVIEW_COMPLETE' }] }));
+    expect(hook.result.current.liveReply.getSnapshot()).toMatchObject({ content: '', segments: [] });
+    act(() => event({ type: 'CONTENT', content: 'answer' }));
+    await act(async () => complete());
+    const assistant = hook.result.current.messages.at(-1)!;
+    expect(hook.result.current.processDataMap[assistant.id].thinkingLog).toEqual(replace ? ['[[review_complete]]'] : [
       '[[review_start]] token=***', '[[review_complete]] PASS / 失败 / PARTIAL password=***',
     ]);
-    expect(hook.result.current).not.toHaveProperty('reviewResult');
-    act(() => snapshot({ ...run, oldestSequence: 3, latestSequence: 3, presentationEvents: [{ type: 'REVIEW_COMPLETE' }] }));
-    expect(hook.result.current.streamingThinkingLog).toEqual(['[[review_complete]]']);
-    expect(hook.result.current.liveReply.getSnapshot()).toMatchObject({ content: '', segments: [] });
-    expect(saveProcessData).not.toHaveBeenCalled();
+    expect(streamAt().request).toBeNull();
   });
 
   it('replaces snapshot display rather than appending and recovery completion never writes process data', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    expect(mocks.send.mock.calls[0][0]).toBeNull();
+    expect(streamAt().request).toBeNull();
     act(() => {
-      mocks.send.mock.calls[0][6]({ ...run, content: 'A', presentationEvents: [{ type: 'THINKING', content: 'first' }] });
-      mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'B' });
-      mocks.send.mock.calls[0][6]({ ...run, content: 'ABC', presentationEvents: [{ type: 'THINKING', content: 'rebuilt' }] });
+      streamAt().onSnapshot({ ...run, content: 'A', presentationEvents: [{ type: 'THINKING', content: 'first' }] });
+      streamAt().onEvent({ type: 'CONTENT', content: 'B' });
+      streamAt().onSnapshot({ ...run, content: 'ABC', presentationEvents: [{ type: 'THINKING', content: 'rebuilt' }] });
     });
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('ABC');
-    expect(hook.result.current.streamingThinkingLog).toEqual(['rebuilt']);
-    await act(async () => mocks.send.mock.calls[0][3]());
+    await act(async () => streamAt().complete());
     expect(hook.result.current.messages.at(-1)?.content).toBe('ABC');
-    expect(saveProcessData).not.toHaveBeenCalled();
+    expect(Object.values(hook.result.current.processDataMap)[0].thinkingLog).toEqual(['rebuilt']);
+    expect(mocks.send).toHaveBeenCalledOnce();
   });
 
   it.each(['http', 'envelope'])('withdraws on terminal history denial via %s without a legacy read', async kind => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, event, , complete] = mocks.send.mock.calls[0];
+    const { onEvent: event, complete } = streamAt();
     act(() => event({ type: 'CONTENT', content: 'private' }));
     vi.mocked(getChatMessages).mockClear();
     if (kind === 'http') mocks.recovery.mockRejectedValueOnce({ response: { status: 403 }, code: 404 });
@@ -977,22 +1057,22 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
     expect(hook.result.current.loadingMessages).toBe(false);
-    expect(mocks.send.mock.calls[0][0]).toBeNull();
+    expect(streamAt().request).toBeNull();
 
-    act(() => mocks.send.mock.calls[0][5]({ ...run, status: 'COMPLETED', finalized: true }));
-    await act(async () => mocks.send.mock.calls[0][3]());
+    act(() => streamAt().onRun({ ...run, status: 'COMPLETED', finalized: true }));
+    await act(async () => streamAt().complete());
     act(() => hook.result.current.setInputValue('Next question'));
     act(() => hook.result.current.handleSend());
 
     expect(mocks.send).toHaveBeenCalledTimes(2);
-    expect(mocks.send.mock.calls[1][0]).toMatchObject({ sessionId: 'session', message: 'Next question' });
+    expect(streamAt(1).request).toMatchObject({ sessionId: 'session', message: 'Next question' });
     expect(hook.result.current.inputValue).toBe('');
   });
 
   it('replaces the live body and segments together and appends the next delta to the new prefix', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     act(() => {
       onEvent({ type: 'CONTENT', content: 'old text' });
       onEvent({ type: 'TOOL_CALL', toolName: 'delegateTask' });
@@ -1033,7 +1113,7 @@ describe('chat run hook recovery', () => {
   it('replays a verified full ring in sequence, publishing text and tool segments together once', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const plan = { summary: 'complete', steps: [] };
     const events = sequenced([
       { type: 'SESSION', sessionId: 'session' },
@@ -1067,7 +1147,7 @@ describe('chat run hook recovery', () => {
     'uses the compact projection when the raw ring has %s', async (reason) => {
       const hook = renderHook(() => useAiChat());
       await act(async () => hook.result.current.handleSelectSession('session'));
-      const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+      const { onEvent, onSnapshot } = streamAt();
       const events = sequenced([
         { type: 'CONTENT', content: reason === 'text mismatch' ? 'different text' : 'authoritative ' },
         { type: 'TOOL_CALL', toolName: 'ring-only' },
@@ -1106,7 +1186,7 @@ describe('chat run hook recovery', () => {
   it('rebinds tool outcomes to the current full or compact snapshot only', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, , , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onSnapshot } = streamAt();
     const call = { callId: 'i1', toolName: 'notebook' };
     const toolOutcome = { invocationId: 'i1', toolName: 'notebook', status: 'UNKNOWN' as const, code: 'WRITE_UNCERTAIN' };
     const events: AgentEvent[] = [{ ...call, type: 'TOOL_CALL' }, { ...call, type: 'TOOL_RESULT', toolOutcome }];
@@ -1122,7 +1202,7 @@ describe('chat run hook recovery', () => {
   it('restores a facts-only reply from full and compact snapshots without duplicating the live event', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const facts = { sections: [{ header: [{ code: 'disabled', fields: [] }], rows: [] }] };
     const event = { type: 'FACTS' as const, facts };
     const expected = { content: '', segments: [{ kind: 'facts', facts }] };
@@ -1138,7 +1218,7 @@ describe('chat run hook recovery', () => {
   it('restores text, tools and platform confirmations in event order after ring eviction', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, , , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onSnapshot } = streamAt();
     act(() => onSnapshot({ ...run, oldestSequence: 6, latestSequence: 7, events: [], content: 'first middle last',
       presentationEvents: [
         { type: 'TOOL_CALL', toolName: 'listHosts', replyTextOffset: 6 },
@@ -1154,7 +1234,7 @@ describe('chat run hook recovery', () => {
   it('keeps notification consent bound to a single unchanged preview across live, full and compact replay', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const data = { operationId: 'notice', action: 'SEND_NOTIFICATION', target: 'discord', risk: 'EXTERNAL_DELIVERY',
       expiresAt: new Date(Date.now() + 60_000).toISOString(), notificationMessage: '[INFO] exact\n  text' };
     const event: AgentEvent = { type: 'PLATFORM_OPERATION_CONFIRMATION', platformOperationData: data };
@@ -1178,7 +1258,7 @@ describe('chat run hook recovery', () => {
   it('blocks stale, malformed and conflicting notification data at the decision boundary while preserving rejection', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const data = { action: 'SEND_NOTIFICATION', target: 'feishu', risk: 'EXTERNAL_DELIVERY',
       expiresAt: new Date(Date.now() + 60_000).toISOString(), notificationMessage: '[INFO] exact' };
     const event = (operationId: unknown, patch: Record<string, unknown> = {}): AgentEvent => ({
@@ -1206,7 +1286,7 @@ describe('chat run hook recovery', () => {
     mocks.decideOperation.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const oldRequest = operation('deciding');
     act(() => onEvent(oldRequest));
     act(() => { void hook.result.current.handlePlatformOperation('deciding', 'reject'); });
@@ -1250,13 +1330,13 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
     const request = operation('same-id');
-    act(() => mocks.send.mock.calls[0][1](request));
+    act(() => streamAt().onEvent(request));
     act(() => { void hook.result.current.handlePlatformOperation('same-id', 'confirm'); });
 
     const otherRun = { ...run, sessionId: 'other', runId: 'other-run' };
     mocks.recovery.mockResolvedValueOnce({ code: 200, data: { sessionId: 'other', messages: [], run: otherRun } });
     await act(async () => hook.result.current.handleSelectSession('other'));
-    act(() => mocks.send.mock.calls[1][1](request));
+    act(() => streamAt(1).onEvent(request));
     act(() => { void hook.result.current.handlePlatformOperation('same-id', 'confirm'); });
     expect(mocks.decideOperation.mock.calls.map(([sessionId]) => sessionId)).toEqual(['session', 'other']);
     await act(async () => {
@@ -1277,7 +1357,7 @@ describe('chat run hook recovery', () => {
     mocks.decideOperation.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const request = operation('deciding');
     act(() => onEvent(request));
     act(() => { void hook.result.current.handlePlatformOperation('deciding', 'confirm'); });
@@ -1293,22 +1373,33 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.pendingPlatformOperations).toEqual([]);
   });
 
-  it('replays retired plans as history while keeping acknowledged risk controls closed', async () => {
+  it.each(['approved', 'rejected'] as const)('keeps %s risk controls closed on replay and compact snapshots', async status => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const requests: AgentEvent[] = [
       { type: 'APPROVAL', approvalData: { taskId: 'risk' } },
       { type: 'STEP_CHECKPOINT', stepIndex: 1 },
       { type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan', plan: { summary: 'legacy', steps: [] } },
     ];
     act(() => requests.forEach(event => onEvent(event)));
-    await act(async () => hook.result.current.handleApprove('risk'));
+    const { recordLiveApproval, pendingApprovals: [live] } = hook.result.current;
+    expect(live).toMatchObject({ status: 'pending', runId: run.runId, sessionId: run.sessionId });
+    for (const mismatch of [{ runId: 'other' }, { sessionId: 'other' }, { taskId: 'other' }]) {
+      act(() => recordLiveApproval('risk', status, { ...live, ...mismatch }));
+      expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
+    }
+    act(() => recordLiveApproval('risk', status, live));
+    const closed = [{ taskId: 'risk', status, canConfirm: false, awaitingDetails: false }];
+    expect(hook.result.current.pendingApprovals).toMatchObject(closed);
     const events = sequenced(requests);
     act(() => onSnapshot({ ...run, latestSequence: events.length, events, presentationEvents: [] }));
-    expect(hook.result.current.pendingApprovals).toMatchObject([{ taskId: 'risk', status: 'approved' }]);
+    expect(hook.result.current.pendingApprovals).toMatchObject(closed);
     expect(hook.result.current.streamingPlan).toEqual({ summary: 'legacy', steps: [] });
-    expect(mocks.approveExecution).toHaveBeenCalledOnce();
+    const wait = { type: 'AWAITING_INPUT', waitKind: 'RISK_CONFIRMATION', waitRef: 'risk' };
+    act(() => onSnapshot({ ...run, oldestSequence: 4, latestSequence: 4, presentationEvents: [wait] }));
+    act(() => recordLiveApproval('risk', status === 'approved' ? 'rejected' : 'approved', live));
+    expect(hook.result.current.pendingApprovals).toMatchObject(closed);
     expect(mocks.send).toHaveBeenCalledOnce();
   });
 
@@ -1317,16 +1408,16 @@ describe('chat run hook recovery', () => {
     mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: [], run: failed } });
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    expect(mocks.send.mock.calls[0][0]).toBeNull();
+    expect(streamAt().request).toBeNull();
     await act(async () => {
-      mocks.send.mock.calls[0][5](failed);
-      mocks.send.mock.calls[0][6](failed);
-      mocks.send.mock.calls[0][3]();
+      streamAt().onRun(failed);
+      streamAt().onSnapshot(failed);
+      streamAt().complete();
     });
     expect(hook.result.current.messages.at(-1)?.content).toBe('partial');
     expect(hook.result.current.runState?.status).toBe('FAILED');
     expect(mocks.error).not.toHaveBeenCalled();
-    expect(saveProcessData).not.toHaveBeenCalled();
+    expect(streamAt().request).toBeNull();
   });
 
   it('restores a failed investigation as saved evidence without reconnecting or replaying an error toast', async () => {
@@ -1343,25 +1434,21 @@ describe('chat run hook recovery', () => {
     expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.error).not.toHaveBeenCalled();
   });
-  it('blocks sends until authenticated restoration and removes persistence when switching to once', async () => {
+  it('blocks sends until authenticated restoration of the explicit empty selection', async () => {
     let resolve!: (value: unknown) => void;
     vi.mocked(getMe).mockReturnValue(new Promise(done => { resolve = done; }) as never);
     sessionStorage.setItem('easyshell-chat-target-preferences', JSON.stringify({ accountId: '1',
       sessions: [{ sessionId: 'saved', ids: [], persistence: 'session' }] }));
-    vi.resetModules();
-    const { useAiChat: refreshedHook } = await import('./useAiChat');
     mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'saved', messages: [], run: null } });
-    const hook = renderHook(() => refreshedHook());
+    const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('saved'));
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
     expect(mocks.send).not.toHaveBeenCalled();
     expect(hook.result.current.targetPreferencesLoading).toBe(true);
     await act(async () => resolve({ code: 200, data: { id: 1 } }));
     expect(hook.result.current.targetSelectionMode).toBe('explicit-empty');
-    act(() => hook.result.current.setTargetPersistence('once'));
-    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-target-preferences')!).sessions).toEqual([]);
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
-    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual([]);
+    expect(streamAt().request.targetAgentIds).toEqual([]);
   });
 
   it('does not open a new chat target selection or send a suggestion before verification', async () => {
@@ -1391,24 +1478,22 @@ describe('chat run hook recovery', () => {
     const first = renderHook(() => useAiChat());
     await act(async () => first.result.current.handleSelectSession('saved'));
     act(() => {
-      if (ids !== null) first.result.current.setSelectedTargetIds(ids);
-      if (ids === null) first.result.current.setTargetPersistence('session');
+      first.result.current.setSelectedTargetIds(ids ?? ['host-a']);
+      if (ids === null) first.result.current.resetTargetSelection();
     });
     const stored = JSON.parse(sessionStorage.getItem('easyshell-chat-target-preferences')!);
-    expect(stored).toEqual({ accountId: '1', sessions: [{ sessionId: 'saved', ids, persistence: 'session' }] });
+    expect(stored).toEqual({ accountId: '1', sessions: ids === null ? [] : [{ sessionId: 'saved', ids, persistence: 'session' }] });
     first.unmount();
     vi.resetModules();
     const { useAiChat: refreshedHook } = await import('./useAiChat');
     const second = renderHook(() => refreshedHook());
     await act(async () => second.result.current.handleSelectSession('saved'));
-    expect(second.result.current.targetPersistence).toBe('session');
     expect(second.result.current.targetSelectionMode).toBe(ids === null ? 'default' : ids.length ? 'selected' : 'explicit-empty');
     act(() => second.result.current.handleSuggestedPrompt('inspect'));
     if (ids?.includes('retired-host')) expect(mocks.send).not.toHaveBeenCalled();
-    else expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(ids ?? undefined);
+    else expect(streamAt().request.targetAgentIds).toEqual(ids ?? undefined);
     act(() => second.result.current.handleNewChat());
     expect(second.result.current.targetSelectionMode).toBe('default');
-    expect(second.result.current.targetPersistence).toBe('once');
   });
 
   it.each(['corrupt', 'wrong-account', 'once'])('ignores %s stored preferences after refresh', async kind => {
@@ -1416,14 +1501,11 @@ describe('chat run hook recovery', () => {
       accountId: kind === 'wrong-account' ? 'other' : '1',
       sessions: [{ sessionId: 'saved', ids: ['host'], persistence: kind === 'once' ? 'once' : 'session' }],
     }));
-    vi.resetModules();
-    const { useAiChat: refreshedHook } = await import('./useAiChat');
     mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'saved', messages: [], run: null } });
-    const hook = renderHook(() => refreshedHook());
+    const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('saved'));
     expect(hook.result.current.targetSelectionMode).toBe('default');
-    expect(hook.result.current.targetPersistence).toBe('once');
-    act(() => { hook.result.current.setSelectedTargetIds([]); hook.result.current.setTargetPersistence('session'); });
+    act(() => hook.result.current.setSelectedTargetIds([]));
     act(() => { mocks.epoch++; mocks.listeners.forEach(listener => listener()); });
     expect(sessionStorage.getItem('easyshell-chat-target-preferences')).toBeNull();
     expect(hook.result.current.targetSelectionMode).toBe('default');
@@ -1435,12 +1517,12 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
     if (ids !== null) act(() => hook.result.current.setSelectedTargetIds(ids));
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
-    const submitted = mocks.send.mock.calls[0][0];
+    const submitted = streamAt().request;
     expect(submitted.targetAgentIds).toEqual(ids ?? undefined);
     expect(hook.result.current.targetSelectionMode).toBe(ids === null ? 'default' : ids.length ? 'selected' : 'explicit-empty');
     act(() => {
-      mocks.send.mock.calls[0][5](run);
-      mocks.send.mock.calls[0][1]({ type: 'SESSION', sessionId: 'session' });
+      streamAt().onRun(run);
+      streamAt().onEvent({ type: 'SESSION', sessionId: 'session' });
     });
     expect(hook.result.current.targetSelectionMode).toBe(ids === null ? 'default' : ids.length ? 'selected' : 'explicit-empty');
     expect(submitted.targetAgentIds).toEqual(ids ?? undefined);
@@ -1450,13 +1532,12 @@ describe('chat run hook recovery', () => {
     mocks.recovery.mockImplementation((sessionId: string) => Promise.resolve({ code: 200, data: { sessionId, messages: [], run: null } }));
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('a'));
-    act(() => { hook.result.current.setSelectedTargetIds(['host-a']); hook.result.current.setTargetPersistence('session'); });
+    act(() => hook.result.current.setSelectedTargetIds(['host-a']));
     await act(async () => hook.result.current.handleSelectSession('b'));
     expect(hook.result.current.targetSelectionMode).toBe('default');
     act(() => hook.result.current.setSelectedTargetIds([]));
     await act(async () => hook.result.current.handleSelectSession('a'));
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
-    expect(hook.result.current.targetPersistence).toBe('session');
     hook.unmount();
     const next = renderHook(() => useAiChat());
     await act(async () => next.result.current.handleSelectSession('b'));
@@ -1464,25 +1545,26 @@ describe('chat run hook recovery', () => {
     act(() => next.result.current.resetTargetSelection());
     expect(next.result.current.targetSelectionMode).toBe('default');
     act(() => next.result.current.handleNewChat());
-    expect(next.result.current.targetPersistence).toBe('once');
+    expect(next.result.current.targetSelectionMode).toBe('default');
   });
 
   it('retains session selections after acceptance and preserves changed scopes during lost-response recovery', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
-    act(() => { hook.result.current.setSelectedTargetIds(['host-a']); hook.result.current.setTargetPersistence('session'); });
+    act(() => hook.result.current.setSelectedTargetIds(['host-a']));
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved')));
+    act(() => streamAt().reject(new ChatSubmissionError('unresolved')));
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
     act(() => hook.result.current.setSelectedTargetIds([]));
     act(() => hook.result.current.handleSuggestedPrompt('recover'));
     expect(mocks.send).toHaveBeenCalledOnce();
     mocks.resolveSubmission.mockResolvedValue(run);
     await act(async () => hook.result.current.handleResolveSubmission());
-    expect(mocks.send.mock.calls[1][0]).toBeNull();
+    expect(streamAt(1).request).toBeNull();
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
-    expect(hook.result.current.targetPersistence).toBe('session');
-    expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(['host-a']);
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-target-preferences')!).sessions)
+      .toEqual([{ sessionId: run.sessionId, ids: ['host-a'], persistence: 'session' }]);
+    expect(streamAt().request.targetAgentIds).toEqual(['host-a']);
     act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.targetSelectionMode).toBe('default');
   });
@@ -1493,7 +1575,7 @@ describe('chat run hook recovery', () => {
     act(() => hook.result.current.setInputValue('  preserved draft  '));
     act(() => hook.result.current.setConnectorId('manual:3', ['nginx']));
     act(() => hook.result.current.handleSend());
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved', undefined, true)));
+    act(() => streamAt().reject(new ChatSubmissionError('unresolved', undefined, true)));
     expect(hook.result.current.submissionCanRetire).toBe(true);
     expect(hook.result.current.submissionPending).toBe(true);
     act(() => hook.result.current.handleSend());
@@ -1541,7 +1623,7 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.attachments).toMatchObject(files.map(attachment => ({ status: 'ready', attachment })));
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(files.map(file => file.id));
+    expect(streamAt().request.attachmentIds).toEqual(files.map(file => file.id));
     expect(hook.result.current.messages[0].attachments).toEqual(files);
   });
 
@@ -1567,7 +1649,7 @@ describe('chat run hook recovery', () => {
     ]);
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(['reuse:legacy', 'limited']);
+    expect(streamAt().request.attachmentIds).toEqual(['reuse:legacy', 'limited']);
   });
 
   it('restores a rejected reuse after reload by original ID and keeps the marker on explicit resend', async () => {
@@ -1581,9 +1663,9 @@ describe('chat run hook recovery', () => {
       first.result.current.setInputValue('Review these notes');
     });
     act(() => first.result.current.handleSend());
-    const { attachmentIds } = mocks.send.mock.calls[0][0];
+    const { attachmentIds } = streamAt().request;
     expect(attachmentIds).toEqual([`reuse:${file.id}`]);
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved')));
+    act(() => streamAt().reject(new ChatSubmissionError('unresolved')));
     expect(first.result.current.submissionPending).toBe(true);
     first.unmount();
 
@@ -1600,7 +1682,7 @@ describe('chat run hook recovery', () => {
     expect(refreshed.result.current.submissionPending).toBe(false);
     expect(mocks.send).toHaveBeenCalledOnce();
     act(() => refreshed.result.current.handleSend());
-    expect(mocks.send.mock.calls[1][0]).toMatchObject({ message: 'Review these notes', attachmentIds: [`reuse:${file.id}`] });
+    expect(streamAt(1).request).toMatchObject({ message: 'Review these notes', attachmentIds: [`reuse:${file.id}`] });
     expect(uploadChatAttachment).not.toHaveBeenCalled();
   });
 
@@ -1621,10 +1703,10 @@ describe('chat run hook recovery', () => {
     });
     const key = first.result.current.attachments[0].key;
     await act(async () => { first.result.current.handleSend(); });
-    const [body] = mocks.send.mock.calls[0];
+    const { request: body } = streamAt();
     expect(first.result.current.submissionPending).toBe(true);
     act(() => first.result.current.handleRemoveAttachment(key));
-    expect([...mocks.send.mock.calls[0][9].removed]).toEqual(['reuse:remove']);
+    expect([...streamAt().fileEdits.removed]).toEqual(['reuse:remove']);
     first.unmount();
     const marker = JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!);
     expect(marker.attachmentIds).toEqual(body.attachmentIds);
@@ -1669,7 +1751,7 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.attachments.map(item => item.attachment?.id)).toEqual(['current', 'free']);
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'session', attachmentIds: ['current', 'free'] });
+    expect(streamAt().request).toMatchObject({ sessionId: 'session', attachmentIds: ['current', 'free'] });
   });
 
   it.each([
@@ -1689,7 +1771,7 @@ describe('chat run hook recovery', () => {
       });
       const key = hook.result.current.attachments[0].key;
       act(() => hook.result.current.handleSend());
-      const [body, , reject, , , , , revision] = mocks.send.mock.calls[0];
+      const { request: body, reject, revision } = streamAt();
       expect(body).toMatchObject({ message: original, attachmentIds: ['reuse:notes'] });
       expect(revision).toBeTruthy();
       const pinned = { value: original, revision };
@@ -1731,13 +1813,13 @@ describe('chat run hook recovery', () => {
       hook.result.current.setTransientInputValue(text);
     });
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0].message).toBe(text);
-    expect(mocks.send.mock.calls[0][7]).toBeUndefined();
+    expect(streamAt().request.message).toBe(text);
+    expect(streamAt().revision).toBeUndefined();
     expect(hook.result.current.inputValue).toBe('');
     act(() => hook.result.current.handleRemoveAttachment(hook.result.current.attachments[0].key));
     window.dispatchEvent(new Event('pagehide'));
     expect(readChatDraft('1', null)).toEqual(saved);
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    act(() => streamAt().reject(new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe(text);
     expect(hook.result.current.attachments).toEqual([]);
     act(() => hook.result.current.setInputValue(`${text}more`));
@@ -1754,19 +1836,19 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleAddAttachments([new File(['notes'], 'notes.txt')]));
     act(() => hook.result.current.setInputValue('  first draft  '));
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0].message).toBe('  first draft  ');
+    expect(streamAt().request.message).toBe('  first draft  ');
     expect(hook.result.current.inputValue).toBe('');
     expect(hook.result.current.attachments).toHaveLength(1);
-    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected', 'Attachment not admitted')));
+    act(() => streamAt().reject(new ChatSubmissionError('rejected', 'Attachment not admitted')));
     expect(hook.result.current.inputValue).toBe('  first draft  ');
     expect(hook.result.current.attachments).toHaveLength(1);
     expect(hook.result.current.messages).toEqual([]);
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[1][0]).toMatchObject({ message: '  first draft  ', attachmentIds: ['opaque-id'] });
+    expect(streamAt(1).request).toMatchObject({ message: '  first draft  ', attachmentIds: ['opaque-id'] });
     act(() => hook.result.current.setInputValue('new follow-up draft'));
     act(() => {
-      mocks.send.mock.calls[1][1]({ type: 'SESSION', sessionId: run.sessionId });
-      mocks.send.mock.calls[1][5](run);
+      streamAt(1).onEvent({ type: 'SESSION', sessionId: run.sessionId });
+      streamAt(1).onRun(run);
     });
     expect(hook.result.current.inputValue).toBe('new follow-up draft');
     expect(hook.result.current.attachments).toEqual([]);
@@ -1774,10 +1856,8 @@ describe('chat run hook recovery', () => {
 
   it('loads the actual default and all slot labels, leaving an unselected send to the server default', async () => {
     const hook = renderHook(() => useAiChat());
-    expect(hook.result.current.agentSettingsStatus).toBe('loading');
     expect(hook.result.current.agentKey).toBeUndefined();
     await act(async () => {});
-    expect(hook.result.current.agentSettingsStatus).toBe('ready');
     expect(hook.result.current.agentKey).toBe('operations');
     expect(hook.result.current.agentOptions).toEqual([
       { value: 'expert', label: '专家甲', isDefault: false },
@@ -1785,7 +1865,7 @@ describe('chat run hook recovery', () => {
       { value: 'security', label: '安全丙', isDefault: false },
     ]);
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
-    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('agentKey');
+    expect(streamAt().request).not.toHaveProperty('agentKey');
   });
 
   it('sends the explicitly selected agent and allows resetting to the actual server default', async () => {
@@ -1797,7 +1877,7 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.agentKey).toBe('operations');
     act(() => hook.result.current.setAgentKey('expert'));
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
-    expect(mocks.send.mock.calls[0][0].agentKey).toBe('expert');
+    expect(streamAt().request.agentKey).toBe('expert');
   });
 
   it.each(['network', 'business', 'invalid'])('keeps failed %s defaults explicitly unavailable', async kind => {
@@ -1805,10 +1885,8 @@ describe('chat run hook recovery', () => {
     else mocks.agentDefaults.mockResolvedValue({ code: kind === 'business' ? 500 : 200, data: { slots: [], defaultAgentKey: 'expert' } });
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
-    expect(hook.result.current.agentSettingsStatus).toBe('error');
     expect(hook.result.current.agentOptions).toEqual([]);
     expect(hook.result.current.agentKey).toBeUndefined();
-    expect(hook.result.current.defaultAgentKey).toBeUndefined();
   });
 
   it('clears agent settings and selection on epoch change and ignores the old response and setter', async () => {
@@ -1821,24 +1899,34 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
     await act(async () => resolve({ code: 200, data: { defaultAgentKey: 'security', slots: [] } }));
     act(() => oldSetter('security'));
-    expect(hook.result.current.agentSettingsStatus).toBe('ready');
     expect(hook.result.current.agentKey).toBe('operations');
   });
 
-  it('restores a selected URL session through the recovery API and retains the module stream on remount', async () => {
+  it('restores the same reader and its incident binding only after verifying the remounted account', async () => {
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: [], run, opsSession: 'INCIDENT' } });
     const first = renderHook(() => useAiChat());
     await act(async () => { first.result.current.handleSelectSession('session'); });
     expect(mocks.recovery).toHaveBeenCalledWith('session', 50);
     expect(mocks.send).toHaveBeenCalledOnce();
-    expect(mocks.send.mock.calls[0][4]).toEqual(run);
-    act(() => mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'recovered' }));
+    expect(streamAt().recovered).toEqual(run);
+    act(() => streamAt().onEvent({ type: 'CONTENT', content: 'recovered' }));
     expect(first.result.current.liveReply.getSnapshot().content).toBe('recovered');
     first.unmount();
+    let verify!: (value: unknown) => void;
+    vi.mocked(getMe).mockReturnValueOnce(new Promise(resolve => { verify = resolve; }) as never);
     const second = renderHook(() => useAiChat());
+    act(() => second.result.current.handleSelectSession('session'));
+    expect(second.result.current.liveReply.getSnapshot().content).toBe('');
+    await act(async () => verify({ code: 200, data: { id: 1 } }));
     expect(second.result.current.liveReply.getSnapshot().content).toBe('recovered');
+    expect(mocks.recovery).toHaveBeenCalledOnce();
+    expect(second.result.current.opsSession).toBe('INCIDENT');
+    expect(second.result.current.buildQueueRequest('inspect')).not.toHaveProperty('targetAgentIds');
     expect(mocks.send).toHaveBeenCalledOnce();
     expect(mocks.stop).not.toHaveBeenCalled();
-    await act(async () => {});
+    const { onEvent: event } = streamAt();
+    act(() => event({ type: 'STEER_APPLIED', sessionId: 'session', messageId: 42, content: 'follow-up' }));
+    expect(second.result.current.messages.at(-1)).toMatchObject({ id: 42, content: 'follow-up' });
   });
 
   it('stops locally first, sends server stop once, and ignores late callbacks', async () => {
@@ -1857,7 +1945,7 @@ describe('chat run hook recovery', () => {
     await act(async () => resolve({ code: 200 }));
     expect(hook.result.current.runState).toMatchObject({ status: 'CANCELLED', finalized: true });
     expect(hook.result.current.stopPending).toBe(false);
-    act(() => mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'late' }));
+    act(() => streamAt().onEvent({ type: 'CONTENT', content: 'late' }));
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
     expect(hook.result.current.messages.at(-1)?.content).toContain('chat.stopped');
   });
@@ -1893,15 +1981,15 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => { hook.result.current.handleSelectSession('session'); });
     const events = sequenced([{ type: 'CONTENT', content: stored.content }, operation('stale-op')]);
-    act(() => mocks.send.mock.calls[0][6]({ ...run, assistantMessageId: 42, content: stored.content,
+    act(() => streamAt().onSnapshot({ ...run, assistantMessageId: 42, content: stored.content,
       latestSequence: events.length, events, presentationEvents: [],
     }));
     expect(hook.result.current.pendingPlatformOperations).toEqual([]);
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
     await act(async () => {
-      mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'already persisted' });
-      mocks.send.mock.calls[0][1]({ type: 'APPROVAL', approvalData: { taskId: 'stale' } });
-      mocks.send.mock.calls[0][3]();
+      streamAt().onEvent({ type: 'CONTENT', content: 'already persisted' });
+      streamAt().onEvent({ type: 'APPROVAL', approvalData: { taskId: 'stale' } });
+      streamAt().complete();
     });
     expect(hook.result.current.messages).toEqual([stored]);
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
@@ -1938,8 +2026,8 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.stopPending).toBe(false);
     expect(hook.result.current.messages).toEqual([]);
     expect(mocks.send).toHaveBeenCalledTimes(2);
-    expect(mocks.send.mock.calls[1][0]).toBeNull();
-    expect(mocks.send.mock.calls[1][4]).toEqual(run);
+    expect(streamAt(1).request).toBeNull();
+    expect(streamAt(1).recovered).toEqual(run);
     expect(mocks.stop).toHaveBeenCalledOnce();
   });
 
@@ -1956,7 +2044,7 @@ describe('chat run hook recovery', () => {
     expect(mocks.error).toHaveBeenCalledWith('common.error');
   });
 
-  it('closes locally first and still sends the server stop when the run id arrives later', async () => {
+  it('detaches an unassociated POST for verification and ignores a late identity after stop', async () => {
     const controller = new AbortController();
     mocks.send.mockReturnValue(controller);
     const hook = renderHook(() => useAiChat());
@@ -1966,8 +2054,12 @@ describe('chat run hook recovery', () => {
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(controller.signal.aborted).toBe(true);
     expect(hook.result.current.isStreaming).toBe(false);
-    await act(async () => { mocks.send.mock.calls[0][6](run); });
-    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith('run');
+    expect(hook.result.current.submitting).toBe(false);
+    expect(hook.result.current.submissionPending).toBe(true);
+    await act(async () => { streamAt().onRun(run); streamAt().onSnapshot(run); });
+    expect(mocks.stop).not.toHaveBeenCalled();
+    expect(hook.result.current.submissionPending).toBe(true);
+    expect(hook.result.current.currentSessionId).toBeNull();
   });
 
   it('does not let a late stop acknowledgement replace the new account state', async () => {
@@ -2001,7 +2093,7 @@ describe('chat run hook recovery', () => {
     mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: history, run } });
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const { onEvent, onSnapshot } = streamAt();
     const report: AgentEvent = { type: 'STEER_APPLIED', messageId: 3, messageRole: 'background', content };
     act(() => {
       hook.result.current.addPendingOutgoing(content);
@@ -2039,7 +2131,7 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleSelectSession('session'));
     expect(mocks.send).toHaveBeenCalledOnce();
 
-    act(() => mocks.send.mock.calls[0][6]({
+    act(() => streamAt().onSnapshot({
       ...run, content: '', latestSequence: 1,
       presentationEvents: [{ type: 'STEER_APPLIED', messageId: 9, content: 'durable steer' }],
     }));
@@ -2050,7 +2142,7 @@ describe('chat run hook recovery', () => {
   it('attaches only to a run different from afterRunId and keeps polling otherwise', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
-    await act(async () => mocks.send.mock.calls[0][3]());
+    await act(async () => streamAt().complete());
     const sendsAfterRecovery = mocks.send.mock.calls.length;
     expect(sendsAfterRecovery).toBe(1);
 

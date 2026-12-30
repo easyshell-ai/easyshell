@@ -13,8 +13,8 @@ vi.mock('../api/request', () => ({ getSessionEpoch: () => mocks.epoch, subscribe
 vi.mock('../api/ai', () => ({
   getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }), getChatMessagesPage: vi.fn().mockResolvedValue({ code: 503 }),
   getChatRecovery: mocks.recovery, sendChatRunStream: mocks.send,
-  stopChatRun: vi.fn(), sendChatStream: vi.fn(), deleteChatSession: vi.fn(), approveExecution: vi.fn(), rejectExecution: vi.fn(),
-  saveProcessData: vi.fn(),
+  getChatCompaction: vi.fn().mockResolvedValue({ code: 200, data: null }),
+  stopChatRun: vi.fn(), deleteChatSession: vi.fn(),
 }));
 vi.mock('../api/cluster', () => ({ getChatClusterTargets: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));

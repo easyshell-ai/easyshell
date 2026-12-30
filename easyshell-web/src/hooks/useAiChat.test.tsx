@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
+import * as presentation from './chatPresentationScheduler';
 import { clearChatDrafts, readChatDraft, writeChatDraft } from '../utils/chatDraft';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 vi.mock('./useChatAccount', () => ({ useChatAccount: () => '1' }));
+vi.mock('./chatPresentationScheduler', () => ({ scheduleChatPresentation: (flush: () => void) => flush() }));
 import { getHostList } from '../api/host';
 import { getChatClusterTargets } from '../api/cluster';
 import { uploadChatAttachment } from '../api/chatAttachments';
@@ -14,8 +16,8 @@ vi.mock('../api/chatAttachments', async importOriginal => ({
 const mocks = vi.hoisted(() => ({
   epoch: 0,
   listeners: new Set<() => void>(),
-  send: vi.fn(), steer: vi.fn(), messages: vi.fn(), save: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
-  approve: vi.fn(), reject: vi.fn(), decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
+  send: vi.fn(), steer: vi.fn(), messages: vi.fn(), sessions: vi.fn(), deleteSession: vi.fn(),
+  decidePlatformOperation: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(),
   t: (key: string) => key,
 }));
 vi.mock('../api/request', () => ({
@@ -27,13 +29,24 @@ vi.mock('../api/request', () => ({
 }));
 vi.mock('../api/ai', () => ({
   getChatSessions: mocks.sessions,
+  getChatRecovery: async (sessionId: string) => {
+    const { code, data } = await mocks.messages(sessionId);
+    return { code, data: { sessionId, messages: data, run: null, revision: 0, hasMoreMessages: false } };
+  },
+  getChatCompaction: vi.fn().mockResolvedValue({ code: 200, data: null }),
   getChatMessagesPage: async (sessionId: string) => {
     const { code, data } = await mocks.messages(sessionId);
     return { code, data: { items: data, revision: 0, hasMore: false, nextBeforeId: null } };
   },
-  saveProcessData: mocks.save, sendChatStream: mocks.send,
+  sendChatRunStream: mocks.send,
+  ChatSubmissionError: class extends Error {},
+  acknowledgeChatSubmission: vi.fn(),
+  stopChatRun: vi.fn().mockResolvedValue({ code: 200 }),
+  getChatRun: async (runId: string) => ({ code: 200, data: {
+    sessionId: runId.split(':')[0], runId, status: 'CANCELLED', finalized: true,
+  } }),
   steerChat: mocks.steer,
-  deleteChatSession: mocks.deleteSession, approveExecution: mocks.approve, rejectExecution: mocks.reject,
+  deleteChatSession: mocks.deleteSession,
   decidePlatformOperation: mocks.decidePlatformOperation,
 }));
 vi.mock('../api/cluster', () => ({ getChatClusterTargets: vi.fn() }));
@@ -44,6 +57,15 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 function changeEpoch() {
   mocks.epoch++;
   mocks.listeners.forEach(listener => listener());
+}
+
+function admit(sessionId: string, index = 0, assistantMessageId?: number) {
+  const [, event, , , , onRun] = mocks.send.mock.calls[index];
+  event({ type: 'SESSION', sessionId });
+  const run = { sessionId, runId: `${sessionId}:${index}`, assistantMessageId, status: 'RUNNING',
+    oldestSequence: 1, latestSequence: 0, content: '', contentTruncated: false, events: [], recoveryScope: 'PROCESS_LOCAL' };
+  onRun(run);
+  return () => onRun({ ...run, status: 'COMPLETED', finalized: true });
 }
 
 beforeEach(() => {
@@ -60,8 +82,7 @@ beforeEach(() => {
   mocks.sessions.mockReset().mockResolvedValue({ code: 200, data: [] });
   mocks.deleteSession.mockReset().mockResolvedValue({ code: 200 });
   mocks.messages.mockReset().mockResolvedValue({ code: 200, data: [] });
-  mocks.save.mockReset().mockResolvedValue({ code: 200 });
-  for (const mock of [mocks.approve, mocks.reject, mocks.decidePlatformOperation]) mock.mockReset().mockResolvedValue({ code: 200 });
+  mocks.decidePlatformOperation.mockReset().mockResolvedValue({ code: 200 });
 });
 
 describe('submitted setup discovery', () => {
@@ -427,6 +448,7 @@ describe('chat attachments', () => {
     expect(mocks.send.mock.calls[0][0]).toMatchObject({ message: 'review logs', attachmentIds: ['opaque-id'] });
     expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('attachments');
     expect(hook.result.current.messages[0].attachments).toEqual([attachment]);
+    act(() => { admit('uploaded'); });
     expect(hook.result.current.attachments).toEqual([]);
   });
 
@@ -533,23 +555,21 @@ describe('trusted workflow draft results', () => {
     await act(async () => {});
   });
 
-  it('preserves SSE results on contentless completion and excludes typed fields from saveProcessData', async () => {
+  it('preserves SSE results on contentless completion', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('draft'));
     const [, event, , done] = mocks.send.mock.calls[0];
     await act(async () => {
-      event({ type: 'SESSION', sessionId: 'workflow-session' });
+      const finish = admit('workflow-session');
       event({ type: 'TOOL_CALL', callId: 'draft-call', toolName: 'createWorkflowDraft', toolArgs: '{}' });
       event({ type: 'TOOL_RESULT', callId: 'draft-call', toolName: 'createWorkflowDraft', toolResult: '{}', workflowDraftResult: trusted() });
+      finish();
       done();
     });
     const assistant = hook.result.current.messages.find(msg => msg.role === 'assistant');
     expect(assistant?.toolResults).toEqual([trusted()]);
     expect(hook.result.current.processDataMap[assistant!.id].toolResults).toEqual([trusted()]);
-    const saved = JSON.parse(mocks.save.mock.calls[0][1]);
-    expect(saved.toolResults).toBeUndefined();
-    expect(saved.toolCalls[0].workflowDraftResult).toBeUndefined();
   });
 
   it('takes historical typed results only from message.toolResults, stripping forged process fields', async () => {
@@ -644,7 +664,6 @@ describe('stream segment order', () => {
     expect(beforeReply.content).toBe('');
     expect(beforeReply.segments.map(segment => segment.kind)).toEqual(['platformOperation', 'tool']);
     expect(publish).toHaveBeenCalledOnce();
-    expect(after.streamingThinkingLog).toBe(before.streamingThinkingLog);
     expect(after.streamingToolCalls).toBe(before.streamingToolCalls);
     expect(after.pendingApprovals).toBe(before.pendingApprovals);
     expect(after.pendingPlatformOperations).toBe(before.pendingPlatformOperations);
@@ -654,7 +673,6 @@ describe('stream segment order', () => {
     expect(hook.result.current.liveReply).toBe(after.liveReply);
     expect(hook.result.current.liveReply.getSnapshot()).toBe(afterReply);
     expect(publish).toHaveBeenCalledOnce();
-    expect(hook.result.current.streamingThinkingLog).not.toBe(after.streamingThinkingLog);
     act(() => event({ type: 'TOOL_RESULT', callId: 'read', toolName: 'listHosts', toolResult: 'hosts' }));
     expect(hook.result.current.streamingToolCalls[0].toolResult).toBe('hosts');
     expect(before.streamingToolCalls[0].toolResult).toBeUndefined();
@@ -689,13 +707,13 @@ describe('stream segment order', () => {
 describe('server tool outcomes', () => {
   const receipt = { invocationId: 'call:2', toolName: 'notebook', status: 'FAILED', code: 'SAVE_FAILED' };
 
-  it('keeps same-name receipts separate through live and local completion, excluding them from client writes', async () => {
+  it('keeps same-name receipts separate through live and local completion', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('notes'));
     const [, event, , done] = mocks.send.mock.calls[0];
     act(() => {
-      event({ type: 'SESSION', sessionId: 'notes' });
+      admit('notes');
       event({ type: 'TOOL_CALL', callId: 'call:1', toolName: 'notebook' });
       event({ type: 'TOOL_CALL', callId: 'call:2', toolName: 'notebook' });
       event({ type: 'TOOL_RESULT', callId: 'call:2', toolName: 'notebook', toolOutcome: receipt });
@@ -707,7 +725,6 @@ describe('server tool outcomes', () => {
     await act(async () => { done(); });
     const assistant = hook.result.current.messages.find(msg => msg.role === 'assistant');
     expect(assistant?.segments?.map(segment => segment.toolOutcome)).toEqual([undefined, receipt]);
-    expect(JSON.parse(mocks.save.mock.calls[0][1]).toolCalls[1].toolOutcome).toBeUndefined();
   });
 
   it('requires canonical identities on both events, rejects ambiguous calls, and never derives a receipt from text', async () => {
@@ -831,7 +848,7 @@ describe('tool call correlation', () => {
     act(() => first.result.current.handleSuggestedPrompt('inspect'));
     const [, event, fail, complete] = mocks.send.mock.calls[0];
     act(() => {
-      event({ type: 'SESSION', sessionId: 'a' });
+      admit('a');
       event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: '{}', metadata: { callId: 'retained' } });
       event({ type: 'TOOL_RESULT', toolName: 'inspect', toolCallId: 'retained', toolResult: '' });
     });
@@ -852,10 +869,6 @@ describe('tool call correlation', () => {
     const assistant = third.result.current.messages.find(message => message.role === 'assistant');
     expect(assistant).toBeDefined();
     expect(third.result.current.processDataMap[assistant!.id].toolCalls).toEqual(expected);
-    if (ending === 'complete') {
-      expect(mocks.save).toHaveBeenCalledWith('a', expect.any(String));
-      expect(JSON.parse(mocks.save.mock.calls[0][1]).toolCalls).toEqual(expected);
-    }
     await act(async () => {});
   });
 
@@ -888,12 +901,7 @@ describe('decision isolation', () => {
     await act(async () => { await Promise.resolve(); });
     expect(hook.result.current.targetsStatus).toBe('error');
   });
-  it.each([
-    ['approve', 'handleApprove', 'approved'],
-    ['reject', 'handleReject', 'rejected'],
-  ] as const)('preserves approval %s result across view switches and later events', async (mockName, handler, status) => {
-    let resolve!: (value: unknown) => void;
-    mocks[mockName].mockReturnValue(new Promise(res => { resolve = res; }));
+  it.each(['approved', 'rejected'] as const)('keeps a recorded %s decision across view switches and duplicate events', async status => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
@@ -901,17 +909,15 @@ describe('decision isolation', () => {
     act(() => {
       event({ type: 'SESSION', sessionId: 'a' });
       event({ type: 'APPROVAL', approvalData: { taskId: 'task' } });
-      event({ type: 'STEP_CHECKPOINT', stepIndex: 3 });
-      event({ type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan' });
     });
-    act(() => { void hook.result.current[handler]('task'); });
-    act(() => hook.result.current.handleSelectSession('b'));
-    await act(async () => resolve({ code: 200 }));
+    const { recordLiveApproval, pendingApprovals: [live] } = hook.result.current;
+    act(() => recordLiveApproval('task', status, live));
+    await act(async () => hook.result.current.handleSelectSession('b'));
     expect(hook.result.current.currentSessionId).toBe('b');
     expect(hook.result.current.pendingApprovals).toEqual([]);
     act(() => hook.result.current.handleSelectSession('a'));
-    act(() => event({ type: 'CONTENT', content: 'later' }));
-    expect(hook.result.current.pendingApprovals[0].status).toBe(status);
+    act(() => event({ type: 'APPROVAL', approvalData: { taskId: 'task' } }));
+    expect(hook.result.current.pendingApprovals).toMatchObject([{ taskId: 'task', status, canConfirm: false }]);
   });
 
   it('shows a platform operation card only for its live run and clears it after the decision', async () => {
@@ -938,24 +944,26 @@ describe('decision isolation', () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
+    act(() => { admit('a'); });
     act(() => hook.result.current.handleStop());
     expect(hook.result.current.messages.some(message => message.role === 'assistant' && message.content.includes('chat.stopped'))).toBe(true);
     expect(hook.result.current.pendingApprovals).toEqual([]);
   });
-  it('clears all actionable state on stop and ignores late decisions after epoch change', async () => {
-    let resolve!: (value: unknown) => void;
-    mocks.approve.mockReturnValue(new Promise(res => { resolve = res; }));
+  it('drops a late approval receipt when a replacement run reuses a stopped task ID', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
     const event = mocks.send.mock.calls[0][1];
-    act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'APPROVAL', approvalData: { taskId: 'task' } }); event({ type: 'STEP_CHECKPOINT', stepIndex: 3 }); event({ type: 'PLAN_AWAIT_CONFIRMATION', planId: 'plan' }); });
-    act(() => { hook.result.current.handleApprove('task'); hook.result.current.handleStop(); });
+    const approval = { type: 'APPROVAL', approvalData: { taskId: 'task' } };
+    act(() => { admit('a'); event(approval); });
+    const { recordLiveApproval, pendingApprovals: [live] } = hook.result.current;
+    act(() => hook.result.current.handleStop());
     expect(hook.result.current.pendingApprovals).toEqual([]);
-    expect(hook.result.current.approvalLoading).toBe(false);
-    act(changeEpoch);
-    await act(async () => resolve({ code: 200 }));
-    expect(hook.result.current.pendingApprovals).toEqual([]);
+    await act(async () => {});
+    act(() => hook.result.current.handleSuggestedPrompt('again'));
+    act(() => mocks.send.mock.calls[1][1](approval));
+    act(() => recordLiveApproval('task', 'approved', live));
+    expect(hook.result.current.pendingApprovals).toMatchObject([{ taskId: 'task', status: 'pending' }]);
   });
 });
 afterEach(() => { cleanup(); act(changeEpoch); });
@@ -1102,9 +1110,8 @@ describe('resource session send admission', () => {
     mocks.send.mockReturnValue(new AbortController());
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('restored question'));
-    const [, event] = mocks.send.mock.calls[0];
     act(() => {
-      event({ type: 'SESSION', sessionId: 'restored' });
+      admit('restored');
       first.result.current.handleStop();
     });
     first.unmount();
@@ -1146,10 +1153,7 @@ describe('restored legacy approval admission', () => {
     resourceSession: { sessionId, status, conversationAvailable: true },
   });
 
-  it.each([
-    ['handleApprove', 'approve', 'approved'],
-    ['handleReject', 'reject', 'rejected'],
-  ] as const)('guards restored %s using latest admission and permits matching legacy', async (handler, mock, status) => {
+  it.each(['approved', 'rejected'] as const)('records %s only with current matching legacy admission', status => {
     mocks.send.mockReturnValue(new AbortController());
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('inspect'));
@@ -1164,39 +1168,37 @@ describe('restored legacy approval admission', () => {
       initialProps: { options: admission('legacy') },
     });
     expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
-    const retainedDecision = hook.result.current[handler];
+    const { recordLiveApproval, pendingApprovals: [live] } = hook.result.current;
     for (const options of [admission('loading'), admission('blocked'), admission('bound'), admission('legacy', 'b'), admission('legacy', null)]) {
       hook.rerender({ options });
-      await act(async () => {
-        await retainedDecision('task');
-        await hook.result.current[handler]('task');
+      act(() => {
+        recordLiveApproval('task', status, live);
+        hook.result.current.recordLiveApproval('task', status, live);
       });
-      expect(mocks.approve).not.toHaveBeenCalled();
-      expect(mocks.reject).not.toHaveBeenCalled();
       expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
-      expect(hook.result.current.approvalLoading).toBe(false);
     }
     hook.rerender({ options: admission('legacy') });
-    await act(async () => retainedDecision('task'));
-    expect(mocks[mock]).toHaveBeenCalledExactlyOnceWith('task');
+    act(() => recordLiveApproval('task', status, live));
     expect(hook.result.current.pendingApprovals[0].status).toBe(status);
   });
 
-  it.each(['handleApprove', 'handleReject'] as const)('rejects old-epoch %s even with matching current legacy admission', async handler => {
+  it('rejects an old-epoch recorder even with matching current legacy admission', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat(admission('legacy')));
     await act(async () => hook.result.current.handleSelectSession('a'));
-    const oldDecision = hook.result.current[handler];
+    act(() => hook.result.current.handleSuggestedPrompt('old epoch'));
+    const approval = { type: 'APPROVAL', approvalData: { taskId: 'task' } };
+    act(() => mocks.send.mock.calls[0][1](approval));
+    const oldDecision = hook.result.current.recordLiveApproval;
     act(changeEpoch);
     await act(async () => hook.result.current.handleSelectSession('a'));
     act(() => hook.result.current.handleSuggestedPrompt('new epoch'));
-    const event = mocks.send.mock.calls[0][1];
-    act(() => event({ type: 'APPROVAL', approvalData: { taskId: 'task' } }));
-    await act(async () => oldDecision('task'));
-    expect(mocks.approve).not.toHaveBeenCalled();
-    expect(mocks.reject).not.toHaveBeenCalled();
-    await act(async () => hook.result.current[handler]('task'));
-    expect(handler === 'handleApprove' ? mocks.approve : mocks.reject).toHaveBeenCalledExactlyOnceWith('task');
+    act(() => mocks.send.mock.calls[1][1](approval));
+    const { recordLiveApproval, pendingApprovals: [live] } = hook.result.current;
+    act(() => oldDecision('task', 'approved', live));
+    expect(hook.result.current.pendingApprovals[0].status).toBe('pending');
+    act(() => recordLiveApproval('task', 'rejected', live));
+    expect(hook.result.current.pendingApprovals[0].status).toBe('rejected');
   });
 });
 
@@ -1259,15 +1261,11 @@ describe('chat authentication epoch isolation', () => {
     expect(hook.result.current.messages.map(m => m.content)).toEqual(['new question', 'new answer']);
   });
 
-  it('clears drafts and message hover when credentials change', async () => {
+  it('clears drafts when credentials change', async () => {
     const hook = renderHook(() => useAiChat());
-    act(() => {
-      hook.result.current.setInputValue('private draft');
-      hook.result.current.setHoveredMsgId(42);
-    });
+    act(() => hook.result.current.setInputValue('private draft'));
     act(changeEpoch);
     expect(hook.result.current.inputValue).toBe('');
-    expect(hook.result.current.hoveredMsgId).toBeNull();
     await act(async () => {});
   });
   it('aborts and discards an unmounted stream immediately on session change', async () => {
@@ -1286,19 +1284,21 @@ describe('chat authentication epoch isolation', () => {
     await act(async () => {});
   });
 
-  it.each(['resolve', 'reject'] as const)('does not finalize with new credentials when save %s arrives late', async (outcome) => {
+  it.each(['resolve', 'reject'] as const)('ignores a terminal history %s after credentials change', async (outcome) => {
     let resolve!: (value: unknown) => void;
     let reject!: (error: Error) => void;
-    mocks.save.mockReturnValue(new Promise((res, rej) => { resolve = res; reject = rej; }));
+    mocks.messages.mockReturnValue(new Promise((res, rej) => { resolve = res; reject = rej; }));
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('private'));
     const [, event, , complete] = mocks.send.mock.calls[0];
-    act(() => { event({ type: 'SESSION', sessionId: 'old-id' }); event({ type: 'THINKING', content: 'private' }); complete(); });
-    expect(mocks.save).toHaveBeenCalledOnce();
+    await act(async () => { admit('old-id')(); event({ type: 'THINKING', content: 'private' }); complete(); });
+    expect(mocks.messages).toHaveBeenCalledOnce();
     act(changeEpoch);
-    await act(async () => { if (outcome === 'resolve') resolve({ code: 200 }); else reject(new Error('late')); });
-    expect(mocks.messages).not.toHaveBeenCalled();
+    await act(async () => {
+      if (outcome === 'resolve') resolve({ code: 200, data: [{ id: 1, content: 'old' }] });
+      else reject(new Error('late'));
+    });
     expect(hook.result.current.messages).toEqual([]);
   });
 
@@ -1335,17 +1335,23 @@ describe('durable steer timeline', () => {
     } });
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('chat'));
-    hook.result.current.setInputValue('steer me');
+    act(() => {
+      hook.result.current.setInputValue('steer me');
+      hook.result.current.handleProviderChange('openai');
+      hook.result.current.setModel('gpt');
+      hook.result.current.setExecutionMode('PLAN');
+      hook.result.current.setEnableTools(false);
+    });
 
     let applied: unknown;
     await act(async () => {
-      applied = await hook.result.current.handleSteer({
-        sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
-      }, 'workspace-run');
+      const chat = hook.result.current;
+      applied = await chat.handleFollowUp('steer', chat.buildQueueRequest(chat.inputValue), 'workspace-run');
     });
 
     expect(mocks.steer).toHaveBeenCalledExactlyOnceWith('chat', {
       sessionId: 'chat', message: 'steer me', provider: 'openai', model: 'gpt', executionMode: 'PLAN',
+      enableTools: true, targetAgentIds: [], viewerZone: expect.any(String),
       deliveryKey: expect.stringMatching(/^[a-f\d-]{36}$/), expectedRunId: 'workspace-run',
     });
     expect(applied).toMatchObject({ id: 12, delivery: 'steer' });
@@ -1503,12 +1509,12 @@ describe('chat stream view lifecycle', () => {
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('question'));
     const [, event, , complete] = mocks.send.mock.calls[0];
-    await act(async () => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'CONTENT', content: 'local answer' }); complete(); });
+    await act(async () => { const finish = admit('a', 0, 2); event({ type: 'CONTENT', content: 'local answer' }); finish(); complete(); });
     const oldRetry = hook.result.current.handleRetry;
     act(() => hook.result.current.setInputValue('keep draft'));
     const serverMessages = [
       { id: 1, role: 'user', content: 'server question' },
-      { id: 2, role: 'assistant', content: 'server answer' },
+      { id: 2, sessionId: 'a', role: 'assistant', content: 'server answer' },
     ];
     await act(async () => {
       finishMessages({ code: 200, data: serverMessages });
@@ -1537,13 +1543,13 @@ describe('chat stream view lifecycle', () => {
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('question'));
     const [, event, , complete] = mocks.send.mock.calls[0];
-    await act(async () => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'CONTENT', content: 'local answer' }); complete(); });
+    await act(async () => { const finish = admit('a', 0, 2); event({ type: 'CONTENT', content: 'local answer' }); finish(); complete(); });
     act(() => hook.result.current.setInputValue('keep draft'));
     const { handleSend, handleSuggestedPrompt } = hook.result.current;
     const staleSend = () => kind === 'send' ? handleSend() : handleSuggestedPrompt('suggestion');
     const serverMessages = [
       { id: 1, role: 'user', content: 'server question' },
-      { id: 2, role: 'assistant', content: 'server answer' },
+      { id: 2, sessionId: 'a', role: 'assistant', content: 'server answer' },
     ];
     await act(async () => {
       finishMessages({ code: 200, data: serverMessages });
@@ -1608,17 +1614,18 @@ describe('chat stream view lifecycle', () => {
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
     act(() => hook.result.current.handleSelectSession('a'));
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('background');
-    expect(hook.result.current.streamingThinkingLog).toContain('thought');
     act(() => hook.result.current.handleNewChat());
     act(() => complete());
     expect(hook.result.current.messages).toEqual([]);
     act(() => hook.result.current.handleSelectSession('a'));
     expect(hook.result.current.messages.map(m => m.content)).toContain('background');
+    expect(Object.values(hook.result.current.processDataMap)[0].thinkingLog).toContain('thought');
     await act(async () => {});
   });
 
   it.each(['switch session', 'change account'])('fences a scheduled reply publication after %s', async boundary => {
-    vi.stubEnv('MODE', 'production');
+    const real = await vi.importActual<typeof presentation>('./chatPresentationScheduler');
+    const scheduler = vi.spyOn(presentation, 'scheduleChatPresentation').mockImplementation(real.scheduleChatPresentation);
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     try {
@@ -1650,7 +1657,7 @@ describe('chat stream view lifecycle', () => {
     } finally {
       act(() => { vi.advanceTimersByTime(50); });
       hidden.mockRestore();
-      vi.unstubAllEnvs();
+      scheduler.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -1678,7 +1685,7 @@ describe('chat stream view lifecycle', () => {
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
     const [, event] = mocks.send.mock.calls[0];
     act(() => {
-      event({ type: 'SESSION', sessionId: 'a' });
+      admit('a');
       event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: '{}', metadata: { callId: 'open-call' } });
     });
     act(() => hook.result.current.handleStop());
@@ -1694,7 +1701,7 @@ describe('chat stream view lifecycle', () => {
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
     const [, event, , complete] = mocks.send.mock.calls[0];
-    act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'CONTENT', content: 'partial' }); });
+    act(() => { admit('a'); event({ type: 'CONTENT', content: 'partial' }); });
     act(() => hook.result.current.handleStop());
     expect(controller.signal.aborted).toBe(true);
     act(() => { event({ type: 'CONTENT', content: 'late' }); complete(); });
@@ -1711,10 +1718,10 @@ describe('concurrent subscribers and request ordering', () => {
     const first = renderHook(() => useAiChat());
     const second = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('hello'));
-    const [, event, , complete] = mocks.send.mock.calls[0];
+    const [, , , complete] = mocks.send.mock.calls[0];
     await act(async () => second.result.current.handleDeleteSession('a'));
     expect(mocks.deleteSession).not.toHaveBeenCalled();
-    act(() => event({ type: 'SESSION', sessionId: 'a' }));
+    act(() => { admit('a'); });
     await act(async () => second.result.current.handleDeleteSession('a'));
     expect(mocks.deleteSession).not.toHaveBeenCalled();
     expect(mocks.warning).toHaveBeenCalledTimes(2);
@@ -1751,7 +1758,7 @@ describe('concurrent subscribers and request ordering', () => {
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('hello'));
     const [, event] = mocks.send.mock.calls[0];
-    act(() => event({ type: 'SESSION', sessionId: 'a' }));
+    act(() => { admit('a'); });
     const second = renderHook(() => useAiChat());
     const third = renderHook(() => useAiChat());
     act(() => second.result.current.handleNewChat());
@@ -1775,10 +1782,10 @@ describe('concurrent subscribers and request ordering', () => {
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('first'));
     const [, event1, , complete1] = mocks.send.mock.calls[0];
-    await act(async () => { event1({ type: 'SESSION', sessionId: 'a' }); event1({ type: 'CONTENT', content: 'old' }); complete1(); });
+    await act(async () => { const finish = admit('a'); event1({ type: 'CONTENT', content: 'old' }); finish(); complete1(); });
     act(() => first.result.current.handleSuggestedPrompt('second'));
     const [, event2, , complete2] = mocks.send.mock.calls[1];
-    act(() => event2({ type: 'CONTENT', content: 'new' }));
+    act(() => { admit('a', 1); event2({ type: 'CONTENT', content: 'new' }); });
     first.unmount();
     act(() => complete2());
     await act(async () => pending[0]({ code: 200, data: [{ id: 9, content: 'stale' }] }));
@@ -1863,17 +1870,17 @@ describe('deletion and completion races', () => {
   });
 
   it.each(['failure', 'success', 'epoch'] as const)('rechecks a matching deletion before starting finalize (%s)', async outcome => {
-    let finishSave!: (value: unknown) => void;
     let finishDelete!: (value: unknown) => void;
-    mocks.save.mockReturnValue(new Promise(resolve => { finishSave = resolve; }));
     mocks.deleteSession.mockReturnValue(new Promise(resolve => { finishDelete = resolve; }));
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('hello'));
-    const [, event, , complete] = mocks.send.mock.calls[0];
-    act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'THINKING', content: 'thought' }); complete(); });
-    act(() => { void hook.result.current.handleDeleteSession('a'); });
-    await act(async () => finishSave({ code: 200 }));
+    const [, , , complete] = mocks.send.mock.calls[0];
+    await act(async () => {
+      admit('a')();
+      complete();
+      void hook.result.current.handleDeleteSession('a');
+    });
     expect(mocks.messages).not.toHaveBeenCalled();
     if (outcome === 'epoch') act(changeEpoch);
     await act(async () => finishDelete({ code: outcome === 'success' ? 200 : 403 }));
@@ -1917,21 +1924,21 @@ describe('deletion and completion races', () => {
     expect(second.result.current.currentSessionId).toBe('a');
   });
 
-  it.each(['delete', 'new run'] as const)('does not issue old finalize after %s while save is pending', async scenario => {
-    let resolveSave!: (value: unknown) => void;
-    mocks.save.mockReturnValue(new Promise(resolve => { resolveSave = resolve; }));
+  it.each(['delete', 'new run'] as const)('ignores a delayed terminal history read after %s', async scenario => {
+    let resolveHistory!: (value: unknown) => void;
+    mocks.messages.mockReturnValue(new Promise(resolve => { resolveHistory = resolve; }));
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     act(() => hook.result.current.handleSuggestedPrompt('first'));
-    const [, event, , complete] = mocks.send.mock.calls[0];
-    act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'THINKING', content: 'thinking' }); complete(); });
+    const [, , , complete] = mocks.send.mock.calls[0];
+    await act(async () => { admit('a')(); complete(); });
     if (scenario === 'delete') await act(async () => hook.result.current.handleDeleteSession('a'));
     else {
       await act(async () => {});
       act(() => hook.result.current.handleSuggestedPrompt('second'));
     }
-    await act(async () => resolveSave({ code: 200 }));
-    expect(mocks.messages).not.toHaveBeenCalled();
+    await act(async () => resolveHistory({ code: 200, data: [{ id: 9, content: 'old' }] }));
+    expect(hook.result.current.messages.map(item => item.content)).not.toContain('old');
   });
 
   it('retains a stopped snapshot for multiple later consumers', async () => {
@@ -1939,7 +1946,7 @@ describe('deletion and completion races', () => {
     const first = renderHook(() => useAiChat());
     act(() => first.result.current.handleSuggestedPrompt('hello'));
     const [, event] = mocks.send.mock.calls[0];
-    act(() => { event({ type: 'SESSION', sessionId: 'a' }); event({ type: 'CONTENT', content: 'partial' }); });
+    act(() => { admit('a'); event({ type: 'CONTENT', content: 'partial' }); });
     act(() => first.result.current.handleStop());
     first.unmount();
     const second = renderHook(() => useAiChat());

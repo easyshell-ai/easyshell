@@ -274,6 +274,11 @@ export function createChatSession(data?: { title?: string; workspaceClusterId?: 
 
 let childListRead: { epoch: number; request: ReturnType<typeof getChatSessions> } | undefined;
 
+/** Retire a same-turn batch when the verified chat owner changes without a new login epoch. */
+export function retireChildListRead() {
+  childListRead = undefined;
+}
+
 /** Batch simultaneous transcript and Shell reads, never a later refresh or a reopened view. */
 export async function getChildChatSessions(parentSessionId: string): Promise<ApiResponse<AiChatSession[]>> {
   const epoch = getSessionEpoch();
@@ -412,10 +417,6 @@ export function decidePlatformOperation(sessionId: string, operationId: string, 
   return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/platform-operations/${encodeURIComponent(operationId)}/${decision}`);
 }
 
-export function saveProcessData(sessionId: string, processData: string): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/chat/sessions/${sessionId}/process-data`, { processData });
-}
-
 export type ApprovalTask = Pick<Task, 'id' | 'name' | 'createdAt' | 'source' | 'riskLevel' | 'approvalStatus'> & {
   createdBy?: number | null;
   scriptContent?: string | null;
@@ -448,8 +449,6 @@ export function getSessionApprovals(sessionId: string, includeDescendants = fals
   return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/approvals`,
     includeDescendants ? { params: { includeDescendants } } : undefined);
 }
-
-const STREAM_TIMEOUT_MS = 180_000;
 
 /** Display facts at latestSequence. These never authorize execution or resubmission. */
 export type RecoverableChatRun = ChatRunSnapshot & {
@@ -505,6 +504,7 @@ interface PendingSubmission {
   accountId: string;
   generation: string;
   requestedSessionId?: string;
+  targetAgentIds?: string[];
   incidentRef?: string;
   sessionId?: string;
   runId?: string;
@@ -619,11 +619,13 @@ function settleUnavailableSession(pending: PendingSubmission, result: ChatSubmis
   return true;
 }
 
-export function associatedChatDraftRevision(run: ChatRunSnapshot): string | undefined {
-  try {
-    const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
-    return pending?.runId === run.runId && pending.sessionId === run.sessionId ? pending.draftRevision : undefined;
-  } catch { return undefined; }
+export function associatedChatDraft(run: ChatRunSnapshot) {
+  const pending = readSubmissionMarker();
+  if (!pending || pending.runId !== run.runId || pending.sessionId !== run.sessionId) return;
+  return {
+    accountId: pending.accountId, revision: pending.draftRevision,
+    targets: pending.requestedSessionId ? undefined : pending.targetAgentIds,
+  };
 }
 
 async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<RecoverableChatRun | null> {
@@ -722,6 +724,7 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   }
   if (!data) throw new ChatSubmissionError('unresolved');
   const pending = { ...owner, key: newIdempotencyKey(), requestedSessionId: data.sessionId, draftRevision,
+    targetAgentIds: !data.sessionId && data.targetAgentIds ? [...data.targetAgentIds] : undefined,
     incidentRef: data.incidentRef,
     removedAttachmentIds: edits?.removed.size ? [...edits.removed] : undefined,
     attachmentIds: data.attachmentIds?.length ? data.attachmentIds : undefined };
@@ -1033,167 +1036,6 @@ export function sendChatRunStream(
       if (valid()) onError(error instanceof Error ? error : new Error(String(error)));
     } finally { cleanup(); }
   })();
-  return controller;
-}
-
-export function sendChatStream(
-  data: AiChatRequest,
-  onEvent: (event: AgentEvent) => void,
-  onError: (error: Error) => void,
-  onComplete: () => void,
-): AbortController {
-  const controller = new AbortController();
-  const epoch = getSessionEpoch();
-  const isCurrentSession = () => epoch === getSessionEpoch();
-  let fetchAbort: AbortController | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const cleanup = () => {
-    clearTimeout(timeoutId);
-    unsubscribe();
-    controller.signal.removeEventListener('abort', cancel);
-  };
-  const cancel = () => {
-    fetchAbort?.abort();
-    if (reader) void reader.cancel().catch(() => {});
-    cleanup();
-  };
-  const unsubscribe = subscribeSessionEpoch(() => {
-    if (!isCurrentSession()) cancel();
-  });
-  controller.signal.addEventListener('abort', cancel, { once: true });
-
-  const doFetch = () => {
-    if (controller.signal.aborted || !isCurrentSession()) { cleanup(); return; }
-    const token = getToken();
-    let receivedTerminalEvent = false;
-    let timedOut = false;
-
-    const wrappedOnEvent = (event: AgentEvent) => {
-      if (!isCurrentSession()) return;
-      if (event.type === 'DONE' || event.type === 'ERROR') {
-        receivedTerminalEvent = true;
-      }
-      onEvent(event);
-    };
-
-    // Keep timeout distinct from user cancellation, which is silent.
-    fetchAbort = new AbortController();
-    const activeFetch = fetchAbort;
-    timeoutId = setTimeout(() => {
-      if (!receivedTerminalEvent && !controller.signal.aborted) {
-        timedOut = true;
-        activeFetch.abort(new DOMException('Stream timeout', 'TimeoutError'));
-      }
-    }, STREAM_TIMEOUT_MS);
-
-    fetch('/api/v1/ai/chat/stream', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': token ? `Bearer ${token}` : '',
-        'Accept': 'text/event-stream',
-        'Accept-Language': i18n.language || 'zh-CN',
-      },
-      body: JSON.stringify(data),
-      signal: activeFetch.signal,
-    })
-      .then(async (response) => {
-        clearTimeout(timeoutId);
-        if (!isCurrentSession() || controller.signal.aborted) { cleanup(); return; }
-        if (!response.ok) {
-          if (response.status === 401) {
-            cleanup();
-            clearSession();
-            window.location.href = '/login';
-            return;
-          }
-          throw Object.assign(new Error(`HTTP ${response.status}: ${response.statusText}`), { status: response.status });
-        }
-        reader = response.body?.getReader();
-        if (!reader) throw new Error('No response body');
-        const activeReader = reader;
-
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        try {
-          while (true) {
-            const { done, value } = await activeReader.read();
-            if (!isCurrentSession() || controller.signal.aborted) { cleanup(); return; }
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-              if (line.startsWith('data:')) {
-                const jsonStr = line.slice(5).trim();
-                if (jsonStr) {
-                  try {
-                    const event: AgentEvent = JSON.parse(jsonStr);
-                    wrappedOnEvent(event);
-                  } catch { }
-                }
-              }
-            }
-
-            if (receivedTerminalEvent) {
-              // After receiving DONE/ERROR, drain remaining buffer then let stream close naturally
-              // DO NOT call reader.cancel() - it triggers server-side cancellation before doFinally runs
-              if (buffer.startsWith('data:')) {
-                const jsonStr = buffer.slice(5).trim();
-                if (jsonStr) {
-                  try {
-                    const event: AgentEvent = JSON.parse(jsonStr);
-                    wrappedOnEvent(event);
-                  } catch { }
-                }
-                buffer = '';
-              }
-              // Simply break the loop - the server will close the stream naturally
-              break;
-            }
-          }
-        } catch (readErr) {
-          if (!receivedTerminalEvent) throw readErr;
-        }
-
-        if (buffer.startsWith('data:')) {
-          const jsonStr = buffer.slice(5).trim();
-          if (jsonStr) {
-            try {
-              const event: AgentEvent = JSON.parse(jsonStr);
-              wrappedOnEvent(event);
-            } catch { }
-          }
-        }
-
-        if (!receivedTerminalEvent) throw new Error(i18n.t('workspace.streamInterrupted'));
-        if (isCurrentSession() && !controller.signal.aborted) onComplete();
-        cleanup();
-      })
-      .catch((err) => {
-        clearTimeout(timeoutId);
-
-        if (controller.signal.aborted || !isCurrentSession()) { cleanup(); return; }
-
-        if (receivedTerminalEvent) {
-          cleanup();
-          onComplete();
-          return;
-        }
-
-        // A failed POST may already have side effects; without server-side
-        // idempotency, even a network error must not trigger another request.
-        cleanup();
-        onError(timedOut ? new DOMException('Stream timeout', 'TimeoutError') :
-          err instanceof Error ? err : new Error(String(err)));
-      });
-  };
-
-  doFetch();
   return controller;
 }
 
