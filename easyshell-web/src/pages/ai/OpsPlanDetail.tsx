@@ -122,8 +122,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
   const summaryState = summary.loading && runId ? t('common.loading')
     : summary.error ? t('aiOps.planView.summaryUnavailable') : t(manual && !config ? 'aiOps.manualSetup' : 'aiOps.planView.noSummary');
   const pageRef = useRef<HTMLDivElement>(null);
-  const awake = plan.enabled && plan.wakeEnabled && sources.plan?.wakeEnabled !== false && sources.plan?.enabled !== false;
-  const rows = planTriggerRows(hasTargets ? rules.data ?? [] : [], awake, plan, sources);
+  const rows = planTriggerRows(hasTargets ? rules.data ?? [] : [], plan.enabled, plan, sources);
   const current = rows.filter(row => row.kind !== 'missing' && !(row.kind === 'host' && row.definition.deleted));
   const known = !stale && !sources.stale && !sources.loading && !sources.overflow && (!hasTargets || !!definitions);
   const activeCount = known && current.every(row => 'active' in row && row.active != null)

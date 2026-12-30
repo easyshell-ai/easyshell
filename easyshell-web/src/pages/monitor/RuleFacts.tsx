@@ -1,4 +1,6 @@
 import dayjs from 'dayjs';
+import { Tooltip } from 'antd';
+import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { MonitorRow, RuleView, TrendBucket } from '../../api/monitor';
 import { opsComparator } from '../ai/opsPresentation';
@@ -28,7 +30,8 @@ export function Reading({ row, metricKey }: { row: MonitorRow; metricKey?: strin
   const incomplete = coverage && (covered === 0 || covered < expected);
   // A partial average has no current value. Do not present the last successful window as this one.
   const points = metricKey ? row.points.filter(point => point.metricKey === metricKey) : row.points;
-  const latest = incomplete && (covered === 0 || probe.aggregation !== 'ANY') ? undefined : points.at(-1);
+  const reading = points.at(-1) ?? row.ruleReadings?.find(point => point.metricKey === metricKey);
+  const latest = incomplete && (covered === 0 || probe.aggregation !== 'ANY') ? undefined : reading;
   const metric = latest ? monitorMetrics(probe).find(item => item.key === latest.metricKey)
     : isPassive(probe.kind) ? monitorMetrics(probe)[0] : undefined;
   const metricLabel = metric?.labelKey ? t(metric.labelKey) : latest?.metricKey;
@@ -43,14 +46,17 @@ export function Reading({ row, metricKey }: { row: MonitorRow; metricKey?: strin
         ? `${latest.value.toLocaleString(undefined, { maximumSignificantDigits: 6 })}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}` : '—'}</strong>
       {latest && <Sparkline points={points} />}
     </div>
-    <div className="monitor-meta" title={row.sampleAt && row.trusted ? t('monitorRules.trusted') : undefined}>
+    <div className="monitor-meta">
       {metricLabel && latest?.metricKey !== 'value' && <>{metricLabel} · </>}{recorded ?? sample}
+      {latest && row.sampleAt && !recorded && row.trusted && <Tooltip title={t('monitorRules.trusted')} trigger={['hover', 'focus', 'click']}>
+        <button className="monitor-trust" type="button" aria-label={t('monitorRules.trusted')}><SafetyCertificateOutlined aria-hidden /></button>
+      </Tooltip>}
     </div>
     {coverage && <span className="monitor-meta monitor-eligibility" data-active={incomplete ? false : undefined}>
       {t('monitorRules.reporting', { covered, expected })}
     </span>}
-    {row.sampleAt && (!row.trusted || recorded) && <span className="monitor-meta">{t(row.trusted ? 'monitorRules.trusted' : 'monitorRules.unverified')}
-      {recorded && ` · ${sample}`}</span>}
+    {row.sampleAt && !row.trusted && !recorded && <span className="monitor-meta">{t('monitorRules.unverified')}</span>}
+    {recorded && <span className="monitor-meta">{t('monitor.lastRun')}: {sample}</span>}
   </div>;
 }
 

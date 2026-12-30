@@ -125,8 +125,8 @@ function sharedSource() {
   return source;
 }
 
-function openShared(source = sharedSource()) {
-  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, id: 19, targetType: null, targetIds: [] }));
+function openShared(source = sharedSource(), overrides: Partial<OpsPlan> = {}) {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, id: 19, targetType: null, targetIds: [], ...overrides }));
   project(source);
   const params = new URLSearchParams('tab=rules&triggerId=42&q=HTTP&plansPage=3&redirect=//elsewhere.test');
   const path = planRulePath(params, 19, 21, source.rules[0], source.rules[0].subscriptions[1]);
@@ -336,7 +336,7 @@ it('shows the firing condition and its measured value separately from paused pla
     { id: null, version: 2, destination: 'NOTIFY:inapp', enabled: true, eligible: true, canEdit: false }],
   });
   disk.points = [{ metricKey: 'value', value: 89, unit: '%', recordedAt: disk.sampleAt! }];
-  project(disk);
+  vi.mocked(getPlanTriggers).mockResolvedValue(ok({ plan: { ...initialPlan, wakeEnabled: false }, items: [disk] }));
   render(<MemoryRouter initialEntries={['/ai/ops/plans/4?section=rules&rule=3']}><PlanRoutes /></MemoryRouter>);
   const trigger = (await screen.findByRole('button', { name: rule.name })).closest('tr')!;
   expect(await within(trigger).findByText('monitor.summary.alerting')).toBeTruthy();
@@ -346,6 +346,42 @@ it('shows the firing condition and its measured value separately from paused pla
   expect(sample.getByText('scheduled.channel.inapp').closest('dd')?.textContent).toContain('aiOps.status.ACTIVE');
   expect(sample.getByRole('link', { name: 'aiOps.incidentTitle 16' })).toBeTruthy();
   expect(sample.queryByText('monitor.status.HEALTHY')).toBeNull();
+  fireEvent.click(within(trigger.closest<HTMLElement>('.ops-trigger-table')!).getByText('listTools.filters'));
+  await choose('monitor.alertFiring', 'monitor.summary.alerting');
+  await choose('aiOps.statusLabel', 'aiOps.status.INACTIVE');
+  expect(screen.getByRole('button', { name: rule.name })).toBeTruthy();
+  await choose('aiOps.statusLabel', 'aiOps.status.ACTIVE');
+  expect(screen.queryByRole('button', { name: rule.name })).toBeNull();
+});
+
+it('keeps a confirmed host alarm visible when a second instance has a different version', async () => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok(initialPlan));
+  vi.mocked(listOpsRules).mockResolvedValue(ok([{
+    ...rule, instances: [{ probeId: 21, agentId: 'a', status: 'ACTIVE' }, { probeId: 22, agentId: 'b', status: 'ACTIVE' }],
+  }]));
+  project(monitorRow(21, 'Current disk', 'a', { source: 'HOST', legacyRuleId: rule.id, firing: true }),
+    monitorRow(22, 'Old disk', 'b', { source: 'HOST', legacyRuleId: rule.id, version: 1, firing: true }));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4?section=rules&rule=3']}><PlanRoutes /></MemoryRouter>);
+  const title = await screen.findByRole('button', { name: rule.name });
+  const current = (await screen.findByRole('link', { name: 'Current disk' })).closest('li')!;
+  expect(within(title.closest('tr')!).getByText('monitor.summary.alerting')).toBeTruthy();
+  expect(within(current).getByText('monitor.summary.alerting')).toBeTruthy();
+  expect(within(current).getByText('aiOps.status.ACTIVE')).toBeTruthy();
+  const other = within(current.nextElementSibling as HTMLElement);
+  expect(other.getByText('aiOps.monitoringUnconfirmed')).toBeTruthy();
+  expect(other.queryByText('monitor.summary.alerting')).toBeNull();
+});
+
+it('does not claim eligibility across mismatched wake snapshots or substitute response time for HTTP status', async () => {
+  const source = sharedSource();
+  source.points = [{ metricKey: 'response_ms', value: 60, recordedAt: source.sampleAt! }];
+  source.ruleReadings = [{ metricKey: 'status_code', value: 503, recordedAt: source.sampleAt! }];
+  source.rules[0].subscriptions[1] = { ...source.rules[0].subscriptions[1], eligible: true, enabled: true, reason: undefined };
+  openShared(source, { wakeEnabled: false, wakeVersion: 8 });
+  const sample = within((await screen.findByText('503')).closest('dl')!);
+  expect(sample.getByText('aiOps.monitoringUnconfirmed')).toBeTruthy();
+  expect(sample.queryByText('aiOps.status.ACTIVE')).toBeNull();
+  expect(sample.queryByText('60 ms')).toBeNull();
 });
 
 it('opens the precise shared subscription on narrow screens and restores only whitelisted monitor filters', async () => {

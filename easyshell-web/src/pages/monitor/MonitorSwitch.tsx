@@ -25,5 +25,5 @@ export default function MonitorSwitch({ label, enabled, disabled, change, saved 
       setSaving(false);
     }
   };
-  return <Switch size="small" aria-label={label} title={label} checked={enabled} disabled={disabled} loading={saving} onChange={update} />;
+  return <Switch className="monitor-switch" aria-label={label} title={label} checked={enabled} disabled={disabled} loading={saving} onChange={update} />;
 }

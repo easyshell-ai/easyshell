@@ -17,7 +17,7 @@ import type { ApiResponse } from '../../types';
 import { opsCollectorUnit, opsComparator, opsComparators } from './opsPresentation';
 import OpsFormField from './OpsFormField';
 import { useOpsDraft } from './ai-opsDraft';
-import OpsTriggerTable, { Sample } from './OpsTriggerTable';
+import OpsTriggerTable, { InstanceAlert, Sample } from './OpsTriggerTable';
 import OpsSourceEditor from './OpsSourceEditor';
 import { planTriggerRows, type HostTemplate, type PlanBinding, type PlanSources, type PlanTrigger } from './planTriggers';
 import { maskChatSecrets } from '../../utils/chatDisplay';
@@ -224,7 +224,7 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
     }
   };
 
-  const hostDetail = ({ definition: rule, instances, active }: HostTemplate) => {
+  const hostDetail = ({ definition: rule, instances, active, wakeAllowed }: HostTemplate) => {
     const activeCount = stale ? undefined : active;
     const storedActiveCount = rule.instances.filter(instance => instance.status === 'ACTIVE').length;
     // A standalone definition only has an aggregate count; never guess which hosts were active.
@@ -286,9 +286,9 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
             {rule.instances.map(instance => {
               const binding = instances.get(instance.probeId);
               const status = instance.status !== 'ACTIVE' ? `aiOps.status.${instance.status}`
-                : stale || sources && (!binding || binding.rule.version !== rule.version) ? 'aiOps.monitoringUnconfirmed'
-                  : binding ? (activeCount && binding.sub.eligible ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')
-                  : activeInstanceLabel;
+                : stale || sources ? 'aiOps.monitoringUnconfirmed' : activeInstanceLabel;
+              const eligible = wakeAllowed == null ? undefined
+                : wakeAllowed && instance.status === 'ACTIVE' && binding?.sub.eligible;
               const name = binding ? maskChatSecrets(binding.row.probe.name) : hostLabel(instance.agentId);
               const state = <span className="ops-plan-state" data-tone={status === 'aiOps.status.ACTIVE' ? 'active'
                 : status === 'aiOps.monitoringUnconfirmed' ? 'unknown' : undefined}>
@@ -301,10 +301,11 @@ export default function OpsRules({ planId, plan, plansPage = 1, planEnabled = tr
                       {binding && rule.instances.length === 1 && name === rule.name ? t('aiOps.openTriggerProbe') : name}
                     </Link>}
                   {binding && <span>{t('aiOps.executionHost')}: {hostReference(instance.agentId)}</span>}
+                  {!stale && binding && rule.instances.length > 1 && <InstanceAlert binding={binding} />}
                   {!binding && state}
                   {sources && !binding && instance.status !== 'RETIRED' && !sources.loading && <span>{t('aiOps.referenceUnavailable')}</span>}
                 </div>
-                {binding && <Sample binding={binding} stale={stale || binding.rule.version !== rule.version} state={state} />}
+                {binding && <Sample binding={binding} stale={stale} active={eligible} />}
               </li>;
             })}
           </ul>}

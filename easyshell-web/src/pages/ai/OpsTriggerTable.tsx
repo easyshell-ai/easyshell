@@ -28,11 +28,11 @@ function Timestamp({ at }: { at?: string | null }) {
   return at ? <time dateTime={at}>{dayjs(at).format('YYYY-MM-DD HH:mm:ss')}</time> : <>—</>;
 }
 
-export function Sample({ binding, stale, state }: { binding: PlanBinding; stale: boolean; state?: ReactNode }) {
+export function Sample({ binding, stale, active }: { binding: PlanBinding; stale: boolean; active?: boolean }) {
   const { t } = useTranslation();
   const { row, rule, sub } = binding;
   const { probe } = row;
-  const reason = !stale && !sub.eligible && eligibilityReason(sub.reason);
+  const reason = !stale && active === false && !sub.eligible && eligibilityReason(sub.reason);
   const channels = rule.subscriptions.filter(item => item.destination.startsWith('NOTIFY:'));
   return <dl className="ops-sample">
     <div>
@@ -54,7 +54,7 @@ export function Sample({ binding, stale, state }: { binding: PlanBinding; stale:
       <dt>{t('opsControls.wake')}</dt>
       <dd>
         {reason ? <strong className="ops-wake-reason">{t(reason)}</strong> :
-          state ?? t(stale ? 'aiOps.monitoringUnconfirmed' : sub.eligible ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')}
+          t(stale || active == null ? 'aiOps.monitoringUnconfirmed' : active ? 'aiOps.status.ACTIVE' : 'aiOps.status.INACTIVE')}
         {sub.incidentId && <Link to={opsIncidentPath(sub.incidentId)}>{t('aiOps.incidentTitle', { id: sub.incidentId })} <RightOutlined aria-hidden /></Link>}
       </dd>
     </div>
@@ -71,6 +71,22 @@ export function Sample({ binding, stale, state }: { binding: PlanBinding; stale:
       })}
     </div>}
   </dl>;
+}
+
+function alertCode(bindings: PlanBinding[]) {
+  if (bindings.some(({ rule }) => rule.firing && !rule.recovering)) return 'firing';
+  if (bindings.some(({ rule }) => rule.recovering)) return 'recovering';
+}
+
+function RuleAlert({ code }: { code: ReturnType<typeof alertCode> }) {
+  const { t } = useTranslation();
+  return code ? <Tag color={code === 'firing' ? 'error' : 'warning'} icon={<WarningOutlined aria-hidden />}>
+    {t(code === 'firing' ? 'monitor.summary.alerting' : 'monitorRules.recovering')}
+  </Tag> : null;
+}
+
+export function InstanceAlert({ binding }: { binding: PlanBinding }) {
+  return <RuleAlert code={alertCode([binding])} />;
 }
 
 function InactiveReason({ binding }: { binding: PlanBinding }) {
@@ -206,7 +222,7 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     const shared = item.kind === 'trigger';
     return <div className="ops-stack ops-rule-detail">
       {shared && <Link className="ops-plan-resource-link" to={monitorTriggerPath(rule.id!, sub.id!, planId, plansPage)}>{maskChatSecrets(row.probe.name)}</Link>}
-      <Sample binding={item.binding} stale={stale} />
+      <Sample binding={item.binding} stale={stale} active={item.active == null ? undefined : !!item.active} />
       {shared ? <>
         <div className="ops-rule-properties">
           <span>{t('aiOps.version', { version: rule.version })}</span>
@@ -292,25 +308,25 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     if (item.kind === 'missing' || stale) return 'unknown';
     if (item.kind === 'host' && item.definition.deleted) return 'deleted';
     if (item.active == null) return 'unknown';
-    const bindings = item.kind === 'host' ? [...item.instances.values()] : [item.binding];
-    if (bindings.some(({ rule }) => rule.firing && !rule.recovering)) return 'firing';
-    if (bindings.some(({ rule }) => rule.recovering)) return 'recovering';
     return item.active ? 'active' : 'inactive';
+  };
+  const alert = (item: PlanTrigger) => {
+    if (stale || item.kind === 'missing' || item.kind === 'host' && item.definition.deleted) return;
+    return alertCode(item.kind === 'host' ? [...item.instances.values()] : [item.binding]);
   };
   const state = (item: PlanTrigger) => {
     if (item.kind === 'missing') return item.target ? <span>{t('aiOps.planView.monitorNotConfigured')}</span> : '—';
     const code = statusCode(item);
     if (code === 'deleted') return <Tag>{t('aiOps.removed')}</Tag>;
     const active = code === 'unknown' ? undefined : item.active;
-    if (code === 'firing' || code === 'recovering') return <Tag color={code === 'firing' ? 'error' : 'warning'} icon={<WarningOutlined aria-hidden />}>
-      {t(code === 'firing' ? 'monitor.summary.alerting' : 'monitorRules.recovering')}
-    </Tag>;
+    const alarm = alert(item);
+    if (alarm) return <RuleAlert code={alarm} />;
     return <div className="ops-cell">
       <span className="ops-plan-state" data-tone={active == null ? 'unknown' : active ? 'active' : undefined}>
         {active == null ? t('aiOps.monitoringUnconfirmed')
           : !active ? t('aiOps.status.INACTIVE') : item.kind === 'host' ? t('aiOps.activeInstances', { count: active }) : t('aiOps.status.ACTIVE')}
       </span>
-      {!stale && !active && item.kind !== 'host' && !expanded.includes(item.key) && <InactiveReason binding={item.binding} />}
+      {code === 'inactive' && item.kind !== 'host' && !expanded.includes(item.key) && <InactiveReason binding={item.binding} />}
     </div>;
   };
   const lastFired = (item: PlanTrigger) => {
@@ -360,8 +376,10 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
     { key: 'setting', label: t('planRules.setting'), value: item => item.kind === 'missing' ? undefined
       : String(item.kind === 'host' ? item.definition.enabled : item.kind === 'trigger' ? item.binding.sub.enabled : item.binding.row.probe.enabled),
       options: [{ value: 'true', label: t('monitor.enabled') }, { value: 'false', label: t('aiOps.paused') }] },
-    { key: 'status', label: t('aiOps.statusLabel'), value: statusCode, options: [
+    { key: 'alert', label: t('monitor.alertFiring'), value: alert, options: [
         { value: 'firing', label: t('monitor.summary.alerting') }, { value: 'recovering', label: t('monitorRules.recovering') },
+      ] },
+    { key: 'status', label: t('aiOps.statusLabel'), value: statusCode, options: [
         { value: 'active', label: t('aiOps.status.ACTIVE') }, { value: 'inactive', label: t('aiOps.status.INACTIVE') },
         { value: 'unknown', label: t('aiOps.monitoringUnconfirmed') },
         { value: 'deleted', label: t('aiOps.removed') },
@@ -382,7 +400,7 @@ export default function OpsTriggerTable({ planId, plan, plansPage, rows, stale, 
         <div className="ops-trigger-controls">{state(item)}{desired(item)}</div>
       </div> }] : [
         { ...tools.column('name'), render: (_, item) => heading(item) },
-        { ...tools.column('threshold'), width: '26%', render: (_, item) => measurement(item) },
+        { ...tools.column('threshold'), width: '29%', render: (_, item) => measurement(item) },
         { ...tools.column('status'), width: 136, render: (_, item) => state(item) },
         { ...tools.column('last'), width: '20%', render: (_, item) => last(item) },
         { ...tools.column('setting'), width: 122, render: (_, item) => desired(item) },

@@ -114,6 +114,10 @@ export default function MonitorTable({ data, query, loading, stale, empty, chang
           && ` · ${t(`monitorRules.${probe.aggregation}`)}`}
         {` · ${t('aiOps.planView.frequency', { seconds: probe.intervalSeconds })}`}
       </span>
+      {(probe.managed || row.ruleCount > 1 || row.planCount > 1) && <span className="monitor-ownership">
+        {probe.managed && <span>{t('monitorRules.managed')}</span>}
+        {(row.ruleCount > 1 || row.planCount > 1) && <span>{t('monitorRules.shared')}</span>}
+      </span>}
     </div>;
   };
   const actions = (row: MonitorRow) => {

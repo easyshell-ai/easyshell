@@ -388,7 +388,9 @@
 }
 .ops-plan-list a.ops-fault-count:hover { text-decoration: underline; }
 .ops-plan-list .ops-record { font-size: max(16px, var(--es-font-size)); gap: 12px; }
-.ops-plan-list .ops-record .ops-record-main { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+.ops-plan-list .ops-record .ops-record-main { display: flex; flex-wrap: wrap; align-items: center; }
+.ops-plan-list .ops-record-main .ops-plan-list-link { flex: 1 1 100px; min-inline-size: 0; }
+.ops-plan-list .ops-record-main a.ops-fault-count { margin-inline-start: auto; max-inline-size: 100%; overflow-wrap: anywhere; }
 .ops-plan-list .ops-record-actions, .ops-plan-facts {
   display: flex;
   align-items: center;

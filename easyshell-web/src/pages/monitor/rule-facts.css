@@ -29,3 +29,20 @@
 .monitor-eligibility[data-active='true'] { color: var(--es-color-success-text); }
 .monitor-eligibility[data-active='false'] { color: var(--es-color-warning-text); }
 .monitor-condition { font-weight: 600; font-variant-numeric: tabular-nums; }
+.monitor-trust {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin-inline-start: 4px;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  color: var(--es-color-success-text);
+  font: inherit;
+  cursor: help;
+}
+.monitor-switch.ant-switch { flex-shrink: 0; }
+.monitor-switch.ant-switch::before {
+  content: '';
+  position: absolute;
+  inset: -10px 0;
+}

@@ -13,7 +13,7 @@ import { useCompactTable } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
 import PlanLifecycleDialog, { PlanRemovalDialog, PlanSwitchDialog } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
-import { configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions, usePlanSwitches } from './opsPlanActions';
+import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions, usePlanSwitches } from './opsPlanActions';
 import './ops-plan-detail.css';
 
 const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
@@ -94,6 +94,16 @@ export default function OpsPlans() {
     </Link>;
   const objective = (plan: OpsPlan) => plan.name.trim() !== plan.objective.trim() &&
     <p className="ops-record-preview" title={plan.objective}>{plan.objective}</p>;
+  const setup = (plan: OpsPlan) => {
+    if (plans.stale) return null;
+    const status = configurationStatus(plan);
+    if (status && (activePlanStates.has(status) || ['FAILED', 'UNKNOWN', 'INTERRUPTED'].includes(status))) {
+      return <Link className={activePlanStates.has(status) ? undefined : 'ops-setup-failed'} to={opsPlanPath(plan.id, 'summary', page)}>
+        {t('ai.config.title')}: {t(`aiOps.status.${status}`)}
+      </Link>;
+    }
+    return plan.autoConfigure === false && <span className="ops-plan-muted">{t('aiOps.manualSetup')}</span>;
+  };
   const enabled = (plan: OpsPlan) => <Tooltip title={t(plan.enabled ? 'listTools.pauseNote' : 'listTools.enableNote')}>
     <label className="ops-plan-toggle">
       <Switch checked={plan.enabled} disabled={locked(plan)} loading={saving?.id === plan.id && saving.field === 'plan'}
@@ -161,7 +171,7 @@ export default function OpsPlans() {
         <div className="ops-record-main"><Checkbox disabled={locked(plan)} aria-label={plan.name} checked={selection.includes(plan.id)}
           onChange={event => select(event.target.checked ? [...selection, plan.id] : selection.filter(id => id !== plan.id))} />
           {planLink(plan)}{!plans.stale && !!plan.firingIncidents && faultCount(plan)}</div>
-        {objective(plan)}
+        {objective(plan)}{setup(plan)}
         <div className="ops-plan-facts">
           <span>{scope(plan)}</span>
           {plan.updatedAt && <time dateTime={plan.updatedAt}>{dayjs(plan.updatedAt).format('YYYY-MM-DD HH:mm')}</time>}
@@ -174,7 +184,7 @@ export default function OpsPlans() {
         locale={{ emptyText: empty }}
         pagination={{ current: page, pageSize: opsListPageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: nextPage => setPage(nextPage) }} columns={[
           { ...tools.column('name'), render: (_, plan) => <div className="ops-cell">
-            {planLink(plan)}{objective(plan)}
+            {planLink(plan)}{objective(plan)}{setup(plan)}
           </div> },
           { title: t('aiOps.targetScope'), width: '13%', render: (_, plan) => scope(plan) },
           { ...tools.column('incidents'), width: '15%', render: (_, plan) => faultCount(plan) },

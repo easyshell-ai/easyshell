@@ -23,11 +23,12 @@ export interface HostTemplate {
   kind: 'host';
   definition: OpsRule;
   instances: Map<number, PlanBinding>;
+  wakeAllowed?: boolean;
   active?: number;
 }
 
 export type PlanTrigger = HostTemplate
-  | { key: string; kind: 'network' | 'trigger'; binding: PlanBinding; target: string; active: number }
+  | { key: string; kind: 'network' | 'trigger'; binding: PlanBinding; target: string; active?: number }
   | { key: string; kind: 'missing'; target?: string };
 
 export function usePlanTriggers(plan: OpsPlan) {
@@ -95,6 +96,10 @@ export function usePlanTriggers(plan: OpsPlan) {
 export type PlanSources = ReturnType<typeof usePlanTriggers>;
 
 export function planTriggerRows(definitions: OpsRule[], enabled: boolean, plan?: OpsPlan, sources?: PlanSources): PlanTrigger[] {
+  const snapshot = sources?.plan;
+  const wakeKnown = !plan || !snapshot || (plan.enabled === snapshot.enabled
+    && plan.wakeEnabled === snapshot.wakeEnabled && plan.wakeVersion === snapshot.wakeVersion);
+  const awake = wakeKnown ? enabled && plan?.wakeEnabled !== false : undefined;
   const hosts = new Map<number, Map<number, PlanBinding>>();
   const others: PlanTrigger[] = [];
   const configured = new Set<number>();
@@ -115,17 +120,22 @@ export function planTriggerRows(definitions: OpsRule[], enabled: boolean, plan?:
     if (['HTTP', 'TCP', 'PING', 'BANDWIDTH'].includes(row.probe.kind)
         && (row.probe.kind !== 'TCP' || isTcpEndpoint(target))) addresses.add(target);
     others.push({ key: network ? `network-${id}` : `subscription-${sub.id}`, kind: network ? 'network' : 'trigger',
-      binding, target, active: Number(enabled && sub.eligible) });
+      binding, target, active: awake == null ? undefined : Number(awake && sub.eligible) });
   }
   const templates: HostTemplate[] = definitions.map(definition => {
-    const instances = hosts.get(definition.id) ?? new Map<number, PlanBinding>();
+    const projected = hosts.get(definition.id);
+    const instances = new Map<number, PlanBinding>();
     const current = definition.instances.filter(item => item.status !== 'RETIRED');
-    const aligned = current.every(item => instances.get(item.probeId)?.rule.version === definition.version);
-    const active = !enabled || !definition.enabled || definition.deleted ? 0
+    for (const item of current) {
+      const binding = projected?.get(item.probeId);
+      if (binding?.rule.version === definition.version) instances.set(item.probeId, binding);
+    }
+    const wakeAllowed = !definition.enabled || definition.deleted ? false : awake;
+    const active = wakeAllowed == null ? undefined : !wakeAllowed ? 0
       : !sources ? definition.activeInstanceCount
-        : !aligned || current.length !== instances.size ? undefined
+        : current.length !== instances.size || instances.size !== (projected?.size ?? 0) ? undefined
           : current.filter(item => instances.get(item.probeId)?.sub.eligible).length;
-    return { key: `rule-${definition.id}`, kind: 'host', definition, active, instances };
+    return { key: `rule-${definition.id}`, kind: 'host', definition, active, instances, wakeAllowed };
   });
   if (sources?.plan && !sources.loading && !sources.stale && !sources.overflow) {
     for (const id of new Set(plan?.probeIds)) {

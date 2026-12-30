@@ -17,7 +17,7 @@
 .monitor-table-shell .ant-table-tbody > tr.monitor-focused > td { background: var(--es-color-primary-bg); }
 .monitor-flex { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
 .monitor-flex > * { min-width: 0; }
-.monitor-flex .ant-switch { flex-shrink: 0; min-width: 28px; }
+.monitor-flex .ant-switch { flex-shrink: 0; min-width: 44px; }
 .monitor-actions .ant-btn-link { padding-inline: 0; }
 .monitor-detail-link { font-weight: 500; }
 .monitor-action-menu .ant-dropdown-menu { max-inline-size: calc(100vw - 24px); }
@@ -59,6 +59,7 @@
 .monitor-rule-preview .monitor-condition { font-size: max(18px, 1.15em); }
 .monitor-name-link { justify-self: start; font-weight: 600; font-size: max(17px, 1.08em); }
 .monitor-name-cell a.monitor-name-link { color: var(--es-color-text); }
+.monitor-ownership { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--es-color-text-secondary); }
 .monitor-name-link:hover, .monitor-counts:hover { text-decoration: underline; }
 .monitor-counts {
   border: 0;
