@@ -134,7 +134,9 @@ for (const width of [1440, 375]) {
       await expect(drawer).toContainText('Fixture operator');
       await expect(drawer).not.toContainText(secret);
       await expectFits(drawer);
-      await drawer.getByRole('textbox').fill('Separate review draft');
+      await expect(drawer.getByRole('textbox')).toHaveCount(0);
+      await expect(page.locator('.workspace-composer')).toHaveCount(1);
+      await expect(composer).toHaveValue(draft);
       await escapeTo(drawer, record);
       await expect(composer).toHaveValue(draft);
 
