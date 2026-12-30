@@ -867,15 +867,19 @@ class AiOpsRepairIntegrationTest {
             assertThat(approvalRows(peer, incident, path)).isEmpty();
         }
         assertThat(approve(peer, proposal.admission(), ALWAYS).statusCode()).isEqualTo(403);
-        transactions.executeWithoutResult(tx -> {
-            tx.setRollbackOnly();
-            jdbc.update("UPDATE task SET risk_level='LOW' WHERE id=?", task);
+        assertThat(jdbc.update("UPDATE task SET risk_level='LOW' WHERE id=?", task)).isOne();
+        try {
             var mismatch = pending(incident);
             assertThat(mismatch.canConfirm()).isFalse();
             assertThat(mismatch.eligible()).isFalse();
             assertThat(mismatch.repairReuseBlock()).isNull();
             assertThat(mismatch.repairEvidence()).isNull();
-        });
+            assertThatThrownBy(() -> approvals.confirm(task, owner.actor().getId()))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(449));
+            assertStillPending(incident, proposal);
+        } finally {
+            jdbc.update("UPDATE task SET risk_level='HIGH' WHERE id=?", task);
+        }
         assertThat(json.valueToTree(approvals.summary(task)).has("intent")).isFalse();
         org.mockito.Mockito.clearInvocations(risks);
         assertBlocked(incident, proposal, RepairReuseBlock.RISK_NOT_REUSABLE);
@@ -912,6 +916,10 @@ class AiOpsRepairIntegrationTest {
         var denied = approve(actor, proposal.admission(), ALWAYS);
         assertThat(denied.statusCode()).isEqualTo(409);
         assertThat(json.readTree(denied.body()).required("errorCode").asText()).isEqualTo(block.name());
+        assertStillPending(incident, proposal);
+    }
+
+    private void assertStillPending(Incident incident, Proposal proposal) {
         assertThat(state(proposal)).isEqualTo("PENDING");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_repair_authorization WHERE originating_attempt_id=?",
                 Integer.class, proposal.admission().attemptId())).isZero();

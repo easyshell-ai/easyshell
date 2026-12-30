@@ -423,7 +423,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
             occurrence = scheduled.waiting(c, scheduledScope(c));
         }
         boolean repair = AiOpsRepairService.SOURCE.equals(c.getSource());
-        if (mode == ApprovalMode.PERSONAL && ("ai_auto".equals(c.getSource()) || "ai-chat".equals(c.getSource()))) {
+        if (repair || (mode == ApprovalMode.PERSONAL && ("ai_auto".equals(c.getSource()) || "ai-chat".equals(c.getSource())))) {
             requirePendingScript(c);
         }
         if (mode == ApprovalMode.OPS_PLAN) {
