@@ -39,6 +39,26 @@ interface ChatSidebarProps {
   workspaceStatusState?: 'loading' | 'ready' | 'error';
 }
 
+const maxElapsedSeconds = 7 * 86_400;
+
+// Only the elapsed label ticks. After an hour its displayed precision is one minute.
+function SessionElapsed({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  useEffect(() => {
+    if (seconds > maxElapsedSeconds) return;
+    const next = seconds < 3600 ? seconds + 1 : Math.min((minutes + 1) * 60, maxElapsedSeconds + 1);
+    const delay = Math.min(60_000, startedAt + next * 1000 - now);
+    const timer = window.setTimeout(() => setNow(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [startedAt, now, seconds, minutes]);
+  if (seconds > maxElapsedSeconds) return null;
+  if (seconds < 60) return `${seconds}s`;
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
 const ChatSidebar: React.FC<ChatSidebarProps> = ({
   accountId = null,
   sessions, currentSessionId, loadingSessions, onSelectSession, onNewChat, onDeleteSession, onUpdateSession, workStates, onWorkAction, children, groups, runningSessionIds = [], workspaceStatus, workspaceStatusState,
@@ -68,18 +88,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       return { recent: saved?.recent !== false, projects: saved?.projects !== false, global: saved?.global !== false };
     } catch { return { recent: true, projects: true, global: true }; }
   });
-  const [now, setNow] = useState(() => Date.now());
   useEffect(() => subscribeRecentSessions(accountId, () => {
     setRecent({ accountId, entries: readRecentSessions(accountId) });
   }), [accountId]);
   const unavailable = workspaceStatusState === 'error';
   const statusNotice = unavailable && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>;
-  const hasRunning = runningSessionIds.length > 0 || (!unavailable && !!workspaceStatus?.sessions.some(status => status.active));
-  useEffect(() => {
-    if (!hasRunning) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [hasRunning]);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
@@ -101,14 +114,11 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       return next;
     });
   };
-  const formatElapsed = (startedAt: number | null | undefined) => {
-    if (!startedAt) return '';
-    const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-    if (seconds > 7 * 86400) return '';
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  const saveRename = () => {
+    const title = renameValue.trim();
+    if (!renameTarget || !title) return;
+    void onUpdateSession?.(renameTarget.id, { title });
+    setRenameTarget(null);
   };
   const exportSession = async (session: AiChatSession, includeChildren: boolean) => {
     try {
@@ -123,7 +133,10 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const childrenByParent = new Map<string, AiChatSession[]>();
   for (const session of sessions) {
     const parentId = session.parentSessionId || statuses.get(session.id)?.parentSessionId;
-    if (!session.archivedAt && parentId) childrenByParent.set(parentId, [...(childrenByParent.get(parentId) || []), session]);
+    if (session.archivedAt || !parentId) continue;
+    const siblings = childrenByParent.get(parentId);
+    if (siblings) siblings.push(session);
+    else childrenByParent.set(parentId, [session]);
   }
   const toggleChildren = (sessionId: string) => setExpandedChildren(previous => {
     const next = new Set(previous);
@@ -158,8 +171,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const stale = unavailable && running && !localRuns.has(session.id);
     const state = unavailable ? 'UNKNOWN' : status?.runStatus;
     const waiting = state === 'WAITING_INPUT';
-    const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
-    const elapsed = running && !stale ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
+    const startedAt = status?.startedAtEpochMs ?? work?.startedAtEpochMs
+      ?? (work?.startedAt ? Date.parse(work.startedAt) : recentStartedAt.get(session.id));
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
     const failed = session.id === currentSessionId ? 0 : (work?.aggregateFailedRunCount ?? 0);
     const hasUpdate = unread > 0 || failed > 0;
@@ -183,7 +196,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </span>}
         {running && !stale && !waiting && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')} aria-label={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
-          {elapsed}
+          {startedAt ? <SessionElapsed key={startedAt} startedAt={startedAt} /> : null}
         </span>}
         {waiting && <span className="workspace-session-waiting" title={t('workspace.runStatus.WAITING_INPUT')}>
           <ClockCircleOutlined /><span>{t('workspace.waitingForYou')}</span>
@@ -245,18 +258,15 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const sessionGroups = (groups ?? [{ key: 'global', title: t('workspace.globalSessions'), sessions: roots }])
     .map(group => ({ ...group, sessions: group.sessions.filter(session => !isChild(session) && !session.archivedAt
       && (group.key !== 'global' || (!isRecent(session) && !isRunning(session)))) }));
-  const allProjects = sessionGroups.filter(group => group.key !== 'global');
-  const projects = allProjects.map(group => ({ ...group, filtered: group.sessions }))
-    .filter(group => group.filtered.length > 0 || !!group.onSelect);
+  const projects = sessionGroups.filter(group => group.key !== 'global' && (group.sessions.length > 0 || !!group.onSelect));
   const globalGroup = sessionGroups.find(group => group.key === 'global');
   const globalFiltered = globalGroup?.sessions || [];
-  const projectCount = allProjects.reduce((sum, group) => sum + group.sessions.length, 0);
-  const renderGroup = (group: typeof allProjects[number] & { filtered?: typeof roots }) => {
-    const filtered = group.filtered ?? group.sessions;
+  const projectCount = projects.reduce((sum, group) => sum + group.sessions.length, 0);
+  const renderGroup = (group: SidebarSessionGroup) => {
     const folded = foldedProjects.has(group.key);
     return <section key={group.key} className="workspace-project" aria-label={group.title}>
       {group.onSelect && <div className="workspace-project-heading">
-        {filtered.length > 0 && <button type="button" className="workspace-child-toggle" aria-label={`${t('workspace.projects')}: ${group.title}`}
+        {group.sessions.length > 0 && <button type="button" className="workspace-child-toggle" aria-label={`${t('workspace.projects')}: ${group.title}`}
           aria-expanded={!folded} onClick={() => setFoldedProjects(previous => {
             const next = new Set(previous);
             if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
@@ -275,7 +285,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
       </div>}
       {!group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
       <div className="workspace-project-sessions" hidden={folded}>
-        {renderPage(group.key, filtered)}
+        {renderPage(group.key, group.sessions)}
       </div>
     </section>;
   };
@@ -323,7 +333,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             {statusNotice}
             {sections.projects && (loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-            ) : projects.map(group => renderGroup(group)))}
+            ) : projects.map(renderGroup))}
           </div>}
         </section>}
         {globalGroup && globalFiltered.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions')}>
@@ -371,19 +381,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </div>
       </Modal>
       <Modal open={!!renameTarget} title={t('workspace.renameTitle')} okText={t('common.save')} cancelText={t('common.cancel')}
-        onCancel={() => setRenameTarget(null)} onOk={() => {
-          const title = renameValue.trim();
-          if (!renameTarget || !title) return;
-          void onUpdateSession?.(renameTarget.id, { title });
-          setRenameTarget(null);
-        }}>
+        onCancel={() => setRenameTarget(null)} onOk={saveRename}>
         <Input value={renameValue} maxLength={128} onChange={event => setRenameValue(event.target.value)}
-          aria-label={t('workspace.rename')} onPressEnter={() => {
-            const title = renameValue.trim();
-            if (!renameTarget || !title) return;
-            void onUpdateSession?.(renameTarget.id, { title });
-            setRenameTarget(null);
-          }} />
+          aria-label={t('workspace.rename')} onPressEnter={saveRename} />
       </Modal>
     </div>
   );
