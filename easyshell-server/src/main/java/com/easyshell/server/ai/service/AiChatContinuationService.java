@@ -513,23 +513,25 @@ public class AiChatContinuationService {
 
     /** Decisions, claims and successor bindings can precede settlement, but cannot overtake a stop. */
     boolean lockResumableOrigin(String sessionId, String runId) {
-        return runId.isBlank() || lockOrigin(sessionId, runId, true);
+        return runId.isBlank() || lockOrigin(sessionId, runId) != Origin.CONFLICT;
     }
 
-    private boolean lockOrigin(String sessionId, String runId, boolean allowDraining) {
-        var matches = lockOriginMatches(sessionId, runId, allowDraining);
-        // Legacy waits can predate the snapshot store.
-        return matches.isEmpty() || matches.equals(List.of(true));
-    }
+    private enum Origin { LEGACY, DRAINING, SUSPENDED, CONFLICT }
 
-    private List<Boolean> lockOriginMatches(String sessionId, String runId, boolean allowDraining) {
-        return jdbc.query("""
+    private Origin lockOrigin(String sessionId, String runId) {
+        var origins = jdbc.query("""
                 SELECT run_id,session_id,status,finished FROM ai_chat_run_snapshot WHERE run_id=? FOR UPDATE
-                """, (rs, n) -> runId.equals(rs.getString("run_id"))
-                && sessionId.equals(rs.getString("session_id"))
-                && (rs.getBoolean("finished") ? "WAITING_INPUT".equals(rs.getString("status"))
-                        : allowDraining && "RUNNING".equals(rs.getString("status"))),
-                runId);
+                """, (rs, n) -> {
+            if (!runId.equals(rs.getString("run_id")) || !sessionId.equals(rs.getString("session_id"))) {
+                return Origin.CONFLICT;
+            }
+            if (rs.getBoolean("finished")) {
+                return "WAITING_INPUT".equals(rs.getString("status")) ? Origin.SUSPENDED : Origin.CONFLICT;
+            }
+            return "RUNNING".equals(rs.getString("status")) ? Origin.DRAINING : Origin.CONFLICT;
+        }, runId);
+        // Legacy waits can predate the snapshot store.
+        return origins.isEmpty() ? Origin.LEGACY : origins.get(0);
     }
 
     /** Part of the run store's admission transaction, after reserving the session lease. */
@@ -588,7 +590,7 @@ public class AiChatContinuationService {
     }
 
     private boolean lockSuspendedRun(Row wait) {
-        return lockOriginMatches(wait.sessionId(), wait.suspendedRunId(), false).equals(List.of(true));
+        return lockOrigin(wait.sessionId(), wait.suspendedRunId()) == Origin.SUSPENDED;
     }
 
     private boolean failSuspendedRun(Row wait) {
@@ -596,10 +598,14 @@ public class AiChatContinuationService {
     }
 
     private boolean closeSuspendedRun(Row wait, String status) {
+        return closeSuspendedRun(wait.sessionId(), wait.suspendedRunId(), status);
+    }
+
+    private boolean closeSuspendedRun(String sessionId, String runId, String status) {
         return jdbc.update("""
                 UPDATE ai_chat_run_snapshot SET status=?
                 WHERE run_id=? AND session_id=? AND finished=TRUE AND status='WAITING_INPUT'
-                """, status, wait.suspendedRunId(), wait.sessionId()) == 1;
+                """, status, runId, sessionId) == 1;
     }
 
     void cancelClaim(Row claim) {
@@ -692,7 +698,7 @@ public class AiChatContinuationService {
         }
     }
 
-    record MessageWait(String id, String ref, String runId, long version) {}
+    record MessageWait(String id, String ref, String runId, long version, boolean hasSnapshot) {}
     private record LockedMessage(MessageWait question, ChatTurnService.Turn turn) {}
 
     static final class WaitConflict extends ChatAdmissionRejection {
@@ -744,7 +750,9 @@ public class AiChatContinuationService {
                 sessionId, StorageTime.now());
         if (questions.size() != 1) throw waitConflict();
         String origin = questions.get(0);
-        if (origin == null || origin.isBlank() || !lockOrigin(sessionId, origin, false)) throw waitConflict();
+        if (origin == null || origin.isBlank()) throw waitConflict();
+        var snapshot = lockOrigin(sessionId, origin);
+        if (snapshot != Origin.SUSPENDED && snapshot != Origin.LEGACY) throw waitConflict();
 
         var locked = jdbc.query("""
                 SELECT id,session_id,run_id,request_type,state,expires_at FROM ai_chat_question
@@ -786,7 +794,8 @@ public class AiChatContinuationService {
                     || rs.getString("parent_continuation_id") != null || rs.getBoolean("parent_link_required")) {
                 throw waitConflict();
             }
-            return new MessageWait(rs.getString("id"), cancel.id(), origin, rs.getLong("version"));
+            return new MessageWait(rs.getString("id"), cancel.id(), origin, rs.getLong("version"),
+                    snapshot == Origin.SUSPENDED);
         }, sessionId);
         if (waits.size() != 1) throw waitConflict();
         return waits.get(0);
@@ -801,6 +810,7 @@ public class AiChatContinuationService {
         if (bind != null) bind.run();
         var wait = locked.question();
         if (wait != null) {
+            if (wait.hasSnapshot() && !closeSuspendedRun(sessionId, wait.runId(), CANCELLED)) throw waitConflict();
             var now = StorageTime.now();
             if (jdbc.update("""
                     UPDATE ai_chat_question SET state='CANCELLED',resolved_at=?,resolved_by=?
@@ -1022,11 +1032,11 @@ public class AiChatContinuationService {
         boolean changed = Boolean.TRUE.equals(transaction.execute(tx -> {
             // Match the terminal writer's snapshot -> question -> continuation order. An
             // unfinished snapshot leaves the wait available for the next pass after settlement.
-            var origin = lockOriginMatches(ask.sessionId(), ask.suspendedRunId(), false);
-            if (origin.isEmpty()) {
+            var origin = lockOrigin(ask.sessionId(), ask.suspendedRunId());
+            if (origin == Origin.LEGACY) {
                 return !child && WAITING.equals(ask.state()) && finishInTransaction(ask, EXPIRED, EXPIRED, true);
             }
-            if (!origin.equals(List.of(true)) || ask.suspendedRunId().isBlank()
+            if (origin != Origin.SUSPENDED || ask.suspendedRunId().isBlank()
                     || ask.expiresAt().isAfter(StorageTime.now()) || !lockExpiringAsk(ask)) return false;
             if (WAITING.equals(ask.state()) && !finishLocked(ask, EXPIRED, EXPIRED, true)) return false;
             if (!closeSuspendedRun(ask, child ? "FAILED" : CANCELLED)) {
@@ -1093,6 +1103,7 @@ public class AiChatContinuationService {
             var now = StorageTime.now();
             expireAsks("MAIN", EXPIRED, now, EXPIRY_BATCH);
             expireAsks("SUBAGENT", EXPIRED, now, EXPIRY_BATCH);
+            ChatAskSuspensions.repairReplacedAsks(jdbc);
             int updated = jdbc.update("""
                     UPDATE ai_chat_run_snapshot r SET status='FAILED'
                     WHERE r.status='WAITING_INPUT' AND r.finished=TRUE

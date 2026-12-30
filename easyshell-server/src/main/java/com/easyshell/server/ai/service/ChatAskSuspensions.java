@@ -47,6 +47,41 @@ public final class ChatAskSuspensions {
                     (c.state IN ('READY','RESUMING') AND c.successor_run_id IS NULL AND c.payload_json IS NOT NULL)
                     OR (c.state='RESUMED' AND c.successor_run_id IS NOT NULL))))
             """;
+    // A shared root's creator need not be the actor who executed the turn. Only a run
+    // predating both projections may fall back to the creator without an attempt binding.
+    private static final String MAIN_ASK_EXECUTION = """
+            EXISTS (SELECT 1 FROM ai_chat_session s
+                WHERE s.id=c.session_id AND s.parent_session_id IS NULL
+                  AND (s.user_id=c.user_id OR (q.requested_by=c.user_id
+                      AND NOT EXISTS (SELECT 1 FROM ai_ops_start WHERE run_id=c.suspended_run_id)
+                      AND NOT EXISTS (SELECT 1 FROM host_security_scan WHERE ai_run_id=c.suspended_run_id)
+            """ + ChatSessionLinks.UNMANAGED + """
+                  ))
+                  AND ((s.user_id=c.user_id
+                        AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt a WHERE a.run_id=c.suspended_run_id)
+                        AND NOT EXISTS (SELECT 1 FROM ai_chat_turn t WHERE t.active_run_id=c.suspended_run_id))
+                    OR EXISTS (
+                        SELECT 1 FROM ai_chat_run_attempt a JOIN ai_chat_turn t ON t.id=a.turn_id
+                        WHERE a.run_id=c.suspended_run_id AND a.session_id=c.session_id
+                          AND t.session_id=c.session_id AND t.user_id=c.user_id AND t.approval_task_id IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM ai_chat_turn other_turn
+                              WHERE other_turn.active_run_id=a.run_id AND other_turn.id<>t.id)
+                          AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt later
+                              WHERE later.turn_id=t.id AND later.attempt_no>a.attempt_no)
+                          AND ((t.active_run_id=a.run_id AND t.finished_at IS NULL AND a.finished_at IS NULL
+                                AND a.last_error IS NULL
+                                AND ((t.status='RUNNING' AND a.status='RUNNING' AND t.question_id IS NULL)
+                                  OR (t.status='WAITING_QUESTION' AND a.status='SUSPENDED' AND t.question_id=q.id)))
+                            OR (c.state='EXPIRED' AND t.status='CANCELLED' AND a.status='CANCELLED'
+                                AND t.active_run_id IS NULL AND t.question_id IS NULL
+                                AND t.finished_at IS NOT NULL AND a.finished_at IS NOT NULL
+                                AND t.last_error IN ('QUESTION_EXPIRED','WAIT_EXPIRED') AND a.last_error=t.last_error)))))
+            """;
+    private static final String UNIQUE_SUSPENSION = """
+            NOT EXISTS (SELECT 1 FROM ai_chat_continuation sibling
+                WHERE sibling.session_id=c.session_id AND sibling.suspended_run_id=c.suspended_run_id
+                  AND sibling.id<>c.id)
+            """;
     static final String EXPIRABLE_ASK = """
             c.user_id>0 AND c.answer_json IS NULL AND c.successor_run_id IS NULL
             AND q.answer_json IS NULL AND q.resolved_by IS NULL AND q.request_version=1
@@ -54,18 +89,15 @@ public final class ChatAskSuspensions {
               OR (c.state='EXPIRED' AND c.resolved_at IS NOT NULL AND q.state='EXPIRED'))
             AND ((q.state='PENDING' AND q.resolved_at IS NULL)
               OR (q.state='EXPIRED' AND q.resolved_at IS NOT NULL))
-            AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation sibling
-                WHERE sibling.session_id=c.session_id AND sibling.suspended_run_id=c.suspended_run_id
-                  AND sibling.id<>c.id)
-            AND ((c.loop_kind='MAIN' AND c.suspended_run_id<>'' AND c.wait_ref<>''
-                  AND EXISTS (SELECT 1 FROM ai_chat_session s
-                      WHERE s.id=c.session_id AND s.user_id=c.user_id AND s.parent_session_id IS NULL))
+            AND ((c.loop_kind='MAIN' AND c.suspended_run_id<>'' AND c.wait_ref<>'' AND
+            """ + MAIN_ASK_EXECUTION + """
+                 )
               OR (c.loop_kind='SUBAGENT'
                   AND EXISTS (SELECT 1 FROM ai_chat_session s JOIN ai_chat_session ps ON ps.id=s.parent_session_id
                       WHERE s.id=c.session_id AND s.user_id=c.user_id AND s.id<>ps.id
                         AND (ps.parent_session_id IS NULL OR ps.user_id=c.user_id))))
             AND
-            """ + ASK_BINDING + " AND " + ASK_LINKED;
+            """ + ASK_BINDING + " AND " + ASK_LINKED + " AND " + UNIQUE_SUSPENSION;
     // A question deadline can commit before the run publishes WAITING_INPUT. Recover the
     // exact suspension so expiry can finish it without interpreting the question as an answer.
     private static final String RECOVERABLE_ASK = "((" + ASK_COMMITTED + ") OR ("
@@ -207,5 +239,32 @@ public final class ChatAskSuspensions {
                     SELECT 1 FROM ai_chat_continuation c JOIN ai_chat_question q ON q.id=c.wait_ref
                     WHERE c.session_id=r.session_id AND c.suspended_run_id=r.run_id AND
                 """ + RECOVERABLE_ASK + " AND " + ASK_LINKED + ")", now, ContinuationPayload.CURRENT_VERSION);
+        repairReplacedAsks(jdbc);
+    }
+
+    /** Older admissions recorded the explicit decision and closed the turn but left its snapshot waiting. */
+    static void repairReplacedAsks(JdbcTemplate jdbc) {
+        jdbc.update("""
+                UPDATE ai_chat_run_snapshot r SET status='CANCELLED'
+                WHERE r.finished=TRUE AND r.status='WAITING_INPUT' AND EXISTS (
+                    SELECT 1 FROM ai_chat_continuation c
+                    JOIN ai_chat_question q ON q.id=c.wait_ref
+                    JOIN ai_chat_input i ON i.continuation_id=c.id
+                    JOIN ai_chat_run_attempt a ON a.run_id=c.suspended_run_id AND a.session_id=c.session_id
+                    JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=c.session_id AND t.user_id=c.user_id
+                    JOIN ai_chat_session s ON s.id=c.session_id AND s.user_id=c.user_id AND s.parent_session_id IS NULL
+                    WHERE c.session_id=r.session_id AND c.suspended_run_id=r.run_id AND c.loop_kind='MAIN'
+                      AND c.state='CANCELLED' AND c.successor_run_id IS NULL AND c.answer_json IS NULL
+                      AND c.payload_version IN (1,?) AND c.payload_json IS NULL AND c.resolved_at IS NOT NULL
+                      AND q.state='CANCELLED' AND q.requested_by=c.user_id AND q.resolved_by=c.user_id
+                      AND q.answer_json IS NULL AND q.resolved_at=c.resolved_at
+                      AND i.delivery='DECISION' AND i.input_kind='ASK' AND i.decision='CANCELLED'
+                      AND i.source_ref=q.id AND i.session_id=c.session_id AND i.run_id=a.run_id
+                      AND i.requested_by=c.user_id AND i.execution_user_id=c.user_id
+                      AND a.status='CANCELLED' AND t.status='CANCELLED' AND t.active_run_id IS NULL
+                      AND t.question_id IS NULL AND t.approval_task_id IS NULL
+                      AND a.finished_at IS NOT NULL AND t.finished_at IS NOT NULL
+                      AND a.last_error='SUPERSEDED_BY_USER_MESSAGE' AND t.last_error=a.last_error AND
+                """ + ASK_BINDING + " AND " + UNIQUE_SUSPENSION + ")", ContinuationPayload.CURRENT_VERSION);
     }
 }

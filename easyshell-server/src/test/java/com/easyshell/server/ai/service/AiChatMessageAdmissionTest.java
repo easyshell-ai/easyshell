@@ -121,12 +121,13 @@ class AiChatMessageAdmissionTest {
         f.continuations.checkMessage(session, 9L, CONSENT);
         f.admit(CONSENT, "next", null);
         assertThat(f.questionState()).isEqualTo("CANCELLED");
+        assertThat(f.runStore().find("origin")).isEmpty();
         assertThat(f.turns.current(session).activeRunId()).isEqualTo("next");
     }
 
     @ParameterizedTest
     @CsvSource({"INTERRUPTED,true,chat", "STOPPING,false,chat", "RUNNING,false,chat",
-            "WAITING_INPUT,false,chat", "WAITING_INPUT,true,foreign", "COMPLETED,true,chat"})
+            "WAITING_INPUT,false,chat", "WAITING_INPUT,true,foreign", "COMPLETED,true,chat", "FAILED,true,chat"})
     void aChangedSnapshotInvalidatesThePreflight(String status, boolean finished, String session) {
         f = new ChatWaitFixture("chat", 9L);
         suspendedSnapshot();
@@ -134,6 +135,7 @@ class AiChatMessageAdmissionTest {
         assertThat(f.jdbc.update("UPDATE ai_chat_run_snapshot SET session_id=?,status=?,finished=? WHERE run_id='origin'",
                 session, status, finished)).isOne();
         assertReplacementRefused();
+        assertThat(f.runStore().find("origin").orElseThrow().snapshot().status()).isEqualTo(status);
     }
 
     @ParameterizedTest
@@ -178,6 +180,7 @@ class AiChatMessageAdmissionTest {
 
     @Test void aFailedTurnInsertRollsBackAssociationCancellationAndNotification() {
         f = new ChatWaitFixture("chat", 9L);
+        suspendedSnapshot();
         var notifications = mock(ChatNotificationService.class);
         ReflectionTestUtils.setField(f.continuations, "notifications", notifications);
         var store = new AiChatSubmissionRepository(f.jdbc, f.manager);
@@ -190,6 +193,7 @@ class AiChatMessageAdmissionTest {
                 () -> store.associate(9L, key, intent, "origin", "chat"))).isInstanceOf(DuplicateKeyException.class);
         assertThat(store.find(9L, key).orElseThrow().state()).isEqualTo("UNKNOWN");
         assertThat(f.questionState()).isEqualTo("PENDING");
+        assertThat(f.runStore().find("origin").orElseThrow().snapshot().status()).isEqualTo("WAITING_INPUT");
         assertThat(f.continuations.find("c1").payloadJson()).isEqualTo("private");
         assertThat(f.jdbc.queryForList("SELECT * FROM ai_chat_input")).isEmpty();
         assertThat(f.turns.current("chat")).isEqualTo(first);
@@ -199,6 +203,7 @@ class AiChatMessageAdmissionTest {
                 () -> store.associate(9L, key, intent, "next", "chat")));
         assertThat(store.find(9L, key).orElseThrow().runId()).isEqualTo("next");
         assertThat(f.questionState()).isEqualTo("CANCELLED");
+        assertThat(f.runStore().find("origin").orElseThrow().snapshot().status()).isEqualTo("CANCELLED");
         assertThat(f.jdbc.queryForList("""
                 SELECT source_ref FROM ai_chat_input WHERE session_id='chat' AND run_id='origin'
                     AND continuation_id='c1' AND requested_by=9 AND execution_user_id=9
@@ -207,6 +212,12 @@ class AiChatMessageAdmissionTest {
         verifyNoInteractions(notifications);
         publish.run();
         verify(notifications).resolveRequest("q1");
+        f.runStore().interruptActive();
+        var restarted = new AiChatContinuationService(f.jdbc, json, f.manager);
+        restarted.interruptResuming();
+        restarted.repairOrphanedWaitingRuns();
+        assertThat(f.runStore().find("origin").orElseThrow().snapshot().status()).isEqualTo("CANCELLED");
+        assertThat(f.turns.current("chat").activeRunId()).isEqualTo("next");
     }
 
     @Test void aMissingSuccessorCannotConsumeConsentOrBind() {
@@ -218,8 +229,29 @@ class AiChatMessageAdmissionTest {
         assertThat(f.turns.current("chat").activeRunId()).isEqualTo("origin");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"startup", "repair", "failed", "mismatch"})
+    void historicalReplacementRequiresTheExactDecisionAndAStillWaitingSnapshot(String scenario) {
+        f = new ChatWaitFixture("chat", 9L);
+        // Reproduce a previous admission that committed the decision without settling its snapshot.
+        f.admit(CONSENT, "next", null);
+        suspendedSnapshot();
+        if ("failed".equals(scenario)) f.jdbc.update("UPDATE ai_chat_run_snapshot SET status='FAILED'");
+        if ("mismatch".equals(scenario)) f.jdbc.update("UPDATE ai_chat_question SET resolved_by=10");
+        if ("repair".equals(scenario)) f.continuations.repairOrphanedWaitingRuns();
+        else f.runStore().interruptActive();
+        String expected = switch (scenario) {
+            case "failed" -> "FAILED";
+            case "mismatch" -> "WAITING_INPUT";
+            default -> "CANCELLED";
+        };
+        assertThat(f.runStore().find("origin").orElseThrow().snapshot().status()).isEqualTo(expected);
+        assertThat(f.turns.current("chat").activeRunId()).isEqualTo("next");
+    }
+
     @Test void simultaneousAnswerAndReplacementHaveOnlyOneWinner() throws Exception {
         f = new ChatWaitFixture("chat", 9L);
+        suspendedSnapshot();
         var filter = mock(SensitiveDataFilter.class);
         when(filter.filter("yes")).thenReturn("yes");
         when(users.requireActive(9L)).thenReturn(new User());
@@ -252,6 +284,8 @@ class AiChatMessageAdmissionTest {
             assertThat(replace.get(10, TimeUnit.SECONDS)).isNotEqualTo(answered);
             assertThat(f.questionState()).isEqualTo(answered ? "ANSWERED" : "CANCELLED");
             assertThat(f.continuations.find("c1").state()).isEqualTo(answered ? "READY" : "CANCELLED");
+            assertThat(f.runStore().find("origin").orElseThrow().snapshot().status())
+                    .isEqualTo(answered ? "WAITING_INPUT" : "CANCELLED");
             assertThat(f.turns.current("chat").activeRunId()).isEqualTo(answered ? "origin" : "next");
             assertThat(f.jdbc.queryForList("SELECT decision FROM ai_chat_input", String.class))
                     .containsExactly(answered ? "ANSWERED" : "CANCELLED");

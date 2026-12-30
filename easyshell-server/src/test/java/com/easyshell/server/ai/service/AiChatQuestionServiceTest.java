@@ -121,6 +121,10 @@ class AiChatQuestionServiceTest {
                           ChatNotificationService notices, DataSourceTransactionManager tx) {}
 
     private Staged stage() {
+        return stage(1L);
+    }
+
+    private Staged stage(long creator) {
         var tx = new DataSourceTransactionManager(jdbc.getDataSource());
         var turns = new ChatTurnService(jdbc, tx, null);
         var notices = new ChatNotificationService(jdbc, new SensitiveDataFilter());
@@ -130,7 +134,7 @@ class AiChatQuestionServiceTest {
         var runs = mock(AiChatRuns.class);
         when(runs.isActive("origin")).thenReturn(true);
         ReflectionTestUtils.setField(service, "runs", runs);
-        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('chat_1',1,'chat',0)");
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('chat_1',?,'chat',0)", creator);
         new ChatRunRepository(jdbc).save(new ChatRunRepository.Row("origin", "chat_1", "RUNNING",
                 1, 0, "", false, "[]", false, null));
         turns.onRunStarted("chat_1", 1L, "origin", "auth", "runtime", true);
@@ -148,13 +152,50 @@ class AiChatQuestionServiceTest {
     }
 
     private Staged dueAsk() {
-        var q = stage();
+        return dueAsk(1L);
+    }
+
+    private Staged dueAsk(long creator) {
+        var q = stage(creator);
         publish(q, q.tx());
+        ReflectionTestUtils.setField(continuations, "chatTurns", q.turns());
         ReflectionTestUtils.setField(service, "chatTurns", q.turns());
         var deadline = q.deadline().minusDays(1);
         jdbc.update("UPDATE ai_chat_question SET expires_at=?", deadline);
         jdbc.update("UPDATE ai_chat_continuation SET expires_at=?", deadline);
         return q;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"question", "continuation", "draining", "closed"})
+    void sharedRootExpiresTheExecutingActorsAskAndAcceptsAnotherMessage(String first) {
+        var q = dueAsk(2L);
+        if ("draining".equals(first)) service.expirePending();
+        restart(q, "WAITING_INPUT");
+        var turn = q.turns().current("chat_1");
+        assertThat(turn.userId()).isEqualTo(1L);
+        assertThat(turn.questionId()).isEqualTo(q.id());
+        switch (first) {
+            case "question" -> service.expirePending();
+            case "closed" -> {
+                jdbc.update("UPDATE ai_chat_question SET state='EXPIRED',resolved_at=NOW(6)");
+                jdbc.update("UPDATE ai_chat_continuation SET state='EXPIRED',payload_json=NULL,resolved_at=NOW(6)");
+                q.turns().markWaitClosed("chat_1", "origin", "CANCELLED", "QUESTION_EXPIRED");
+                continuations.repairOrphanedWaitingRuns();
+            }
+            default -> assertThat(continuations.expireDue()).isOne();
+        }
+        restart(q, "CANCELLED");
+        assertThat(continuations.findByWaitRef(q.id()).state()).isEqualTo("EXPIRED");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question", String.class)).isEqualTo("EXPIRED");
+        assertThat(q.turns().current("chat_1").status()).isEqualTo("CANCELLED");
+        assertThat(q.turns().attempts(turn.id())).singleElement()
+                .satisfies(attempt -> assertThat(attempt.status()).isEqualTo("CANCELLED"));
+        continuations.checkMessage("chat_1", 1L, null);
+        var publish = new TransactionTemplate(q.tx()).execute(tx ->
+                continuations.admitMessage("chat_1", 1L, null, "next", null, null, null));
+        publish.run();
+        assertThat(q.turns().current("chat_1").activeRunId()).isEqualTo("next");
     }
 
     @ParameterizedTest
@@ -206,7 +247,8 @@ class AiChatQuestionServiceTest {
             "UPDATE ai_chat_question SET request_type='SKILL_APPROVAL'",
             "UPDATE ai_chat_continuation SET successor_run_id='other'",
             "UPDATE ai_chat_continuation SET answer_json='{}'",
-            "UPDATE ai_chat_session SET user_id=2"})
+            "UPDATE ai_chat_turn SET user_id=2",
+            "UPDATE ai_chat_run_attempt SET session_id='other'"})
     void mainAskRepairRequiresTheOriginalUnansweredBinding(String change) {
         var q = dueAsk();
         restart(q, "WAITING_INPUT");
@@ -215,6 +257,27 @@ class AiChatQuestionServiceTest {
         jdbc.update(change);
         continuations.markExpiredByWaitRef(q.id());
         continuations.repairOrphanedWaitingRuns();
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot", String.class))
+                .isEqualTo("WAITING_INPUT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE ai_chat_turn SET user_id=2",
+            "UPDATE ai_chat_turn SET session_id='other'", "UPDATE ai_chat_turn SET active_run_id='other'",
+            "UPDATE ai_chat_turn SET question_id='other'", "UPDATE ai_chat_run_attempt SET turn_id='other'",
+            "UPDATE ai_chat_run_attempt SET session_id='other'", "DELETE FROM ai_chat_run_attempt",
+            "UPDATE ai_chat_question SET requested_by=2", "UPDATE ai_chat_continuation SET user_id=2",
+            "UPDATE ai_chat_session SET parent_session_id='parent'"})
+    void sharedRootCannotBorrowAnotherActorsAttemptOrQuestion(String change) {
+        var q = dueAsk(2L);
+        restart(q, "WAITING_INPUT");
+        assertThat(jdbc.update(change)).isOne();
+        var before = continuations.findByWaitRef(q.id());
+        continuations.markExpiredByWaitRef(q.id());
+        assertThat(continuations.expireDue()).isZero();
+        continuations.repairOrphanedWaitingRuns();
+        assertThat(continuations.findByWaitRef(q.id())).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question", String.class)).isEqualTo("PENDING");
         assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot", String.class))
                 .isEqualTo("WAITING_INPUT");
     }
