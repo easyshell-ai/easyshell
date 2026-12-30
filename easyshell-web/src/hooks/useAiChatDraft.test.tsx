@@ -390,15 +390,18 @@ it('releases a replaced POST into verification when another session resumes and 
   expect(sessionStorage.getItem(marker)).toBeNull();
 });
 
-it.each([{ ids: [] }, { ids: ['host-a'] }, { ids: ['host-a'], edit: [] }])(
-  'keeps a newer draft scoped after opening a background first-send receipt and returning ($ids, edit=$edit)',
-  async ({ ids, edit }) => {
+it.each([{ ids: [] }, { ids: ['host-a'] }, { ids: ['host-a'], edit: [] },
+  { ids: [], quota: true }, { ids: ['host-a'], edit: ['host-b'], quota: true }])(
+  'keeps a newer draft scoped after opening a background first-send receipt and returning ($ids, edit=$edit, quota=$quota)',
+  async ({ ids, edit, quota }) => {
     const { hook, post } = await submitDelayed(undefined, ids);
     act(() => {
       if (edit) hook.result.current.setSelectedTargetIds(edit);
       hook.result.current.setInputValue('next');
     });
+    if (quota) vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new DOMException('', 'QuotaExceededError'); });
     await act(async () => hook.result.current.handleSelectSession('other'));
+    if (quota) expect(readChatDraft('1', null)?.value).toBe('original');
     const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
       content: 'answer', presentationEvents: [] };
     await act(async () => post.resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } }));
@@ -413,14 +416,43 @@ it.each([{ ids: [] }, { ids: ['host-a'] }, { ids: ['host-a'], edit: [] }])(
     });
   });
 
+it('respects an explicit reset in the assigned session before the first-send receipt arrives', async () => {
+  const { hook, post } = await submitDelayed(undefined, ['host-a']);
+  act(() => hook.result.current.handleStop());
+  await act(async () => post.resolve({ code: 400 }));
+  act(() => hook.result.current.handleResolveSubmission());
+  await act(async () => hook.result.current.handleSelectSession('assigned'));
+  act(() => {
+    hook.result.current.setSelectedTargetIds([]);
+    hook.result.current.resetTargetSelection();
+  });
+  const run = { sessionId: 'assigned', runId: 'accepted' };
+  await act(async () => receipt.resolve({ code: 200, data: { status: 'ASSOCIATED', ...run, run } }));
+  act(() => hook.result.current.handleSuggestedPrompt('next'));
+  expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).not.toHaveProperty('targetAgentIds');
+});
+
 it.each([
   { check: false, edit: [] }, { check: true, edit: ['host-b'] }, { check: false, edit: null },
-])('moves the next message with its own edited scope before debounce (check=$check, edit=$edit)', async ({ check, edit }) => {
+  { check: false, edit: [], quota: true },
+])('moves the next message before debounce (check=$check, edit=$edit, quota=$quota)', async ({ check, edit, quota }) => {
   const { hook, post } = await submitDelayed(undefined, ['host-a']);
   if (check) {
     act(() => hook.result.current.handleStop());
     await act(async () => post.resolve({ code: 400 }));
   }
+  act(() => hook.result.current.setInputValue('partial'));
+  window.dispatchEvent(new Event('pagehide'));
+  expect(readChatDraft('1', null)?.value).toBe('partial');
+  const setItem = Storage.prototype.setItem;
+  let failed = false;
+  if (quota) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (!failed && key === 'easyshell.chat.draft:["1","created"]') {
+      failed = true;
+      throw new DOMException('', 'QuotaExceededError');
+    }
+    setItem.call(this, key, value);
+  });
   const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
     content: 'answer', presentationEvents: [] };
   await act(async () => {
@@ -431,6 +463,12 @@ it.each([
     (check ? receipt : post).resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } });
   });
   expect(hook.result.current).toMatchObject({ currentSessionId: 'created', inputValue: 'next' });
+  if (quota) {
+    expect(failed).toBe(true);
+    window.dispatchEvent(new Event('pagehide'));
+  }
+  expect(readChatDraft('1', 'created')?.value).toBe('next');
+  expect(readChatDraft('1', null)).toBeNull();
   act(() => hook.result.current.handleSend());
   expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ targetAgentIds: ['host-a'] });
   const second = vi.mocked(sendChatRunStream).mock.calls[1][0];

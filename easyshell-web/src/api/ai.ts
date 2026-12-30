@@ -595,7 +595,6 @@ function clearUnassociatedSubmission(pending: PendingSubmission) {
 
 export type ReleasedChatSubmission = {
   sessionId?: string;
-  targets?: string[];
   attachmentIds: string[];
   retired: boolean;
   unavailable?: { draftRevision?: string };
@@ -606,7 +605,7 @@ function releaseSubmission(pending: PendingSubmission, result: ChatSubmissionRes
   // The user can edit the draft while the resolution request is in flight.
   const removed = readSubmissionMarker()?.removedAttachmentIds;
   clearUnassociatedSubmission(pending);
-  restore?.({ sessionId: pending.requestedSessionId, targets: pending.targetAgentIds,
+  restore?.({ sessionId: pending.requestedSessionId,
     attachmentIds: Array.isArray(pending.attachmentIds)
       ? pending.attachmentIds.filter(id => !Array.isArray(removed) || !removed.includes(id)) : [], retired: result.status === 'RETIRED' });
 }

@@ -50,7 +50,7 @@ import {
 import type { AiChatQueueItem } from '../../../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT, requestQueueSendNow } from './queueSendNow';
 import { useDeliveryView } from './useDeliveryView';
-import { useRouteTarget } from './useRouteTarget';
+import { parseWorkspaceId, useRouteTarget } from './useRouteTarget';
 import { useChatResumeSignals } from './useChatResumeSignals';
 import { useOpsSetupChat } from './useOpsSetupChat';
 import OpsCollectorProgress from './OpsCollectorProgress';
@@ -464,18 +464,16 @@ function AccountChat() {
   const inventoryDraft = useRef<{ host: string; discard: () => void } | null>(null);
   const inventoryStarter = 'Follow the “Host software discovery” guide in the EasyShell knowledge base to inspect the currently selected host. Read its inventory first. If evidence is missing, use the normal Shell execution tool for focused, read-only checks on this host. Cite successful task receipts, update the inventory, and propose host tags based on the evidence. Distinguish installed, running, and unverified findings.';
   const targetRequest = useRef<{ key: string; epoch: number; started: boolean; finished: boolean } | null>(null);
-  const targetParams = new URLSearchParams(location.search);
-  const workspaceLocator = targetParams.get('workspace');
-  const workspaceApplied = useRef<string | null>(null);
+  const workspaceLocator = routeParams.get('workspace');
+  const projectId = routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null;
   const { dashboard: hasTargetQuery, target: activeTargetContext, clear: clearTarget } =
-    useRouteTarget(renderEpoch, location.key, targetParams, chat);
-  const ruleClusterCreate = hasRuleClusterCreateIntent(targetParams);
+    useRouteTarget(renderEpoch, location.key, routeParams, chat);
+  const ruleClusterCreate = hasRuleClusterCreateIntent(routeParams);
   const visibleHostIds = useMemo(() => new Set(chat.hosts.map(host => host.id)), [chat.hosts]);
   const validSelection = useMemo(() => validChatTargets(chat.activeWorkspaceClusterId, chat.activeWorkspace,
     chat.selectedTargetIds, visibleHostIds), [chat.activeWorkspaceClusterId, chat.activeWorkspace, chat.selectedTargetIds, visibleHostIds]);
   const invalidSelection = !composerScopeLocked && (
-    (!routeSessionId && workspaceLocator != null && (targetParams.getAll('workspace').length !== 1
-      || chat.activeWorkspaceClusterId == null || String(chat.activeWorkspaceClusterId) !== workspaceLocator))
+    (!routeSessionId && workspaceLocator != null && (projectId === null || chat.activeWorkspaceClusterId !== projectId))
     || (chat.activeWorkspaceClusterId != null && chat.targetsStatus !== 'ready')
     || !validSelection
   );
@@ -512,7 +510,6 @@ function AccountChat() {
     synced.current = { locationKey: location.key, sessionId: null, resetting: true };
     pendingSelection.current = null;
     targetRequest.current = null;
-    workspaceApplied.current = null;
     const search = new URLSearchParams(location.search);
     search.delete('session');
     search.delete('targetHost');
@@ -559,7 +556,6 @@ function AccountChat() {
     if (clusterId != null) {
       chat.setActiveWorkspaceClusterId?.(clusterId);
       params.set('workspace', String(clusterId));
-      workspaceApplied.current = `${renderEpoch}:${clusterId}`;
     } else params.delete('workspace');
     if (status === 'ready') {
       chat.setSelectedTargetIds(ids);
@@ -579,19 +575,12 @@ function AccountChat() {
 
   useEffect(() => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery || routeSessionId || synced.current.resetting) return;
-    const key = `${renderEpoch}:${workspaceLocator || ''}`;
-    if (workspaceApplied.current === key) return;
-    if (workspaceLocator && chat.targetsStatus === 'loading') return;
-    workspaceApplied.current = key;
-    if (!workspaceLocator) {
-      chat.setActiveWorkspaceClusterId?.(null);
-      return;
+    // The URL binds the project. Catalog readiness validates it without reopening the editor.
+    if (!chat.currentSessionId && chat.activeWorkspaceClusterId !== projectId && !chat.targetPreferencesLoading) {
+      chat.setActiveWorkspaceClusterId?.(projectId);
     }
-    if (!activeTargetContext) return;
-    chat.handleNewChat();
-    chat.setActiveWorkspaceClusterId?.(activeTargetContext.clusterId);
-    if (activeTargetContext.status !== 'ready') chat.setSelectedTargetIds([]);
-  }, [renderEpoch, hasTargetQuery, routeSessionId, workspaceLocator, activeTargetContext, chat]);
+  }, [renderEpoch, hasTargetQuery, routeSessionId, projectId, chat.currentSessionId, chat.activeWorkspaceClusterId,
+    chat.targetPreferencesLoading, chat.setActiveWorkspaceClusterId]);
 
   useEffect(() => {
     // Hook cleanup invalidates in-flight recovery during StrictMode replay.
@@ -623,7 +612,7 @@ function AccountChat() {
         }
         return;
       }
-      if (!initial && !ruleClusterCreate) {
+      if (workspaceLocator !== null || (!initial && !ruleClusterCreate)) {
         pendingSelection.current = null;
         if (chat.currentSessionId) {
           pendingSelection.current = { id: null };
@@ -669,8 +658,6 @@ function AccountChat() {
     chat.setActiveWorkspaceClusterId?.(null);
     chat.resetTargetSelection?.();
     clearTarget();
-    // Match the locator being left so its effect cannot re-apply the project during navigation.
-    workspaceApplied.current = `${renderEpoch}:${workspaceLocator || ''}`;
     const search = new URLSearchParams(location.search);
     ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
@@ -717,13 +704,10 @@ function AccountChat() {
 
   const handleNewChatInProject = (id: string) => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
-    const clusterId = /^[1-9]\d*$/.test(id) ? Number(id) : null;
     chat.handleNewChat();
-    chat.setActiveWorkspaceClusterId?.(clusterId);
+    chat.setActiveWorkspaceClusterId?.(parseWorkspaceId(id));
     chat.resetTargetSelection?.();
-    clearTarget(id);
-    // Match the locator being created so its effect does not reset the project again.
-    workspaceApplied.current = `${renderEpoch}:${id}`;
+    clearTarget();
     const search = new URLSearchParams(location.search);
     ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     search.set('workspace', id);
@@ -766,7 +750,7 @@ function AccountChat() {
       && (admission.status === 'blocked' || routeSessionId === chat.currentSessionId),
     available: !childReadOnly && !investigation && !findingGeneration && !resourceScopeLocked && !opsSetup.sessionId && !workspaceLocator
       && chat.activeWorkspaceClusterId == null && chat.targetSelectionMode === 'default'
-      && !targetBlocked && !skillSelection && !targetParams.has('finding'),
+      && !targetBlocked && !skillSelection && !routeParams.has('finding'),
     hasDraft: !!chat.connectorId || chat.inputValue.length > 0 || chat.attachments.length > 0 || chat.submissionPending || chat.submitting,
     setInputValue: chat.setInputValue,
     onConsumed: clearRuleClusterIntent,

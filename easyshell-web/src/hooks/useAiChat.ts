@@ -1198,7 +1198,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     setReadingHistory(false);
     setRunState(undefined);
     setRunIssue(undefined);
-    runtime.targets.openDraft(getDraft().revision);
     setDraftWorkspace(null);
     clearAttachments();
     viewVersionRef.current++;
@@ -1214,7 +1213,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     setCompaction(null);
     setTerminalReply();
     clearPendingOutgoing();
-  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft, getDraft,
+  }, [resetStreamingUI, clearPendingOutgoing, setTerminalReply, setMessagePagination, selectDraft,
     clearAttachments, clearTitleRefresh, detachStream, setMessages]);
 
   useEffect(() => {
@@ -1706,9 +1705,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         // metadata by opaque ID and only restore files still available to this draft.
         const currentDraft = getDraft();
         const restoreFiles = submission.draft?.editor !== editor;
-        if (pending && releasedDraft?.targets && (currentDraft.sessionId || currentDraft.revision === pending.revision)) {
-          runtime.targets.restoreReleasedDraft(pending, releasedDraft.targets);
-        }
         if (resolve || releasedDraft) releaseSubmissionDraft();
         if (releasedDraft && restoreFiles && !attachmentsRef.current.length
           && (!pending || (pending.accountId === currentDraft.accountId && pending.sessionId === currentDraft.sessionId

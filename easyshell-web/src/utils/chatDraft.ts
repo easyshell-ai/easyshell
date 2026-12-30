@@ -65,8 +65,8 @@ export function consumeChatDraft(accountId: string, sessionId: string | null, re
   receipts.forEach(listener => listener(accountId, sessionId, revision));
 }
 
-// Capture only the original composer locator before the submission API retires
-// its marker. The API still verifies the owner and exact association independently.
+// A legacy draft can lack the scope held by its exact pending submission.
+// The API verifies the owner and association independently before settlement.
 export function pendingChatDraft() {
   try {
     const marker = JSON.parse(sessionStorage.getItem('easyshell-chat-submission') ?? 'null');
@@ -78,6 +78,8 @@ export function pendingChatDraft() {
     return {
       accountId: marker.accountId as string, sessionId: (marker.requestedSessionId ?? null) as string | null,
       revision: marker.draftRevision as string | undefined,
+      targetIds: marker.requestedSessionId || marker.targetAgentIds === undefined ? undefined
+        : validTargetIds(marker.targetAgentIds) ? marker.targetAgentIds : [],
     };
   } catch { return null; }
 }

@@ -29,12 +29,12 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
   const getDraft = useCallback((): Readonly<Editor> => editor.current, []);
   const persisted = useRef<{ draft: Editor; revision?: string } | null>(null);
   // Keep typing and session switches usable while identity resolves or storage is full.
-  const unsaved = useRef(new Map<Session, Editor>());
+  const unsaved = useRef(new Map<Session, Editor & { targetIds?: string[] | null; movedFrom?: string }>());
   const publish = useCallback((next: Editor) => {
     editor.current = next;
     setInput(next);
   }, []);
-  const flush = useCallback((draft: Editor) => {
+  const flush = useCallback((draft: Editor, movedFrom = unsaved.current.get(draft.sessionId)?.movedFrom) => {
     if (draft.epoch !== getSessionEpoch() || draft.transient || !draft.dirty || persisted.current?.draft === draft) return;
     let revision = draft.revision;
     if (draft.accountId && draft.value && !revision) {
@@ -46,9 +46,20 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (saved) {
       persisted.current = { draft, revision };
       unsaved.current.delete(draft.sessionId);
+      // Retire the source only after the destination write, including a retry.
+      if (movedFrom && draft.accountId) consumeChatDraft(draft.accountId, null, movedFrom);
     } else {
-      unsaved.current.set(draft.sessionId, draft);
+      unsaved.current.set(draft.sessionId, { ...draft, revision, movedFrom,
+        targetIds: draft.sessionId === null && draft.accountId ? targets.get(null).ids : undefined });
     }
+  }, [targets]);
+
+  const openEditor = useCallback((previous: Editor, session: Session) => {
+    const local = unsaved.current.get(session);
+    const next = local ? { ...local, accountId: previous.accountId, version: previous.version + 1 }
+      : open(previous.epoch, previous.accountId, session, previous.version + 1);
+    if (session === null) targets.openDraft(next.revision, local?.targetIds);
+    return next;
   }, [targets]);
 
   // Select synchronously: callers can select a session and apply a starter in
@@ -56,23 +67,23 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
   const selectDraft = useCallback((nextSession: Session, associate = false) => {
     const previous = editor.current;
     if (previous.sessionId === nextSession || previous.epoch !== getSessionEpoch()) return;
-    const next = open(previous.epoch, previous.accountId, nextSession, previous.version + 1);
-    const local = unsaved.current.get(nextSession);
-    if (associate && nextSession && !previous.sessionId && previous.dirty && previous.value && !previous.transient && !local && !next.value) {
+    const next = openEditor(previous, nextSession);
+    if (associate && nextSession && !previous.sessionId && previous.dirty && previous.value && !previous.transient && !next.dirty && !next.value) {
       // A new session was assigned while the user was typing their next message.
       // Only this handoff can move an edit; explicit navigation always selects.
-      const source = persisted.current?.draft === previous ? persisted.current.revision : undefined;
+      // The last successful save may precede the final keystroke.
+      const saved = persisted.current;
+      const source = saved?.draft.sessionId === null && saved.draft.accountId === previous.accountId ? saved.revision : undefined;
       const moved = { ...next, value: previous.value, dirty: true };
-      flush(moved);
       targets.moveDraft(previous.accountId, nextSession);
-      if (previous.accountId && source && persisted.current?.draft === moved) consumeChatDraft(previous.accountId, null, source);
+      flush(moved, source);
       unsaved.current.delete(null);
       publish(moved);
       return;
     }
     flush(previous);
-    publish(local ? { ...local, accountId: next.accountId, version: next.version } : next);
-  }, [flush, publish, targets]);
+    publish(next);
+  }, [flush, openEditor, publish, targets]);
 
   useLayoutEffect(() => {
     const previous = editor.current;
@@ -172,10 +183,10 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
 
   const forgetDraft = useCallback((id: string) => {
     const current = editor.current;
+    if (current.sessionId === id) publish(openEditor(current, null));
     if (current.accountId) writeChatDraft(current.accountId, id, '');
     unsaved.current.delete(id);
-    if (current.sessionId === id) publish(open(current.epoch, current.accountId, null, current.version + 1));
-  }, [publish]);
+  }, [openEditor, publish]);
 
   return { inputValue: input.value, inputVersion: input.version, inputRevision: input.revision, getDraft, setInputValue, setTransientInputValue,
     selectDraft, pinDraft, restoreDraft, forgetDraft, isCurrentEditor };

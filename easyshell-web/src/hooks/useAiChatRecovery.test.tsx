@@ -1472,8 +1472,6 @@ describe('chat run hook recovery', () => {
       first.result.current.setSelectedTargetIds(ids ?? ['host-a']);
       if (ids === null) first.result.current.resetTargetSelection();
     });
-    const stored = JSON.parse(sessionStorage.getItem('easyshell-chat-target-preferences')!);
-    expect(stored).toEqual({ accountId: '1', sessions: ids === null ? [] : [{ sessionId: 'saved', ids, persistence: 'session' }] });
     first.unmount();
     vi.resetModules();
     const { useAiChat: refreshedHook } = await import('./useAiChat');

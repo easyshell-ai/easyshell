@@ -1,4 +1,4 @@
-import { readChatDraft, validTargetIds, writeChatDraft } from '../utils/chatDraft';
+import { pendingChatDraft, readChatDraft, validTargetIds, writeChatDraft } from '../utils/chatDraft';
 
 export type TargetSelection = { ids: string[] | null };
 const TARGET_PREFERENCES_KEY = 'easyshell-chat-target-preferences';
@@ -20,7 +20,7 @@ export class ChatTargetPreferences {
   private publish(saveSessions = true) {
     const accountId = this.owner;
     if (accountId && saveSessions) {
-      const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId && ids
+      const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId
         ? [{ sessionId, ids, persistence: 'session' }] : []);
       try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions })); }
       catch { /* Browser storage is optional. */ }
@@ -40,23 +40,30 @@ export class ChatTargetPreferences {
     this.owner = accountId;
     const draft = readChatDraft(accountId, null);
     this.draftRevision = draft?.revision;
-    if (draft?.targetIds !== undefined) this.selections.set(null, { ids: draft.targetIds });
+    let ids = draft?.targetIds;
     try {
       const stored = JSON.parse(sessionStorage.getItem(TARGET_PREFERENCES_KEY) || 'null');
       if (stored?.accountId === accountId && Array.isArray(stored.sessions)) {
         // Migrate previously released drafts only when the stored revision still matches.
-        if (draft && draft.targetIds === undefined && stored.draft?.revision === draft.revision
+        if (draft && ids === undefined && stored.draft?.revision === draft.revision
           && validTargetIds(stored.draft.ids)) {
-          this.selections.set(null, { ids: stored.draft.ids });
-          this.saveDraft(accountId, draft.value, draft.revision);
+          ids = stored.draft.ids;
         }
         for (const entry of stored.sessions) {
           if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId || entry.persistence !== 'session') continue;
-          if (!validTargetIds(entry.ids)) continue;
+          if (entry.ids !== null && !validTargetIds(entry.ids)) continue;
           if (!this.selections.has(entry.sessionId)) this.selections.set(entry.sessionId, { ids: entry.ids });
         }
       }
     } catch { /* Preferences are optional; verification already established the owner. */ }
+    if (draft && ids === undefined) {
+      const pending = pendingChatDraft();
+      if (pending?.accountId === accountId && pending.revision === draft.revision) ids = pending.targetIds;
+    }
+    if (draft && ids !== undefined) {
+      this.selections.set(null, { ids });
+      if (draft.targetIds === undefined) this.saveDraft(accountId, draft.value, draft.revision);
+    }
     this.publish();
   }
 
@@ -65,7 +72,7 @@ export class ChatTargetPreferences {
   }
 
   select(id: string | null, ids: string[] | null) {
-    if (ids === null && id !== null) return this.forget(id);
+    // An explicit default is still an edit that a late association must respect.
     this.selections.set(id, { ids: ids && [...ids] });
     if (id === null && this.owner && this.draftRevision) {
       const saved = readChatDraft(this.owner, null);
@@ -95,12 +102,13 @@ export class ChatTargetPreferences {
     this.publish();
   }
 
-  openDraft(revision?: string) {
+  openDraft(revision?: string, localIds?: string[] | null) {
     if (revision && this.draftRevision === revision && this.selections.has(null)) return;
     const draft = this.owner && revision ? readChatDraft(this.owner, null) : null;
     this.draftRevision = revision;
-    if (draft && draft.revision === revision && draft.targetIds !== undefined) {
-      this.selections.set(null, { ids: draft.targetIds });
+    const ids = localIds !== undefined ? localIds : draft?.revision === revision ? draft?.targetIds : undefined;
+    if (ids !== undefined) {
+      this.selections.set(null, { ids });
       this.publish(false);
     } else this.forget(null);
   }
@@ -113,13 +121,6 @@ export class ChatTargetPreferences {
     if (this.owner !== accountId || this.draftRevision !== revision) return;
     this.draftRevision = undefined;
     this.forget(null);
-  }
-
-  restoreReleasedDraft(draft: { accountId: string; sessionId: string | null; revision?: string }, targets: string[]) {
-    if (this.selections.has(null) || draft.sessionId !== null
-      || draft.accountId !== this.owner || !draft.revision || draft.revision !== this.draftRevision
-      || readChatDraft(draft.accountId, null)?.revision !== draft.revision) return;
-    this.select(null, validTargetIds(targets) ? targets : []);
   }
 
   acceptDraft(sessionId: string, receipt?: { accountId: string | null; targets?: string[] }) {

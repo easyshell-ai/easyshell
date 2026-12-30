@@ -1013,18 +1013,25 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
 });
 
-it('keeps a released host subset while the workspace catalog is still loading', async () => {
+it.each([
+  { ids: ['a'], status: 'RETIRED' }, { ids: [], status: 'ABANDONED' }, { ids: ['a'] },
+  { ids: [], status: 'RETIRED', delayed: true },
+  { ids: ['a'], action: 'clear' }, { ids: ['a'], action: 'reset' },
+])('retains project scope while editing before catalog load ($ids, $status, $action)', async ({ ids, status, action, delayed }) => {
   const { reads } = setupTimeline();
   const revision = crypto.randomUUID();
-  writeChatDraft('1', null, 'inspect', revision);
-  sessionStorage.setItem('easyshell-chat-submission-generation', 'g');
-  sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key: crypto.randomUUID(), accountId: '1',
-    generation: 'g', draftRevision: revision, targetAgentIds: ['a'] }));
-  reads['/v1/ai/chat/runs/submission'] = { status: 'RETIRED' };
+  writeChatDraft('1', null, 'inspect', revision, status ? undefined : ids);
+  if (status) {
+    sessionStorage.setItem('easyshell-chat-submission-generation', 'g');
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key: crypto.randomUUID(), accountId: '1',
+      generation: 'g', draftRevision: revision, targetAgentIds: ids }));
+    reads['/v1/ai/chat/runs/submission'] = { status };
+  }
   reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }];
   let ready!: () => void;
   const catalog = new Promise<void>(resolve => { ready = resolve; });
   vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (delayed && path === '/v1/ai/chat/runs/submission') await catalog;
     if (path === '/v1/cluster/chat-targets') {
       await catalog;
       return { code: 200, data: [{ id: 42, name: 'cluster', membershipRevision: 1, agentIds: ['a', 'b'] }] };
@@ -1032,12 +1039,24 @@ it('keeps a released host subset while the workspace catalog is still loading', 
     return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
   });
   await act(async () => { render(<MemoryRouter initialEntries={['/ai/chat?workspace=42']}><AiChat /></MemoryRouter>); });
-  expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+  if (!delayed) expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+  fireEvent.change(screen.getByDisplayValue('inspect'), { target: { value: 'edited' } });
+  if (action) {
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.chooseTargets' }));
+    fireEvent.click(screen.getByRole('button', { name: `workspace.targetScope.${action}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+  }
+  if (status) await act(async () => vi.advanceTimersByTimeAsync(300));
+  const send = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
+  send();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
   await act(async () => ready());
-  const chat = vi.mocked(useAiChat).mock.results.at(-1)!.value;
-  expect(chat.inputValue).toBe('inspect');
-  act(() => chat.handleSend());
-  expect(vi.mocked(sendChatRunStream).mock.calls[0][0]).toMatchObject({ workspaceClusterId: 42, targetAgentIds: ['a'] });
+  send();
+  expect(sendChatRunStream).toHaveBeenCalledOnce();
+  const body = vi.mocked(sendChatRunStream).mock.calls[0][0];
+  expect(body).toMatchObject({ workspaceClusterId: 42, message: 'edited' });
+  if (action === 'reset') expect(body).not.toHaveProperty('targetAgentIds');
+  else expect(body?.targetAgentIds).toEqual(action === 'clear' ? [] : ids);
 });
 
 it('reads a completed ordinary successor when a different tab decides the suspended approval between polls', async () => {
