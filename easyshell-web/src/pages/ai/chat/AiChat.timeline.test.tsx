@@ -1013,6 +1013,55 @@ it('requires explicit review before sending ALWAYS for a reusable operations app
   expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/approve/repair', { decision: 'ALWAYS' });
 });
 
+it.each(['late', 'clear-first', 'remount'] as const)('keeps project navigation separate from a previous global reader: %s', async phase => {
+  const { reads, sessionId } = setupTimeline();
+  reads['/v1/host/list'] = [{ id: 'a' }, { id: 'b' }];
+  reads['/v1/cluster/chat-targets'] = [{ id: 42, name: 'Team B', membershipRevision: 1, agentIds: ['b'] }];
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `/v1/ai/chat/context/${sessionId}`) return new Promise(() => {});
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  function ChatRoute() {
+    const navigate = useNavigate();
+    const location = useLocation();
+    return <><button onClick={() => navigate(-1)}>Back</button>
+      <button onClick={() => navigate('/other')}>Leave</button>
+      <output aria-label="Chat URL">{location.search}</output>
+      {location.pathname === '/ai/chat' && <AiChat />}</>;
+  }
+  await act(async () => { render(<MemoryRouter initialEntries={['/ai/chat?workspace=42', '/ai/chat']}><ChatRoute /></MemoryRouter>); });
+  const type = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value } });
+  const click = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  type('global');
+  await click('workspace.sendMessage');
+  const [, event, , complete, , onRun] = send.mock.calls[0];
+  const accept = () => act(async () => {
+    event({ type: 'SESSION', sessionId });
+    onRun!({ sessionId, runId: 'initial', status: 'COMPLETED', content: 'ok', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] });
+    complete();
+  });
+  if (phase === 'remount') await accept();
+  await click('Back');
+  if (phase === 'remount') {
+    await click('Leave');
+    await click('Back');
+  }
+  if (phase === 'clear-first') {
+    await click('workspace.chooseTargets');
+    await click('workspace.targetScope.clear');
+    await click('common.confirm');
+    await accept();
+  }
+  type('project');
+  if (phase === 'late') await accept();
+  expect(screen.getByLabelText('Chat URL').textContent).toBe('?workspace=42');
+  await click('workspace.sendMessage');
+  expect(send.mock.calls[1]?.[0]).toMatchObject({ message: 'project', sessionId: undefined, workspaceClusterId: 42 });
+  if (phase === 'clear-first') expect(send.mock.calls[1][0]?.targetAgentIds).toEqual([]);
+});
+
 it.each([
   { ids: ['a'], status: 'RETIRED' }, { ids: [], status: 'ABANDONED' }, { ids: ['a'] },
   { ids: [], status: 'RETIRED', delayed: true },

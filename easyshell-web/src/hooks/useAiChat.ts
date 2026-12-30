@@ -163,12 +163,16 @@ type StreamStart = {
   draft?: never;
 };
 
-export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
+export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRoute?: string; projectId?: number | null }) {
   // Read admission at dispatch time, including from callbacks retained by children.
   const resourceSessionRef = useRef(options?.resourceSession);
+  const draftRoute = useRef(options?.draftRoute);
+  const projectId = useRef(options?.projectId);
   useLayoutEffect(() => {
     resourceSessionRef.current = options?.resourceSession;
-  }, [options?.resourceSession]);
+    draftRoute.current = options?.draftRoute;
+    projectId.current = options?.projectId;
+  }, [options?.resourceSession, options?.draftRoute, options?.projectId]);
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const mountedRef = useRef(false);
@@ -1088,7 +1092,8 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     if (!accountId || accountId !== runtime.targets.accountId) return;
     const pending = deferredSelection.current;
     deferredSelection.current = null;
-    const resumed = runtime.resume(accountId, currentSessionIdRef.current, restoreStream);
+    const requested = currentSessionIdRef.current ?? resourceSessionRef.current?.sessionId ?? null;
+    const resumed = runtime.resume(accountId, requested, restoreStream, draftRoute.current);
     if (!resumed && pending && pending === currentSessionIdRef.current) void loadMessagesRef.current(pending);
   }, [accountId, accountRevision, restoreStream]);
 
@@ -1401,7 +1406,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         if (!origin && !run.reviewFork) runtime.targets.acceptDraft(run.sessionId, draft);
         stream.previousMessages = undefined;
         consumeSubmissionDraft();
-        submission.associate(run);
+        submission.associate(run, draft.route);
       }
     };
     const controller = aiApi.sendChatRunStream(request ?? null, event => {
@@ -1511,6 +1516,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       || (!currentDraft.value.trim() && sentAttachments.length > 0));
     const draft: SubmissionDraft = {
       editor,
+      route: currentSessionId ? undefined : draftRoute.current,
       generation: attachmentGenerationRef.current,
       accountId, sessionId: currentSessionId,
       targets: currentSessionId ? undefined : request.targetAgentIds,
@@ -1660,11 +1666,13 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
   }, [chatView, sessionEpoch, stopReceipt, runIssue, runUnavailable, settledRunId, waitingSessionId]);
 
   useEffect(() => {
-    if (currentSessionId && submittedRun?.sessionId === currentSessionId && submittedRun === submission.read().state
-      && accountId === runtime.targets.accountId && currentSessionIdRef.current === currentSessionId) {
-      submission.acknowledge(currentSessionId);
-    }
-  }, [accountId, currentSessionId, submittedRun]);
+    if (!submittedRun || submittedRun !== submission.read().state || accountId !== runtime.targets.accountId
+      || currentSessionIdRef.current !== currentSessionId) return;
+    // A verified background first send can settle without moving the newly selected project.
+    const otherDraft = !currentSessionId && !resourceSessionRef.current?.sessionId && submittedRun.route !== draftRoute.current;
+    if (submittedRun.sessionId === currentSessionId || otherDraft) submission.acknowledge(submittedRun.sessionId);
+    if (otherDraft) void loadSessions();
+  }, [accountId, currentSessionId, submittedRun, loadSessions]);
 
   const loadSubmission = useCallback(async (controller: AbortController, action: 'recover' | 'check' | 'retire') => {
     const epoch = getSessionEpoch();
@@ -1753,13 +1761,16 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         observeModelRun(run, submitted.settleModel);
       }
       const current = currentSessionIdRef.current;
-      submission.associate(run);
+      const differentProject = !resolve && !current && projectId.current !== undefined
+        && (pending?.workspaceClusterId ?? null) !== projectId.current;
+      submission.associate(run, submitted?.route ?? (differentProject ? undefined : draftRoute.current));
       // Automatic recovery must not change an explicit route or navigation that won the race.
-      if (version !== viewVersionRef.current && current !== run.sessionId
+      if (differentProject || version !== viewVersionRef.current && current !== run.sessionId
         || !resolve && current && current !== run.sessionId) return;
       if (run.reviewFork) rememberReviewSession(run.sessionId);
       if (current !== run.sessionId) {
-        if (!current && submitted?.editor === editor && submitted.sessionId === null && submitted.inputVersion != null
+        if (!current && submitted?.editor === editor && submitted.route === draftRoute.current
+          && submitted.sessionId === null && submitted.inputVersion != null
           && submitted.generation === attachmentGenerationRef.current) selectDraft(run.sessionId, true);
         handleSelectSession(run.sessionId);
       } else if (runtime.active?.runId !== run.runId && !loadingMessages) {

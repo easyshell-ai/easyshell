@@ -16,6 +16,7 @@ export interface HistoryPage {
 
 export interface SubmissionDraft {
   editor: symbol;
+  route?: string;
   generation: number;
   accountId: string | null;
   sessionId: string | null;
@@ -34,7 +35,7 @@ type SubmissionState =
   | { phase: 'idle' }
   | { phase: 'sending'; stream: ChatStream }
   | { phase: 'pending'; canRetire: boolean }
-  | { phase: 'associated'; runId: string; sessionId: string };
+  | { phase: 'associated'; runId: string; sessionId: string; route?: string };
 
 // The tab has one submission ledger. Replacing a reader is not a receipt:
 // aborting the POST suppresses its callbacks and requires a ledger check.
@@ -65,8 +66,8 @@ class ChatSubmission {
     if (state.phase === 'sending' && state.stream === stream) this.pending();
   }
   pending(canRetire = false) { this.publish({ phase: 'pending', canRetire }); }
-  associate({ sessionId, runId }: { sessionId: string; runId: string }) {
-    this.publish({ phase: 'associated', sessionId, runId });
+  associate({ sessionId, runId }: { sessionId: string; runId: string }, route?: string) {
+    this.publish({ phase: 'associated', sessionId, runId, route });
   }
   acknowledge(sessionId: string) {
     const { state } = this.snapshot;
@@ -111,6 +112,7 @@ class ChatRuntime {
   private readonly deletions = new Map<Promise<void>, string>();
   private readonly resets = new Set<(replacement: boolean) => void>();
   private reader: ChatStream | null = null;
+  private readerRoute?: string;
   private generation = 0;
   // A view returning after local Stop must verify the same POST, not reopen SSE.
   readonly stopReceipts = new WeakMap<ChatRunState, Promise<boolean>>();
@@ -120,9 +122,9 @@ class ChatRuntime {
   get completed() { return this.reader?.result; }
   get deleting() { return this.deletions.size > 0; }
 
-  resume(accountId: string | null, sessionId: string | null, restore: (stream: ChatStream) => void) {
+  resume(accountId: string | null, sessionId: string | null, restore: (stream: ChatStream) => void, route?: string) {
     if (!accountId || this.targets.accountId !== accountId || !this.reader
-      || (sessionId && sessionId !== this.reader.sessionId)) return false;
+      || (sessionId ? sessionId !== this.reader.sessionId : route !== this.readerRoute)) return false;
     restore(this.reader);
     return true;
   }
@@ -160,6 +162,7 @@ class ChatRuntime {
   start(stream: ChatStream, draft?: SubmissionDraft) {
     this.discard();
     this.reader = stream;
+    this.readerRoute = draft?.route;
     if (draft) this.submission.begin(stream, draft);
   }
 

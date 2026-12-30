@@ -499,6 +499,7 @@ interface PendingSubmission {
   accountId: string;
   generation: string;
   requestedSessionId?: string;
+  workspaceClusterId?: number | null;
   targetAgentIds?: string[];
   incidentRef?: string;
   sessionId?: string;
@@ -724,6 +725,7 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
   }
   if (!data) throw new ChatSubmissionError('unresolved');
   const pending = { ...owner, key: newIdempotencyKey(), requestedSessionId: data.sessionId, draftRevision,
+    workspaceClusterId: data.workspaceClusterId,
     targetAgentIds: !data.sessionId && data.targetAgentIds ? [...data.targetAgentIds] : undefined,
     incidentRef: data.incidentRef,
     removedAttachmentIds: edits?.removed.size ? [...edits.removed] : undefined,

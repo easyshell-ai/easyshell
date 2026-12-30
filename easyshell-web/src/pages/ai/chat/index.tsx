@@ -105,8 +105,11 @@ function AccountChat() {
   const renderEpoch = getSessionEpoch();
   const routeParams = new URLSearchParams(location.search);
   const routeSessionId = routeParams.get('session') || null;
+  const workspaceLocator = routeParams.get('workspace');
+  const projectId = routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null;
+  const draftRoute = routeSessionId ? undefined : location.key;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
-  const chat = useAiChat({ resourceSession: admission });
+  const chat = useAiChat({ resourceSession: admission, draftRoute, projectId });
   const routeMismatch = !!routeSessionId && routeSessionId !== chat.currentSessionId;
   const readableSessionId = chat.runUnavailable || routeMismatch ? null : chat.currentSessionId;
   const chatSnapshot = useChatSnapshot(readableSessionId, chat.isStreaming, chat.streamingRunId);
@@ -464,8 +467,6 @@ function AccountChat() {
   const inventoryDraft = useRef<{ host: string; discard: () => void } | null>(null);
   const inventoryStarter = 'Follow the “Host software discovery” guide in the EasyShell knowledge base to inspect the currently selected host. Read its inventory first. If evidence is missing, use the normal Shell execution tool for focused, read-only checks on this host. Cite successful task receipts, update the inventory, and propose host tags based on the evidence. Distinguish installed, running, and unverified findings.';
   const targetRequest = useRef<{ key: string; epoch: number; started: boolean; finished: boolean } | null>(null);
-  const workspaceLocator = routeParams.get('workspace');
-  const projectId = routeParams.getAll('workspace').length === 1 ? parseWorkspaceId(workspaceLocator) : null;
   const { dashboard: hasTargetQuery, target: activeTargetContext, clear: clearTarget } =
     useRouteTarget(renderEpoch, location.key, routeParams, chat);
   const ruleClusterCreate = hasRuleClusterCreateIntent(routeParams);
@@ -574,6 +575,13 @@ function AccountChat() {
   }, [renderEpoch, hasTargetQuery, activeTargetContext, inventoryStarter, location, chat, navigate]);
 
   // The URL binds the project. Catalog readiness validates it without reopening the editor.
+  const previousDraftRoute = useRef(draftRoute);
+  useLayoutEffect(() => {
+    const previous = previousDraftRoute.current;
+    previousDraftRoute.current = draftRoute;
+    if (previous && draftRoute && previous !== draftRoute && !hasTargetQuery && !chat.currentSessionId
+      && (chat.isStreaming || chat.submissionChecking)) chat.handleNewChat();
+  }, [draftRoute, hasTargetQuery, chat]);
   const bindProject = chat.setActiveWorkspaceClusterId;
   const projectPending = !hasTargetQuery && !routeSessionId && !chat.currentSessionId
     && !chat.targetPreferencesLoading && chat.activeWorkspaceClusterId !== projectId;

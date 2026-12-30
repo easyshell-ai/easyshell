@@ -12,6 +12,7 @@ type Editor = {
   value: string;
   version: number;
   revision?: string;
+  baseRevision?: string;
   dirty: boolean;
   transient: boolean;
 };
@@ -40,9 +41,8 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (draft.accountId && draft.value && !revision) {
       try { revision = newIdempotencyKey(); } catch { /* Keep this edit in memory. */ }
     }
-    const saved = draft.accountId && (!draft.value || revision) && (draft.sessionId === null
-      ? targets.saveDraft(draft.accountId, draft.value, revision)
-      : writeChatDraft(draft.accountId, draft.sessionId, draft.value, revision));
+    const saved = draft.accountId && (!draft.value || revision)
+      && targets.saveDraft(draft.accountId, draft.sessionId, draft.value, revision);
     if (saved) {
       persisted.current = { draft, revision };
       unsaved.current.delete(draft.sessionId);
@@ -66,15 +66,24 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
   // the same event. A superseded debounce must never write to the next editor.
   const selectDraft = useCallback((nextSession: Session, associate = false) => {
     const previous = editor.current;
-    if (previous.sessionId === nextSession || previous.epoch !== getSessionEpoch()) return;
-    const next = openEditor(previous, nextSession);
-    if (associate && nextSession && !previous.sessionId && previous.dirty && previous.value && !previous.transient && !next.dirty && !next.value) {
+    if (previous.epoch !== getSessionEpoch()) return;
+    if (previous.sessionId === nextSession) {
+      // An empty editor on a new route is not the hidden, submitted revision.
+      if (nextSession === null && !previous.value && !previous.dirty) {
+        targets.openDraft();
+        publish({ ...previous, revision: undefined, baseRevision: undefined, version: previous.version + 1 });
+      }
+      return;
+    }
+    const destination = associate && nextSession && !previous.sessionId && previous.dirty && previous.value && !previous.transient
+      ? openEditor(previous, nextSession) : null;
+    if (nextSession && destination && !destination.dirty && !destination.value) {
       // A new session was assigned while the user was typing their next message.
       // Only this handoff can move an edit; explicit navigation always selects.
       // The last successful save may precede the final keystroke.
       const saved = persisted.current;
-      const source = saved?.draft.sessionId === null && saved.draft.accountId === previous.accountId ? saved.revision : undefined;
-      const moved = { ...next, value: previous.value, dirty: true };
+      const source = saved?.draft === previous ? saved.revision : previous.baseRevision ?? previous.revision;
+      const moved = { ...destination, value: previous.value, dirty: true };
       targets.moveDraft(previous.accountId, nextSession);
       flush(moved, source);
       unsaved.current.delete(null);
@@ -82,7 +91,7 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
       return;
     }
     flush(previous);
-    publish(next);
+    publish(destination ?? openEditor(previous, nextSession));
   }, [flush, openEditor, publish, targets]);
 
   useLayoutEffect(() => {
@@ -113,13 +122,16 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
 
   useEffect(() => {
     // The final keystroke may still be batched when the tab or route closes.
-    const persist = () => flush(editor.current);
+    const persist = () => {
+      flush(editor.current);
+      targets.flush();
+    };
     window.addEventListener('pagehide', persist);
     return () => {
       window.removeEventListener('pagehide', persist);
       persist();
     };
-  }, [flush]);
+  }, [flush, targets]);
 
   const view = useMemo(() => ({ epoch, accountId, sessionId }), [epoch, accountId, sessionId]);
   const visible = useRef<typeof view | null>(view);
@@ -134,7 +146,8 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     const value = typeof update === 'function' ? update(prior.value) : update;
     const version = prior.version + 1;
     if (prior.sessionId === null && !(transient ?? prior.transient)) targets.editDraft(prior.accountId);
-    publish({ ...prior, value, version, revision: undefined, dirty: true,
+    const baseRevision = persisted.current?.draft === prior ? persisted.current.revision : prior.revision ?? prior.baseRevision;
+    publish({ ...prior, value, version, revision: undefined, baseRevision, dirty: true,
       transient: !!value && (transient ?? prior.transient) });
     return version;
   }, [isCurrentEditor, publish, targets]);
@@ -177,7 +190,7 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (current.epoch !== getSessionEpoch() || current.accountId !== owner) return;
     if (unsaved.current.get(session)?.revision === revision) unsaved.current.delete(session);
     if (session === current.sessionId && current.revision === revision) {
-      publish({ ...current, revision: undefined, value: '', dirty: false, version: current.version + 1 });
+      publish({ ...current, revision: undefined, baseRevision: undefined, value: '', dirty: false, version: current.version + 1 });
     }
   }), [publish]);
 

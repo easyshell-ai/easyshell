@@ -305,6 +305,23 @@ async function reloadChat(hook: { unmount(): void }) {
   return next;
 }
 
+it.each([{ ids: undefined }, { ids: ['host-a'] }, { ids: ['host-a'], pending: true }])(
+  'retries a scope-only edit after a failed write (ids=$ids, pending=$pending)', async ({ ids, pending }) => {
+    const { hook, post } = await submitDelayed(undefined, ids);
+    if (pending) act(() => hook.result.current.handleStop());
+    await act(async () => post.resolve({ code: 400 }));
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new DOMException('', 'QuotaExceededError'); });
+    act(() => hook.result.current.setSelectedTargetIds([]));
+    if (pending) await act(async () => {
+      hook.result.current.handleResolveSubmission();
+      receipt.resolve({ code: 200, data: { status: 'ABANDONED' } });
+    });
+    window.dispatchEvent(new Event('pagehide'));
+    const next = await reloadChat(hook);
+    act(() => next.result.current.handleSend());
+    expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).toMatchObject({ targetAgentIds: [], message: 'original' });
+  });
+
 it.each([
   { edit: [] }, { edit: ['host-b'] }, { edit: null },
   { edit: [], replacement: 'new text' },
@@ -434,9 +451,11 @@ it('respects an explicit reset in the assigned session before the first-send rec
 
 it.each([
   { check: false, edit: [] }, { check: true, edit: ['host-b'] }, { check: false, edit: null },
-  { check: false, edit: [], quota: true },
-])('moves the next message before debounce (check=$check, edit=$edit, quota=$quota)', async ({ check, edit, quota }) => {
-  const { hook, post } = await submitDelayed(undefined, ['host-a']);
+  { check: false, edit: [], quota: true }, { check: true, edit: [], quota: true },
+  { check: false, edit: [], remount: true },
+])('moves the next message before debounce (check=$check, edit=$edit, quota=$quota, remount=$remount)', async ({ check, edit, quota, remount }) => {
+  const { hook: first, post } = await submitDelayed(undefined, ['host-a']);
+  let hook = first;
   if (check) {
     act(() => hook.result.current.handleStop());
     await act(async () => post.resolve({ code: 400 }));
@@ -444,6 +463,12 @@ it.each([
   act(() => hook.result.current.setInputValue('partial'));
   window.dispatchEvent(new Event('pagehide'));
   expect(readChatDraft('1', null)?.value).toBe('partial');
+  if (remount) {
+    hook.unmount();
+    hook = renderHook(() => useAiChat(), { wrapper: layout });
+    await act(async () => {});
+    expect(hook.result.current.inputValue).toBe('partial');
+  }
   const setItem = Storage.prototype.setItem;
   let failed = false;
   if (quota) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
@@ -465,7 +490,9 @@ it.each([
   expect(hook.result.current).toMatchObject({ currentSessionId: 'created', inputValue: 'next' });
   if (quota) {
     expect(failed).toBe(true);
-    window.dispatchEvent(new Event('pagehide'));
+    act(() => hook.result.current.handleNewChat());
+    expect(hook.result.current.inputValue).toBe('');
+    await act(async () => hook.result.current.handleSelectSession('created'));
   }
   expect(readChatDraft('1', 'created')?.value).toBe('next');
   expect(readChatDraft('1', null)).toBeNull();
@@ -475,6 +502,27 @@ it.each([
   expect(second).toMatchObject({ sessionId: 'created', message: 'next' });
   if (edit === null) expect(second).not.toHaveProperty('targetAgentIds');
   else expect(second?.targetAgentIds).toEqual(edit);
+});
+
+it('reloads the migrated text and scope together when separate preference storage is unavailable', async () => {
+  const { hook, post } = await submitDelayed(undefined, ['host-a']);
+  act(() => {
+    hook.result.current.setInputValue('next');
+    hook.result.current.setSelectedTargetIds([]);
+  });
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === 'easyshell-chat-target-preferences') throw new DOMException('', 'QuotaExceededError');
+    setItem.call(this, key, value);
+  });
+  const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
+    content: 'answer', presentationEvents: [] };
+  await act(async () => post.resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } }));
+  vi.mocked(Storage.prototype.setItem).mockRestore();
+  const next = await reloadChat(hook);
+  await act(async () => next.result.current.handleSelectSession('created'));
+  act(() => next.result.current.handleSend());
+  expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).toMatchObject({ sessionId: 'created', targetAgentIds: [], message: 'next' });
 });
 
 it.each(['associated', 'rejected', 'unresolved'] as const)('settles a delayed %s POST in the remounted editor', async outcome => {

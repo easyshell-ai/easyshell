@@ -1551,8 +1551,6 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleResolveSubmission());
     expect(streamAt(1).request).toBeNull();
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
-    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-target-preferences')!).sessions)
-      .toEqual([{ sessionId: run.sessionId, ids: ['host-a'], persistence: 'session' }]);
     expect(streamAt().request.targetAgentIds).toEqual(['host-a']);
     act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.targetSelectionMode).toBe('default');

@@ -20,18 +20,24 @@ function draftKey(accountId: string, sessionId: string | null) {
   return PREFIX + JSON.stringify([accountId, sessionId]);
 }
 
-export function readChatDraft(accountId: string, sessionId: string | null): ChatDraft | null {
+function readRecord(accountId: string, sessionId: string | null) {
   try {
     const draft = JSON.parse(sessionStorage.getItem(draftKey(accountId, sessionId)) ?? 'null');
-    if (!accountId || draft?.accountId !== accountId || draft.sessionId !== sessionId
-      || typeof draft.value !== 'string' || draft.value.length > MAX_LENGTH
-      || typeof draft.revision !== 'string' || !revisionId.test(draft.revision)) return null;
-    const result: ChatDraft = { value: draft.value, revision: draft.revision };
-    if (sessionId === null && draft.targetIds !== undefined) {
-      result.targetIds = draft.targetIds === null || validTargetIds(draft.targetIds) ? draft.targetIds : [];
-    }
-    return result;
+    if (!accountId || draft?.accountId !== accountId || draft.sessionId !== sessionId) return null;
+    const targetIds: ChatDraft['targetIds'] = draft.targetIds == null || validTargetIds(draft.targetIds) ? draft.targetIds : [];
+    const text: ChatDraft | null = typeof draft.value === 'string' && draft.value.length <= MAX_LENGTH
+      && typeof draft.revision === 'string' && revisionId.test(draft.revision)
+      ? { value: draft.value, revision: draft.revision, targetIds } : null;
+    return { text, targetIds };
   } catch { return null; }
+}
+
+export function readChatDraft(accountId: string, sessionId: string | null) {
+  return readRecord(accountId, sessionId)?.text ?? null;
+}
+
+export function readSessionTargets(accountId: string, sessionId: string) {
+  return readRecord(accountId, sessionId)?.targetIds;
 }
 
 export function writeChatDraft(accountId: string, sessionId: string | null, value: string, revision?: string, targetIds?: string[] | null): boolean {
@@ -39,12 +45,14 @@ export function writeChatDraft(accountId: string, sessionId: string | null, valu
   try {
     const key = draftKey(accountId, sessionId);
     // Attachment-only submissions pin an empty editor to a specific receipt.
-    if (!value && revision === undefined) sessionStorage.removeItem(key);
-    else {
+    if (!value && revision === undefined) {
+      // Session scope outlives the text; new-chat scope belongs only to the draft.
+      if (sessionId && targetIds !== undefined) sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, targetIds }));
+      else sessionStorage.removeItem(key);
+    } else {
       const id = revision ?? newIdempotencyKey();
       if (!revisionId.test(id)) return false;
-      sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, value: value.slice(0, MAX_LENGTH), revision: id,
-        targetIds: sessionId === null ? targetIds : undefined }));
+      sessionStorage.setItem(key, JSON.stringify({ accountId, sessionId, value: value.slice(0, MAX_LENGTH), revision: id, targetIds }));
     }
     return true;
   } catch { return false; }
@@ -61,7 +69,8 @@ export function subscribeDraftReceipts(listener: ReceiptListener) {
 // A pending command can outlive its originating editor. Even if it settled
 // during navigation, notify only readers of the exact submitted revision.
 export function consumeChatDraft(accountId: string, sessionId: string | null, revision: string) {
-  if (readChatDraft(accountId, sessionId)?.revision === revision) writeChatDraft(accountId, sessionId, '');
+  const saved = readChatDraft(accountId, sessionId);
+  if (saved?.revision === revision) writeChatDraft(accountId, sessionId, '', undefined, saved.targetIds);
   receipts.forEach(listener => listener(accountId, sessionId, revision));
 }
 
@@ -78,6 +87,7 @@ export function pendingChatDraft() {
     return {
       accountId: marker.accountId as string, sessionId: (marker.requestedSessionId ?? null) as string | null,
       revision: marker.draftRevision as string | undefined,
+      workspaceClusterId: Number.isSafeInteger(marker.workspaceClusterId) ? marker.workspaceClusterId as number : undefined,
       targetIds: marker.requestedSessionId || marker.targetAgentIds === undefined ? undefined
         : validTargetIds(marker.targetAgentIds) ? marker.targetAgentIds : [],
     };
