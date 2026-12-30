@@ -390,6 +390,55 @@ it('releases a replaced POST into verification when another session resumes and 
   expect(sessionStorage.getItem(marker)).toBeNull();
 });
 
+it.each([{ ids: [] }, { ids: ['host-a'] }, { ids: ['host-a'], edit: [] }])(
+  'keeps a newer draft scoped after opening a background first-send receipt and returning ($ids, edit=$edit)',
+  async ({ ids, edit }) => {
+    const { hook, post } = await submitDelayed(undefined, ids);
+    act(() => {
+      if (edit) hook.result.current.setSelectedTargetIds(edit);
+      hook.result.current.setInputValue('next');
+    });
+    await act(async () => hook.result.current.handleSelectSession('other'));
+    const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
+      content: 'answer', presentationEvents: [] };
+    await act(async () => post.resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } }));
+    expect(hook.result.current.currentSessionId).toBe('other');
+    await act(async () => hook.result.current.handleResolveSubmission());
+    expect(hook.result.current).toMatchObject({ currentSessionId: 'created', selectedTargetIds: ids });
+    act(() => hook.result.current.handleNewChat());
+    expect(hook.result.current.inputValue).toBe('next');
+    act(() => hook.result.current.handleSend());
+    expect(vi.mocked(sendChatRunStream).mock.calls[1][0]).toMatchObject({
+      message: 'next', sessionId: undefined, targetAgentIds: edit ?? ids,
+    });
+  });
+
+it.each([
+  { check: false, edit: [] }, { check: true, edit: ['host-b'] }, { check: false, edit: null },
+])('moves the next message with its own edited scope before debounce (check=$check, edit=$edit)', async ({ check, edit }) => {
+  const { hook, post } = await submitDelayed(undefined, ['host-a']);
+  if (check) {
+    act(() => hook.result.current.handleStop());
+    await act(async () => post.resolve({ code: 400 }));
+  }
+  const run = { ...activeRun, sessionId: 'created', runId: 'new', status: 'COMPLETED', finalized: true,
+    content: 'answer', presentationEvents: [] };
+  await act(async () => {
+    hook.result.current.setInputValue('next');
+    if (edit === null) hook.result.current.resetTargetSelection();
+    else hook.result.current.setSelectedTargetIds(edit);
+    if (check) hook.result.current.handleResolveSubmission();
+    (check ? receipt : post).resolve({ code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } });
+  });
+  expect(hook.result.current).toMatchObject({ currentSessionId: 'created', inputValue: 'next' });
+  act(() => hook.result.current.handleSend());
+  expect(vi.mocked(request.post).mock.calls[0][1]).toMatchObject({ targetAgentIds: ['host-a'] });
+  const second = vi.mocked(sendChatRunStream).mock.calls[1][0];
+  expect(second).toMatchObject({ sessionId: 'created', message: 'next' });
+  if (edit === null) expect(second).not.toHaveProperty('targetAgentIds');
+  else expect(second?.targetAgentIds).toEqual(edit);
+});
+
 it.each(['associated', 'rejected', 'unresolved'] as const)('settles a delayed %s POST in the remounted editor', async outcome => {
   const { hook, post } = await submitDelayed();
   hook.unmount();

@@ -7,7 +7,6 @@ const TARGET_PREFERENCES_KEY = 'easyshell-chat-target-preferences';
 export class ChatTargetPreferences {
   private readonly selections = new Map<string | null, TargetSelection>();
   private readonly listeners = new Set<() => void>();
-  private pending?: TargetSelection;
   private draftRevision?: string;
   private owner: string | null = null;
 
@@ -21,7 +20,7 @@ export class ChatTargetPreferences {
   private publish(saveSessions = true) {
     const accountId = this.owner;
     if (accountId && saveSessions) {
-      const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId
+      const sessions = [...this.selections].flatMap(([sessionId, { ids }]) => sessionId && ids
         ? [{ sessionId, ids, persistence: 'session' }] : []);
       try { sessionStorage.setItem(TARGET_PREFERENCES_KEY, JSON.stringify({ accountId, sessions })); }
       catch { /* Browser storage is optional. */ }
@@ -32,7 +31,6 @@ export class ChatTargetPreferences {
   reset() {
     this.owner = null;
     this.selections.clear();
-    this.pending = undefined;
     this.draftRevision = undefined;
     try { sessionStorage.removeItem(TARGET_PREFERENCES_KEY); } catch { /* Storage unavailable. */ }
     this.publish();
@@ -82,8 +80,23 @@ export class ChatTargetPreferences {
     return true;
   }
 
+  editDraft(accountId: string | null) {
+    // The next keystroke owns the selection even before the debounced write.
+    if (this.owner === accountId) this.draftRevision = undefined;
+  }
+
+  moveDraft(accountId: string | null, sessionId: string) {
+    const selection = this.selections.get(null);
+    if (!accountId || this.owner !== accountId || !selection) return;
+    // An explicit reset also takes precedence over the earlier receipt.
+    this.selections.set(sessionId, selection);
+    this.selections.delete(null);
+    this.draftRevision = undefined;
+    this.publish();
+  }
+
   openDraft(revision?: string) {
-    if (revision && this.draftRevision === revision) return;
+    if (revision && this.draftRevision === revision && this.selections.has(null)) return;
     const draft = this.owner && revision ? readChatDraft(this.owner, null) : null;
     this.draftRevision = revision;
     if (draft && draft.revision === revision && draft.targetIds !== undefined) {
@@ -96,29 +109,23 @@ export class ChatTargetPreferences {
     if (this.selections.delete(id)) this.publish(id !== null);
   }
 
-  submitDraft(selection: TargetSelection) {
-    if (selection.ids) this.pending = selection;
+  consumeDraft(accountId: string, revision: string) {
+    if (this.owner !== accountId || this.draftRevision !== revision) return;
+    this.draftRevision = undefined;
+    this.forget(null);
   }
 
-  release(draft?: { accountId: string | null; sessionId: string | null; revision?: string }, targets = this.pending?.ids) {
-    this.pending = undefined;
-    if (!targets || this.selections.has(null) || !draft?.accountId || draft.sessionId !== null
+  restoreReleasedDraft(draft: { accountId: string; sessionId: string | null; revision?: string }, targets: string[]) {
+    if (this.selections.has(null) || draft.sessionId !== null
       || draft.accountId !== this.owner || !draft.revision || draft.revision !== this.draftRevision
       || readChatDraft(draft.accountId, null)?.revision !== draft.revision) return;
     this.select(null, validTargetIds(targets) ? targets : []);
   }
 
-  acceptDraft(sessionId: string, receipt?: { accountId: string; targets?: string[] }) {
-    const pending = this.pending;
-    this.release();
+  acceptDraft(sessionId: string, receipt?: { accountId: string | null; targets?: string[] }) {
     // A recovered receipt can predate the current editor and any later session edits.
-    if (this.selections.has(sessionId)) return;
-    if (receipt) {
-      if (receipt.accountId !== this.owner || receipt.targets === undefined) return;
-      this.selections.set(sessionId, { ids: validTargetIds(receipt.targets) ? receipt.targets : [] });
-    } else if (pending) this.selections.set(sessionId, { ids: pending.ids });
-    else return;
-    if (pending && this.selections.get(null) === pending) this.selections.delete(null);
+    if (!receipt?.accountId || receipt.accountId !== this.owner || receipt.targets === undefined || this.selections.has(sessionId)) return;
+    this.selections.set(sessionId, { ids: validTargetIds(receipt.targets) ? receipt.targets : [] });
     this.publish();
   }
 }

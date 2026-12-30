@@ -434,12 +434,9 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
     if (!draft.revision && draft.inputVersion === getDraft().version && getDraft().value) setInputValue('');
     if (draft.attachmentKeys.size) updateAttachments(attachmentsRef.current.filter(item => !draft.attachmentKeys.has(item.key)));
   }, [editor, getDraft, setInputValue, updateAttachments]);
-  const releaseSubmissionDraft = useCallback((receipt?: ReturnType<typeof pendingChatDraft>, targets?: string[]) => {
+  const releaseSubmissionDraft = useCallback(() => {
     const draft = submission.draft;
     submission.draft = undefined;
-    const origin = receipt ?? draft;
-    const current = getDraft();
-    runtime.targets.release(current.sessionId || current.revision === origin?.revision ? origin : undefined, targets);
     if (!mountedRef.current || draft?.editor !== editor || draft.generation !== attachmentGenerationRef.current) return;
     if (draft.hiddenText && draft.inputVersion === getDraft().version && restoreDraft(draft.hiddenText, draft.transient)) return;
     if (draft.connector) {
@@ -1303,7 +1300,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       const unresolved = failure?.outcome === 'unresolved';
       const unavailable = failure?.outcome === 'unavailable';
       if (unavailable) {
-        runtime.targets.release();
         consumeSubmissionDraft();
       } else if (!unresolved) {
         settleModel(false);
@@ -1403,7 +1399,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       stream.runState = runStateOf(run);
       stream.announceIdentity();
       if (submitted) {
-        if (!origin && !run.reviewFork) runtime.targets.acceptDraft(run.sessionId);
+        if (!origin && !run.reviewFork) runtime.targets.acceptDraft(run.sessionId, draft);
         stream.previousMessages = undefined;
         consumeSubmissionDraft();
         submission.associate(run);
@@ -1501,7 +1497,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       request.connectorId = submittedConnector.id;
       request.connectorQueryIds = [...submittedConnector.queryIds];
     }
-    if (!currentSessionId && selection) runtime.targets.submitDraft(selection);
     let draftRevision: string | undefined;
     const sentAttachments = outgoingAttachments.flatMap(item => item.attachment ? [item.attachment] : []);
     const userMsg: AiChatMessage = {
@@ -1519,6 +1514,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       editor,
       generation: attachmentGenerationRef.current,
       accountId, sessionId: currentSessionId,
+      targets: currentSessionId ? undefined : request.targetAgentIds,
       // A pre-existing marker belongs to an earlier send, even for revisionless prompts.
       settleModel: !pendingChatDraft() ? settleModel : undefined,
       inputVersion: fromComposer ? currentDraft.version : null,
@@ -1701,7 +1697,6 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       if (!valid()) return;
       if (releasedDraft?.unavailable) {
         settleSubmissionDraft(releasedDraft.unavailable.draftRevision);
-        runtime.targets.release();
         submission.clear();
         if (version === viewVersionRef.current) message.info(t('workspace.runAccess.denied'));
         return;
@@ -1711,7 +1706,10 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
         // metadata by opaque ID and only restore files still available to this draft.
         const currentDraft = getDraft();
         const restoreFiles = submission.draft?.editor !== editor;
-        if (resolve || releasedDraft) releaseSubmissionDraft(pending, releasedDraft?.targets);
+        if (pending && releasedDraft?.targets && (currentDraft.sessionId || currentDraft.revision === pending.revision)) {
+          runtime.targets.restoreReleasedDraft(pending, releasedDraft.targets);
+        }
+        if (resolve || releasedDraft) releaseSubmissionDraft();
         if (releasedDraft && restoreFiles && !attachmentsRef.current.length
           && (!pending || (pending.accountId === currentDraft.accountId && pending.sessionId === currentDraft.sessionId
             && pending.revision === currentDraft.revision && (pending.revision || (!currentDraft.value && !currentDraft.dirty))))
@@ -1750,12 +1748,11 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission }) {
       }
       const submitted = settleSubmissionDraft(receipt?.revision);
       if (runtime.deleted.has(run.sessionId)) {
-        runtime.targets.release();
         aiApi.acknowledgeChatSubmission(run.sessionId, run.runId);
         submission.clear();
         return;
       }
-      if (!run.reviewFork) runtime.targets.acceptDraft(run.sessionId, receipt);
+      if (!run.reviewFork) runtime.targets.acceptDraft(run.sessionId, receipt ?? submitted);
       if (submitted?.settleModel && matchesSubmissionTarget(submitted.sessionId, run)) {
         observeModelRun(run, submitted.settleModel);
       }

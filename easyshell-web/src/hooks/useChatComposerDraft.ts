@@ -58,12 +58,13 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (previous.sessionId === nextSession || previous.epoch !== getSessionEpoch()) return;
     const next = open(previous.epoch, previous.accountId, nextSession, previous.version + 1);
     const local = unsaved.current.get(nextSession);
-    if (associate && !previous.sessionId && previous.dirty && previous.value && !previous.transient && !local && !next.value) {
+    if (associate && nextSession && !previous.sessionId && previous.dirty && previous.value && !previous.transient && !local && !next.value) {
       // A new session was assigned while the user was typing their next message.
       // Only this handoff can move an edit; explicit navigation always selects.
       const source = persisted.current?.draft === previous ? persisted.current.revision : undefined;
       const moved = { ...next, value: previous.value, dirty: true };
       flush(moved);
+      targets.moveDraft(previous.accountId, nextSession);
       if (previous.accountId && source && persisted.current?.draft === moved) consumeChatDraft(previous.accountId, null, source);
       unsaved.current.delete(null);
       publish(moved);
@@ -71,7 +72,7 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     }
     flush(previous);
     publish(local ? { ...local, accountId: next.accountId, version: next.version } : next);
-  }, [flush, publish]);
+  }, [flush, publish, targets]);
 
   useLayoutEffect(() => {
     const previous = editor.current;
@@ -121,10 +122,11 @@ export function useChatComposerDraft(epoch: number, accountId: string | null, se
     if (!isCurrentEditor()) return;
     const value = typeof update === 'function' ? update(prior.value) : update;
     const version = prior.version + 1;
+    if (prior.sessionId === null && !(transient ?? prior.transient)) targets.editDraft(prior.accountId);
     publish({ ...prior, value, version, revision: undefined, dirty: true,
       transient: !!value && (transient ?? prior.transient) });
     return version;
-  }, [isCurrentEditor, publish]);
+  }, [isCurrentEditor, publish, targets]);
   const setInputValue = useCallback((update: SetStateAction<string>) => edit(update), [edit]);
   const setTransientInputValue = useCallback((value: string) => {
     const version = edit(value, true);

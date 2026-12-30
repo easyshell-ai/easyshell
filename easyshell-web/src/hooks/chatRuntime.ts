@@ -2,7 +2,7 @@ import { subscribeSessionEpoch } from '../api/request';
 import type { AiChatMessage } from '../types';
 import { acknowledgeChatSubmission, type SubmissionFileEdits } from '../api/ai';
 import type { ChatRunState, ProcessData } from '../pages/ai/chat/types';
-import { clearChatDrafts } from '../utils/chatDraft';
+import { clearChatDrafts, subscribeDraftReceipts } from '../utils/chatDraft';
 import { clearDeliveries, deliveryStore } from './chatDelivery';
 import type { ChatStream } from './chatStream';
 import { ChatTargetPreferences } from './chatTargetPreferences';
@@ -20,6 +20,7 @@ export interface SubmissionDraft {
   accountId: string | null;
   sessionId: string | null;
   revision?: string;
+  targets?: string[];
   settleModel?: (accepted: boolean) => void;
   inputVersion: number | null;
   connector?: { view: number; id: string };
@@ -203,4 +204,7 @@ class ChatRuntime {
 }
 
 export const chatRuntime = new ChatRuntime();
+subscribeDraftReceipts((accountId, sessionId, revision) => {
+  if (sessionId === null) chatRuntime.targets.consumeDraft(accountId, revision);
+});
 subscribeSessionEpoch(() => chatRuntime.reset());
