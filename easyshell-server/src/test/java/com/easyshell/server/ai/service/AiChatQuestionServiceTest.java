@@ -212,6 +212,22 @@ class AiChatQuestionServiceTest {
         assertThat(continuations.find(waitId)).isEqualTo(closed);
     }
 
+    @Test void configurationWithdrawalPreservesAnAlreadyExpiredQuestion() {
+        var q = configurationQuestion();
+        String waitId = publish(q, q.tx());
+        restart(q, "WAITING_INPUT");
+        var deadline = q.deadline().minusDays(2);
+        jdbc.update("UPDATE ai_chat_question SET expires_at=?", deadline);
+        jdbc.update("UPDATE ai_chat_continuation SET expires_at=?", deadline);
+        var history = service.history("chat_1", 1L, false);
+        assertThat(history).singleElement().satisfies(card -> assertThat(card.state()).isEqualTo("EXPIRED"));
+        jdbc.update("UPDATE ai_ops_plan SET enabled=FALSE");
+        continuations.expireDue();
+        assertThat(continuations.find(waitId).state()).isEqualTo("EXPIRED");
+        assertThat(service.history("chat_1", 1L, false)).isEqualTo(history);
+        assertThat(q.notices().unread(1L, null)).isZero();
+    }
+
     @Test void configurationWithdrawalFencesPublicationAndNotification() {
         var q = configurationQuestion();
         jdbc.update("UPDATE ai_ops_plan SET enabled=FALSE");

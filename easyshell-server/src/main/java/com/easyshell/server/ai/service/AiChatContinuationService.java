@@ -922,7 +922,9 @@ public class AiChatContinuationService {
             if ("WAITING_INPUT".equals(outcome) && !closeSuspendedRun(row, cancelled ? CANCELLED : "FAILED")) {
                 throw new IllegalStateException("Lost suspended snapshot");
             }
-            if (!finishLocked(row, cancelled ? CANCELLED : INTERRUPTED, question ? CANCELLED : null, true)
+            boolean expired = configuration && WAITING.equals(row.state()) && !row.expiresAt().isAfter(StorageTime.now());
+            String terminal = expired ? EXPIRED : cancelled ? CANCELLED : INTERRUPTED;
+            if (!finishLocked(row, terminal, question ? (expired ? EXPIRED : CANCELLED) : null, true)
                     || tx.isRollbackOnly()) {
                 throw new IllegalStateException("Interrupted suspension did not commit");
             }
