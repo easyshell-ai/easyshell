@@ -20,6 +20,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('shows the last verified reply model without borrowing a previous reply or a different session', async () => {
+  const reply = { id: 5, sessionId: 's', role: 'assistant' as const, content: 'Done', createdAt: '', actualModel: 'observed' };
+  const view = render(<SessionInfoPanel sessionId="s" isStreaming={false} messages={[reply]} />);
+  expect(screen.getByText('observed')).toBeTruthy();
+  view.rerender(<SessionInfoPanel sessionId="s" isStreaming={false}
+    messages={[reply, { ...reply, id: 6, actualModel: null }]} />);
+  expect(screen.queryByText('observed')).toBeNull();
+  view.rerender(<SessionInfoPanel sessionId="next" isStreaming={false} messages={[reply]} />);
+  expect(screen.queryByText('observed')).toBeNull();
+  await act(async () => {});
+});
+
 it('pauses both reads when hidden and reconciles once on returning', async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);

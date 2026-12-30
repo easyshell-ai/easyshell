@@ -28,6 +28,7 @@ import reviewHistory from '../../../i18n/reviewHistory.json';
 import toolOutcomeLabels from '../../../i18n/toolOutcome.json';
 import { matchingToolOutcome, type ToolOutcome } from './toolOutcome';
 import { formatShellStatus } from './shellStatus';
+import { formatTime } from '../../../utils/format';
 import { isShellTool, shellApprovalStatus, shellExecutionStatus } from './shellInvocations';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
@@ -289,7 +290,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
               </a>
             )}
             {approval.expiresAt && (
-              <span>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</span>
+              <span>{t('workspace.confirmationExpiry')}: <time dateTime={approval.expiresAt}>{formatTime(approval.expiresAt)}</time></span>
             )}
           </div>
           {!collector && <ApprovalScriptDetails taskId={approval.taskId} />}
@@ -626,7 +627,7 @@ export const ApprovalCard: React.FC<{
           </Tag>
         )}
         {approval.expiresAt && <span>{t('workspace.confirmationExpiry')}: <time dateTime={approval.expiresAt}>
-          {approval.expiresAt}</time></span>}
+          {formatTime(approval.expiresAt)}</time></span>}
       </div>
       <ApprovalScriptDetails taskId={approval.taskId} />
       {canAlwaysApprove && <div style={{ color: token.colorTextSecondary }}>{t('aiOps.alwaysAllowHint')}</div>}

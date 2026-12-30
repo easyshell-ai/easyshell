@@ -1158,6 +1158,7 @@
     "inputPlaceholder": "あなたの目標を記述するか、または質問で始めるか。",
     "messageInput": "メッセージ入力",
     "provider": "モデル提供者",
+    "lastReplyModel": "直近の返信で使用したモデル",
     "model": "モデル:",
     "chooseTargets": "ホストを選択",
     "returnToParent": "親族に戻る",

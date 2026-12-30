@@ -1158,6 +1158,7 @@
     "inputPlaceholder": "描述你的目標 或者先問一個問題...",
     "messageInput": "信件輸入",
     "provider": "模型提供者",
+    "lastReplyModel": "最近一次回覆使用的模型",
     "model": "型號",
     "chooseTargets": "選擇主機",
     "returnToParent": "回到父母身邊",

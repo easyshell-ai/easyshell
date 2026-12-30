@@ -1241,6 +1241,7 @@
     "inputPlaceholder": "描述你的目标，或从一个问题开始…",
     "messageInput": "消息输入",
     "provider": "模型提供商",
+    "lastReplyModel": "最近一次回复使用的模型",
     "model": "模型",
     "chooseTargets": "选择主机",
     "returnToParent": "返回父级",

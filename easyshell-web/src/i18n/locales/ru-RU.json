@@ -1158,6 +1158,7 @@
     "inputPlaceholder": "Опишите свою цель или начните с вопроса.",
     "messageInput": "Ввод сообщения",
     "provider": "Поставщик моделей",
+    "lastReplyModel": "Модель последнего ответа",
     "model": "Модель",
     "chooseTargets": "Выберите hosts",
     "returnToParent": "Вернуться к Родителю",

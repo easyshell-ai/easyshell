@@ -1158,6 +1158,7 @@
     "inputPlaceholder": "Describir su objetivo, o empezar con una pregunta...",
     "messageInput": "Entrada del mensaje",
     "provider": "Proveedor de modelo",
+    "lastReplyModel": "Modelo de la última respuesta",
     "model": "Modelo",
     "chooseTargets": "Seleccione hosts",
     "returnToParent": "Volver a padre",

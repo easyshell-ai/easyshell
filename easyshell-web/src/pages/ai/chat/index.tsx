@@ -1873,6 +1873,7 @@ const AiChat: React.FC = () => {
           {panelVisible && rightMode === 'info' && <SessionInfoPanel
             session={currentSession}
             sessionId={readableSessionId}
+            messages={transcriptMessages}
             isStreaming={!!readableSessionId && chat.isStreaming}
             compaction={chat.compaction}
           />}

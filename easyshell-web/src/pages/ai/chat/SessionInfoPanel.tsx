@@ -4,9 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { getActualUsage } from '../../../api/usage';
 import { getTurnStats } from '../../../api/turnStats';
 import { useChatRead, useChatSessionScope, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
-import type { AiChatSession, ApiResponse } from '../../../types';
+import type { AiChatMessage, AiChatSession, ApiResponse } from '../../../types';
 import type { AiChatCompaction } from './types';
-import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 
 const DAY_MS = 86_400_000;
 
@@ -65,8 +65,9 @@ function speed(value?: number | null): string {
     : `~${value < 10 ? value.toFixed(1) : Math.round(value)} tok/s`;
 }
 
-export default function SessionInfoPanel({ session: metadata, sessionId: selected, isStreaming, compaction: checkpoint }: {
+export default function SessionInfoPanel({ session: metadata, sessionId: selected, isStreaming, compaction: checkpoint, messages }: {
   session?: AiChatSession;
+  messages?: readonly AiChatMessage[];
   sessionId: string | null;
   isStreaming: boolean;
   compaction?: AiChatCompaction | null;
@@ -75,6 +76,15 @@ export default function SessionInfoPanel({ session: metadata, sessionId: selecte
   const scope = useChatSessionScope(selected);
   const { sessionId } = scope;
   const session = metadata?.id === sessionId ? metadata : undefined;
+  let model: string | undefined;
+  if (sessionId && messages) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const row = messages[i];
+      if (row.role !== 'assistant') continue;
+      if (isOwnChatMessage(row, sessionId)) model = row.actualModel?.trim();
+      break;
+    }
+  }
   const compaction = checkpoint?.sessionId === sessionId ? checkpoint : null;
   const usage = usePanelRead(scope, isStreaming ? 5000 : 15000, usageFor);
   const turn = usePanelRead(scope, isStreaming ? 4000 : 12000, getTurnStats);
@@ -99,8 +109,14 @@ export default function SessionInfoPanel({ session: metadata, sessionId: selecte
     <div className="workspace-info-block">
       <Typography.Text type="secondary">{t('workspace.currentAgent')}</Typography.Text>
       <div>{maskChatSecrets(session?.agentName || t('workspace.defaultAgent'))}</div>
-      <Typography.Text type="secondary">{t('workspace.provider')}</Typography.Text>
-      <div>{maskChatSecrets(session?.provider || 'default')}</div>
+      {model && <>
+        <Typography.Text type="secondary">{t('workspace.lastReplyModel')}</Typography.Text>
+        <bdi style={{ overflowWrap: 'anywhere' }}>{maskChatSecrets(model)}</bdi>
+      </>}
+      {session?.provider && session.provider !== 'default' && <>
+        <Typography.Text type="secondary">{t('workspace.provider')}</Typography.Text>
+        <div>{maskChatSecrets(session.provider)}</div>
+      </>}
     </div>
 
     {compaction && (

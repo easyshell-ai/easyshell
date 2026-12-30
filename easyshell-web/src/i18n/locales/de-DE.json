@@ -1158,6 +1158,7 @@
     "inputPlaceholder": "Beschreiben Sie Ihr Ziel oder stellen Sie eine Frage …",
     "messageInput": "Nachrichteneingabe",
     "provider": "Modellanbieter",
+    "lastReplyModel": "Modell der letzten Antwort",
     "model": "Modell",
     "chooseTargets": "Ausgewählte Hosts",
     "returnToParent": "Zurück zu den Eltern",

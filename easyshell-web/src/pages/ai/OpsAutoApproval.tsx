@@ -46,7 +46,7 @@ export function OpsApprovalField({ value = [], onChange, disabled, inline, compo
     {!composer && toggle}
     <ComposerSheet title={`${t('workspace.autoApprove.title')} · ${t('opsPlanForm.thisPlan')}`}
       open={open} onClose={() => setOpen(false)} compact>
-      {composer && <div className="ops-work-toolbar">{title}{toggle}</div>}
+      {composer && <div className="ops-work-toolbar"><span id={scopeId}>{t('workspace.autoApprove.toggle')}</span>{toggle}</div>}
       {fields}
     </ComposerSheet>
   </div>;

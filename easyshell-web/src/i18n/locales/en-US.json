@@ -1241,6 +1241,7 @@
     "inputPlaceholder": "Describe your goal, or start with a question…",
     "messageInput": "Message input",
     "provider": "Model provider",
+    "lastReplyModel": "Model used for the last reply",
     "model": "Model",
     "chooseTargets": "Select hosts",
     "returnToParent": "Back to parent",
