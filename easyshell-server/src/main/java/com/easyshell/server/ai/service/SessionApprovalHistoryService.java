@@ -2,12 +2,14 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.ops.AiOpsCollectorApprovals;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairService.RepairReuseBlock;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.service.DispatchConfirmationHmac;
 import com.easyshell.server.service.DispatchProvenanceCodec;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -75,7 +77,8 @@ public class SessionApprovalHistoryService {
 
     public record ApprovalView(String taskId, String name, String state, String approvalStatus,
                                String riskLevel, String createdAt, String runId, String toolCallId,
-                               Long assistantMessageId, String dispatchedTaskId, String confirmationStatus, String source) { }
+                               Long assistantMessageId, String dispatchedTaskId, String confirmationStatus, String source,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) RepairReuseBlock repairReuseBlock) { }
 
     private record Candidate(LocalDateTime created, String id, ApprovalView view) { }
 
@@ -144,6 +147,7 @@ public class SessionApprovalHistoryService {
         String source = rs.getString("task_source");
         String approval = rs.getString("approval_status");
         int status = rs.getInt("task_status");
+        RepairReuseBlock block = null;
         if (source == null || id.isBlank()) return null;
         if (rs.getString("id") == null) {
             // A detached high-risk execution cannot become a direct task if its link is lost.
@@ -155,11 +159,12 @@ public class SessionApprovalHistoryService {
                     || !actor.equals(confirmation.getSubmittedBy()) || !confirmation.getStatus().equals(approval)
                     || !matchesIntent(rs, "task_", confirmation) || !signatures.valid(confirmation)
                     || !matchesDecision(rs, confirmation, status)) return null;
+            block = RepairReuseBlock.forHistory(confirmation.getSource(), confirmation.getRiskLevel());
             if (confirmation.getDispatchedTaskId() != null) status = rs.getInt("execution_status");
         }
         return new ApprovalView(id, rs.getString("task_name"), taskState(status), approval, rs.getString("task_risk"),
                 ChatTimestamps.toOffsetIso(created), run, call, rs.getObject("assistant_message_id", Long.class),
-                rs.getString("dispatched_task_id"), rs.getString("status"), source);
+                rs.getString("dispatched_task_id"), rs.getString("status"), source, block);
     }
 
     private static boolean direct(String source, String risk) {

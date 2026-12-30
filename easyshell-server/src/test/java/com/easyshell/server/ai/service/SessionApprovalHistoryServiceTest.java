@@ -60,7 +60,7 @@ class SessionApprovalHistoryServiceTest {
         snapshot("review", SESSION);
         assertThat(service.list(SESSION, 1L)).containsExactly(new ApprovalView("review", "name-review", "SUCCESS",
                 "approved", "HIGH", ChatTimestamps.toOffsetIso(NOW), "run-review", "call-review", 77L,
-                "execution", "approved", "ai_auto"));
+                "execution", "approved", "ai_auto", null));
         verify(access).requireReadable(SESSION, 1L);
         assertThat(service.list(SESSION, 2L)).isEmpty();
         verify(access).requireReadable(SESSION, 2L);
@@ -124,7 +124,9 @@ class SessionApprovalHistoryServiceTest {
         db.update("UPDATE task SET provenance_json=? WHERE id='proof'", proof.replace("127.0.0.1", "127.0.0.2"));
         db.update("UPDATE task SET script_content='changed' WHERE id='script'");
         db.update("UPDATE dispatch_confirmation SET status='rejected' WHERE pending_task_id='status'");
-        db.update("UPDATE dispatch_confirmation SET submitted_username='changed' WHERE pending_task_id='signature'");
+        // Matching task and confirmation fields are insufficient if the repair source was not signed.
+        db.update("UPDATE task SET source='ai_ops' WHERE id='signature'");
+        db.update("UPDATE dispatch_confirmation SET source='ai_ops' WHERE pending_task_id='signature'");
         assertThat(service.list(SESSION, 1L)).extracting(ApprovalView::taskId).containsExactly("ok");
     }
 

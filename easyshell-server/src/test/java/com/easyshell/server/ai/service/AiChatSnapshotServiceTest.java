@@ -44,7 +44,7 @@ class AiChatSnapshotServiceTest {
         assertThat(snapshot.opsSession()).isEqualTo(OpsSession.INCIDENT);
         assertThat(snapshot.securityInvestigation()).isFalse();
         verify(sessions, times(2)).findActiveChildIds(eq(7L), anyList(), anySet(), any());
-        verify(executions).getPendingApprovalsForSessions(scope);
+        verify(executions).getPendingApprovalsForSessions(scope, 7L);
         verify(business).read("root");
         verifyNoInteractions(work);
     }
@@ -62,7 +62,7 @@ class AiChatSnapshotServiceTest {
 
         service.pendingApprovals("investigation", 7L);
 
-        verify(executions).getPendingApprovalsForSessions(Set.of("investigation", "child", "grandchild"));
+        verify(executions).getPendingApprovalsForSessions(Set.of("investigation", "child", "grandchild"), 7L);
     }
 
     @Test

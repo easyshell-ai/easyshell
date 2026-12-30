@@ -2,6 +2,7 @@ package com.easyshell.server.model.vo;
 
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -28,12 +29,14 @@ public class TaskDetailVO {
     private Confirmation confirmation;
 
     public record Collector(String ruleName, int intervalSeconds) {}
+    public record RepairIntent(String sessionId, String riskLevel) {}
 
     public record Confirmation(String id, String status, String dispatchedTaskId,
                                java.time.LocalDateTime expiresAt, boolean confirmable,
                                Long submittedBy,
                                List<com.easyshell.server.model.dto.TaskTargetSnapshot.Target> targets,
-                               Integer timeoutSeconds, String scriptPreview, String source, Collector collector) {
+                               Integer timeoutSeconds, String scriptPreview, String source, Collector collector,
+                               @JsonIgnore RepairIntent repairIntent) {
         public Confirmation {
             targets = targets == null ? null : List.copyOf(targets);
         }
@@ -43,7 +46,7 @@ public class TaskDetailVO {
                             List<com.easyshell.server.model.dto.TaskTargetSnapshot.Target> targets,
                             Integer timeoutSeconds, String scriptPreview) {
             this(id, status, dispatchedTaskId, expiresAt, confirmable, submittedBy, targets, timeoutSeconds,
-                    scriptPreview, null, null);
+                    scriptPreview, null, null, null);
         }
 
         public Confirmation(String id, String status, String dispatchedTaskId,

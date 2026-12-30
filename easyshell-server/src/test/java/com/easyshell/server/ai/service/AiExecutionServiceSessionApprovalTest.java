@@ -53,25 +53,26 @@ class AiExecutionServiceSessionApprovalTest {
         wrongActor.setCreatedBy(2L);
         when(query.candidates(anySet(), any())).thenReturn(List.of(wrongActor,
                 task("one", "chat_1", false), task("other", "chat_2", false), task("broken", "chat_1", true)));
-        var result = service.getPendingApprovalsForSession("chat_1");
+        var result = service.getPendingApprovalsForSession("chat_1", 1L);
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::id).containsExactly("one");
         assertThat(result.get(0).sessionId()).isEqualTo("chat_1");
         assertThat(result.get(0).riskLevel()).isEqualTo("MEDIUM");
-        assertThat(service.getPendingApprovalsForSession("missing")).isEmpty();
-        assertThat(service.getPendingApprovalsForSession(null)).isEmpty();
+        assertThat(service.getPendingApprovalsForSession("chat_1", 2L)).isEmpty();
+        assertThat(service.getPendingApprovalsForSession("missing", 1L)).isEmpty();
+        assertThat(service.getPendingApprovalsForSession(null, 1L)).isEmpty();
     }
 
     @Test void treeApprovalsMatchEverySessionInTheScope() {
         when(query.candidates(anySet(), any())).thenReturn(List.of(
                 task("root", "chat_1", false), task("child", "child_1", false), task("other", "chat_2", false)));
 
-        var result = service.getPendingApprovalsForSessions(List.of("chat_1", "child_1"));
+        var result = service.getPendingApprovalsForSessions(List.of("chat_1", "child_1"), 1L);
 
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::id)
                 .containsExactly("root", "child");
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::sessionId)
                 .containsExactly("chat_1", "child_1");
-        assertThat(service.getPendingApprovalsForSessions(List.of())).isEmpty();
+        assertThat(service.getPendingApprovalsForSessions(List.of(), 1L)).isEmpty();
         verify(taskService).confirmationSummaries(List.of("root", "child"));
         verifyNoMoreInteractions(taskService);
     }
@@ -90,7 +91,7 @@ class AiExecutionServiceSessionApprovalTest {
         var repair = task("repair", "legacy", false);
         repair.setSource("ai_ops");
         when(query.candidates(anySet(), any())).thenReturn(List.of(shell, ordinary, repair));
-        var views = service.getPendingApprovalsForSessions(List.of("ops_incident_1", "opaque", "legacy"));
+        var views = service.getPendingApprovalsForSessions(List.of("ops_incident_1", "opaque", "legacy"), 1L);
         assertThat(views).extracting(view -> view.opsSession()).containsExactly(OpsSession.INCIDENT, null, OpsSession.INCIDENT);
         assertThat(views.get(0).source()).isEqualTo("ai_auto");
         assertThat(views.get(0).eligible()).isFalse();
@@ -115,8 +116,8 @@ class AiExecutionServiceSessionApprovalTest {
                 1, DispatchProvenance.Mode.GLOBAL, 1L, DispatchSource.teamWork("other-chat", "call", "ip"),
                 "real-chat", "root", null, "snapshot", "a".repeat(64), 0, 0, null)));
         when(query.candidates(anySet(), any())).thenReturn(List.of(work));
-        assertThat(service.getPendingApprovalsForSession("other-chat")).isEmpty();
-        assertThat(service.getPendingApprovalsForSession("real-chat")).singleElement()
+        assertThat(service.getPendingApprovalsForSession("other-chat", 1L)).isEmpty();
+        assertThat(service.getPendingApprovalsForSession("real-chat", 1L)).singleElement()
                 .satisfies(view -> assertThat(view.sessionId()).isEqualTo("real-chat"));
     }
 }

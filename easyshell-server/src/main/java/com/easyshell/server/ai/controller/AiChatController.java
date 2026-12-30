@@ -308,7 +308,7 @@ public class AiChatController {
         Long userId = (Long) auth.getPrincipal();
         aiChatService.requireSessionOwner(sessionId, userId);
         return R.ok(includeDescendants ? aiChatSnapshotService.pendingApprovals(sessionId, userId)
-                : aiExecutionService.getPendingApprovalsForSession(sessionId));
+                : aiExecutionService.getPendingApprovalsForSession(sessionId, userId));
     }
 
     /** Clients that refresh personal work separately can omit the account-wide projection. */

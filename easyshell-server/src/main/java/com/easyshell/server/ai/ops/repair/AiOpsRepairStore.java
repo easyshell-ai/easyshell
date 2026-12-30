@@ -35,7 +35,13 @@ class AiOpsRepairStore {
     record Intent(String title, String cause, Execution execution, int timeout, Frozen evidence) {}
     record Attempt(long id, Binding binding, String invocation, String revision, String state, Intent intent,
                    String pendingTask, String dispatchedTask, Long authorizationId, Long assetId,
-                   String jobId, LocalDateTime receiptAt, LocalDateTime createdAt, boolean reuseEligibleAtSend) {}
+                   String jobId, LocalDateTime receiptAt, LocalDateTime createdAt, boolean reuseEligibleAtSend,
+                   Long activeIncidentId) {
+        boolean pending() {
+            return "PENDING".equals(state) && dispatchedTask == null
+                    && Long.valueOf(binding.incidentId()).equals(activeIncidentId);
+        }
+    }
     record Authorization(long id, long originId, long actorId, String agentId, long generation, String state,
                          Long assetId, boolean currentConsent) {}
     record Asset(long id, Long scriptId, Integer libraryVersion, Execution execution) {}
@@ -59,10 +65,8 @@ class AiOpsRepairStore {
                 .filter(row -> task.equals(row.pendingTask()));
     }
 
-    record ReviewRow(Attempt attempt, boolean active) {}
-
-    Map<String, ReviewRow> reviewRows(List<String> ids) {
-        var result = new java.util.HashMap<String, ReviewRow>();
+    Map<String, Attempt> reviewRows(List<String> ids) {
+        var result = new java.util.HashMap<String, Attempt>();
         for (int start = 0; start < ids.size(); start += 500) {
             var batch = ids.subList(start, Math.min(start + 500, ids.size()));
             var requested = java.util.Set.copyOf(batch);
@@ -81,14 +85,11 @@ class AiOpsRepairStore {
                 if (!requested.contains(task) || !session.equals(rs.getString("root_id"))
                         || !session.equals(rs.getString("incident_session"))
                         || !rs.getString("agent_id").equals(rs.getString("incident_host"))) return;
-                Attempt row;
                 try {
-                    row = attempt(rs, 0);
+                    result.put(task, attempt(rs, 0));
                 } catch (IllegalStateException invalid) {
-                    return;
+                    // A malformed intent cannot supply review evidence.
                 }
-                boolean active = Long.valueOf(row.binding().incidentId()).equals(rs.getObject("active_incident_id", Long.class));
-                result.put(task, new ReviewRow(row, active));
             }, batch.toArray());
         }
         return result;
@@ -130,7 +131,7 @@ class AiOpsRepairStore {
                 rs.getString("dispatched_task_id"), rs.getObject("authorization_id", Long.class),
                 rs.getObject("asset_id", Long.class), rs.getString("job_id"),
                 rs.getObject("receipt_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class),
-                rs.getBoolean("reuse_eligible_at_send"));
+                rs.getBoolean("reuse_eligible_at_send"), rs.getObject("active_incident_id", Long.class));
     }
 
     // A missing cutover must never make pre-upgrade authorizations eligible.

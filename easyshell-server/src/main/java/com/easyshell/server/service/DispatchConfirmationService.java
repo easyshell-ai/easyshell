@@ -717,10 +717,12 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
                 if (target == null || !agents.add(target.agentId())) return null;
             }
         }
+        var repair = valid && AiOpsRepairService.SOURCE.equals(c.getSource())
+                ? new TaskDetailVO.RepairIntent(provenance(c).sessionId(), c.getRiskLevel()) : null;
         return new TaskDetailVO.Confirmation(c.getId(), status, c.getDispatchedTaskId(), c.getExpiresAt(), confirmable,
                 valid ? c.getSubmittedBy() : null, signedTargets,
                 valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null,
-                valid ? c.getSource() : null, confirmable ? collector : null);
+                valid ? c.getSource() : null, confirmable ? collector : null, repair);
     }
 
     private record Prepared(String id, Object transactionMarker) implements PreparedEvidence { }

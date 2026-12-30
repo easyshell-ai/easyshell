@@ -33,6 +33,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.unavailable;
@@ -41,6 +42,7 @@ import static com.easyshell.server.ai.ops.repair.AiOpsRepairStore.*;
 @Service
 public class AiOpsRepairService {
     public static final String SOURCE = "ai_ops";
+    private static final Set<String> REUSABLE_RISKS = Set.of(RiskLevel.LOW.name(), RiskLevel.MEDIUM.name());
     private final AiOpsRepairStore store;
     private final AiOpsRepairEvidence evidence;
     private final ObjectProvider<AiOpsRepairScope> scopes;
@@ -66,6 +68,14 @@ public class AiOpsRepairService {
     }
 
     public enum Decision { ONCE, ALWAYS }
+    public enum RepairReuseBlock {
+        RISK_NOT_REUSABLE, INDEPENDENT_CAUSE_REQUIRED, SCOPE_CHANGED;
+
+        /** Only the signed submission risk can explain a historical receipt. */
+        public static RepairReuseBlock forHistory(String source, String risk) {
+            return SOURCE.equals(source) && RiskLevel.HIGH.name().equals(risk) ? RISK_NOT_REUSABLE : null;
+        }
+    }
     public record Proposal(String title, String cause, String scriptContent, Long scriptId, Long scriptVersionId,
                            Map<String, String> parameters, Integer timeoutSeconds,
                            List<Condition> before, List<Condition> after) {}
@@ -74,7 +84,7 @@ public class AiOpsRepairService {
                                     String metric, String operator, double threshold, double measured, String unit,
                                     LocalDateTime observedAt) {}
     public record ApprovalEvidence(String cause, List<ApprovalCondition> prerequisites, List<ApprovalCondition> postconditions) {}
-    public record ApprovalReview(boolean eligible, ApprovalEvidence repairEvidence) {}
+    public record ApprovalReview(boolean eligible, RepairReuseBlock repairReuseBlock, ApprovalEvidence repairEvidence) {}
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Admission propose(AiToolContext context, Binding binding, String invocation, Proposal proposal) {
@@ -180,9 +190,8 @@ public class AiOpsRepairService {
     public void decide(String pendingTaskId, long actor, Decision decision, String initialRisk) {
         var attempt = pending(pendingTaskId, actor);
         if (decision == Decision.ALWAYS) {
-            if (!eligible(attempt, initialRisk)) {
-                throw unavailable("Always allow requires independent cause evidence and a script eligible for reuse");
-            }
+            var block = reuseBlock(attempt, initialRisk);
+            if (block != null) throw BusinessException.coded(409, block.name());
             long grant = store.insert("""
                     INSERT INTO ai_ops_repair_authorization(originating_attempt_id,actor_id,agent_id,generation,state)
                     VALUES (?,?,?,?,'PENDING')
@@ -207,8 +216,8 @@ public class AiOpsRepairService {
 
     private Attempt pending(String task, long actor) {
         var attempt = store.lockPending(task).orElseThrow(() -> unavailable("Repair confirmation missing"));
-        if (attempt.binding().actorId() != actor || !"PENDING".equals(attempt.state())
-                || attempt.dispatchedTask() != null) throw unavailable("Repair confirmation unavailable");
+        if (attempt.binding().actorId() != actor) throw unavailable("Repair confirmation unavailable");
+        if (!attempt.pending()) throw BusinessException.coded(409, RepairReuseBlock.SCOPE_CHANGED.name());
         return attempt;
     }
 
@@ -220,9 +229,8 @@ public class AiOpsRepairService {
     public Map<String, ApprovalReview> reviews(Map<String, ReviewRequest> requests) {
         if (requests.isEmpty()) return Map.of();
         var result = new java.util.HashMap<String, ApprovalReview>();
-        store.reviewRows(List.copyOf(requests.keySet())).forEach((task, row) -> {
+        store.reviewRows(List.copyOf(requests.keySet())).forEach((task, attempt) -> {
             var request = requests.get(task);
-            var attempt = row.attempt();
             var binding = attempt.binding();
             if (request == null || request.actor() != binding.actorId() || !request.session().equals(binding.sessionId())
                     || !request.target().agentId().equals(binding.agentId()) || request.target().generation() != binding.generation()) return;
@@ -232,16 +240,8 @@ public class AiOpsRepairService {
             } catch (IllegalArgumentException | java.util.NoSuchElementException | NullPointerException malformed) {
                 return;
             }
-            boolean live = request.confirmable() && row.active() && "PENDING".equals(attempt.state())
-                    && attempt.dispatchedTask() == null && eligible(attempt, request.initialRisk());
-            if (live) {
-                try {
-                    checkCurrent(attempt);
-                } catch (BusinessException changed) {
-                    live = false;
-                }
-            }
-            result.put(task, new ApprovalReview(live, evidence));
+            var block = request.confirmable() ? reuseBlock(attempt, request.initialRisk()) : null;
+            result.put(task, new ApprovalReview(request.confirmable() && block == null, block, evidence));
         });
         return Map.copyOf(result);
     }
@@ -264,14 +264,24 @@ public class AiOpsRepairService {
         }).toList();
     }
 
-    private boolean eligible(Attempt attempt, String initialRisk) {
-        return ("LOW".equals(initialRisk) || "MEDIUM".equals(initialRisk))
-                && attempt.intent().evidence().hasIndependentCause()
-                && reusableRisk(risks.assessScript(attempt.intent().execution().script()).getOverallRisk());
+    private RepairReuseBlock reuseBlock(Attempt attempt, String initialRisk) {
+        if (!attempt.pending()) return RepairReuseBlock.SCOPE_CHANGED;
+        if (initialRisk == null || !REUSABLE_RISKS.contains(initialRisk)
+                || !reusableRisk(risks.assessScript(attempt.intent().execution().script()).getOverallRisk())) {
+            return RepairReuseBlock.RISK_NOT_REUSABLE;
+        }
+        if (!attempt.intent().evidence().hasIndependentCause()) return RepairReuseBlock.INDEPENDENT_CAUSE_REQUIRED;
+        try {
+            // Validate before inserting consent. Dispatch must still recheck at consumption and send.
+            checkCurrent(attempt);
+            return null;
+        } catch (BusinessException changed) {
+            return RepairReuseBlock.SCOPE_CHANGED;
+        }
     }
 
     private boolean reusableRisk(RiskLevel risk) {
-        return risk == RiskLevel.LOW || risk == RiskLevel.MEDIUM;
+        return risk != null && REUSABLE_RISKS.contains(risk.name());
     }
 
     boolean canActivate(Attempt attempt, Asset asset) {

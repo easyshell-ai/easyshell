@@ -47,14 +47,14 @@ public class AiChatSnapshotService {
         var cards = questions.snapshot(scope);
         var links = business.read(sessionId);
         return new Snapshot(
-                executions.getPendingApprovalsForSessions(scope.ids()),
+                executions.getPendingApprovalsForSessions(scope.ids(), userId),
                 cards.pending(), cards.history(),
                 includeWork ? work.list(userId) : null,
                 links.securityInvestigation(), links.opsSession(), links.findingGeneration());
     }
 
     public List<PendingApprovalVO> pendingApprovals(String sessionId, Long userId) {
-        return executions.getPendingApprovalsForSessions(sessionScope(sessionId, userId).ids());
+        return executions.getPendingApprovalsForSessions(sessionScope(sessionId, userId).ids(), userId);
     }
 
     private AiChatReadScope sessionScope(String sessionId, Long userId) {
