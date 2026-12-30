@@ -668,6 +668,30 @@ it('can read an original answer from legacy recovery while the active context is
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it.each(['direct', 'queue'])('uses the incident binding for %s follow-ups despite retired target preferences', async delivery => {
+  const { sessionId, sessionPath, reads, messages } = setupTimeline();
+  sessionStorage.setItem('easyshell-chat-target-preferences', JSON.stringify({ accountId: '1',
+    sessions: [{ sessionId, ids: ['retired-host'], persistence: 'session' }] }));
+  const run = delivery === 'queue' ? { sessionId, runId: 'ongoing', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [] } : null;
+  reads[`${sessionPath}/recovery`] = { sessionId, messages, run, opsSession: 'INCIDENT' };
+  reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
+  vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: {
+    id: 1, sessionId, message: 'inspect', state: 'PENDING', delivery: 'queue',
+  } });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+  fireEvent.change(input, { target: { value: 'inspect' } });
+  const action = run ? 'workspace.queueMessage' : 'workspace.sendMessage';
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: action })); });
+  if (run) expect(post.mock.calls[0]?.[0]).toBe('/v1/ai/chat/queue');
+  const body = run ? post.mock.calls[0][1] : send.mock.calls[0]?.[0];
+  expect(body).toMatchObject({ sessionId, message: 'inspect' });
+  expect(body).not.toHaveProperty('targetAgentIds');
+});
+
 it('serializes keyboard and button follow-ups, including while the reader reconnects', async () => {
   const failure = vi.spyOn(message, 'error').mockImplementation(vi.fn());
   const { sessionId, sessionPath, reads, messages } = setupTimeline();

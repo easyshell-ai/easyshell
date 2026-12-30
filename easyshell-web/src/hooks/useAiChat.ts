@@ -520,10 +520,17 @@ export function useAiChat(options?: {
     [pendingOutgoing, currentSessionId]);
   const [sessionEpoch, setSessionEpoch] = useState(getSessionEpoch);
   const accountId = useChatAccount(sessionEpoch);
+  const session = sessions.find(item => item.id === currentSessionId);
+  const [recoveryLinks, setRecoveryLinks] = useState<{
+    sessionId: string; epoch: number; opsSession?: AiChatSession['opsSession']; securityInvestigation?: boolean; findingGeneration?: boolean;
+  }>();
+  const recoveredLinks = recoveryLinks?.epoch === sessionEpoch && recoveryLinks.sessionId === currentSessionId
+    ? recoveryLinks : undefined;
+  const opsSession = recoveredLinks?.opsSession ?? session?.opsSession;
   const targetPreferencesLoaded = !!accountId && accountId === targetAccountId;
   const [draftWorkspace, setDraftWorkspace] = useState<{ accountId: string; id: number } | null>(null);
   const activeWorkspaceClusterId = currentSessionId
-    ? sessions.find(session => session.id === currentSessionId)?.workspaceClusterId ?? null
+    ? session?.workspaceClusterId ?? null
     : draftWorkspace?.accountId === accountId ? draftWorkspace.id : null;
   const { inputValue, inputVersion, inputRevision, getDraft, setInputValue, setTransientInputValue, selectDraft, pinDraft,
     restoreDraft, forgetDraft, isCurrentEditor } = useChatComposerDraft(sessionEpoch, accountId, currentSessionId, options?.resourceSession?.sessionId ?? null);
@@ -600,7 +607,7 @@ export function useAiChat(options?: {
   const [hoveredMsgId, setHoveredMsgId] = useState<number | null>(null);
 
   const [, refreshTargets] = useState(0);
-  const targetSelection = (targetPreferencesLoaded && targetSelections.get(currentSessionId)) || defaultTargetSelection();
+  const targetSelection = (!opsSession && targetPreferencesLoaded && targetSelections.get(currentSessionId)) || defaultTargetSelection();
   const selectedTargetIds = targetSelection.ids ?? [];
   const targetSelectionMode: 'default' | 'selected' | 'explicit-empty' = targetSelection.ids === null
     ? 'default' : targetSelection.ids.length ? 'selected' : 'explicit-empty';
@@ -924,13 +931,6 @@ export function useAiChat(options?: {
     if (sessionEpoch !== getSessionEpoch()) return;
     setReviewSessions(previous => previous.has(id) ? previous : new Set(previous).add(id));
   }, [sessionEpoch]);
-  const session = sessions.find(item => item.id === currentSessionId);
-  const [recoveryLinks, setRecoveryLinks] = useState<{
-    sessionId: string; epoch: number; opsSession?: AiChatSession['opsSession']; securityInvestigation?: boolean; findingGeneration?: boolean;
-  }>();
-  const recoveredLinks = recoveryLinks?.epoch === sessionEpoch && recoveryLinks.sessionId === currentSessionId
-    ? recoveryLinks : undefined;
-  const opsSession = recoveredLinks?.opsSession ?? session?.opsSession;
   const securityInvestigation = recoveredLinks?.securityInvestigation || session?.securityInvestigation;
   const findingGeneration = recoveredLinks?.findingGeneration || session?.findingGeneration;
   const connectorAllowed = enableTools && executionMode === 'BUILD' && !opsSession
@@ -1750,10 +1750,12 @@ export function useAiChat(options?: {
       : viewVersion !== viewVersionRef.current || currentSessionIdRef.current !== currentSessionId) return;
     if (!recovered && messages !== messagesRef.current) return;
     const resourceSession = resourceSessionRef.current;
-    const submittedSelection = targetSelections.get(currentSessionId) ?? defaultTargetSelection();
+    // Server-owned scopes must omit targets. An explicit empty list denies all hosts.
+    const submittedSelection = opsSession || resourceSession?.status === 'bound'
+      ? undefined : targetSelections.get(currentSessionId) ?? defaultTargetSelection();
     // Freeze a loaded empty workspace even if members join before admission.
-    const actualTargetIds = submittedSelection.ids ?? (activeWorkspace?.agents?.length === 0 ? [] : undefined);
-    if (!recovered && resourceSession?.status !== 'bound') {
+    const actualTargetIds = submittedSelection?.ids ?? (activeWorkspace?.agents?.length === 0 ? [] : undefined);
+    if (!recovered && submittedSelection) {
       if (workspaceIdRef.current !== activeWorkspaceClusterId
         || !validChatTargets(activeWorkspaceClusterId, activeWorkspace, actualTargetIds, catalog?.byId)) return;
     }
@@ -1866,7 +1868,7 @@ export function useAiChat(options?: {
     setPendingApprovals([]);
 
 
-    if (!recovered && resourceSession?.status !== 'bound' && !pendingTargetSubmission) {
+    if (!recovered && submittedSelection && !pendingTargetSubmission) {
       targetSelections.set(currentSessionId, submittedSelection);
       pendingTargetSubmission = { sessionId: currentSessionId, selection: submittedSelection };
     }
@@ -1887,9 +1889,7 @@ export function useAiChat(options?: {
       model: model || undefined,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       enableTools: executionMode === 'PLAN' ? true : enableTools,
-      ...(resourceSession?.status === 'bound' ? {} : {
-        targetAgentIds: actualTargetIds,
-      }),
+      ...(submittedSelection ? { targetAgentIds: actualTargetIds } : {}),
     };
 
     let streamSessionId = recovered?.sessionId || currentSessionId || '';
@@ -2672,7 +2672,7 @@ export function useAiChat(options?: {
     abortRef.current = controller;
   }, [sessionEpoch, viewVersion, loading, loadingMessages, readingHistory, runIssue, runState, stopReceipt, clearTitleRefresh, currentSessionId, activeWorkspaceClusterId, provider, model,
     reasoningEffort, settleModel, observeModelRun, clearModelRun, enableTools, executionMode, activeConnector, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream,
-    messages, setMessages, setMessagePagination, setTerminalReply, targetPreferencesLoaded, activeWorkspace, catalog,
+    messages, setMessages, setMessagePagination, setTerminalReply, targetPreferencesLoaded, opsSession, activeWorkspace, catalog,
     submissionPending, consumeSubmissionDraft, releaseSubmissionDraft, rememberReviewSession, detachStream, accountId, getDraft, isCurrentEditor, pinDraft, selectDraft, t]);
 
   useLayoutEffect(() => {

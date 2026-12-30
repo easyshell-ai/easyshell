@@ -455,7 +455,7 @@ const AiChat: React.FC = () => {
   const visibleHostIds = useMemo(() => new Set(chat.hosts.map(host => host.id)), [chat.hosts]);
   const validSelection = useMemo(() => validChatTargets(chat.activeWorkspaceClusterId, chat.activeWorkspace,
     chat.selectedTargetIds, visibleHostIds), [chat.activeWorkspaceClusterId, chat.activeWorkspace, chat.selectedTargetIds, visibleHostIds]);
-  const invalidSelection = !resourceScopeLocked && (
+  const invalidSelection = !composerScopeLocked && (
     (!routeSessionId && workspaceLocator != null && (targetParams.getAll('workspace').length !== 1
       || chat.activeWorkspaceClusterId == null || String(chat.activeWorkspaceClusterId) !== workspaceLocator))
     || (chat.activeWorkspaceClusterId != null && chat.targetsStatus !== 'ready')
@@ -1171,7 +1171,7 @@ const AiChat: React.FC = () => {
       model: chat.model || undefined,
       ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}),
       enableTools: chat.executionMode === 'PLAN' ? true : chat.enableTools,
-      ...(admission.status === 'bound' || (chat.targetSelectionMode === 'default' && workspaceCluster?.agents.length !== 0
+      ...(composerScopeLocked || (chat.targetSelectionMode === 'default' && workspaceCluster?.agents.length !== 0
         && splitDraftResources(text).selected.size)
         ? {} : { targetAgentIds: chat.selectedTargetIds }),
     };
