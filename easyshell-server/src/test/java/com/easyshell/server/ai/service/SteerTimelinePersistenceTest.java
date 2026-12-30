@@ -173,6 +173,8 @@ class SteerTimelinePersistenceTest extends MigratedH2TestSupport {
                 started.runId());
         List<AiChatMessageVO> reloadedAfterTruncation = chatService.getSessionMessages(session.getId(), activeUser.getId());
         assertThat(reloadedAfterTruncation).hasSize(4);
+        assertThat(reloadedAfterTruncation).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "mock-model", null, "mock-model");
         assertThat(reloadedAfterTruncation.get(1).getSegments()).extracting(AiChatSegmentVO::getKind)
                 .containsExactly("text", "tool", "text", "tool");
         assertThat(reloadedAfterTruncation.get(2).getContent()).isEqualTo("等下");
