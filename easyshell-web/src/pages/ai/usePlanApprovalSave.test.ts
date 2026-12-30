@@ -7,6 +7,23 @@ vi.mock('../../api/aiOps', () => ({ saveOpsApprovals: vi.fn() }));
 vi.mock('../../api/request', () => ({ getSessionEpoch: () => 1 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
+it('only restores high risk on the exact revision disabled in this view', async () => {
+  const grants: 'HIGH'[] = ['HIGH'];
+  const plan = (revision: number, levels: 'HIGH'[]) => ({ planId: 5, reload: vi.fn(),
+    settings: { version: 2, approvalRevision: revision, levels, incidentScriptLevels: levels } });
+  const view = renderHook(usePlanApprovalSave, { initialProps: plan(2, grants) });
+  view.rerender(plan(3, []));
+  expect(view.result.current.restore).toBeUndefined();
+  view.rerender(plan(4, grants));
+  vi.mocked(saveOpsApprovals).mockResolvedValueOnce({ code: 200, message: '', data: plan(5, []).settings });
+  await act(() => view.result.current.save([]));
+  view.rerender(plan(5, []));
+  expect(view.result.current.restore?.incidentScriptLevels).toEqual(['HIGH']);
+  view.rerender(plan(7, []));
+  expect(view.result.current.restore).toBeUndefined();
+  view.unmount();
+});
+
 it('keeps separate in-flight saves and does not add script permission to retained legacy risks', async () => {
   const settings = { version: 2, approvalRevision: 3, levels: ['MEDIUM', 'HIGH'] as ('MEDIUM' | 'HIGH')[], incidentScriptLevels: [] };
   const a = { planId: 1, settings, reload: vi.fn() };

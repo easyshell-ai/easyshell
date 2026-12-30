@@ -387,6 +387,21 @@ class AiOpsPipelineTest {
     }
 
     @Test
+    void scopeChangeCannotInheritAnUnseenConcurrentGrant() {
+        var plan = managedPlan();
+        var grant = new ApprovalSettings(plan.version(), List.of("HIGH"), plan.approvalRevision());
+        var current = tx.execute(s -> api.approvals(plan.id(), grant, USER).getData());
+        var change = plan("agent", List.of("b"), List.of());
+        assertPlanChanged(() -> api.update(plan.id(), change, USER, plan.version(), plan.approvalRevision()));
+        assertPlanChanged(() -> api.update(plan.id(), change, USER, plan.version(), null));
+        assertThat(api.plan(plan.id(), USER).getData().targetIds()).isEqualTo(plan.targetIds());
+        var saved = tx.execute(s -> api.update(plan.id(), change, USER, plan.version(), current.approvalRevision()).getData());
+        assertThat(saved.targetIds()).containsExactly("b");
+        assertThat(saved.approvalRevision()).isEqualTo(current.approvalRevision());
+        assertThat(saved.incidentScriptLevels()).containsExactly("HIGH");
+    }
+
+    @Test
     void fullEditsAndManualRunCheckBusinessVersionSeparatelyFromApprovalsAndWake() {
         var plan = managedPlan();
         long id = plan.id();

@@ -236,7 +236,7 @@ export function saveOpsPlan(input: OpsPlanInput, ...[id, options]:
   }
   if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('Missing plan version');
   const headers: Record<string, string> = { 'X-Plan-Version': String(options.version) };
-  if (input.autoApproveLevels != null) {
+  if (input.autoApproveLevels != null || options.approvalRevision != null) {
     const revision = options.approvalRevision;
     if (revision == null || !Number.isSafeInteger(revision) || revision < 0) throw new Error('Missing plan approval revision');
     headers['X-Approval-Revision'] = String(revision);

@@ -553,7 +553,7 @@ it('does not submit a delayed draft verification after the session changes', asy
   expect(card.onAccepted).not.toHaveBeenCalled();
 });
 
-it('sends approval revision only for an explicit level change and preserves edits after a conflict', async () => {
+it('fences edits with the opened approval revision and preserves edits after a conflict', async () => {
   const saved = vi.fn();
   http.put.mockResolvedValueOnce({ code: 409, errorCode: 'AI_OPS_PLAN_CHANGED' }).mockResolvedValueOnce(ok(plan));
   render(<MemoryRouter><OpsPlanEditor plan={{ ...plan, autoApproveLevels: ['LOW', 'MEDIUM'] }} close={vi.fn()} saved={saved} /></MemoryRouter>);
@@ -568,7 +568,7 @@ it('sends approval revision only for an explicit level change and preserves edit
   fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
   fireEvent.click(submitButton());
   await waitFor(() => expect(saved).toHaveBeenCalledWith(plan));
-  expect(http.put.mock.calls[1][2]).toEqual({ headers: { 'X-Plan-Version': '8' } });
+  expect(http.put.mock.calls[1][2]).toEqual({ headers: { 'X-Plan-Version': '8', 'X-Approval-Revision': '3' } });
   expect(http.put.mock.calls[1][1]).not.toHaveProperty('autoApproveLevels');
   expect(http.put.mock.calls[1][1].name).toBe('Name edit');
 });

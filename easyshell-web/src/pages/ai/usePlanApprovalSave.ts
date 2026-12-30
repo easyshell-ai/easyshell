@@ -17,6 +17,7 @@ export function nextScriptLevels(levels: AutoApproveLevel[], previous: AutoAppro
 export function usePlanApprovalSave(policy?: PlanPolicy) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState<ReadonlySet<number>>(() => new Set());
+  const [disabledHere, setDisabledHere] = useState<{ epoch: number; planId: number; before: OpsApprovalSettings }>();
   const pending = useRef(new Set<number>());
   const owner = useRef<PlanPolicy | undefined>(undefined);
   const id = policy?.planId;
@@ -41,6 +42,10 @@ export function usePlanApprovalSave(policy?: PlanPolicy) {
         return;
       }
       if (response.code !== 200) throw new Error();
+      if (current() && levels.length === 0 && response.data?.version === version
+          && response.data.approvalRevision === approvalRevision + 1 && response.data.levels.length === 0) {
+        setDisabledHere({ epoch, planId, before: policy.settings });
+      }
     } catch {
       if (current()) message.error(t('opsPlanForm.approvalFailed'));
     } finally {
@@ -49,5 +54,10 @@ export function usePlanApprovalSave(policy?: PlanPolicy) {
       if (current()) owner.current?.reload();
     }
   };
-  return { save, disabled: blocked || (id != null && saving.has(id)) };
+  // Only the exact off revision acknowledged in this view can restore a previous grant.
+  const restore = policy && disabledHere?.epoch === epoch && disabledHere.planId === id
+    && disabledHere.before.version === policy.settings.version
+    && disabledHere.before.approvalRevision + 1 === policy.settings.approvalRevision
+    && policy.settings.levels.length === 0 ? disabledHere.before : undefined;
+  return { save, disabled: blocked || (id != null && saving.has(id)), restore };
 }

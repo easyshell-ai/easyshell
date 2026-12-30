@@ -4,10 +4,11 @@ import { getSessionEpoch } from '../../../api/request';
 import { useOpsResource } from '../../../hooks/useOpsResource';
 import { usePlanApprovalSave } from '../usePlanApprovalSave';
 
-type Policy = ReturnType<typeof usePlanApprovalSave> & {
+type Policy = Pick<ReturnType<typeof usePlanApprovalSave>, 'save' | 'disabled'> & {
   sessionId: string;
   planId: number;
   settings: OpsApprovalSettings;
+  restore?: OpsApprovalSettings;
 };
 
 export const OpsChatPolicy = createContext<Policy | undefined>(undefined);

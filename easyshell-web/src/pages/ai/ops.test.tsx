@@ -842,7 +842,7 @@ it('keeps a lost pause editable until a retry is confirmed by reading the update
   await dialog.findByText('aiOps.saveNotFound');
   expect(dialog.queryByRole('link', { name: original.name })).toBeNull();
   expect(submit.disabled).toBe(true);
-  expect(saveOpsPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ enabled: false }), original.id, { version: 3 });
+  expect(saveOpsPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ enabled: false }), original.id, { version: 3, approvalRevision: 5 });
   fireEvent.click(dialog.getByRole('button', { name: 'common.edit' }));
   expect(submit.disabled).toBe(false);
   fireEvent.click(submit);
@@ -868,7 +868,7 @@ it('saves a name edit while setup waits without requiring a working model or ope
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'common.save' });
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
-  await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({ name: 'Name only' }), 4, { version: 3 }));
+  await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({ name: 'Name only' }), 4, { version: 3, approvalRevision: 5 }));
   expect(runOpsPlan).not.toHaveBeenCalled();
   expect(await screen.findByRole('button', { name: 'aiOps.continueSetup' })).toBeTruthy();
 });
@@ -887,7 +887,7 @@ it('switches a website plan with failed AI setup to manual from the rules withou
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.saveAndOpenRules' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     autoConfigure: false, networkTargets: ['https://example.test'], probeIds: [8],
-  }), 4, { version: 3 }));
+  }), 4, { version: 3, approvalRevision: 5 }));
   expect(runOpsPlan).not.toHaveBeenCalled();
 });
 
@@ -935,7 +935,7 @@ it('preserves a legacy cluster plan’s explicit probe binding and notification 
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith({
     name: 'API availability', objective: 'Keep the API available', targetType: 'cluster', targetIds: ['3'],
     probeIds: [8], networkProbes: [{ probeId: 8, agentId: 'host-1' }], enabled: true, notifyCompleted: true, notifyChannels: ['inapp', 'slack'],
-  }, 4, { version: 3 }));
+  }, 4, { version: 3, approvalRevision: 5 }));
 });
 
 it('links a monitor for manual network-only plans and locates a missing selection', async () => {
@@ -1061,7 +1061,7 @@ it('restores the original scope and binding without reverting the edited name', 
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     name: 'New name for the same plan', targetType: 'cluster', targetIds: ['3'],
     networkTargets: ['https://example.test'], probeIds: [8],
-  }), 4, { version: 3 }));
+  }), 4, { version: 3, approvalRevision: 5 }));
   expect(vi.mocked(saveOpsPlan).mock.calls[0][0].networkProbes).toBeUndefined();
 });
 
@@ -1214,7 +1214,7 @@ it('removes an existing explicit mapping when a plan is switched to network-only
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
   await waitFor(() => expect(saveOpsPlan).toHaveBeenCalledWith(expect.objectContaining({
     name: 'Network-only watch', targetType: null, targetIds: [], probeIds: [8], networkProbes: [],
-  }), 4, { version: 3 }));
+  }), 4, { version: 3, approvalRevision: 5 }));
 });
 
 it('filters incident totals across pages and keeps the selected plan, host and repair outcome', async () => {

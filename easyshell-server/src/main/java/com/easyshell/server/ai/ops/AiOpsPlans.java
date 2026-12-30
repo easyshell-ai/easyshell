@@ -277,6 +277,11 @@ class AiOpsPlans {
                     """, definition.name(), store.json(definition), revision, id);
             return detail(id);
         }
+        // A scope edit must not transfer a concurrent grant to a target the approver never saw.
+        if (input.autoApproveLevels() == null && (approvalRevision != null
+                ? approvalRevision != current.approvalRevision() : !approved.isEmpty())) {
+            throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+        }
         return changeScope(current, definition, revision, input.networkProbes() != null);
     }
 

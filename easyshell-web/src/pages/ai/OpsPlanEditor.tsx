@@ -529,7 +529,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
         return;
       }
       const response = await (plan && plan.version
-        ? saveOpsPlan(input, plan.id, { version: plan.version, ...(input.autoApproveLevels && { approvalRevision: plan.approvalRevision }) })
+        ? saveOpsPlan(input, plan.id, { version: plan.version, approvalRevision: plan.approvalRevision })
         : saveOpsPlan(input, undefined, { key: submissionKey, draftVersion: draft?.version })).catch(() => null);
       const rejected = response && response.code >= 400 && response.code < 500 && response.code !== 408
         && businessErrorCode(response) !== 'AI_OPS_IDEMPOTENCY_CONFLICT';

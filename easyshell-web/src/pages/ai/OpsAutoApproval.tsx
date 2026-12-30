@@ -12,21 +12,22 @@ import './ai-ops.css';
 type Props = {
   value?: AutoApproveLevel[];
   scriptLevels?: AutoApproveLevel[];
+  restore?: PlanPolicy['settings'];
   onChange?: (levels: AutoApproveLevel[], scripts?: AutoApproveLevel[]) => void;
   disabled?: boolean;
   inline?: boolean;
   composer?: boolean;
 };
 
-export function OpsApprovalField({ value = [], scriptLevels, onChange, disabled, inline, composer }: Props) {
+export function OpsApprovalField({ value = [], scriptLevels, restore, onChange, disabled, inline, composer }: Props) {
   const { t } = useTranslation();
   const scopeId = useId();
   const { isMobile } = useResponsive();
   const [open, setOpen] = useState(false);
-  const previous = useRef<{ levels: AutoApproveLevel[]; scripts?: AutoApproveLevel[] }>({ levels: ['LOW', 'MEDIUM'] });
+  const previous = useRef<AutoApproveLevel[]>(['LOW', 'MEDIUM']);
   useEffect(() => {
-    if (value.length) previous.current = { levels: value, scripts: scriptLevels ?? [] };
-  }, [value, scriptLevels]);
+    if (!inline && value.length) previous.current = value;
+  }, [value, inline]);
   const enabled = value.length > 0;
   const title = <span id={scopeId}>{t('workspace.autoApprove.title')} · {t('opsPlanForm.thisPlan')}
     {composer && enabled && ` · ${value.map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.short`)).join('/')}`}</span>;
@@ -45,8 +46,9 @@ export function OpsApprovalField({ value = [], scriptLevels, onChange, disabled,
   </div>;
   const toggle = <Switch checked={enabled} disabled={disabled} aria-label={t('workspace.autoApprove.toggle')} aria-describedby={scopeId}
     onChange={checked => {
-      if (checked) onChange?.(previous.current.levels, previous.current.scripts);
-      else onChange?.([]);
+      if (!checked) onChange?.([]);
+      else if (restore) onChange?.(restore.levels, restore.incidentScriptLevels ?? []);
+      else onChange?.(previous.current);
     }} />;
   if (inline && isMobile) return <div className="ops-approval-control">
     <Button size="small" type="text" onClick={() => setOpen(true)} aria-expanded={open} aria-haspopup="dialog"
@@ -77,7 +79,7 @@ export function OpsApprovalField({ value = [], scriptLevels, onChange, disabled,
 }
 
 export default function OpsAutoApproval(props: PlanPolicy) {
-  const { save, disabled } = usePlanApprovalSave(props);
+  const { save, disabled, restore } = usePlanApprovalSave(props);
   return <OpsApprovalField key={props.planId} inline value={props.settings.levels} scriptLevels={props.settings.incidentScriptLevels}
-    disabled={disabled} onChange={save} />;
+    disabled={disabled} onChange={save} restore={restore} />;
 }

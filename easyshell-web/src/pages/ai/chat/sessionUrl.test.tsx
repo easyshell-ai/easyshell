@@ -281,7 +281,7 @@ it('restores the previous script scope after cycling an older plan and allows ex
     sessionId, planId: 14, approvals: { version: 2, approvalRevision, levels, incidentScriptLevels: [] },
   } });
   state.opsSetup.mockResolvedValue(policy(5, ['HIGH']));
-  state.saveOpsApprovals.mockResolvedValue({ code: 200 });
+  state.saveOpsApprovals.mockResolvedValue({ code: 200, data: policy(6, []).data.approvals });
   mount(`/ai/chat?session=${sessionId}`);
   const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'workspace.autoApprove.toggle' });
   const ready = (checked: boolean) => waitFor(() => {
