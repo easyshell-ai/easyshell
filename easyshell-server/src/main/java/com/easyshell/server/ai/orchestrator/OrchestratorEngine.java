@@ -402,8 +402,7 @@ public class OrchestratorEngine {
     }
 
     enum Explanation {
-        DRAFT(BuiltinPrompt.DRAFT_RECEIPT), INQUIRY(BuiltinPrompt.INQUIRY),
-        CHANNEL(BuiltinPrompt.CHANNEL), SCRIPT(BuiltinPrompt.SCRIPT_EDITOR);
+        DRAFT(BuiltinPrompt.DRAFT_RECEIPT), CHANNEL(BuiltinPrompt.CHANNEL), SCRIPT(BuiltinPrompt.SCRIPT_EDITOR);
 
         final BuiltinPrompt instructions;
         Explanation(BuiltinPrompt instructions) { this.instructions = instructions; }
@@ -427,13 +426,12 @@ public class OrchestratorEngine {
         boolean receipt = request.isDraftReceipt();
         String provider = request.getProvider();
         String model = request.getModel();
-        boolean frozen = purpose != Explanation.CHANNEL && purpose != Explanation.SCRIPT;
-        if (frozen && (provider == null || provider.isBlank() || "default".equals(provider) || model == null || model.isBlank())) {
+        if (receipt && (provider == null || provider.isBlank() || "default".equals(provider) || model == null || model.isBlank())) {
             throw new IllegalArgumentException("Frozen model required");
         }
         var resolved = chatModelFactory.resolveModel(provider, model);
-        if (frozen && (!provider.equals(resolved.provider()) || !model.equals(resolved.model()))) {
-            throw BusinessException.coded(409, receipt ? "CHAT_DRAFT_MODEL_UNAVAILABLE" : "OPS_INQUIRY_MODEL_UNAVAILABLE");
+        if (receipt && (!provider.equals(resolved.provider()) || !model.equals(resolved.model()))) {
+            throw BusinessException.coded(409, "CHAT_DRAFT_MODEL_UNAVAILABLE");
         }
         request.useModel(resolved);
         var client = resolved.chatModel();
@@ -974,6 +972,7 @@ public class OrchestratorEngine {
         int iteration = resume == null ? 0 : resume.iteration();
         int totalToolCalls = resume == null ? 0 : resume.totalToolCalls();
         boolean primary = request.getSubAgent() == null;
+        var modelAnnounced = new AtomicBoolean();
         // Latch publication independently of effect eligibility. A later site read can also require buffering.
         boolean guarded = primary && !tools.metricOnly() && (request.isReviewOnly() || AssistantTools.guardExternalAnswer(request)
                 || AssistantTools.guardSelectedBlock(request));
@@ -1081,6 +1080,10 @@ public class OrchestratorEngine {
                         // checks below must never be mistaken for a failed provider.
                         streamFlux.doOnError(error -> providerFailed.set(!(error instanceof RecordingFailure))).doOnNext(chunk -> {
                             if (request.getRun().isCancelled()) return;
+                            if (primary && evidence != null && request.getModel() != null
+                                    && modelAnnounced.compareAndSet(false, true)) {
+                                sink.next(AgentEvent.modelUsed(request.getSessionId(), request.getModel()));
+                            }
                             accumulator.observe(chunk, chatOptions);
                             AssistantMessage output = actionableOutput(chunk);
                             if (output == null) return;

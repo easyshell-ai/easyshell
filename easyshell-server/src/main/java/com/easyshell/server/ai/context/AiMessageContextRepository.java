@@ -1,11 +1,13 @@
 package com.easyshell.server.ai.context;
 
+import com.easyshell.server.ai.config.PromptSettings;
 import com.easyshell.server.ai.model.vo.AiChatMessageVO.TaskOrigin;
 import com.easyshell.server.ai.ops.ConfigurationTask;
 import com.easyshell.server.ai.ops.OpsStartOrigin;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -49,6 +51,51 @@ public class AiMessageContextRepository {
             if (rs.getLong(1) != end - floor) return end;
             return Math.max(floor, rs.getLong(2));
         }, state.sessionId(), floor, end);
+    }
+
+    /** Only a unique answer binding and a received response establish the model. Never read prompt bodies. */
+    Map<Long, String> actualModels(String session, List<Long> ids) {
+        var models = new HashMap<Long, String>();
+        for (int offset = 0; offset < ids.size(); offset += 500) {
+            var batch = ids.subList(offset, Math.min(offset + 500, ids.size()));
+            var sql = """
+                    SELECT a.assistant_message_id,a.session_id,a.run_id,a.turn_id,t.id AS turn_key,
+                           t.session_id AS turn_session,e.session_id AS request_session,e.run_id AS request_run,
+                           e.turn_id AS request_turn,e.invocation_id,u.invocation_id AS usage_id,
+                           u.session_id AS usage_session,u.model
+                      FROM (
+                          SELECT assistant_message_id,session_id,run_id,turn_id,attempt_no,
+                                 COUNT(*) OVER (PARTITION BY assistant_message_id) AS bindings
+                            FROM ai_chat_run_attempt
+                           WHERE session_id=? AND assistant_message_id IN (%s)
+                      ) a
+                      JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=a.session_id
+                      JOIN ai_chat_request_evidence e ON e.session_id=a.session_id AND e.turn_id=a.turn_id
+                           AND e.attempt_no=a.attempt_no AND e.run_id=a.run_id AND e.actor_id=t.user_id
+                      JOIN ai_chat_actual_usage u ON u.invocation_id=e.invocation_id AND u.session_id=e.session_id
+                     WHERE a.bindings=1 AND e.response_received=TRUE AND u.outcome IN ('RUNNING','UNKNOWN','REPORTED')
+                       AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.session_id=a.session_id
+                           AND r.assistant_message_id=a.assistant_message_id AND r.run_id<>a.run_id)
+                    """.formatted(String.join(",", Collections.nCopies(batch.size(), "?")));
+            var args = new ArrayList<Object>(batch.size() + 1);
+            args.add(session);
+            args.addAll(batch);
+            jdbc.query(sql, rs -> {
+                // Database collations can accept case and accent aliases for identifiers.
+                if (!session.equals(rs.getString("session_id")) || !session.equals(rs.getString("turn_session"))
+                        || !session.equals(rs.getString("request_session")) || !session.equals(rs.getString("usage_session"))
+                        || !rs.getString("turn_id").equals(rs.getString("turn_key"))
+                        || !rs.getString("turn_id").equals(rs.getString("request_turn"))
+                        || !rs.getString("run_id").equals(rs.getString("request_run"))
+                        || !rs.getString("invocation_id").equals(rs.getString("usage_id"))) return;
+                String model = rs.getString("model");
+                models.merge(rs.getLong("assistant_message_id"), model == null ? "" : model,
+                        (previous, next) -> previous.equals(next) ? previous : "");
+            }, args.toArray());
+        }
+        models.values().removeIf(String::isBlank);
+        models.replaceAll((id, model) -> PromptSettings.safeText(model));
+        return models;
     }
 
     /** Read only on-page input references, never the current plan definition. */

@@ -33,6 +33,8 @@ public class AgentEvent {
         THINKING,
         /** Provider reasoning activity, without the model's private text. */
         MODEL_REASONING,
+        /** The resolved primary model returned its first response for this run. */
+        MODEL_USED,
         /** Tool being called */
         TOOL_CALL,
         /** Tool returned result */
@@ -180,6 +182,7 @@ public class AgentEvent {
     private Integer maxIterations;
     private Integer iterationToolCallCount;
     private Boolean reasoningActive;
+    private String actualModel;
 
     /** Parallel group number (for PARALLEL_* events) */
     private Integer parallelGroup;
@@ -210,6 +213,11 @@ public class AgentEvent {
 
     public static AgentEvent modelReasoning(boolean active) {
         return AgentEvent.builder().type(Type.MODEL_REASONING).reasoningActive(active).build();
+    }
+
+    public static AgentEvent modelUsed(String sessionId, String model) {
+        return AgentEvent.builder().type(Type.MODEL_USED).sessionId(sessionId)
+                .actualModel(com.easyshell.server.ai.config.PromptSettings.safeText(model)).build();
     }
 
     public static AgentEvent toolCall(String toolName, String toolArgs, String agent) {

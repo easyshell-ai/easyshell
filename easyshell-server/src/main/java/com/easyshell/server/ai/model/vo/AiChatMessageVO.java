@@ -16,6 +16,9 @@ public class AiChatMessageVO {
     private Long id;
     private String sessionId;
     private String role;
+    /** Resolved model of a confirmed provider response, independent of the next request's selection. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String actualModel;
     public enum TaskOrigin {
         OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT, SCAN_MANUAL, SCAN_RETRY, SCAN_TIMER, SCAN_IMMEDIATE,
         FINDING_GENERATION, DELEGATION, UNKNOWN

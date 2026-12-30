@@ -42,7 +42,6 @@ public enum BuiltinPrompt {
     INVESTIGATION_RETRY("security", "investigation-retry"),
     INSPECTION("inspection", "analysis"),
     DRAFT_RECEIPT("internal", "draft-receipt"),
-    INQUIRY("internal", "inquiry"),
     CHANNEL("internal", "channel"),
     SCRIPT_EDITOR("internal", "script-editor"),
     SKILL_DRAFT("internal", "skill-draft"),

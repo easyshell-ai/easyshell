@@ -341,9 +341,13 @@ public class AiMessageContextService {
         List<ContextMessage> visible = views.stream()
                 .filter(view -> !"system".equals(view.getRole())).toList();
         if (visible.isEmpty()) return visible;
+        var models = store.actualModels(sessionId, visible.stream()
+                .filter(view -> "assistant".equals(view.getRole()) && sessionId.equals(view.getSourceSessionId()))
+                .map(ContextMessage::getId).filter(Objects::nonNull).toList());
         List<Long> fallbackIds = new ArrayList<>();
         for (ContextMessage view : visible) {
             if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
+            view.setActualModel(models.get(view.getId()));
             var persisted = com.easyshell.server.ai.service.ChatMessageServerSegments
                     .readServerSegments(view.getProcessData());
             if (!persisted.isEmpty()) {

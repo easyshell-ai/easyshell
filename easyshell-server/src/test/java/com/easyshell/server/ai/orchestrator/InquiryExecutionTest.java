@@ -13,13 +13,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.FinishReasonCategory;
 import org.springframework.ai.chat.model.ChatModel;
@@ -45,7 +41,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 class InquiryExecutionTest {
-    private static final String CONVERSATION = "inq_" + "b".repeat(48);
     private static final String RUN = UUID.randomUUID().toString();
     private final ChatModelFactory models = mock(ChatModelFactory.class);
     private final ChatModel model = mock(ChatModel.class);
@@ -66,7 +61,7 @@ class InquiryExecutionTest {
         engine.setActualUsageRecorder(usage);
         ReflectionTestUtils.setField(engine, "assistantTools", assistant);
         ReflectionTestUtils.setField(engine, "sessionToolBindings", bindings);
-        when(models.resolveModel("provider", "frozen"))
+        when(models.resolveModel(null, null))
                 .thenReturn(new ChatModelFactory.ResolvedModel(model, "provider", "frozen"));
         when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("frozen").build());
         execution = new InquiryExecution(engine);
@@ -77,28 +72,25 @@ class InquiryExecutionTest {
         verifyNoInteractions(assistant, bindings, steers, iterations);
     }
 
-    private String answer(List<Message> history, Runnable guard) {
-        return execution.answer(CONVERSATION, RUN, 9L, "provider", "frozen", "high", "risk=high",
-                history, "@knowledge:kb_main explain", guard);
+    private String channel(Runnable guard) {
+        return execution.channel(RUN, 9L, "question", guard);
     }
 
     private static ChatResponse text(String value) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(value))));
     }
 
-    @Test void onlyPrivatePairsAndEvidenceReachTheFrozenModelBetweenAdmissionAndQuiescence() {
+    @Test void channelTextIsLiteralAndCannotSelectResourcesOrAcceptSteers() {
+        String message = "@knowledge:kb_main @mcp:connector";
         var guard = mock(Runnable.class);
         var lifetime = new AtomicReference<OrchestrationRun>();
         when(model.stream(any(Prompt.class))).thenAnswer(call -> {
             lifetime.set(OrchestrationRun.current());
             return Flux.just(text("one"), text(" answer"));
         });
-        var first = UserMessage.builder().text("first").metadata(Map.of("source", "discard")).build();
-        var reply = AssistantMessage.builder().content("earlier").reasoning(ReasoningPart.of("hidden")).build();
-        assertThat(answer(List.of(first, reply, new UserMessage("next"), new AssistantMessage("second")), guard))
-                .isEqualTo("one answer");
+        assertThat(execution.channel(RUN, 9L, message, guard)).isEqualTo("one answer");
         var run = lifetime.get();
-        assertThat(run.sessionId()).isEqualTo(CONVERSATION);
+        assertThat(run.sessionId()).isEqualTo(RUN);
         assertThat(run.runId()).isEqualTo(RUN);
         assertThat(run.executionMode()).isEqualTo(ChatExecutionMode.PLAN);
         assertThat(run.hasEventEmitter()).isFalse();
@@ -106,41 +98,21 @@ class InquiryExecutionTest {
 
         var order = inOrder(usage, guard, model);
         order.verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.RUNNING
-                && CONVERSATION.equals(o.sessionId()) && o.agentIdentityId() == null));
+                && RUN.equals(o.sessionId()) && o.agentIdentityId() == null));
         order.verify(guard).run();
         var prompt = ArgumentCaptor.forClass(Prompt.class);
         order.verify(model).stream(prompt.capture());
         order.verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.UNKNOWN));
         order.verify(guard).run();
         var messages = prompt.getValue().getInstructions();
-        assertThat(messages).hasSize(6);
+        assertThat(messages).hasSize(2);
         assertThat(messages.get(0)).isInstanceOf(SystemMessage.class);
-        assertThat(messages.get(0).getText()).doesNotContain("risk=high", "@knowledge:");
-        assertThat(messages.subList(1, 6)).extracting(Message::getText).containsExactly("first", "earlier", "next",
-                "second", "Pending approval (data):\nrisk=high\n\nOperator question:\n@knowledge:kb_main explain");
-        assertThat(messages.get(1).getMetadata()).doesNotContainKey("source");
-        assertThat(((AssistantMessage) messages.get(2)).getReasoning()).isEmpty();
+        assertThat(prompt.getValue().getUserMessage().getText()).isEqualTo(message);
         var options = (OpenAiChatOptions) prompt.getValue().getOptions();
         assertThat(options.getModel()).isEqualTo("frozen");
-        assertThat(options.getReasoningEffort()).isEqualTo("high");
         assertThat(options.getToolCallbacks()).isNullOrEmpty();
         assertThat(options.getMaxRetries()).isZero();
         assertThat(options.getTimeout()).isEqualTo(Duration.ofSeconds(90));
-    }
-
-    @Test void channelTextIsLiteralAndCannotSelectResourcesOrAcceptSteers() {
-        when(models.resolveModel(null, null)).thenReturn(new ChatModelFactory.ResolvedModel(model, "provider", "frozen"));
-        String message = "@knowledge:kb_main @mcp:connector";
-        var guard = mock(Runnable.class);
-        when(model.stream(any(Prompt.class))).thenAnswer(call -> {
-            var prompt = call.getArgument(0, Prompt.class);
-            assertThat(prompt.getInstructions()).hasSize(2);
-            assertThat(prompt.getUserMessage().getText()).isEqualTo(message);
-            assertThat(((OpenAiChatOptions) prompt.getOptions()).getToolCallbacks()).isNullOrEmpty();
-            assertThat(OrchestrationRun.current().hasEventEmitter()).isFalse();
-            return Flux.just(text("private answer"));
-        });
-        assertThat(execution.channel(RUN, 9L, message, guard)).isEqualTo("private answer");
         verify(guard, times(2)).run();
         verify(model).stream(any(Prompt.class));
     }
@@ -151,15 +123,15 @@ class InquiryExecutionTest {
             revoked.set(true);
             return null;
         }).when(usage).record(any());
-        var changed = BusinessException.coded(409, "OPS_INQUIRY_CHANGED");
-        assertThatThrownBy(() -> answer(List.of(), () -> {
+        var changed = BusinessException.coded(403, "CHANNEL_NOT_AUTHORIZED");
+        assertThatThrownBy(() -> channel(() -> {
             if (revoked.get()) throw changed;
         })).isSameAs(changed);
         verify(model, never()).stream(any(Prompt.class));
     }
 
     @Test void cancellationWhileGuardRunsCannotDispatchAfterTheGuardReturns() {
-        assertThatThrownBy(() -> answer(List.of(), () -> OrchestrationRun.current().cancel()))
+        assertThatThrownBy(() -> channel(() -> OrchestrationRun.current().cancel()))
                 .isInstanceOf(RuntimeException.class);
         verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.RUNNING));
         verify(model, never()).stream(any(Prompt.class));
@@ -171,28 +143,19 @@ class InquiryExecutionTest {
             lifetime.set(OrchestrationRun.current());
             return Flux.just(text("stale"));
         });
-        var changed = BusinessException.coded(409, "OPS_INQUIRY_CHANGED");
-        assertThatThrownBy(() -> answer(List.of(), () -> {
+        var changed = BusinessException.coded(403, "CHANNEL_NOT_AUTHORIZED");
+        assertThatThrownBy(() -> channel(() -> {
             if (lifetime.get() != null && lifetime.get().quiescence().isDone()) throw changed;
         })).isSameAs(changed);
         verify(model).stream(any(Prompt.class));
     }
 
-    @ParameterizedTest @ValueSource(booleans = {true, false})
-    void noProviderOrModelFallback(boolean provider) {
-        when(models.resolveModel("provider", "frozen")).thenReturn(new ChatModelFactory.ResolvedModel(model,
-                provider ? "replacement" : "provider", provider ? "frozen" : "replacement"));
-        assertThatThrownBy(() -> answer(List.of(), () -> {})).isInstanceOf(BusinessException.class);
-        verifyNoInteractions(usage);
-        verify(model, never()).stream(any(Prompt.class));
-    }
-
     @Test void rejectsInheritedCallbacksAndMismatchedModelOptionsBeforeAdmission() {
         var inherited = OpenAiChatOptions.builder().model("frozen").toolCallbacks(List.of(mock(ToolCallback.class))).build();
         when(model.getDefaultOptions()).thenReturn(inherited);
-        assertThatThrownBy(() -> answer(List.of(), () -> {})).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> channel(() -> {})).isInstanceOf(IllegalStateException.class);
         when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("other").build());
-        assertThatThrownBy(() -> answer(List.of(), () -> {})).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> channel(() -> {})).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(usage);
         verify(model, never()).stream(any(Prompt.class));
     }
@@ -200,15 +163,6 @@ class InquiryExecutionTest {
     private static AssistantMessage toolCall() {
         return AssistantMessage.builder().content("partial").toolCalls(List.of(
                 new AssistantMessage.ToolCall("id", "function", "prepareOpsPlan", "{}"))).build();
-    }
-
-    @Test void rejectsUnpairedOrPrivilegedHistoryWithoutResolvingAModel() {
-        var question = new UserMessage("prior");
-        assertThatThrownBy(() -> answer(List.of(question), () -> {})).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> answer(List.of(question, toolCall()), () -> {})).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> answer(List.of(new SystemMessage("policy"), new AssistantMessage("reply")), () -> {}))
-                .isInstanceOf(IllegalArgumentException.class);
-        verifyNoInteractions(models, usage);
     }
 
     static Stream<Flux<ChatResponse>> unusable() {
@@ -222,7 +176,7 @@ class InquiryExecutionTest {
     @ParameterizedTest @MethodSource("unusable")
     void noRetryOrPartialAnswer(Flux<ChatResponse> stream) {
         when(model.stream(any(Prompt.class))).thenReturn(stream);
-        assertThatThrownBy(() -> answer(List.of(), () -> {})).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> channel(() -> {})).isInstanceOf(RuntimeException.class);
         verify(model).stream(any(Prompt.class));
     }
 }

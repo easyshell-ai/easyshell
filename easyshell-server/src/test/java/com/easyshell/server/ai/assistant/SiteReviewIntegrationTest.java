@@ -627,9 +627,6 @@ class SiteReviewIntegrationTest {
         var initial = api(author, plan, null);
         String page = ops + "/incidents/page?planId=" + id;
         assertThat(api(author, page, null).at("/counts/FIRING").asInt()).isOne();
-        String inquiry = ops + "/sessions/" + REPAIR_SESSION + "/inquiries?taskId=" + task;
-        var proposal = api(author, inquiry, null);
-        assertThat(proposal.required("taskId").asText()).isEqualTo(task);
         notifications.operationsNotice(owner.getId(), REPAIR_SESSION, incident, true, "Review", SOURCE_MARKER, "review:" + task);
         assertThat(call(author, "/notifications?unreadOnly=true", null).toString()).contains(SOURCE_MARKER);
 
@@ -656,7 +653,6 @@ class SiteReviewIntegrationTest {
         assertThat(shared.toString() + detail + personal + notices).doesNotContain(SOURCE_MARKER, REPAIR_SESSION, task);
 
         request(token, "GET", source, null, 404);
-        request(token, "GET", inquiry, null, 403);
         request(token, "PUT", plan, Map.of("name", "Changed", "objective", "Observe", "targetType", "agent",
                 "targetIds", List.of("host"), "enabled", true), 403);
         request(token, "POST", plan + "/run", Map.of(), 403);
@@ -668,7 +664,6 @@ class SiteReviewIntegrationTest {
                     AND action='DISPATCH_CONFIRMATION_APPROVE' AND result='failed'
                 """, Long.class, task)).containsExactly(viewer.getId());
         assertThat(api(author, plan, null)).isEqualTo(initial);
-        assertThat(api(author, inquiry, null)).isEqualTo(proposal);
         assertThat(sideEffects()).isEqualTo(before);
     }
 

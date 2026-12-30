@@ -206,6 +206,45 @@ class AiChatMessagePaginationTest {
         assertThat(recovery.responseSource()).isEqualTo("NONE");
     }
 
+    @Test void onlyConfirmedUnambiguousModelsFollowTheirOwnAnswerAcrossPages() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,provider,message_count) VALUES('s',1,'ops','default',4)");
+        views(4);
+        jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status) VALUES('t','s',1,'COMPLETED')");
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,assistant_message_id)
+                VALUES('start','t','s',1,'SUSPENDED',2),('resume','t','s',2,'COMPLETED',4)
+                """);
+        for (String id : List.of("first", "second", "conflict")) {
+            boolean initial = id.equals("first");
+            jdbc.update("""
+                    INSERT INTO ai_chat_actual_usage(invocation_id,session_id,provider,model,started_at,outcome)
+                    VALUES(?,'s','gateway',?,NOW(),'UNKNOWN')
+                    """, id, "model-" + id);
+            jdbc.update("""
+                    INSERT INTO ai_chat_request_evidence(invocation_id,session_id,actor_id,run_id,turn_id,
+                        attempt_no,iteration_no,retry_no,snapshot_json,snapshot_sha256)
+                    VALUES(?,'s',1,?,'t',?,?,0,'{}',?)
+                    """, id, initial ? "start" : "resume", initial ? 1 : 2, id.equals("conflict") ? 2 : 1, "0".repeat(64));
+        }
+        jdbc.update("UPDATE ai_chat_request_evidence SET response_received=TRUE WHERE invocation_id='first'");
+        assertThat(service.recoverySnapshot("s", 1L, 2).messages()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, null);
+        assertThat(service.getSessionMessagesPage("s", 3L, 2, 1L).getItems()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "model-first");
+        jdbc.update("UPDATE ai_chat_request_evidence SET response_received=TRUE WHERE invocation_id='second'");
+        assertThat(service.recoverySnapshot("s", 1L, 4).messages()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "model-first", null, "model-second");
+        jdbc.update("UPDATE ai_chat_request_evidence SET response_received=TRUE WHERE invocation_id='conflict'");
+        assertThat(service.recoverySnapshot("s", 1L, 4).messages()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, "model-first", null, null);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,assistant_message_id)
+                VALUES('duplicate','t','s',3,'COMPLETED',2)
+                """);
+        assertThat(service.getSessionMessagesPage("s", 3L, 2, 1L).getItems()).extracting(AiChatMessageVO::getActualModel)
+                .containsExactly(null, null);
+    }
+
     @Test void recoverySortsBeforeTakingTheNewestPage() {
         insert(List.of(
                 view(50L, "user", "2026-01-01T00:00:03Z"),
