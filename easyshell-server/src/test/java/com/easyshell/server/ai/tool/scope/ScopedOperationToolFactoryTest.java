@@ -139,6 +139,40 @@ class ScopedOperationToolFactoryTest {
         assertNotEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
     }
 
+    @Test void incidentFollowUpCanReadAutomatedTasksAcrossRequestOriginsAndAfterApproval() {
+        var saved = new ResourceScope("resource", ResourceType.HOST, "host", 5L, 7L, "ai-ops", scope.hosts());
+        var incident = new DispatchProvenance.Incident(4, 2, 6, "first");
+        var task = readableTask("session").getTask();
+        task.setCreatedBy(7L);
+        task.setFinishedAt(java.time.LocalDateTime.now());
+        task.setProvenanceJson(new DispatchProvenanceCodec().encode(new DispatchProvenance(3,
+                DispatchProvenance.Mode.HOST_SELECTION, 7L, DispatchSource.chatSession("session", saved.sourceIp()),
+                "session", null, null, null, null, 0, 0, null, List.of(saved), incident)));
+        var followUp = incidentReader(scope, "first");
+        for (String name : List.of("getTaskDetail", "getTaskOutput", "getTaskStatus")) {
+            String result = invoke(tool(followUp, name), "{\"taskId\":\"task\"}");
+            assertTrue(result.contains("\"status\":2"));
+            assertFalse(result.contains("synthetic-password"));
+        }
+        assertTrue(factory.completedResult(followUp, "task").contains("\"status\":2"));
+        verifyNoInteractions(tasks, calls);
+
+        var replaced = new ResourceScope("different-resource", ResourceType.HOST, "host", 5L, 7L, "ip", scope.hosts());
+        for (var reader : List.of(incidentReader(replaced, "first"), incidentReader(scope, "another-run"),
+                followUp.withLinks(ChatSessionLinks.NONE))) {
+            var denied = ServerToolInvocation.capture("read", reader, "getTaskDetail",
+                    () -> tool(reader, "getTaskDetail").call("{\"taskId\":\"task\"}"));
+            assertEquals("TASK_READ_FORBIDDEN", denied.outcome().code());
+        }
+    }
+
+    private AiToolContext incidentReader(ResourceScope current, String firstRun) {
+        var origin = new OpsStartOrigin(OpsStartOrigin.Kind.INCIDENT, null, null);
+        var start = new ChatSessionLinks.Operations(4, 2L, 7, 6L, firstRun, origin);
+        return new AiToolContext(7L, current.sourceIp(), "session", new AiToolContext.Hosts(new HostSelection(List.of(current))))
+                .withLinks(new ChatSessionLinks(start, null, false));
+    }
+
     @Test void scopeChangeIsIdentifiedByTheDispatchCodeOnly() {
         when(tasks.createAndDispatch(any(), eq(7L), any(), eq(scope)))
                 .thenThrow(new BusinessException(409, DispatchProvenanceService.SCOPE_CHANGED, "Changed"))

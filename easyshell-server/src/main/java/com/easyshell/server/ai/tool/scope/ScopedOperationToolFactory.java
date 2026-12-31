@@ -237,7 +237,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 if (!saved.resourceBound() || !context.sessionId().equals(saved.sessionId())
                         || saved.source().type() != DispatchSource.Type.CHAT_SESSION
                         || !Objects.equals(ResourceScopes.incident(context), saved.incident())
-                        || !ResourceScopes.parentProofs(context.scope()).equals(saved.resourceProofs())
+                        || !matchesTaskScope(saved)
                         || !context.userId().equals(saved.actorUserId())) throw outsideTask();
                 var jobs = detail.getJobs() == null ? List.<com.easyshell.server.model.entity.Job>of() : detail.getJobs();
                 for (var job : jobs) {
@@ -246,6 +246,19 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 }
                 return detail;
             });
+        }
+
+        private boolean matchesTaskScope(DispatchProvenance saved) {
+            var current = ResourceScopes.parentProofs(context.scope());
+            if (saved.incident() == null) return current.equals(saved.resourceProofs());
+
+            // Automated and interactive turns have different audit origins. Both proofs are
+            // validated against their own request, but the incident's host binding must persist.
+            if (!(context.scope() instanceof AiToolContext.Hosts) || current.size() != 1) return false;
+            var original = saved.hostProofs().get(0);
+            var host = current.get(0);
+            return original.equals(new ResourceScope(host.resourceAgentId(), host.resourceType(), host.resourceId(),
+                    host.resourceGeneration(), host.userId(), original.sourceIp(), host.hosts(), host.membershipRevision()));
         }
 
         private String render(TaskDetailVO detail, boolean includeOutput) {
