@@ -368,6 +368,19 @@ public class AiChatService {
                 ChatLaunch.Entry.OPERATIONS).snapshot();
     }
 
+    /** Internal evidence review, never a new execution grant or a human submission. */
+    public void reviewUnverifiedRepair(long actor, long incidentId, String session, String provider, String model,
+                                       String evidence, BiConsumer<String, String> bind) {
+        var request = new AiChatRequest();
+        request.setSessionId(session);
+        request.setProvider(provider);
+        request.setModel(model);
+        request.setEnableTools(false);
+        request.setExecutionMode(ChatExecutionMode.PLAN);
+        request.setMessage(evidence);
+        startRun(request, actor, "ai-ops", fixedSession(bind), new ChatLaunch.RepairReview(incidentId));
+    }
+
     public AiChatRuns.Snapshot startInvestigationRun(AiChatRequest request, ChatLaunch.Investigation start, String sourceIp,
                                                     BiConsumer<String, String> bindBeforeExecution) {
         if (!start.sessionId().equals(request.getSessionId()) || request.isSiteSubmission()
@@ -564,7 +577,9 @@ public class AiChatService {
                 sessionRepository.saveAndFlush(newSession(prepared.sessionId(), userId,
                         prepared.lifetime().getProvider(), null, review == null ? null : review.ref()));
             }
-            if (!isolated() && bind != null) bind.run();
+            // Automatic reviews must check the idle session under the incident lock before creating their turn.
+            boolean bindFirst = !isolated() || launch instanceof ChatLaunch.RepairReview;
+            if (bindFirst && bind != null) bind.run();
             var scan = investigation == null ? null : sessionAccess.requireInvestigationRun(
                     investigation.scanId(), prepared.sessionId(), runId, userId);
             if (investigation != null || generation || chatTurns != null) {
@@ -572,7 +587,7 @@ public class AiChatService {
                 if (investigation != null) sessionAccess.bindInvestigationTurn(investigation, scan, started.id());
                 publish = () -> chatTurns.publish(started);
             }
-            if (isolated() && bind != null) bind.run();
+            if (!bindFirst && bind != null) bind.run();
             if (generation) bindGeneration(prepared, runId);
         }
 
@@ -751,6 +766,17 @@ public class AiChatService {
         boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
         var orchRequest = new OrchestratorRequest();
+        if (launch instanceof ChatLaunch.RepairReview review) {
+            var sid = request.getSessionId();
+            AiChatSession existing = null;
+            if (sid != null) {
+                sessionMutationLease.reserveUntilFinalized(sid, registered.finalized);
+                existing = sessionAccess.requireRunnable(sid, userId);
+                incidentReviews.requireBinding(existing, userId, review.ref());
+            }
+            return prepareReview(request, sensitiveDataFilter.filter(request.getMessage()),
+                    new IncidentReviews.Admission(existing, review.ref(), true, null), userId, sourceIp, orchRequest, registered);
+        }
         if (launch instanceof ChatLaunch.DraftReceipt receipt) {
             return prepareDraftReceipt(receipt, orchRequest, registered);
         }
@@ -1013,7 +1039,7 @@ public class AiChatService {
         turn.setUserMessage(filtered);
         turn.setExecutionMode(ChatExecutionMode.PLAN);
         turn.setEnableTools(!Boolean.FALSE.equals(request.getEnableTools()));
-        turn.setSiteInteractive(true);
+        turn.setSiteInteractive(request.isSiteSubmission());
         // Keep the handoff binding for revalidation, but do not add a second source to a selected draft.
         if (!selection.referenceSelected()) turn.setIncidentRef(incident.ref());
         turn.setViewerZone(request.getViewerZone());

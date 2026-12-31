@@ -20,6 +20,9 @@ class ChatBusinessProjection {
             SELECT s.id, o.session_id AS started,
                    EXISTS (SELECT 1 FROM host_security_script_generation g WHERE g.session_id=s.id) AS generation,
                    (o.incident_id IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM ai_ops_follow_up f JOIN ai_ops_incident i ON i.id=f.incident_id
+                       WHERE f.session_id=s.id AND f.state='ADMITTED' AND i.actor_id=s.user_id
+                         AND s.review_incident_ref=CONCAT('ops:',i.id)) OR EXISTS (
                        SELECT 1 FROM ai_ops_incident i WHERE i.session_id=s.id)) AS incident,
                    (EXISTS (SELECT 1 FROM host_security_scan h WHERE h.ai_session_id=s.id)
                     OR EXISTS (SELECT 1 FROM host_security_scan h WHERE h.active_session_id=s.id)

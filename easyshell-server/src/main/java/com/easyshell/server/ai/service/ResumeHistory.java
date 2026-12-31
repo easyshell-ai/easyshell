@@ -37,7 +37,7 @@ record ResumeHistory(List<AiChatMessage> active, AiChatService.HistoryScope scop
         if (!sourceMatches || scan != null && (scan.actorId() != row.userId() || payload.selectedMcpId() != null
                 || payload.selectedKnowledgeBaseId() != null)) throw unavailable();
         boolean generation = links.generation() != null;
-        boolean review = first.kind == ChatInputs.Kind.REVIEW;
+        boolean review = first.kind == ChatInputs.Kind.REVIEW || first.kind == ChatInputs.Kind.OPS_FOLLOW_UP;
         // An implicit follow-up in the original investigation loads its conversation at admission.
         // Detached reviews and explicit read-only reviews must not inherit that history.
         var saved = payload.turnState();

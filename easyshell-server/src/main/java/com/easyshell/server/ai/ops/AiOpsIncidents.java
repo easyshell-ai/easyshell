@@ -86,8 +86,14 @@ class AiOpsIncidents {
                   AND c.id IN (?,?)
                 """, String.class, row.actorId(), row.planId(), row.sessionId(), row.previousSessionId());
         var incidents = List.of(row);
+        var progress = store.incidentProgress(row.actorId(), row.planId(), row.id())
+                .orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND"));
+        var summary = progress.summary();
+        if (summary.sessionId() != null && !available.contains(summary.sessionId())) {
+            available.add(summary.sessionId());
+        }
         return row.view(store.incidentStarts(incidents).get(id), groups.evidence(incidents).getOrDefault(id, List.of()),
-                null, available);
+                summary.repairStatus(), available, progress);
     }
 
     private List<Incident> views(List<IncidentListRow> rows) {
@@ -97,7 +103,7 @@ class AiOpsIncidents {
         return rows.stream().map(row -> {
             var incident = row.incident();
             return incident.view(starts.get(incident.id()), related.getOrDefault(incident.id(), List.of()),
-                    row.repairStatus(), null);
+                    row.repairStatus(), null, null);
         }).toList();
     }
 
@@ -218,6 +224,10 @@ class AiOpsIncidents {
                     latest_json=?,incident_id=? WHERE plan_id=? AND probe_id=?
                 """, binding.version(), evidence.probeVersion(), evidence.runId(), evidence.observedAt(),
                 store.json(evidence), incidentId, planId, evidence.probeId());
+        if (wake && open && incident.probeId() == evidence.probeId() && incident.agentId() != null
+                && Objects.equals(incidentId, incident.id()) && breach(evidence)) {
+            AiOpsFollowUps.offer(store, incident, evidence);
+        }
     }
 
     private Long advanceIndependent(Binding binding, Signal state, IncidentRow incident, Evidence evidence, boolean wake,

@@ -15,7 +15,7 @@ final class ChatInputs {
     enum Kind {
         CHAT, REVIEW, DELEGATION, REPORT, FINDING_GENERATION,
         SCAN_MANUAL, SCAN_RETRY, SCAN_TIMER, SCAN_IMMEDIATE,
-        OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT,
+        OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT, OPS_FOLLOW_UP,
         ASK, SKILL_APPROVAL, MCP_APPROVAL, MCP_AUTO, APPROVAL, APPROVAL_AUTO, APPROVAL_EXPIRY, DRAFT_RECEIPT
     }
 
@@ -36,6 +36,7 @@ final class ChatInputs {
             return new Origin(Kind.FINDING_GENERATION, actor, Long.toString(generation.ref().findingId()));
         }
         if (launch instanceof ChatLaunch.Investigation scan) return investigation(scan);
+        if (launch instanceof ChatLaunch.RepairReview review) return new Origin(Kind.OPS_FOLLOW_UP, null, review.ref());
         if (launch == ChatLaunch.Entry.OPERATIONS) {
             var start = links.operations();
             var trigger = start.origin();

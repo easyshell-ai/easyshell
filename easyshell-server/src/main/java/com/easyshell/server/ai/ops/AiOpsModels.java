@@ -108,7 +108,8 @@ public final class AiOpsModels {
     }
     public record IncidentSummary(long id, long planId, String sessionId, LocalDateTime startedAt, String status,
                                   String investigationStatus, String repairStatus, LocalDateTime verificationDeadline,
-                                  LocalDateTime observedAt, double value, String unit, String comparator, double threshold) {}
+                                   LocalDateTime observedAt, double value, String unit, String comparator, double threshold,
+                                   String followUpStatus, boolean sessionDeleted) {}
     public record IncidentPolicy(String sessionId, long planId, ApprovalSettings approvals, IncidentSummary incident,
                                  boolean planDeleted) {}
 
@@ -217,7 +218,7 @@ public final class AiOpsModels {
                            LocalDateTime updatedAt, LocalDateTime recoveredAt, List<RelatedEvidence> relatedEvidence,
                            String repairStatus, Long subscriptionId, Long subscriptionVersion, Long bindingRevision,
                            Long triggerId, Long triggerVersion, Long triggerEpisode, Long wakeVersion,
-                           List<String> availableSessionIds) {
+                           List<String> availableSessionIds, IncidentSummary progress) {
         public Incident(long id, long planId, Long ruleId, long probeId, String status, String target,
                         String hostId, String agentId, Long generation, String observationAgentId,
                         Long observationGeneration, String sessionId, String previousSessionId, Start start,
@@ -226,7 +227,7 @@ public final class AiOpsModels {
                         String repairStatus) {
             this(id, planId, ruleId, probeId, status, target, hostId, agentId, generation, observationAgentId,
                     observationGeneration, sessionId, previousSessionId, start, trigger, latest, recovery, trend,
-                    startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus, null, null, null, null, null, null, null, null);
+                    startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus, null, null, null, null, null, null, null, null, null);
         }
     }
 }

@@ -75,6 +75,13 @@ class AiOpsPlans {
 
     @Transactional(readOnly = true)
     public IncidentPolicy incidentPolicy(String sessionId, long actor) {
+        var review = store.followUpIncident(sessionId, actor).flatMap(store::incident).orElse(null);
+        if (review != null) {
+            var plan = store.plan(review.planId(), false);
+            if (plan.actorId() != actor) throw new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND");
+            return new IncidentPolicy(sessionId, plan.id(), null,
+                    store.incidentSummary(actor, plan.id(), review.id()), plan.deleted());
+        }
         var start = store.start(sessionId).filter(s -> s.sessionId().equals(sessionId) && s.actorId() == actor
                 && s.incidentId() != null && s.origin().validFor(actor, s.incidentId()))
                 .orElseThrow(() -> new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND"));

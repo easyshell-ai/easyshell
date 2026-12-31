@@ -133,6 +133,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
     @Autowired MonitorTriggerCommands monitorTriggers;
     @Autowired com.easyshell.server.ai.capability.SessionToolBindings bindings;
     @Autowired AiOpsAutoApproval opsAutoApproval;
+    @Autowired com.easyshell.server.ai.service.AiChatService chat;
+    @Autowired AiOpsFollowUps followUps;
     @Autowired AiOpsRules opsRules;
     @Autowired SessionMutationLease sessionMutationLease;
     @Autowired com.easyshell.server.service.DispatchConfirmationService confirmations;
@@ -1533,6 +1535,143 @@ class AiOpsNetworkLifecycleIntegrationTest {
             agent.abort();
             fixture.stop(0);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,RESUME", "true,RESUME", "false,RECOVER", "false,PAUSE", "false,STALE", "false,RESTORE"})
+    void aFreshBreachAfterFailedVerificationAdmitsOneReadOnlyReviewEvenAfterDeletion(boolean deleted, String action) throws Exception {
+        String token = createActorToken();
+        String host = "ops-agent-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var status = new AtomicInteger(200);
+        var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        fixture.createContext("/health", exchange -> {
+            try (exchange) { exchange.sendResponseHeaders(status.get(), -1); }
+        });
+        fixture.start();
+        try {
+            long probe = probe(token, "http://127.0.0.1:" + fixture.getAddress().getPort() + "/health", 500);
+            sample(token, probe, status, 200);
+            var model = mock(ChatModel.class);
+            var done = ModelReply.completed(new AssistantMessage("Review recorded."));
+            var prompts = new ConcurrentLinkedQueue<Prompt>();
+            when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("diagnosis").build());
+            when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+                prompts.add(call.getArgument(0));
+                return Flux.just(done);
+            });
+            when(model.call(any(Prompt.class))).thenReturn(done);
+            when(models.getChatModel(any())).thenReturn(model);
+            when(models.getChatModel(any(), any())).thenReturn(model);
+            when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "diagnosis"));
+            when(models.getContextWindowSize(any())).thenReturn(32_000);
+            var plan = request(token, OPS + "/plans", Map.of("name", "Review", "objective", "Review the service",
+                    "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(probe),
+                    "networkProbes", List.of(Map.of("probeId", probe, "agentId", host)), "enabled", true));
+            long id = plan.required("id").asLong();
+            long actor = plan.required("actorId").asLong();
+            sample(token, probe, status, 503);
+            await().atMost(TIMEOUT).until(() -> "COMPLETED".equals(opsPlans.detail(id).latestIncident().investigationStatus()));
+            var initial = opsPlans.detail(id).latestIncident();
+            var session = initial.sessionId();
+            await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(session));
+            prompts.clear();
+            jdbc.update("""
+                    INSERT INTO ai_ops_repair_attempt(incident_id,invocation_id,plan_id,session_id,actor_id,agent_id,
+                        generation,scope_revision,state,intent_json,before_json,created_at,receipt_at,checked_at)
+                    SELECT i.id,?,i.plan_id,i.session_id,i.actor_id,i.agent_id,i.generation,
+                        CONCAT(s.plan_version,':',i.binding_version,':',i.probe_version,':',s.plan_version,':',s.run_id),
+                        'NOT_VERIFIED','{}','[]',NOW(),TIMESTAMPADD(MINUTE,-31,NOW()),NOW()
+                    FROM ai_ops_incident i JOIN ai_ops_start s ON s.incident_id=i.id WHERE i.id=?
+                    """, UUID.randomUUID().toString(), initial.id());
+            if (deleted) {
+                chat.deleteSession(session, actor);
+                jdbc.update("UPDATE ai_ops_start SET status='INTERRUPTED' WHERE incident_id=?", initial.id());
+            }
+            if ("RESTORE".equals(action)) {
+                var update = new com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest();
+                update.setArchived(true);
+                chat.updateSession(session, update, actor, "test");
+                sample(token, probe, status, 502);
+                followUps.sweep();
+                await().atMost(TIMEOUT).untilAsserted(() ->
+                        assertThat(opsPlans.detail(id).latestIncident().followUpStatus()).isEqualTo("CANCELLED"));
+                update.setArchived(false);
+                chat.updateSession(session, update, actor, "test");
+            }
+            followUps.sweep();
+            assertThat(prompts).isEmpty();
+            var blocker = UUID.randomUUID().toString();
+            if (!deleted) {
+                jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status) VALUES(?,?,?,'WAITING_APPROVAL')",
+                        blocker, session, actor);
+            }
+            sample(token, probe, status, 504);
+            if (!deleted) {
+                for (String state : List.of("WAITING_APPROVAL", "WAITING_QUESTION", "RUNNING")) {
+                    jdbc.update("UPDATE ai_chat_turn SET status=? WHERE id=?", state, blocker);
+                    dueNow(initial.id());
+                    followUps.sweep();
+                    assertThat(opsPlans.detail(id).latestIncident().followUpStatus()).isEqualTo("PENDING");
+                    assertThat(prompts).isEmpty();
+                }
+                switch (action) {
+                    case "RECOVER" -> sample(token, probe, status, 200);
+                    case "PAUSE" -> monitorTriggers.wake(actor, id, opsPlans.detail(id).wakeVersion(), false);
+                    case "STALE" -> jdbc.update("UPDATE ai_ops_repair_attempt SET scope_revision='stale' WHERE incident_id=?", initial.id());
+                    default -> sample(token, probe, status, 507);
+                }
+                jdbc.update("DELETE FROM ai_chat_turn WHERE id=?", blocker);
+                dueNow(initial.id());
+                CompletableFuture.allOf(CompletableFuture.runAsync(followUps::sweep),
+                        CompletableFuture.runAsync(followUps::sweep)).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                if (!List.of("RESUME", "RESTORE").contains(action)) {
+                    await().atMost(TIMEOUT).untilAsserted(() ->
+                            assertThat(opsPlans.detail(id).latestIncident().followUpStatus()).isEqualTo("CANCELLED"));
+                    assertThat(prompts).isEmpty();
+                    return;
+                }
+            }
+            await().atMost(TIMEOUT).untilAsserted(() ->
+                    assertThat(opsPlans.detail(id).latestIncident().followUpStatus()).isEqualTo("COMPLETED"));
+            var reviewed = opsPlans.detail(id).latestIncident();
+            assertThat(reviewed.id()).isEqualTo(initial.id());
+            assertThat(reviewed.repairStatus()).isEqualTo("NOT_VERIFIED");
+            assertThat(reviewed.value()).isEqualTo(deleted ? 504 : 507);
+            var detail = request(token, OPS + "/incidents/" + initial.id(), null);
+            assertThat(detail.at("/latest/value").asDouble()).isEqualTo(reviewed.value());
+            assertThat(detail.at("/progress/sessionId").asText()).isEqualTo(reviewed.sessionId());
+            assertThat(reviewed.sessionId()).isNotNull();
+            assertThat(reviewed.sessionId().equals(session)).isEqualTo(!deleted);
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_chat_input WHERE session_id=? AND input_kind='OPS_FOLLOW_UP'
+                        AND source_ref=? AND requested_by IS NULL
+                    """, Integer.class, reviewed.sessionId(), "ops:" + initial.id())).isOne();
+            var path = OPS + "/sessions/" + reviewed.sessionId() + "/plan-approval";
+            var policy = request(token, path, null);
+            assertThat(policy.at("/incident/id").asLong()).isEqualTo(initial.id());
+            assertThat(policy.hasNonNull("approvals")).isEqualTo(!deleted);
+            assertThat(send(createActorToken(), path, null).statusCode()).isEqualTo(404);
+            assertThat(prompts).hasSize(1);
+            var review = prompts.element();
+            assertThat(review.getUserMessage().getText()).contains("NOT_VERIFIED", "504");
+            if (!deleted) assertThat(review.getUserMessage().getText()).contains("507");
+            if (review.getOptions() instanceof ToolCallingChatOptions tools) assertThat(tools.getToolCallbacks()).isEmpty();
+            var messages = request(token, "/api/v1/ai/chat/sessions/" + reviewed.sessionId() + "/messages", null);
+            assertThat(messages.findValuesAsText("taskOrigin")).containsOnlyOnce("OPS_FOLLOW_UP");
+            await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(reviewed.sessionId()));
+            chat.deleteSession(reviewed.sessionId(), actor);
+            sample(token, probe, status, 505);
+            followUps.sweep();
+            assertThat(opsPlans.detail(id).latestIncident().sessionId()).isNull();
+            assertThat(prompts).hasSize(1);
+        } finally {
+            fixture.stop(0);
+        }
+    }
+
+    private void dueNow(long incident) {
+        jdbc.update("UPDATE ai_ops_follow_up SET due_at=TIMESTAMPADD(SECOND,-1,NOW()) WHERE incident_id=?", incident);
     }
 
     @Test

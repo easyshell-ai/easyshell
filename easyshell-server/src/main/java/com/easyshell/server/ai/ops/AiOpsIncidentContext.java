@@ -156,10 +156,14 @@ public class AiOpsIncidentContext {
             }
         }, row.planId(), row.agentId(), row.generation(), row.planId(), row.agentId(), row.generation());
         if (!Objects.equals(versions.get(row.probeId()), row.trigger().probeVersion())) return Optional.empty();
-        String revision = plan.version() + ":" + row.bindingVersion() + ":" + row.trigger().probeVersion()
-                + ":" + start.planVersion() + ":" + start.runId();
+        String revision = repairRevision(plan, row, start);
         return Optional.of(new Scope(start.incidentProof(), revision, row.startedAt(), row.probeId(), row.trigger().metric(),
                 versions, targets.currentClusters(plan.definition(), row.agentId())));
+    }
+
+    static String repairRevision(PlanRow plan, IncidentRow row, AiOpsStore.StartRow start) {
+        return plan.version() + ":" + row.bindingVersion() + ":" + row.trigger().probeVersion()
+                + ":" + start.planVersion() + ":" + start.runId();
     }
 
     boolean current(PlanRow plan, IncidentRow row, boolean requireFiring) {

@@ -73,7 +73,7 @@ public class AiOpsRepairResults {
     private Retest advance(long id) {
         var attempt = store.attempt(id, true).orElse(null);
         if (attempt == null || !List.of("DISPATCHED", "UNKNOWN", "VERIFYING").contains(attempt.state())) return null;
-        recordCheck(id);
+        var checkedAt = recordCheck(id);
         var receipts = store.receipts(attempt);
         if (receipts.size() != 1) {
             finish(attempt, AiOpsRepairOutcome.State.UNKNOWN, null);
@@ -101,7 +101,7 @@ public class AiOpsRepairResults {
             return null;
         }
         if (samples.isEmpty()) {
-            if (verificationDeadline(receiptAt).isBefore(LocalDateTime.now())) {
+            if (verificationDeadline(receiptAt).isBefore(checkedAt)) {
                 finish(attempt, AiOpsRepairOutcome.State.NOT_VERIFIED, receipt);
                 return null;
             }
@@ -134,8 +134,10 @@ public class AiOpsRepairResults {
     private record RetestProbe(long id, long version) {}
     private record Retest(LocalDateTime receiptAt, List<RetestProbe> probes) {}
 
-    private void recordCheck(long id) {
-        store.jdbc.update("UPDATE ai_ops_repair_attempt SET checked_at=CURRENT_TIMESTAMP(6) WHERE id=?", id);
+    private LocalDateTime recordCheck(long id) {
+        var checked = store.jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", LocalDateTime.class);
+        store.jdbc.update("UPDATE ai_ops_repair_attempt SET checked_at=? WHERE id=?", checked, id);
+        return checked;
     }
 
     private Asset saveAsset(Attempt attempt) {

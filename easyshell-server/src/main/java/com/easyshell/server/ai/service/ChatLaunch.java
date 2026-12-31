@@ -11,6 +11,10 @@ import java.util.Objects;
 public sealed interface ChatLaunch {
     enum Entry implements ChatLaunch { ORDINARY, OPERATIONS }
 
+    record RepairReview(long incidentId) implements ChatLaunch {
+        public String ref() { return "ops:" + incidentId; }
+    }
+
     record DraftReceipt(String draftId, long actor, String session, String provider, String model,
                         Long eventId, String kind) implements ChatLaunch {
         String reference() { return eventId == null ? draftId : draftId + ":" + eventId; }

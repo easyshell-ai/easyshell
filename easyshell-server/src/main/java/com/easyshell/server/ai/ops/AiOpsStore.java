@@ -105,12 +105,13 @@ class AiOpsStore {
         }
 
         Incident view(Start start, List<RelatedEvidence> relatedEvidence, String repairStatus,
-                      List<String> availableSessionIds) {
+                      List<String> availableSessionIds, Progress progress) {
             return new Incident(id, planId, ruleId, probeId, status, target, agentId, agentId, generation,
                     observationAgentId, observationGeneration, sessionId, previousSessionId, start, trigger,
-                    latest, recovery, trend, startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus,
+                    progress == null ? latest : progress.sample(), recovery, trend, startedAt, updatedAt, recoveredAt,
+                    relatedEvidence, repairStatus,
                     subscriptionId, subscriptionVersion, bindingRevision, triggerId, triggerVersion, triggerEpisode, wakeVersion,
-                    availableSessionIds);
+                    availableSessionIds, progress == null ? null : progress.summary());
         }
     }
 
@@ -672,24 +673,42 @@ class AiOpsStore {
     private static final String INCIDENT_FIELDS = """
                 i.id AS incident_id,i.plan_id AS incident_plan,i.status AS incident_status,i.started_at,i.subscription_id,
                 COALESCE(signal_state.latest_json,i.latest_json) AS latest_json,
-                c.id AS chat_id,s.status AS investigation_status,a.state AS repair_status,a.receipt_at
+                COALESCE(c.id,review.id) AS chat_id,s.status AS investigation_status,a.state AS repair_status,a.receipt_at,
+                CASE WHEN f.state='ADMITTED' THEN COALESCE(ft.status,'UNKNOWN') ELSE f.state END AS follow_up_status,
+                (s.run_id<>'' AND c.id IS NULL AND review.id IS NULL) AS session_deleted
                 """;
     private static final String INCIDENT_JOINS = """
                 LEFT JOIN ai_ops_start s ON s.incident_id=i.id AND s.session_id=i.session_id
                     AND s.plan_id=i.plan_id AND s.actor_id=i.actor_id
                 LEFT JOIN ai_chat_session c ON c.id=s.session_id AND c.user_id=s.actor_id AND s.run_id<>''
+                """ + LATEST_REPAIR + """
+                LEFT JOIN ai_ops_follow_up f ON f.incident_id=i.id AND f.attempt_id=a.id
+                LEFT JOIN ai_chat_run_attempt fa ON fa.run_id=f.run_id AND fa.session_id=f.session_id AND fa.attempt_no=1
+                LEFT JOIN ai_chat_turn ft ON ft.id=fa.turn_id AND ft.session_id=f.session_id AND ft.user_id=i.actor_id
+                LEFT JOIN ai_chat_session review ON review.id=ft.session_id AND review.user_id=i.actor_id
+                    AND review.review_incident_ref=CONCAT('ops:',i.id) AND review.parent_session_id IS NULL
                 LEFT JOIN ai_ops_signal_state signal_state ON i.status='FIRING' AND i.subscription_id IS NULL
                     AND signal_state.plan_id=i.plan_id AND signal_state.probe_id=i.probe_id AND signal_state.incident_id=i.id
-                """ + LATEST_REPAIR;
+                """;
 
     IncidentSummary incidentSummary(long actor, long planId, long incidentId) {
+        return incidentProgress(actor, planId, incidentId).map(Progress::summary).orElse(null);
+    }
+
+    record Progress(IncidentSummary summary, Evidence sample) {}
+
+    Optional<Progress> incidentProgress(long actor, long planId, long incidentId) {
         return optional("SELECT " + INCIDENT_FIELDS + " FROM ai_ops_incident i " + INCIDENT_JOINS
-                + " WHERE i.actor_id=? AND i.plan_id=? AND i.id=?", (rs, n) -> incidentSummary(rs),
-                actor, planId, incidentId).orElse(null);
+                + " WHERE i.actor_id=? AND i.plan_id=? AND i.id=?", (rs, n) -> progress(rs), actor, planId, incidentId);
     }
 
     /** A reserved or deleted transcript is not a usable chat link. Keep its incident and repair visible. */
     private IncidentSummary incidentSummary(ResultSet rs) throws SQLException {
+        var result = progress(rs);
+        return result == null ? null : result.summary();
+    }
+
+    private Progress progress(ResultSet rs) throws SQLException {
         var id = rs.getObject("incident_id", Long.class);
         if (id == null) return null;
         var sample = read(rs.getString("latest_json"), Evidence.class);
@@ -700,10 +719,21 @@ class AiOpsStore {
         }
         var repair = rs.getString("repair_status");
         var receipt = time(rs, "receipt_at");
-        return new IncidentSummary(id, planId, rs.getString("chat_id"), time(rs, "started_at"),
+        var summary = new IncidentSummary(id, planId, rs.getString("chat_id"), time(rs, "started_at"),
                 status, rs.getString("investigation_status"), repair,
                 "VERIFYING".equals(repair) && receipt != null ? AiOpsRepairResults.verificationDeadline(receipt) : null,
-                sample.observedAt(), sample.value(), sample.unit(), sample.comparator(), sample.threshold());
+                sample.observedAt(), sample.value(), sample.unit(), sample.comparator(), sample.threshold(),
+                rs.getString("follow_up_status"), rs.getBoolean("session_deleted"));
+        return new Progress(summary, sample);
+    }
+
+    Optional<Long> followUpIncident(String session, long actor) {
+        return optional("""
+                SELECT i.id FROM ai_ops_follow_up f JOIN ai_ops_incident i ON i.id=f.incident_id
+                JOIN ai_chat_session c ON c.id=f.session_id AND c.user_id=i.actor_id
+                WHERE f.session_id=? AND i.actor_id=? AND f.state='ADMITTED'
+                  AND c.review_incident_ref=CONCAT('ops:',i.id) AND c.parent_session_id IS NULL
+                """, (rs, n) -> rs.getLong(1), session, actor);
     }
 
     private static String incidentScope(Long viewer, Long planId, String hostId, String repairStatus, List<Object> args) {

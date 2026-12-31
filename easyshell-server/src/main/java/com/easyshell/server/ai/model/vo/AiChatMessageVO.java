@@ -20,7 +20,7 @@ public class AiChatMessageVO {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String actualModel;
     public enum TaskOrigin {
-        OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT, SCAN_MANUAL, SCAN_RETRY, SCAN_TIMER, SCAN_IMMEDIATE,
+        OPS_CONFIGURE, OPS_MANUAL, OPS_INCIDENT, OPS_FOLLOW_UP, SCAN_MANUAL, SCAN_RETRY, SCAN_TIMER, SCAN_IMMEDIATE,
         FINDING_GENERATION, DELEGATION, UNKNOWN
     }
     @JsonInclude(JsonInclude.Include.NON_NULL)

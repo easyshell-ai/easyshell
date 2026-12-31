@@ -96,6 +96,7 @@ public final class FinalSchemaContract {
             Map.entry(DRAFT_EVENT, Set.of("id", "draft_id", "event_key", "kind", "state", "created_at", "next_attempt_at", "run_id")),
             Map.entry("ai_ops_plan_submission", Set.of("actor_id", "key_digest", "request_digest", "plan_id", "created_at",
                     "submitted_version", "configuration_session_id", "receipt_digest")),
+            Map.entry("ai_ops_follow_up", Set.of("incident_id", "attempt_id", "sample_run_id", "sample_json", "session_id", "run_id", "state", "due_at")),
             Map.entry("ai_ops_start", Set.of("session_id", "start_order", "plan_id", "plan_version", "incident_id", "actor_id",
                     "run_id", "status", "error", "claim_token", "lease_until", "created_at",
                     "trigger_kind", "requested_by", "wake_version")),
@@ -465,7 +466,7 @@ public final class FinalSchemaContract {
                        character_maximum_length, datetime_precision
                 FROM information_schema.columns WHERE table_schema=SCHEMA() AND (
                     LOWER(table_name) IN ('ai_chat_draft_receipt','ai_chat_draft_event','ai_notification_delivery',
-                        'ai_notification_channel','ai_ops_inquiry_request','ai_chat_request_evidence')
+                        'ai_notification_channel','ai_ops_inquiry_request','ai_chat_request_evidence','ai_ops_follow_up')
                     OR (LOWER(table_name)='job_send_attempt' AND LOWER(column_name)='result_coverage')
                     OR (LOWER(table_name)='ai_inspect_report'
                         AND LOWER(column_name) IN ('inspection_verdict','notification_receipts','analysis_deadline','output_coverage'))
@@ -483,7 +484,9 @@ public final class FinalSchemaContract {
                 long size = rows.getLong(6);
                 boolean varchar = "varchar".equals(type) || "character varying".equals(type);
                 boolean inquiry = INQUIRY_REQUEST.equals(rows.getString(1));
+                boolean followUp = "ai_ops_follow_up".equals(rows.getString(1));
                 boolean nullable = switch (name) {
+                    case "session_id" -> followUp;
                     case "receipt_json" -> NOTIFICATION_CHANNEL.equals(rows.getString(1));
                     case "run_id" -> !inquiry && !REQUEST_EVIDENCE.equals(rows.getString(1));
                     case "active_binding", "reply_id", "review_incident_ref" -> true;
@@ -506,14 +509,15 @@ public final class FinalSchemaContract {
                             "binding_digest", "active_binding", "snapshot_sha256" ->
                             ("char".equals(type) || "character".equals(type)) && size == 64 && value == null;
                     case "output_coverage", "result_coverage" -> varchar && size == 16 && value == null;
-                    case "inspection_verdict" -> ("text".equals(type) || varchar && size >= 65_535) && value == null;
+                    case "inspection_verdict", "sample_json" -> ("text".equals(type) || varchar && size >= 65_535) && value == null;
                     case "receipt_json", "notification_receipts", "snapshot_json" ->
                             ("mediumtext".equals(type) || varchar && size >= 16_777_215) && value == null;
-                    case "id", "actor_id", "assistant_message_id", "draft_version", "business_id", "reply_id" ->
+                    case "id", "actor_id", "assistant_message_id", "draft_version", "business_id", "reply_id",
+                         "incident_id", "attempt_id", "sample_run_id" ->
                             "bigint".equals(type) && value == null;
                     case "state" -> varchar && size == 16
-                            && (inquiry ? value == null : "PENDING".equals(value) || "'PENDING'".equals(value));
-                    case "created_at", "next_attempt_at", "watch_at", "cancelled_at", "analysis_deadline", "deadline" ->
+                            && (inquiry || followUp ? value == null : "PENDING".equals(value) || "'PENDING'".equals(value));
+                    case "created_at", "next_attempt_at", "watch_at", "cancelled_at", "analysis_deadline", "deadline", "due_at" ->
                             ("datetime".equals(type) || "timestamp".equals(type)) && rows.getInt(7) == 6
                                     && (nullable || inquiry ? value == null : "CURRENT_TIMESTAMP(6)".equalsIgnoreCase(value));
                     default -> false;
@@ -568,6 +572,12 @@ public final class FinalSchemaContract {
         checkDraftReceipt(c, failures);
         BusinessDraftOrdinalMigration.verify(c, failures);
         StructuredOutcomesMigration.verify(c, failures);
+        checkPrimaryKey(c, failures, "ai_ops_follow_up", "incident_id");
+        checkIndex(c, failures, "ai_ops_follow_up", "idx_ops_follow_up_due", "state", "due_at", "incident_id");
+        checkIndex(c, failures, "ai_ops_follow_up", "idx_ops_follow_up_session", "session_id");
+        if (!hasUniqueIndex(c, "ai_ops_follow_up", List.of("run_id"))) {
+            failures.add("MISSING_UNIQUE_SLOT:ai_ops_follow_up.run_id");
+        }
         checkRequestEvidence(c, failures);
         checkBusinessColumns(c, failures);
         checkSendGuards(c, failures);
