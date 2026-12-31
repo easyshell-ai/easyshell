@@ -1539,8 +1539,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,RESUME", "true,RESUME", "true,DELETE_RACE", "false,RECOVER", "false,PAUSE",
-            "false,STALE", "false,RESTORE", "false,FAILED"})
+    @CsvSource({"false,RESUME", "true,RESUME", "true,DELETE_RACE", "true,DELETE_ASK", "true,CANCELLED",
+            "false,RECOVER", "false,PAUSE", "false,STALE", "false,RESTORE", "false,FAILED"})
     void aFreshBreachAfterFailedVerificationAdmitsOneReadOnlyReviewEvenAfterDeletion(boolean deleted, String action) throws Exception {
         String token = createActorToken();
         String host = "ops-agent-" + UUID.randomUUID().toString().substring(0, 8);
@@ -1553,13 +1553,23 @@ class AiOpsNetworkLifecycleIntegrationTest {
         fixture.start();
         try {
             long probe = probe(token, "http://127.0.0.1:" + fixture.getAddress().getPort() + "/health", 500);
+            // Manual runs do not consume the probe's first scheduled slot. Only explicit samples may cross verification.
+            jdbc.update("UPDATE monitor_probe SET next_run_at=TIMESTAMPADD(DAY,1,NOW()) WHERE id=?", probe);
             sample(token, probe, status, 200);
             var model = mock(ChatModel.class);
             var done = ModelReply.completed(new AssistantMessage("Review recorded."));
             var prompts = new ConcurrentLinkedQueue<Prompt>();
+            boolean deletingAsk = "DELETE_ASK".equals(action);
+            var ask = new java.util.concurrent.atomic.AtomicBoolean(deletingAsk);
             when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("diagnosis").build());
             when(model.stream(any(Prompt.class))).thenAnswer(call -> {
-                prompts.add(call.getArgument(0));
+                Prompt prompt = call.getArgument(0);
+                prompts.add(prompt);
+                if (prompt.getOptions() instanceof ToolCallingChatOptions tools && tools.getToolCallbacks().stream()
+                        .anyMatch(tool -> "readOpsIncident".equals(tool.getToolDefinition().name())) && ask.getAndSet(false)) {
+                    return Flux.just(toolCall("incident-ask", "askUser",
+                            Map.of("question", "Which service?", "options", List.of("API", "Web"))));
+                }
                 return Flux.just(done);
             });
             when(model.call(any(Prompt.class))).thenReturn(done);
@@ -1573,7 +1583,12 @@ class AiOpsNetworkLifecycleIntegrationTest {
             long id = plan.required("id").asLong();
             long actor = plan.required("actorId").asLong();
             sample(token, probe, status, 503);
-            await().atMost(TIMEOUT).until(() -> "COMPLETED".equals(opsPlans.detail(id).latestIncident().investigationStatus()));
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                var latest = opsPlans.detail(id).latestIncident();
+                assertThat(latest).isNotNull();
+                assertThat(latest.investigationStatus()).as("ask pending in model: %s", ask.get())
+                        .isEqualTo(deletingAsk ? "WAITING" : "COMPLETED");
+            });
             var initial = opsPlans.detail(id).latestIncident();
             var session = initial.sessionId();
             await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(session));
@@ -1586,7 +1601,13 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         'NOT_VERIFIED','{}','[]',NOW(),TIMESTAMPADD(MINUTE,-31,NOW()),NOW()
                     FROM ai_ops_incident i JOIN ai_ops_start s ON s.incident_id=i.id WHERE i.id=?
                     """, UUID.randomUUID().toString(), initial.id());
-            if ("DELETE_RACE".equals(action)) {
+            if (deletingAsk) {
+                var pending = request(token, "/api/v1/ai/chat/questions?sessionId=" + session, null).required(0);
+                var delete = authenticatedRequest(token, "/api/v1/ai/chat/sessions/" + session
+                        + "?cancelIncidentAskRunId=" + pending.required("runId").asText()).DELETE().build();
+                assertThat(http.send(delete, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+                await().atMost(TIMEOUT).until(() -> "CANCELLED".equals(opsPlans.detail(id).latestIncident().investigationStatus()));
+            } else if ("DELETE_RACE".equals(action)) {
                 var delete = new java.util.concurrent.atomic.AtomicBoolean(true);
                 doAnswer(call -> {
                     if (delete.getAndSet(false)) chat.deleteSession(session, actor);
@@ -1594,7 +1615,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 }).when(incidentContext).canStart(any(), argThat(row -> row != null && row.id() == initial.id()));
             } else if (deleted) {
                 chat.deleteSession(session, actor);
-                jdbc.update("UPDATE ai_ops_start SET status='INTERRUPTED' WHERE incident_id=?", initial.id());
+                jdbc.update("UPDATE ai_ops_start SET status=? WHERE incident_id=?",
+                        "CANCELLED".equals(action) ? "CANCELLED" : "INTERRUPTED", initial.id());
             }
             if ("FAILED".equals(action)) jdbc.update("UPDATE ai_ops_start SET status='FAILED' WHERE incident_id=?", initial.id());
             if ("RESTORE".equals(action)) {
@@ -1616,6 +1638,13 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         blocker, session, actor);
             }
             sample(token, probe, status, 504);
+            if (deleted) followUps.sweep();
+            if ("CANCELLED".equals(action)) {
+                await().atMost(TIMEOUT).untilAsserted(() ->
+                        assertThat(opsPlans.detail(id).latestIncident().followUpStatus()).isEqualTo("CANCELLED"));
+                assertThat(prompts).isEmpty();
+                return;
+            }
             if (!deleted) {
                 for (String state : List.of("WAITING_APPROVAL", "WAITING_QUESTION", "RUNNING")) {
                     jdbc.update("UPDATE ai_chat_turn SET status=? WHERE id=?", state, blocker);

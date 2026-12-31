@@ -73,7 +73,14 @@ class AiOpsFollowUps {
                   AND a.plan_id=i.plan_id AND a.session_id=i.session_id AND a.agent_id=i.agent_id AND a.generation=i.generation
                 LEFT JOIN ai_chat_session c ON c.id=i.session_id
                 WHERE f.incident_id=? AND f.state='PENDING' AND i.status='FIRING' AND i.subscription_id IS NULL
-                  AND a.state='NOT_VERIFIED' AND s.status IN ('RUNNING','WAITING','COMPLETED','INTERRUPTED','FAILED','UNKNOWN')
+                  AND a.state='NOT_VERIFIED'
+                  AND (s.status IN ('RUNNING','WAITING','COMPLETED','INTERRUPTED','FAILED','UNKNOWN')
+                       OR (s.status='CANCELLED' AND c.id IS NULL AND EXISTS (
+                           SELECT 1 FROM ai_chat_run_attempt origin
+                           JOIN ai_chat_turn t ON t.id=origin.turn_id AND t.session_id=origin.session_id
+                           WHERE origin.run_id=s.run_id AND origin.session_id=s.session_id AND origin.attempt_no=1
+                             AND t.user_id=s.actor_id AND t.status='CANCELLED' AND t.last_error='SESSION_DELETED'
+                             AND t.finished_at IS NOT NULL AND t.active_run_id IS NULL)))
                   AND (c.id IS NULL OR (c.user_id=i.actor_id AND c.archived_at IS NULL AND c.parent_session_id IS NULL))
                   AND NOT EXISTS (SELECT 1 FROM ai_ops_repair_attempt n WHERE n.incident_id=i.id AND n.id>a.id)
                 """, (rs, n) -> new Candidate(id, rs.getLong("plan_id"), rs.getLong("id"), store.read(rs.getString("sample_json"), Evidence.class),
