@@ -69,6 +69,11 @@ public class AiOpsNotifications {
     /** Called while the originating incident transition is being persisted. */
     @Transactional
     public void queue(Notice notice) {
+        Kind kind = Kind.of(notice.event());
+        // A projection may predate deletion. Serialize actionable outbox writes with the transcript writer.
+        if (kind.actionRequired() && jdbc.queryForList("""
+                SELECT id FROM ai_chat_session WHERE id=? AND user_id=? FOR UPDATE
+                """, String.class, notice.sessionId(), notice.actorId()).isEmpty()) return;
         var destinations = new LinkedHashSet<String>();
         destinations.add(IN_APP);
         notice.channels().stream().map(ChannelMessageRouter::normalizeChannelKey)
@@ -76,7 +81,6 @@ public class AiOpsNotifications {
                 .forEach(destinations::add);
         String title = bound(secrets.filter(Objects.toString(notice.title(), "")), 200);
         String body = bound(secrets.filter(Objects.toString(notice.body(), "")), 500);
-        Kind kind = Kind.of(notice.event());
         String metadata = notice.event().encode("AI_OPS", secrets);
         for (String channel : destinations) {
             try {

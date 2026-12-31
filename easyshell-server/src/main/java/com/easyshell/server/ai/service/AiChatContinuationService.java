@@ -23,6 +23,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -733,12 +735,54 @@ public class AiChatContinuationService {
                         OR EXISTS (SELECT 1 FROM ai_chat_question WHERE session_id=? AND state='PENDING' AND expires_at>?)
                     """, Integer.class, sessionId, sessionId, StorageTime.now()).isEmpty()) throw waitConflict();
         } else {
-            wait = lockOrdinaryQuestion(sessionId, actor, cancel);
+            wait = lockQuestionForCancellation(sessionId, actor, cancel, null);
         }
         return new LockedMessage(wait, chatTurns.lockMessageTurn(sessionId, actor, wait));
     }
 
-    private MessageWait lockOrdinaryQuestion(String sessionId, Long actor, CancelQuestion cancel) {
+    /** The writer holds the root lock. Deleting the transcript must never answer a question or resume a tool. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelIncidentAskForDeletion(String sessionId, Long actor, String runId) {
+        if (runId == null || runId.isBlank()) throw waitConflict();
+        lockSession(sessionId);
+        if (sessionAccess != null) sessionAccess.requireOrdinaryTurn(sessionId);
+        var questions = jdbc.query("""
+                SELECT q.id,q.request_version FROM ai_chat_question q
+                JOIN ai_chat_session c ON c.id=q.session_id AND c.user_id=q.requested_by
+                JOIN ai_ops_start s ON s.session_id=c.id AND s.actor_id=c.user_id
+                JOIN ai_chat_run_attempt origin ON origin.run_id=s.run_id AND origin.session_id=s.session_id
+                    AND origin.attempt_no=1
+                JOIN ai_chat_turn original_turn ON original_turn.id=origin.turn_id AND original_turn.session_id=c.id
+                    AND original_turn.user_id=c.user_id
+                JOIN ai_ops_incident i ON i.id=s.incident_id AND i.plan_id=s.plan_id
+                    AND i.session_id=s.session_id AND i.actor_id=s.actor_id
+                WHERE q.session_id=? AND q.run_id=? AND q.requested_by=? AND q.state='PENDING'
+                    AND q.request_type='ASK' AND s.trigger_kind='INCIDENT' AND s.run_id<>''
+                    AND c.parent_session_id IS NULL AND c.archived_at IS NULL AND c.resource_agent_id IS NULL
+                    AND c.review_incident_ref IS NULL
+                """, (rs, n) -> new CancelQuestion(rs.getString(1), rs.getLong(2)), sessionId, runId, actor);
+        if (questions.size() != 1) throw waitConflict();
+        var cancel = questions.get(0);
+        var wait = lockQuestionForCancellation(sessionId, actor, cancel, runId);
+        var turn = chatTurns.lockMessageTurn(sessionId, actor, wait);
+        cancelQuestion(sessionId, actor, cancel, wait);
+        var closed = chatTurns.cancelMessageWait(turn, "SESSION_DELETED");
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                // Listeners persist their projections; the writer's transaction has already committed.
+                try {
+                    transaction.executeWithoutResult(tx -> {
+                        resolveQuestion(wait.id(), wait.ref());
+                        chatTurns.publish(closed);
+                    });
+                } catch (RuntimeException failure) {
+                    log.warn("Incident deletion projection deferred for turn {}", closed.id(), failure);
+                }
+            }
+        });
+    }
+
+    private MessageWait lockQuestionForCancellation(String sessionId, Long actor, CancelQuestion cancel, String deletionRun) {
         if (actor == null || actor <= 0 || cancel.version() < 1 || cancel.id() == null) throw waitConflict();
         // Publication holds the session lock. Pin the original run before waiting on the question
         // in the same order as an answer, without locking an unrelated approval.
@@ -752,7 +796,9 @@ public class AiChatContinuationService {
         String origin = questions.get(0);
         if (origin == null || origin.isBlank()) throw waitConflict();
         var snapshot = lockOrigin(sessionId, origin);
-        if (snapshot != Origin.SUSPENDED && snapshot != Origin.LEGACY) throw waitConflict();
+        if (deletionRun != null) {
+            if (!deletionRun.equals(origin) || snapshot != Origin.SUSPENDED) throw waitConflict();
+        } else if (snapshot != Origin.SUSPENDED && snapshot != Origin.LEGACY) throw waitConflict();
 
         var locked = jdbc.query("""
                 SELECT id,session_id,run_id,request_type,state,expires_at FROM ai_chat_question
@@ -769,7 +815,7 @@ public class AiChatContinuationService {
         if (locked.size() != 1) throw waitConflict();
         var expiresAt = locked.get(0);
         // Read business links in both directions without reversing the business -> session lock order.
-        if (!jdbc.queryForList("""
+        if (deletionRun == null && !jdbc.queryForList("""
                 SELECT q.session_id FROM ai_chat_question q WHERE q.id=? AND q.session_id=?
                     AND q.requested_by=? AND q.run_id=? AND
                 """ + ChatAskSuspensions.REPLACEABLE_ASK_SCOPE, String.class, cancel.id(), sessionId, actor, origin)
@@ -807,10 +853,20 @@ public class AiChatContinuationService {
         var locked = lockMessage(sessionId, actor, cancel);
         if (bind != null) bind.run();
         var wait = locked.question();
-        if (wait != null) {
-            if (wait.hasSnapshot() && !closeSuspendedRun(sessionId, wait.runId(), CANCELLED)) throw waitConflict();
-            var now = StorageTime.now();
-            if (jdbc.update("""
+        if (wait != null) cancelQuestion(sessionId, actor, cancel, wait);
+        var closed = wait == null ? null : chatTurns.cancelMessageWait(locked.turn(), "SUPERSEDED_BY_USER_MESSAGE");
+        var started = chatTurns.registerMessage(sessionId, actor, runId, authorizationDigest, runtimeDigest);
+        return () -> {
+            if (wait != null) resolveQuestion(wait.id(), wait.ref());
+            chatTurns.publish(closed);
+            chatTurns.publish(started);
+        };
+    }
+
+    private void cancelQuestion(String sessionId, Long actor, CancelQuestion cancel, MessageWait wait) {
+        if (wait.hasSnapshot() && !closeSuspendedRun(sessionId, wait.runId(), CANCELLED)) throw waitConflict();
+        var now = StorageTime.now();
+        if (jdbc.update("""
                     UPDATE ai_chat_question SET state='CANCELLED',resolved_at=?,resolved_by=?
                     WHERE id=? AND session_id=? AND run_id=? AND requested_by=? AND request_type='ASK'
                         AND state='PENDING' AND request_version=? AND expires_at>? AND answer_json IS NULL
@@ -819,16 +875,8 @@ public class AiChatContinuationService {
                     UPDATE ai_chat_continuation SET state='CANCELLED',payload_json=NULL,resolved_at=?,version=version+1
                     WHERE id=? AND state='WAITING' AND version=? AND successor_run_id IS NULL AND expires_at>?
                     """, now, wait.id(), wait.version(), now) != 1) throw waitConflict();
-            ChatInputs.decision(jdbc, sessionId, actor, wait.runId(), wait.id(),
-                    new ChatInputs.Origin(ChatInputs.Kind.ASK, actor, wait.ref()), CANCELLED);
-        }
-        var closed = wait == null ? null : chatTurns.cancelMessageWait(locked.turn());
-        var started = chatTurns.registerMessage(sessionId, actor, runId, authorizationDigest, runtimeDigest);
-        return () -> {
-            if (wait != null) resolveQuestion(wait.id(), wait.ref());
-            chatTurns.publish(closed);
-            chatTurns.publish(started);
-        };
+        ChatInputs.decision(jdbc, sessionId, actor, wait.runId(), wait.id(),
+                new ChatInputs.Origin(ChatInputs.Kind.ASK, actor, wait.ref()), CANCELLED);
     }
 
     /** Interrupt obsolete waits, interrupted origins and uncommitted claims, never committed successors. */

@@ -3,6 +3,7 @@ package com.easyshell.server.ai.ops;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.query.ListQuery;
 import com.easyshell.server.ai.service.ChatSessionLinks;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairResults;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -155,7 +156,7 @@ class AiOpsStore {
     }
 
     record PlanSummary(PlanRow plan, long firing, Start configuration, boolean configurationCurrent,
-                       Long submittedVersion) {}
+                       Long submittedVersion, IncidentSummary latestIncident) {}
 
     // Resumes keep the original turn. Never follow a later user message in the same session.
     private static final String START_RUN = """
@@ -184,11 +185,18 @@ class AiOpsStore {
                 """;
 
     List<PlanSummary> plans(long actor) {
-        return jdbc.query(CURRENT_SUMMARY + " AND p.actor_id=? ORDER BY p.id DESC", this::summary, actor);
+        return jdbc.query(CURRENT_SUMMARY + " AND p.actor_id=? ORDER BY p.id DESC", (rs, n) -> summary(rs, n, null), actor);
     }
 
     Optional<PlanSummary> planSummary(long id) {
-        return optional(CURRENT_SUMMARY + " AND p.id=?", this::summary, id);
+        return optional("SELECT base.*, " + INCIDENT_FIELDS + " FROM (" + CURRENT_SUMMARY + """
+                AND p.id=?) base
+                LEFT JOIN ai_ops_incident i ON i.id=(
+                    SELECT recent.id FROM ai_ops_incident recent
+                    WHERE recent.actor_id=base.actor_id AND recent.plan_id=base.id
+                    ORDER BY recent.started_at DESC,recent.id DESC LIMIT 1
+                )
+                """ + INCIDENT_JOINS, (rs, n) -> summary(rs, n, incidentSummary(rs)), id);
     }
 
     Optional<PlanSummary> receipt(long actor, String keyDigest) {
@@ -196,10 +204,10 @@ class AiOpsStore {
                 AND s.session_id=u.configuration_session_id AND s.plan_version=u.submitted_version
                 AND s.trigger_kind='AUTO_CONFIGURE' AND s.requested_by=u.actor_id
                 WHERE p.deleted=FALSE AND u.actor_id=? AND u.key_digest=?
-                """, this::summary, actor, keyDigest);
+                """, (rs, n) -> summary(rs, n, null), actor, keyDigest);
     }
 
-    private PlanSummary summary(ResultSet rs, int n) throws SQLException {
+    private PlanSummary summary(ResultSet rs, int n, IncidentSummary latestIncident) throws SQLException {
         var plan = plan(rs, n);
         String session = rs.getString("setup_session");
         Start setup = session == null ? null : new Start(session, rs.getString("setup_run"),
@@ -207,7 +215,7 @@ class AiOpsStore {
         boolean current = session != null && plan.enabled() && plan.version() == rs.getLong("setup_version")
                 && OpsStartOrigin.read(rs, "setup_wake_version").configurationAllowed(plan);
         return new PlanSummary(plan, rs.getLong("firing_count"), setup, current,
-                rs.getObject("submitted_version", Long.class));
+                rs.getObject("submitted_version", Long.class), latestIncident);
     }
 
     private PlanRow plan(ResultSet rs, int n) throws SQLException {
@@ -657,8 +665,46 @@ class AiOpsStore {
     private static final String LATEST_REPAIR = """
                 LEFT JOIN ai_ops_repair_attempt a ON a.id=(
                     SELECT MAX(attempt.id) FROM ai_ops_repair_attempt attempt WHERE attempt.incident_id=i.id
+                        AND attempt.actor_id=i.actor_id AND attempt.plan_id=i.plan_id AND attempt.session_id=i.session_id
                 )
                 """;
+
+    private static final String INCIDENT_FIELDS = """
+                i.id AS incident_id,i.plan_id AS incident_plan,i.status AS incident_status,i.started_at,i.subscription_id,
+                COALESCE(signal_state.latest_json,i.latest_json) AS latest_json,
+                c.id AS chat_id,s.status AS investigation_status,a.state AS repair_status,a.receipt_at
+                """;
+    private static final String INCIDENT_JOINS = """
+                LEFT JOIN ai_ops_start s ON s.incident_id=i.id AND s.session_id=i.session_id
+                    AND s.plan_id=i.plan_id AND s.actor_id=i.actor_id
+                LEFT JOIN ai_chat_session c ON c.id=s.session_id AND c.user_id=s.actor_id AND s.run_id<>''
+                LEFT JOIN ai_ops_signal_state signal_state ON i.status='FIRING' AND i.subscription_id IS NULL
+                    AND signal_state.plan_id=i.plan_id AND signal_state.probe_id=i.probe_id AND signal_state.incident_id=i.id
+                """ + LATEST_REPAIR;
+
+    IncidentSummary incidentSummary(long actor, long planId, long incidentId) {
+        return optional("SELECT " + INCIDENT_FIELDS + " FROM ai_ops_incident i " + INCIDENT_JOINS
+                + " WHERE i.actor_id=? AND i.plan_id=? AND i.id=?", (rs, n) -> incidentSummary(rs),
+                actor, planId, incidentId).orElse(null);
+    }
+
+    /** A reserved or deleted transcript is not a usable chat link. Keep its incident and repair visible. */
+    private IncidentSummary incidentSummary(ResultSet rs) throws SQLException {
+        var id = rs.getObject("incident_id", Long.class);
+        if (id == null) return null;
+        var sample = read(rs.getString("latest_json"), Evidence.class);
+        long planId = rs.getLong("incident_plan");
+        String status = rs.getString("incident_status");
+        if ("FIRING".equals(status) && rs.getObject("subscription_id") != null) {
+            sample = incident(id).filter(row -> row.planId() == planId).flatMap(this::latest).orElse(sample);
+        }
+        var repair = rs.getString("repair_status");
+        var receipt = time(rs, "receipt_at");
+        return new IncidentSummary(id, planId, rs.getString("chat_id"), time(rs, "started_at"),
+                status, rs.getString("investigation_status"), repair,
+                "VERIFYING".equals(repair) && receipt != null ? AiOpsRepairResults.verificationDeadline(receipt) : null,
+                sample.observedAt(), sample.value(), sample.unit(), sample.comparator(), sample.threshold());
+    }
 
     private static String incidentScope(Long viewer, Long planId, String hostId, String repairStatus, List<Object> args) {
         StringBuilder sql = new StringBuilder(" WHERE 1=1");

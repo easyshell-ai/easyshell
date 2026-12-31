@@ -94,7 +94,7 @@ public final class AiOpsModels {
                        Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
                        List<String> autoApproveLevels, long firingIncidents, String reasoningEffort,
                        boolean wakeEnabled, long wakeVersion, long approvalRevision, Long submittedVersion,
-                       List<String> incidentScriptLevels) {}
+                       List<String> incidentScriptLevels, @JsonInclude(JsonInclude.Include.NON_NULL) IncidentSummary latestIncident) {}
 
     /** Monitoring counts instances at plan.version; the original setup belongs to plan.submittedVersion. */
     public record PlanSubmission(@JsonUnwrapped Plan plan, @JsonInclude(JsonInclude.Include.ALWAYS) Monitoring monitoring) {}
@@ -106,7 +106,11 @@ public final class AiOpsModels {
             this(version, levels, approvalRevision, levels);
         }
     }
-    public record IncidentPolicy(String sessionId, long planId, ApprovalSettings approvals) {}
+    public record IncidentSummary(long id, long planId, String sessionId, LocalDateTime startedAt, String status,
+                                  String investigationStatus, String repairStatus, LocalDateTime verificationDeadline,
+                                  LocalDateTime observedAt, double value, String unit, String comparator, double threshold) {}
+    public record IncidentPolicy(String sessionId, long planId, ApprovalSettings approvals, IncidentSummary incident,
+                                 boolean planDeleted) {}
 
     public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,
                               int intervalSeconds, String alertJson, String configJson,

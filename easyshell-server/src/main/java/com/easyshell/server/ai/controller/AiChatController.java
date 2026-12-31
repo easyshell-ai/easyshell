@@ -281,9 +281,10 @@ public class AiChatController {
 
     @DeleteMapping("/sessions/{sessionId}")
     public R<Void> deleteSession(@PathVariable String sessionId,
+                                  @RequestParam(required = false) String cancelIncidentAskRunId,
                                   Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
-        aiChatService.deleteSession(sessionId, userId);
+        aiChatService.deleteSession(sessionId, userId, cancelIncidentAskRunId);
         return R.ok();
     }
 

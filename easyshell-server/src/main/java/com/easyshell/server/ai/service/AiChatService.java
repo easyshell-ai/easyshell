@@ -1387,6 +1387,7 @@ public class AiChatService {
         }
         AiChatSession session = sessionRepository.findByIdForUpdate(sessionId)
                 .orElseThrow(() -> new BusinessException(404, "Session not found"));
+        if (!userId.equals(session.getUserId())) throw BusinessException.coded(403, "ACCESS_DENIED");
         com.easyshell.server.ai.security.AiSessionAccess.requireUserWritable(session);
         if (request.getArchived() != null) sessionAccess.requireOrdinaryTurn(session.getId());
         if (request.getTitle() != null) {
@@ -1406,6 +1407,7 @@ public class AiChatService {
             boolean archive = request.getArchived();
             if (archive && session.getArchivedAt() == null) {
                 com.easyshell.server.ai.security.AiSessionAccess.requireLegacyWritable(session);
+                requireRepairSettled(sessionId);
                 var latest = chatRuns.latest(sessionId);
                 if (sessionMutationLease.isHeld(sessionId) || latest != null && !latest.finalized()) {
                     throw new BusinessException(409, "Session has an unfinished run");
@@ -1476,6 +1478,20 @@ public class AiChatService {
     }
 
     public void deleteSession(String sessionId, Long userId) {
+        deleteSession(sessionId, userId, null);
+    }
+
+    /** The root is already locked. Unsettled receipts and postcondition checks still need its admission. */
+    private void requireRepairSettled(String sessionId) {
+        if (!jdbc.queryForList("""
+                SELECT a.id FROM ai_ops_incident i JOIN ai_ops_repair_attempt a
+                    ON a.incident_id=i.id AND a.session_id=i.session_id
+                WHERE i.session_id=? AND a.state IN ('PROPOSED','PENDING','DISPATCHED','VERIFYING','UNKNOWN')
+                LIMIT 1
+                """, Long.class, sessionId).isEmpty()) throw BusinessException.coded(409, "CHAT_REPAIR_PENDING");
+    }
+
+    public void deleteSession(String sessionId, Long userId, String cancelIncidentAskRunId) {
         sessionAccess.requireRunnable(sessionId, userId);
         try (var ignored = sessionMutationLease.acquire(sessionId)) {
             legacyWriter.deleteSession(sessionId, () -> {
@@ -1483,12 +1499,27 @@ public class AiChatService {
                 AiChatQueueAdmission.requireRoot(current, sessionId, userId);
                 if (current.resourceAgentId() != null) throw new BusinessException(409, "SESSION_BINDING_CONFLICT");
                 sessionAccess.requireDeletableTree(sessionId);
-                continuations.checkMessage(sessionId, userId, null);
+                requireRepairSettled(sessionId);
+                if (cancelIncidentAskRunId == null) continuations.checkMessage(sessionId, userId, null);
+                else continuations.cancelIncidentAskForDeletion(sessionId, userId, cancelIncidentAskRunId);
+                jdbc.update("""
+                        UPDATE ai_ops_notice SET state='SKIPPED'
+                        WHERE session_id=? AND notice_type IN ('QUESTION','APPROVAL') AND state='PENDING'
+                        """, sessionId);
+                if (!jdbc.queryForList("""
+                        SELECT id FROM ai_ops_notice WHERE session_id=? AND notice_type IN ('QUESTION','APPROVAL')
+                            AND state='SENDING' LIMIT 1
+                        """, Long.class, sessionId).isEmpty()) throw AiChatContinuationService.waitConflict();
+                jdbc.update("""
+                        UPDATE ai_chat_notification SET session_id=NULL,group_session_id=NULL,state='READ',
+                            read_at=COALESCE(read_at,CURRENT_TIMESTAMP(6))
+                        WHERE session_id=? AND kind='AI_OPS' AND request_id LIKE 'ai-ops-wait:%'
+                        """, sessionId);
                 queue.discardDraftsLocked(sessionId, userId);
                 jdbc.update("DELETE FROM ai_chat_input WHERE session_id=?", sessionId);
             });
         } catch (org.springframework.dao.DataIntegrityViolationException referenced) {
-            throw new BusinessException(409, "Session history is retained by a message context; archive it instead");
+            throw new BusinessException(409, "CHAT_HISTORY_REFERENCED", "Session history is retained by a message context; archive it instead");
         }
     }
 

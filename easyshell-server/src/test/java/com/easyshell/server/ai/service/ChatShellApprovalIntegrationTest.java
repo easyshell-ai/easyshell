@@ -127,6 +127,104 @@ class ChatShellApprovalIntegrationTest {
     private final HttpClient http = HttpClient.newHttpClient();
 
     @Test
+    void incidentDeletionCancelsOnlyTheConfirmedSuspendedAskAndRetainsTheIncident() throws Exception {
+        var actor = createActor(UUID.randomUUID().toString().substring(0, 12));
+        var token = jwt.generateAccessToken(actor.getId(), actor.getUsername(), 0L);
+        var session = chat.createEmptySession(actor.getId(), null).getId();
+        var firstRun = UUID.randomUUID().toString();
+        var run = UUID.randomUUID().toString();
+        var question = UUID.randomUUID().toString();
+        var turn = "turn_" + session;
+        var expiry = com.easyshell.server.common.time.StorageTime.now().plusHours(1);
+        jdbc.update("""
+                INSERT INTO ai_ops_incident(plan_id,probe_id,probe_version,binding_version,actor_id,target,status,
+                    session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
+                VALUES(1,1,1,1,?,'host','RECOVERED',?,'{}','{}','{}',NOW(),NOW())
+                """, actor.getId(), session);
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,incident_id,actor_id,run_id,status,trigger_kind)
+                SELECT session_id,plan_id,1,id,actor_id,?,'WAITING','INCIDENT' FROM ai_ops_incident WHERE session_id=?
+                """, firstRun, session);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,oldest_sequence,latest_sequence,
+                    content,content_truncated,events_json,finished) VALUES(?,?,'WAITING_INPUT',1,0,'',FALSE,'[]',TRUE)
+                """, run, session);
+        jdbc.update("""
+                INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id,question_id)
+                VALUES(?,?,?,'WAITING_QUESTION',?,?)
+                """, turn, session, actor.getId(), run, question);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,started_at,last_error)
+                VALUES(?,?,?,1,'SUSPENDED',NOW(),'SUPERSEDED_BY_RESUME'),
+                      (?,?,?,2,'SUSPENDED',NOW(),'SUPERSEDED_BY_RESUME')
+                """, firstRun, turn, session, UUID.randomUUID().toString(), turn, session);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,started_at)
+                VALUES(?,?,?,3,'SUSPENDED',NOW())
+                """, run, turn, session);
+        jdbc.update("""
+                INSERT INTO ai_chat_question(id,session_id,run_id,requested_by,request_type,question_text,
+                    schema_json,state,request_version,expires_at) VALUES(?,?,?,?,'ASK','Proceed?','{}','PENDING',1,?)
+                """, question, session, run, actor.getId(), expiry);
+        jdbc.update("""
+                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,
+                    wait_ref,pending_tool_call_id,pending_tool_name,state,context_fingerprint,payload_json,expires_at)
+                VALUES(?,?,?,?,'MAIN','QUESTION',?,'call','askUser','WAITING','auth','private',?)
+                """, UUID.randomUUID().toString(), session, actor.getId(), run, question, expiry);
+        var path = CHAT + "/sessions/" + session;
+        for (String suffix : List.of("", "?cancelIncidentAskRunId=" + firstRun)) {
+            assertThat(status(HttpRequest.newBuilder(buildRequest(token, path + suffix, null), (k, v) -> true)
+                    .DELETE().build())).isEqualTo(409);
+        }
+        var delete = HttpRequest.newBuilder(buildRequest(token, path + "?cancelIncidentAskRunId=" + run, null),
+                (k, v) -> true).DELETE().build();
+        assertThat(jdbc.query(WorkspaceStatusService.RUN_FACTS, WorkspaceStatusService.RUN_MAPPER))
+                .anyMatch(f -> f.runId().equals(run) && f.pendingAsk());
+        jdbc.update("UPDATE ai_chat_question SET request_type='SKILL_APPROVAL' WHERE id=?", question);
+        assertThat(jdbc.query(WorkspaceStatusService.RUN_FACTS, WorkspaceStatusService.RUN_MAPPER))
+                .noneMatch(f -> f.runId().equals(run) && f.pendingAsk());
+        assertThat(status(delete)).isEqualTo(409);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, question))
+                .isEqualTo("PENDING");
+        jdbc.update("UPDATE ai_chat_question SET request_type='ASK' WHERE id=?", question);
+        jdbc.update("""
+                INSERT INTO ai_ops_repair_attempt(incident_id,invocation_id,plan_id,session_id,actor_id,agent_id,
+                    generation,scope_revision,state,intent_json,before_json,created_at)
+                SELECT id,?,plan_id,session_id,actor_id,'host',1,'rev','VERIFYING','{}','[]',NOW()
+                FROM ai_ops_incident WHERE session_id=?
+                """, UUID.randomUUID().toString(), session);
+        var archive = new com.easyshell.server.ai.model.dto.AiChatSessionUpdateRequest();
+        archive.setArchived(true);
+        assertThatThrownBy(() -> chat.updateSession(session, archive, actor.getId(), "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo("CHAT_REPAIR_PENDING"));
+        assertThat(status(delete)).isEqualTo(409);
+        jdbc.update("UPDATE ai_ops_repair_attempt SET state='NOT_VERIFIED' WHERE session_id=?", session);
+        jdbc.update("""
+                INSERT INTO ai_ops_notice(incident_id,user_id,session_id,notice_type,event_key,channel,title,body,state,created_at)
+                SELECT id,actor_id,session_id,'QUESTION',?,'inapp','title','body','SENDING',NOW()
+                FROM ai_ops_incident WHERE session_id=?
+                """, question, session);
+        assertThat(status(delete)).isEqualTo(409);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, question))
+                .isEqualTo("PENDING");
+        jdbc.update("UPDATE ai_ops_notice SET state='PENDING' WHERE session_id=?", session);
+        assertThat(status(delete)).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_ops_notice WHERE session_id=?", String.class, session))
+                .isEqualTo("SKIPPED");
+        assertThat(jdbc.queryForList("SELECT id FROM ai_chat_session WHERE id=?", String.class, session)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_ops_incident WHERE session_id=?", String.class, session))
+                .isEqualTo("RECOVERED");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id=?", String.class, question))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot WHERE run_id=?", String.class, run))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_chat_turn WHERE id=?", String.class, turn))
+                .isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ai_ops_start WHERE session_id=?", String.class, session))
+                .isEqualTo("CANCELLED");
+    }
+
+    @Test
     void policyIsPersonalAndConcurrentFirstWritesCannotBothWin() throws Exception {
         var actor = createActor(UUID.randomUUID().toString().substring(0, 12));
         var other = createActor(UUID.randomUUID().toString().substring(0, 12));

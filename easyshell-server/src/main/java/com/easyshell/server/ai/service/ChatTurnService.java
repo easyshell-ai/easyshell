@@ -129,8 +129,7 @@ public class ChatTurnService {
         }
     }
 
-    Turn cancelMessageWait(Turn current) {
-        String reason = "SUPERSEDED_BY_USER_MESSAGE";
+    Turn cancelMessageWait(Turn current, String reason) {
         finishAttempt(current.activeRunId(), "CANCELLED", reason);
         finishTurn(current.id(), "CANCELLED", reason);
         return findById(current.id());

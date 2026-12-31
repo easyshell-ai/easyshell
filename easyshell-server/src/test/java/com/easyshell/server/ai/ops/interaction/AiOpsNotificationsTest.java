@@ -46,6 +46,7 @@ class AiOpsNotificationsTest {
 
     @Test
     void duplicateLifecycleEventsDeliverOnceWithTheCorrectDestination() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('ops-session-51',19,'test',0)");
         when(router.pushMessageDetailed(eq("feishu"), anyString()))
                 .thenReturn(new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED, Map.of()));
         var notice = new AiOpsNotifications.Notice(51, 19, "ops-session-51", new NoticeEvent(Code.OPS_APPROVAL_PENDING, null),
@@ -61,6 +62,14 @@ class AiOpsNotificationsTest {
                 .containsExactly("DELIVERED", "DELIVERED");
         assertThat(jdbc.queryForList("SELECT request_id FROM ai_chat_notification", String.class))
                 .containsExactly("ai-ops-wait:51");
+    }
+
+    @Test
+    void aQuestionProjectedBeforeDeletionCannotRecreateAChatLink() {
+        var candidate = new AiOpsNotifications.Notice(51, 19, "deleted", new NoticeEvent(Code.OPS_QUESTION_PENDING, null),
+                "question", "Question", "Pending answer", List.of("feishu"));
+        notices.queue(candidate);
+        assertThat(jdbc.queryForList("SELECT id FROM ai_ops_notice", Long.class)).isEmpty();
     }
 
     @Test
@@ -82,6 +91,7 @@ class AiOpsNotificationsTest {
 
     @Test
     void disablingVerifiedNoticesKeepsWaitingFailedAndUnknownEventsInAppExactlyOnce() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('session',19,'test',0)");
         jdbc.update("""
                 INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled)
                 VALUES(17,19,1,'test','{"notifyCompleted":false,"notifyChannels":[]}',TRUE)

@@ -27,7 +27,14 @@ public class WorkspaceStatusService {
 
     // Same active-before-latest policy as AiChatRuns.latest, without content/events decoding or N+1.
     static final String RUN_FACTS = """
-            SELECT r.session_id, r.run_id, r.status, r.finished, r.latest_sequence, r.created_at
+            SELECT r.session_id, r.run_id, r.status, r.finished, r.latest_sequence, r.created_at,
+                   CASE WHEN r.status='WAITING_INPUT' AND r.finished=TRUE THEN EXISTS (
+                       SELECT 1 FROM ai_chat_question q JOIN ai_chat_continuation c
+                         ON c.wait_ref=q.id AND c.session_id=q.session_id AND c.suspended_run_id=q.run_id
+                       WHERE q.session_id=r.session_id AND q.run_id=r.run_id AND q.requested_by=s.user_id
+                         AND q.request_type='ASK' AND q.state='PENDING' AND c.state='WAITING'
+                         AND c.loop_kind='MAIN' AND c.wait_kind='QUESTION' AND c.pending_tool_name='askUser'
+                   ) ELSE FALSE END AS pending_ask
             FROM ai_chat_session s
             JOIN ai_chat_run_snapshot r ON r.run_order = (
               SELECT x.run_order
@@ -38,15 +45,15 @@ public class WorkspaceStatusService {
 
     // API finalized is the persisted finished column, not inferred from status or events_json.
     public record RunFact(String sessionId, String runId, String status, boolean finalized, long statusVersion,
-                          java.time.LocalDateTime startedAt) {}
+                          java.time.LocalDateTime startedAt, boolean pendingAsk) {}
     public record SessionStatus(String sessionId, String parentSessionId, Long workspaceClusterId,
                                 String runId, String runStatus, boolean finalized, long statusVersion,
                                 boolean active, int activeDescendantCount, String aggregateRunStatus,
-                                Long startedAtEpochMs, String turnId, String turnStatus) {}
+                                Long startedAtEpochMs, String turnId, String turnStatus, boolean pendingAsk) {}
     public record Snapshot(String serverTime, List<SessionStatus> sessions) {}
 
     public Snapshot snapshot(Authentication authentication) {
-        users.requireActive(authentication); // Before either query; no owner/resource-generation filtering on reads.
+        var actor = users.requireActive(authentication);
         var catalog = sessions.findAll();
         var facts = jdbc.query(RUN_FACTS, RUN_MAPPER);
         Map<String, RunFact> bySession = new HashMap<>();
@@ -60,6 +67,9 @@ public class WorkspaceStatusService {
         var totals = new ChatSessionGraph(parents).rollUp(id -> Activity.of(projections.get(id)), Activity::plus);
         var result = catalog.stream().map(session -> {
             Projection own = projections.get(session.getId());
+            RunFact fact = bySession.get(session.getId());
+            boolean pendingAsk = Objects.equals(actor.getId(), session.getUserId()) && fact != null
+                    && fact.pendingAsk() && fact.runId().equals(own.runId()) && "WAITING_QUESTION".equals(own.turnStatus());
             Activity total = totals.get(session.getId());
             int activeDescendants = total.count() - (own.active() ? 1 : 0);
             String aggregate = total.status();
@@ -69,7 +79,7 @@ public class WorkspaceStatusService {
             return new SessionStatus(session.getId(), session.getParentSessionId(), session.getWorkspaceClusterId(),
                     own.runId(), own.runStatus(), own.finalized(), own.statusVersion(),
                     own.active() || activeDescendants > 0,
-                    activeDescendants, aggregate, own.startedAtEpochMs(), own.turnId(), own.turnStatus());
+                    activeDescendants, aggregate, own.startedAtEpochMs(), own.turnId(), own.turnStatus(), pendingAsk);
         }).toList();
         return new Snapshot(Instant.now().toString(), result);
     }
@@ -101,7 +111,7 @@ public class WorkspaceStatusService {
     static final org.springframework.jdbc.core.RowMapper<RunFact> RUN_MAPPER = (row, index) ->
             new RunFact(row.getString("session_id"), row.getString("run_id"), row.getString("status"),
                     row.getBoolean("finished"), row.getLong("latest_sequence"),
-                    row.getObject("created_at", java.time.LocalDateTime.class));
+                    row.getObject("created_at", java.time.LocalDateTime.class), row.getBoolean("pending_ask"));
 
     private record Activity(int count, String status) {
         static Activity of(Projection projection) {

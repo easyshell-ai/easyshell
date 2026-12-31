@@ -24,6 +24,10 @@ import static com.easyshell.server.ai.ops.repair.AiOpsRepairStore.*;
 @Component
 @Slf4j
 public class AiOpsRepairResults {
+    public static LocalDateTime verificationDeadline(LocalDateTime receiptAt) {
+        return receiptAt.plusMinutes(30);
+    }
+
     private final AiOpsRepairStore store;
     private final AiOpsRepairService repairs;
     private final AiOpsRepairEvidence evidence;
@@ -97,7 +101,7 @@ public class AiOpsRepairResults {
             return null;
         }
         if (samples.isEmpty()) {
-            if (receiptAt.plusMinutes(30).isBefore(LocalDateTime.now())) {
+            if (verificationDeadline(receiptAt).isBefore(LocalDateTime.now())) {
                 finish(attempt, AiOpsRepairOutcome.State.NOT_VERIFIED, receipt);
                 return null;
             }

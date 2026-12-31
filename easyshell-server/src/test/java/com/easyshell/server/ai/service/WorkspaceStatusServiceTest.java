@@ -93,6 +93,7 @@ class WorkspaceStatusServiceTest {
         verify(row).getString("run_id");
         verify(row).getString("status");
         verify(row).getBoolean("finished");
+        verify(row).getBoolean("pending_ask");
         verify(row).getLong("latest_sequence");
         verify(row).getObject("created_at", java.time.LocalDateTime.class);
         verifyNoMoreInteractions(row);
@@ -172,7 +173,8 @@ class WorkspaceStatusServiceTest {
     }
 
     private static WorkspaceStatusService.RunFact fact(String id, String status, boolean finalized) {
-        return new WorkspaceStatusService.RunFact(id, "run-" + id, status, finalized, 3, java.time.LocalDateTime.parse("2026-11-17T10:00:00"));
+        return new WorkspaceStatusService.RunFact(id, "run-" + id, status, finalized, 3,
+                java.time.LocalDateTime.parse("2026-11-17T10:00:00"), false);
     }
 
     private static ChatTurnService.Turn turn(String sessionId, String status) {

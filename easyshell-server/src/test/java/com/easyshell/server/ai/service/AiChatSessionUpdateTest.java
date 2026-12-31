@@ -40,6 +40,7 @@ class AiChatSessionUpdateTest {
         audit = mock(AuditLogService.class);
         sessionWorkspaces = mock(AiSessionWorkspaceService.class);
         ReflectionTestUtils.setField(service, "sessionRepository", sessions);
+        ReflectionTestUtils.setField(service, "jdbc", mock(org.springframework.jdbc.core.JdbcTemplate.class));
         var business = mock(ChatBusinessProjection.class);
         when(business.read("session-1")).thenReturn(ChatBusinessProjection.View.NONE);
         ReflectionTestUtils.setField(service, "business", business);
@@ -94,6 +95,15 @@ class AiChatSessionUpdateTest {
         assertThat(session.getTitle()).isEqualTo("New title");
         verify(audit).logSync(eq(1L), eq("operator"), eq("AI_CHAT_SESSION_RENAME"),
                 eq("ai_chat_session"), eq("session-1"), eq("title"), eq("ip"), eq("success"));
+    }
+
+    @Test void nonOwnerCannotArchiveOrRestoreASharedTranscript() {
+        session.setUserId(2L);
+        for (boolean archived : new boolean[]{true, false}) {
+            assertThatThrownBy(() -> service.updateSession("session-1", request(null, archived), 1L, "ip"))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
+        }
+        verifyNoInteractions(audit);
     }
 
     @Test void archiveAndRestoreAreUserVisibleAndAudited() throws Exception {

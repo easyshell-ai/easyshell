@@ -87,7 +87,8 @@ class AiOpsPlans {
                 && plan.wakeVersion() == Objects.requireNonNullElse(incident.wakeVersion(), 1L)
                 && "FIRING".equals(incident.status()) && start.runId() != null
                 && Set.of("RUNNING", "WAITING", "COMPLETED").contains(start.status());
-        return new IncidentPolicy(sessionId, plan.id(), current ? settings(plan) : null);
+        return new IncidentPolicy(sessionId, plan.id(), current ? settings(plan) : null,
+                store.incidentSummary(actor, plan.id(), incident.id()), plan.deleted());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -614,7 +615,8 @@ class AiOpsPlans {
                 d.probeIds(), row.enabled(), d.notifyCompleted(), d.notifyChannels(), d.provider(), d.model(),
                 d.networkProbes(), row.networkTargets(), row.deleted(), start == null ? null : start.sessionId(), status, error, start,
                 row.createdAt(), row.updatedAt(), d.usesAutomaticSetup(), d.approvalLevels(), summary.firing(), d.reasoningEffort(),
-                row.wakeEnabled(), row.wakeVersion(), row.approvalRevision(), summary.submittedVersion(), d.scriptLevels());
+                row.wakeEnabled(), row.wakeVersion(), row.approvalRevision(), summary.submittedVersion(), d.scriptLevels(),
+                summary.latestIncident());
     }
 
     private static Start configurationState(Start start, boolean current) {
