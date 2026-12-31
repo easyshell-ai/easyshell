@@ -1,0 +1,92 @@
+name: Promote verified EasyShell 2.0.11 repaired manifests
+on:
+  push:
+    branches: [ops/promote-latest-2.0.11-repair]
+    paths: [.github/workflows/promote-211-repair.yml]
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  promote:
+    if: github.repository == 'easyshell-ai/easyshell' && github.event.created && github.event.head_commit.id == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: stable-release
+    concurrency:
+      group: stable-release-publication
+      cancel-in-progress: false
+    steps:
+      - name: Verify the official release and its embedded manifest set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib, json, pathlib, subprocess, tarfile
+          repo = 'easyshell-ai/easyshell'
+          sha = 'ceeda3c12ab4203e91c7fabcd022c92e20400d18'
+          run = '52898866914'
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/'+repo+'/'+path]))
+          latest = api('releases/latest')
+          if latest['id'] != 504126089 or latest['tag_name'] != 'v2.0.11' or latest['draft'] or latest['prerelease']:
+              raise SystemExit('Unexpected latest release')
+          event = api('actions/runs/'+run)
+          if (event['head_sha'],event['head_branch'],event['event'],event['conclusion'],event['path']) != (
+                  sha,'main','workflow_dispatch','success','.github/workflows/docker-publish.yml') or api('commits/main')['sha'] != sha or api('commits/v2.0.11')['sha'] != '74ffe6de0acd4ac7647b690d50c56de762df8793':
+              raise SystemExit('Repair job, main or original tag mismatch')
+          bundle = pathlib.Path('easyshell-deploy.tar.gz')
+          subprocess.run(['gh','release','download','v2.0.11','-R',repo,'-p',bundle.name],check=True)
+          if hashlib.sha256(bundle.read_bytes()).hexdigest() != '388c0d2de9a5affa14a1da5c9144626fdc018b442994512ac531d6c7c05372ec':
+              raise SystemExit('Bundle digest mismatch')
+          with tarfile.open(bundle) as archive:
+              proof = json.load(archive.extractfile('easyshell/verified-release-set.json'))
+          if proof['version'] != '2.0.11' or proof['source'] != dict(gitCommit=sha,gitRef='refs/heads/main',workflowRunId=run):
+              raise SystemExit('Unexpected release proof')
+          pathlib.Path('digests.json').write_text(json.dumps({k:v['digest'] for k,v in proof['images'].items()}))
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Advance only the six latest aliases and verify the repaired version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib, json, pathlib, subprocess
+          prior = {
+              'server':'sha256:cae87a1b3d6914a85ecd6183c77140f9dd6a0a131dc6febe4c6fb76bd0ac217b',
+              'web':'sha256:3b58d8495ff3b648f890ebb5f757b3162648cd0962c620ef1d8d210c45037987',
+              'code-sandbox':'sha256:65d34314a8f1158939fa45a0b306d9fd7d92f04364bdf967498e10529dc7414f'}
+          target = json.loads(pathlib.Path('digests.json').read_text())
+          if prior.keys() != target.keys():
+              raise SystemExit('Unexpected image set')
+          tools = ['docker','buildx','imagetools']
+          def digest(ref):
+              return 'sha256:'+hashlib.sha256(subprocess.check_output([*tools,'inspect','--raw',ref])).hexdigest()
+          refs = {prefix+'easyshell-'+k:k for prefix in ['ghcr.io/easyshell-ai/easyshell/','docker.io/laolupaojiao/'] for k in prior}
+          def fixed(ref,k):
+              if digest(ref+':2.0.11') != target[k]:
+                  raise SystemExit(ref+' fixed tag mismatch')
+          for ref,k in refs.items():
+              fixed(ref,k)
+              if digest(ref+':latest') not in (prior[k],target[k]):
+                  raise SystemExit(ref+' unexpected alias')
+          for ref,k in refs.items():
+              current = digest(ref+':latest')
+              if current == target[k]:
+                  continue
+              latest = json.loads(subprocess.check_output(['gh','api','repos/easyshell-ai/easyshell/releases/latest']))
+              if current != prior[k] or latest['id'] != 504126089 or latest['tag_name'] != 'v2.0.11':
+                  raise SystemExit('Concurrent release change')
+              subprocess.run([*tools,'create','--prefer-index=false','--tag',ref+':latest',ref+'@'+target[k]],check=True)
+          for ref,k in refs.items():
+              fixed(ref,k)
+              if digest(ref+':latest') != target[k]:
+                  raise SystemExit(ref+' latest mismatch')
+              print(ref+':latest',target[k])
