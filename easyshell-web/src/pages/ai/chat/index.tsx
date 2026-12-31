@@ -54,6 +54,7 @@ import { parseWorkspaceId, useRouteTarget } from './useRouteTarget';
 import { useChatResumeSignals } from './useChatResumeSignals';
 import { useOpsSetupChat } from './useOpsSetupChat';
 import OpsCollectorProgress from './OpsCollectorProgress';
+import OpsIncidentSummary from '../OpsIncidentSummary';
 import { OpsChatPolicy, useOpsChatPolicy } from './opsChatPolicy';
 import { setupErrorKey } from '../opsPlanActions';
 import { opsPlanPath, opsPlansPath, readOpsPlanReturn } from '../../../router/paths';
@@ -683,7 +684,8 @@ function AccountChat() {
   const childReadOnly = !!currentSession?.parentSessionId;
   const passiveView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration || !!currentSession?.archivedAt
     || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
-  const { current: chatPolicy, loading: loadingPlanPolicy, approval: planApproval } = useOpsChatPolicy(readableSessionId,
+  const { current: chatPolicy, loading: loadingPlanPolicy, approval: planApproval,
+    summary: incidentSummary, planDeleted } = useOpsChatPolicy(readableSessionId,
     !investigation && opsSession === 'INCIDENT', renderEpoch,
     !verifiedSession || passiveView || resourceScopeLocked || routeSessionId !== chat.currentSessionId, opsSetup, visit);
   const policyAvailable = !passiveView && !opsSession && !opsSetup.sessionId && !resourceScopeLocked && !hasTargetQuery
@@ -1277,6 +1279,8 @@ function AccountChat() {
       </Modal>
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
         {slots?.header ? createPortal(conversationHeader, slots.header) : conversationHeader}
+        {incidentSummary && verifiedSession && !passiveView && incidentSummary.sessionId === chat.currentSessionId &&
+          <OpsIncidentSummary incident={incidentSummary} inChat planDeleted={planDeleted} />}
         {(setupWaiting || setupStarting)
           && <Alert showIcon type="info" className="workspace-ops-setup-notice"
           title={t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)} />}

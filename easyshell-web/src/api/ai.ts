@@ -384,8 +384,9 @@ export function getChatTrace(sessionId: string): Promise<ApiResponse<import('../
   return request.get(`/v1/ai/chat/sessions/${sessionId}/trace`);
 }
 
-export function deleteChatSession(sessionId: string): Promise<ApiResponse<null>> {
-  return request.delete(`/v1/ai/chat/sessions/${sessionId}`);
+export function deleteChatSession(sessionId: string, cancelIncidentAskRunId?: string): Promise<ApiResponse<null>> {
+  return request.delete(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}`,
+    cancelIncidentAskRunId ? { params: { cancelIncidentAskRunId } } : undefined);
 }
 
 export interface AiChatSessionUpdate {

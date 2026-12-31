@@ -1,3 +1,5 @@
+@import './ops-incident-summary.css';
+
 .ops-stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -255,29 +257,6 @@
 .ops-row-actions .ops-row-action {
   min-inline-size: min(100%, 100px);
 }
-
-.ops-plan-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--es-color-text-secondary);
-  font-weight: 400;
-  font-size: var(--es-font-size-sm);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.ops-plan-state::before {
-  content: '';
-  inline-size: 8px;
-  block-size: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--es-color-text-tertiary);
-}
-.ops-plan-state:is([data-tone="active"], [data-tone="green"])::before { background: var(--es-color-success); }
-.ops-plan-state:is([data-tone="unknown"], [data-tone="warning"], [data-tone="orange"])::before { background: var(--es-color-warning); }
-.ops-plan-state:is([data-tone="error"], [data-tone="red"])::before { background: var(--es-color-error); }
-.ops-plan-state[data-tone="processing"]::before { background: var(--es-color-info); }
 
 .ops-workspace :is(a, button):focus-visible,
 .ops-plan-page :is(a, button):focus-visible {

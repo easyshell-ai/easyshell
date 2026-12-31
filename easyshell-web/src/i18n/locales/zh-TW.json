@@ -141,6 +141,8 @@
       "diagnostic": "診斷詳細資料"
     },
     "planView": {
+      "latestIncident": "最近一次維運紀錄",
+      "verifyUntil": "複測截止：{{time}}",
       "nameHint": "選填，留空時使用維運目標的第一行（最多 64 字）",
       "everyMinute": "每分鐘檢查",
       "ruleHistoryHelp": "這是同一條規則的紀錄：先儲存設定，再另外啟用。",
@@ -4037,6 +4039,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "刪除時會一併取消本輪待回答的問題。維運紀錄會保留。",
+    "deleteBusy": "對話仍在執行、等待處理或狀態已變更。請開啟對話確認後再試。",
     "ungroupedHosts": "未分組的主機",
     "loadMessagesFailed": "裝入信件失敗",
     "executionConfirmed": "執行確認",
@@ -6995,6 +6999,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "修復仍在等待執行結果或複測，請在處理結束後再封存或刪除對話。",
+    "CHAT_HISTORY_REFERENCED": "其他訊息仍在引用此對話，請改用封存。",
     "MODEL_REQUEST_FAILED": "模型請求失敗。",
     "MODEL_EMPTY_RESPONSE": "重試一次後模型仍未傳回內容，請嘗試其他模型。",
     "MODEL_REASONING_OUTPUT_LIMIT": "模型在推理時達到輸出上限，請檢查上限後重試。",

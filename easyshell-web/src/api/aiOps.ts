@@ -37,6 +37,7 @@ export interface OpsPlan extends OpsPlanInput {
   wakeEnabled: boolean;
   wakeVersion: number;
   firingIncidents?: number;
+  latestIncident?: OpsIncidentSummary | null;
   version?: number;
   submittedVersion?: number | null;
   monitoring?: { activeRules: number; sampledRules: number } | null;
@@ -73,7 +74,15 @@ export interface OpsIncidentPolicy {
   sessionId: string;
   planId: number;
   approvals?: OpsApprovalSettings | null;
+  incident?: OpsIncidentSummary | null;
+  planDeleted?: boolean;
 }
+
+export type OpsIncidentSummary = Pick<OpsIncident, 'id' | 'planId' | 'sessionId' | 'startedAt' | 'status' | 'repairStatus'>
+  & Pick<OpsEvidence, 'observedAt' | 'value' | 'unit' | 'comparator' | 'threshold'> & {
+    investigationStatus?: string | null;
+    verificationDeadline?: string | null;
+  };
 
 export function getOpsIncidentPolicy(sessionId: string): Promise<ApiResponse<OpsIncidentPolicy>> {
   return request.get(`${root}/sessions/${encodeURIComponent(sessionId)}/plan-approval`);

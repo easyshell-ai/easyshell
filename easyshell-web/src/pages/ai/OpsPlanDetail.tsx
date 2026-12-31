@@ -23,6 +23,7 @@ import OpsRules from './OpsRules';
 import OpsStats from './OpsStats';
 import OpsAutoApproval from './OpsAutoApproval';
 import OpsHostTable from './OpsHostTable';
+import OpsIncidentSummary from './OpsIncidentSummary';
 import {
   activePlanStates, configurationStatus,
   newConfigurationSession, planOwnerId, setupErrorKey, useOpsPlanActions,
@@ -207,6 +208,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
         { label: t('aiOps.openIncidents'), value: stale ? undefined : plan.firingIncidents, tone: 'warning',
           to: opsOpenIncidentsPath(plan.id, plansPage, active) },
       ]} />
+      {!stale && plan.latestIncident?.planId === plan.id && <OpsIncidentSummary incident={plan.latestIncident} />}
       <section className="ops-plan-sheet ops-plan-triggers" data-section="rules">
           {!stale && !plan.enabled && <p className="ops-plan-muted">{t('aiOps.planView.pausedTriggers')}</p>}
           <OpsRules key={rulesRevision} planId={plan.id} plansPage={plansPage} plan={plan}

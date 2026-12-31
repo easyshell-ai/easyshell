@@ -20,6 +20,7 @@ export interface WorkspaceSessionStatus {
   startedAtEpochMs?: number | null;
   /** Authoritative turn when the server has one; runStatus is already projected from it. */
   turnId?: string | null;
+  pendingAsk?: boolean;
   turnStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'WAITING_QUESTION' | 'RESUMING'
     | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN' | null;
 }

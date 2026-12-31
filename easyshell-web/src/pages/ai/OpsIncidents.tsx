@@ -19,6 +19,7 @@ import HelpTip from '../../components/common/HelpTip';
 import OpsScriptVersion from './OpsScriptVersion';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import OpsStats from './OpsStats';
+import { IncidentStatus } from './OpsIncidentSummary';
 import { SharedIncident } from './chat/EvidenceLayer';
 import { opsComparator } from './opsPresentation';
 import { opsNetworkMetricLabels } from './opsProbeWakeup';
@@ -39,16 +40,6 @@ function displayId(value: string): string {
   const text = typeof value === 'string' ? maskChatSecrets(value.slice(0, 256)).replace(/\s+/g, ' ').trim() : '';
   if (!text) return '—';
   return text.length > 96 ? `${text.slice(0, 95)}…` : text;
-}
-
-function IncidentStatus({ status }: { status: string }) {
-  const { t } = useTranslation();
-  const key = status === 'UNVERIFIED' ? 'NOT_VERIFIED' : status.toUpperCase();
-  return <span className="ops-plan-state" data-tone={['RECOVERED', 'VERIFIED', 'ACTIVE', 'APPROVED'].includes(key) ? 'active'
-    : ['FIRING', 'UNKNOWN', 'NOT_VERIFIED', 'PENDING_VERIFICATION'].includes(key) ? 'warning'
-      : key === 'FAILED' ? 'error' : ['VERIFYING', 'DISPATCHED', 'RUNNING', 'STARTING'].includes(key) ? 'processing' : undefined}>
-    {t(`aiOps.status.${key}`, { defaultValue: status })}
-  </span>;
 }
 
 function Metric({ value }: { value: Pick<OpsEvidence, 'metric' | 'value' | 'unit'> }) {

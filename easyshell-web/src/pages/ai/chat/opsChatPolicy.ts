@@ -28,7 +28,11 @@ export function useOpsChatPolicy(sessionId: string | null, incident: boolean, ep
   } : undefined;
   const { action, approval } = usePlanApprovalControl(plan, visit);
   const retry = incident && policy.error ? policy.reload : undefined;
+  const summary = policy.data?.incident;
   return {
+    planDeleted: policy.data?.planDeleted,
+    summary: incident && !policy.stale && sessionId && policy.data?.sessionId === sessionId
+      && summary?.sessionId === sessionId && summary.planId === policy.data.planId ? summary : undefined,
     current: plan && { ...plan, ...action },
     loading: !!sessionId && incident && policy.loading,
     approval: approval || retry ? { ...approval, sessionId, retry } : undefined,

@@ -141,6 +141,8 @@
       "diagnostic": "Diagnosedetails"
     },
     "planView": {
+      "latestIncident": "Letzter Vorfall",
+      "verifyUntil": "Prüffrist: {{time}}",
       "nameHint": "Optional. Standard: erste Zeile des Ziels (bis zu 64 Zeichen).",
       "everyMinute": "Jede Minute prüfen",
       "ruleHistoryHelp": "Beide Einträge gehören zur selben Regel. Zuerst wurde sie gespeichert, danach aktiviert.",
@@ -4037,6 +4039,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "Beim Löschen wird die offene Frage dieser Runde abgebrochen. Der Vorfall bleibt gespeichert.",
+    "deleteBusy": "Das Gespräch läuft, wartet auf Eingabe oder hat sich geändert. Öffnen Sie es vor einem erneuten Versuch.",
     "ungroupedHosts": "Ungruppierte Hosts",
     "loadMessagesFailed": "Nachrichten nicht geladen",
     "executionConfirmed": "Ausführung bestätigt",
@@ -6995,6 +6999,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "Die Reparatur wartet auf Ausführung oder Prüfung. Archivieren oder löschen Sie das Gespräch erst nach Abschluss.",
+    "CHAT_HISTORY_REFERENCED": "Andere Nachrichten verweisen auf dieses Gespräch. Archivieren Sie es stattdessen.",
     "MODEL_REQUEST_FAILED": "Die Modellanfrage ist fehlgeschlagen.",
     "MODEL_EMPTY_RESPONSE": "Auch der zweite Versuch lieferte keine Antwort. Versuchen Sie es mit einem anderen Modell.",
     "MODEL_REASONING_OUTPUT_LIMIT": "Beim Schlussfolgern wurde das Ausgabelimit erreicht. Prüfen Sie das Limit vor dem nächsten Versuch.",

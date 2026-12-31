@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import AiInspection from './inspection';
 import OpsWorkspace from './OpsWorkspace';
 import OpsPlanDetail from './OpsPlanDetail';
+import OpsIncidentSummary from './OpsIncidentSummary';
 import OpsRules from './OpsRules';
 import { ApprovalCard, ToolCallView } from './chat/components';
 import { approvalRequestFromHistory } from './chat/timeline';
@@ -199,6 +200,39 @@ function SetupChatRoute() {
   const { search } = useLocation();
   return <h1>{new URLSearchParams(search).get('session')}</h1>;
 }
+
+it('keeps the result of an unsuccessful repair in chat even after plan deletion', () => {
+  render(<MemoryRouter><OpsIncidentSummary inChat planDeleted incident={{
+    id: 26, planId: 34, sessionId: 'chat', status: 'FIRING', investigationStatus: 'COMPLETED', repairStatus: 'NOT_VERIFIED',
+    startedAt: '2026-12-31T02:17:00Z', observedAt: '2026-12-31T02:47:00Z', value: 93, unit: '%',
+    comparator: 'GTE', threshold: 90,
+  }} /></MemoryRouter>);
+  expect(screen.getByText('aiOps.status.NOT_VERIFIED')).toBeTruthy();
+  expect(screen.getByText(/aiOps.status.COMPLETED/)).toBeTruthy();
+  expect(screen.getByText('aiOps.status.FIRING')).toBeTruthy();
+  expect(screen.getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['/ai/ops?tab=operations&incident=26']);
+});
+
+it.each(['investigation/26', null])('separates the alarm, investigation and verification and links only a surviving chat: %s', async sessionId => {
+  vi.mocked(getOpsPlan).mockResolvedValue(ok({ ...initialPlan, latestIncident: {
+    id: 26, planId: 4, sessionId, status: 'FIRING', investigationStatus: 'COMPLETED', repairStatus: 'VERIFYING',
+    startedAt: '2026-12-31T02:17:00Z', observedAt: '2026-12-31T02:23:00Z', value: 92, unit: '%',
+    comparator: 'GTE', threshold: 90, verificationDeadline: '2026-12-31T02:51:01Z',
+  } }));
+  render(<MemoryRouter initialEntries={['/ai/ops/plans/4']}><PlanRoutes /></MemoryRouter>);
+  const link = await screen.findByRole('link', { name: 'aiOps.planView.latestIncident #26' });
+  expect(link.getAttribute('href')).toContain('incident=26');
+  const record = within(link.closest('section')!);
+  expect(record.getByText('aiOps.status.FIRING')).toBeTruthy();
+  expect(record.getByText(/aiOps.status.COMPLETED/)).toBeTruthy();
+  expect(record.getByText('aiOps.status.VERIFYING')).toBeTruthy();
+  expect(record.getByText('92%')).toBeTruthy();
+  const open = record.queryByRole('link', { name: 'aiOps.sourceSession' });
+  if (sessionId) {
+    fireEvent.click(open!);
+    expect(await screen.findByRole('heading', { name: sessionId })).toBeTruthy();
+  } else expect(open).toBeNull();
+});
 
 it('filters cluster members across pages without counting retired rules or hosts outside the plan', async () => {
   const members = Array.from({ length: 7 }, (_, i) => ({

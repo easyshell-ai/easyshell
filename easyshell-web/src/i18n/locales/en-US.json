@@ -141,6 +141,8 @@
       "diagnostic": "Diagnostic details"
     },
     "planView": {
+      "latestIncident": "Latest incident",
+      "verifyUntil": "Verification deadline: {{time}}",
       "nameHint": "Optional. Defaults to the first line of the objective (up to 64 characters).",
       "everyMinute": "Check every minute",
       "ruleHistoryHelp": "These events belong to one rule. Its configuration was saved first, then it was enabled.",
@@ -4120,6 +4122,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "Deleting this conversation cancels the unanswered question in this turn. The incident record is kept.",
+    "deleteBusy": "The conversation is active, waiting for input, or has changed. Open it to check before retrying.",
     "ungroupedHosts": "Ungrouped hosts",
     "loadMessagesFailed": "Failed to load messages",
     "executionConfirmed": "Execution confirmed",
@@ -7078,6 +7082,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "A repair is awaiting execution or verification. Wait for it to finish before archiving or deleting this conversation.",
+    "CHAT_HISTORY_REFERENCED": "Other messages reference this conversation. Archive it instead.",
     "MODEL_REQUEST_FAILED": "The model request failed.",
     "MODEL_EMPTY_RESPONSE": "The model still returned an empty response after one retry. Try another model.",
     "MODEL_REASONING_OUTPUT_LIMIT": "The model reached its output limit while reasoning. Check the limit before retrying.",

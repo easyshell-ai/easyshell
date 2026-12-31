@@ -141,6 +141,8 @@
       "diagnostic": "진단 세부 정보"
     },
     "planView": {
+      "latestIncident": "최근 운영 기록",
+      "verifyUntil": "재검증 기한: {{time}}",
       "nameHint": "선택 사항입니다. 비워 두면 목표의 첫 줄(최대 64자)을 사용합니다.",
       "everyMinute": "매분 확인",
       "ruleHistoryHelp": "같은 규칙의 기록입니다. 설정을 먼저 저장한 뒤 활성화했습니다.",
@@ -4037,6 +4039,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "대화를 삭제하면 이번 차례의 미응답 질문도 취소됩니다. 운영 기록은 유지됩니다.",
+    "deleteBusy": "대화가 실행 중이거나 입력을 기다리고 있거나 상태가 변경되었습니다. 대화를 열어 확인한 후 다시 시도하세요.",
     "ungroupedHosts": "Ungrouped 호스트",
     "loadMessagesFailed": "메시지로드 실패",
     "executionConfirmed": "실행을 승인했습니다",
@@ -6995,6 +6999,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "복구 실행 결과 또는 재검증을 기다리고 있습니다. 완료 후 대화를 보관하거나 삭제하세요.",
+    "CHAT_HISTORY_REFERENCED": "다른 메시지에서 이 대화를 참조하고 있습니다. 대신 보관하세요.",
     "MODEL_REQUEST_FAILED": "모델 요청에 실패했습니다.",
     "MODEL_EMPTY_RESPONSE": "한 번 다시 시도했지만 응답이 비어 있습니다. 다른 모델을 사용해 보세요.",
     "MODEL_REASONING_OUTPUT_LIMIT": "추론 중 출력 한도에 도달했습니다. 한도를 확인한 후 다시 시도하세요.",

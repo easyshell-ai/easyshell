@@ -141,6 +141,8 @@
       "diagnostic": "診断の詳細"
     },
     "planView": {
+      "latestIncident": "最新の運用記録",
+      "verifyUntil": "再確認の期限：{{time}}",
       "nameHint": "任意。空欄の場合は目標の先頭行（最大 64 文字）を使用します。",
       "everyMinute": "毎分チェック",
       "ruleHistoryHelp": "同じルールの履歴です。先に設定を保存し、その後に有効化しました。",
@@ -4037,6 +4039,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "削除すると、このターンの未回答の質問もキャンセルされます。運用記録は残ります。",
+    "deleteBusy": "会話が実行中、入力待ち、または変更されています。会話を開いて確認してから再試行してください。",
     "ungroupedHosts": "グループ化されていないホスト",
     "loadMessagesFailed": "メッセージを読み込む失敗",
     "executionConfirmed": "実行を許可しました",
@@ -6995,6 +6999,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "修復の実行結果または再確認を待っています。完了してから会話をアーカイブまたは削除してください。",
+    "CHAT_HISTORY_REFERENCED": "他のメッセージがこの会話を参照しています。代わりにアーカイブしてください。",
     "MODEL_REQUEST_FAILED": "モデルへのリクエストに失敗しました。",
     "MODEL_EMPTY_RESPONSE": "再試行後も応答が空です。別のモデルをお試しください。",
     "MODEL_REASONING_OUTPUT_LIMIT": "推論中に出力上限に達しました。上限を確認してから再試行してください。",

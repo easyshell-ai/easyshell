@@ -1,0 +1,68 @@
+.ops-plan-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--es-color-text-secondary);
+  font-weight: 400;
+  font-size: var(--es-font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ops-plan-state::before {
+  content: '';
+  inline-size: 8px;
+  block-size: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--es-color-text-tertiary);
+}
+.ops-plan-state:is([data-tone="active"], [data-tone="green"])::before { background: var(--es-color-success); }
+.ops-plan-state:is([data-tone="unknown"], [data-tone="warning"], [data-tone="orange"])::before { background: var(--es-color-warning); }
+.ops-plan-state:is([data-tone="error"], [data-tone="red"])::before { background: var(--es-color-error); }
+.ops-plan-state[data-tone="processing"]::before { background: var(--es-color-info); }
+
+.ops-incident-summary, .ops-incident-facts > div, .ops-incident-chat {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.ops-incident-summary {
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 14px;
+  color: var(--es-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ops-incident-summary.in-chat {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--es-color-border-secondary);
+  background: var(--es-color-bg-container);
+  font-size: var(--es-font-size-sm);
+  max-block-size: 24dvh;
+  overflow: auto;
+}
+.ops-incident-facts { flex: 1 1 360px; min-inline-size: 0; }
+.ops-incident-facts > div + div:not(:empty) { margin-block-start: 4px; }
+.ops-incident-facts strong, .ops-incident-facts a:first-child { color: var(--es-color-text); font-weight: 600; }
+.ops-incident-facts a:not(:first-child) { margin-inline-start: auto; }
+.ops-incident-facts a:hover { color: var(--es-color-primary-text); }
+.ops-incident-facts time { white-space: nowrap; }
+.ops-incident-chat {
+  min-block-size: 40px;
+  padding: 6px 14px;
+  gap: 8px;
+  border-radius: var(--es-border-radius);
+  border: 1px solid var(--es-color-primary-border, var(--es-color-border));
+  color: var(--es-color-primary-text);
+  background: var(--es-color-primary-bg);
+  font-weight: 500;
+}
+.ops-incident-chat:hover { border-color: var(--es-color-primary); }
+@media (max-width: 575px) {
+  .ops-incident-chat { min-block-size: 44px; inline-size: 100%; justify-content: center; }
+  .ops-incident-summary.in-chat { gap: 4px; padding: 6px 12px; }
+  .ops-incident-facts > div { column-gap: 10px; }
+}

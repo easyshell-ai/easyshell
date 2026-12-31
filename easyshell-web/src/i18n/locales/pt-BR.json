@@ -141,6 +141,8 @@
       "diagnostic": "Detalhes do diagnóstico"
     },
     "planView": {
+      "latestIncident": "Último incidente",
+      "verifyUntil": "Prazo de verificação: {{time}}",
       "nameHint": "Opcional. Por padrão, a primeira linha do objetivo (até 64 caracteres).",
       "everyMinute": "Verificar a cada minuto",
       "ruleHistoryHelp": "Estes eventos são da mesma regra. Primeiro a configuração foi salva, depois a regra foi ativada.",
@@ -4037,6 +4039,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "Excluir a conversa cancela a pergunta pendente deste turno. O registro do incidente será mantido.",
+    "deleteBusy": "A conversa está ativa, aguarda resposta ou mudou. Abra a conversa antes de tentar novamente.",
     "ungroupedHosts": "Máquinas não agrupadas",
     "loadMessagesFailed": "Falha ao carregar as mensagens",
     "executionConfirmed": "Execução confirmada",
@@ -6995,6 +6999,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "Um reparo aguarda execução ou verificação. Aguarde a conclusão antes de arquivar ou excluir a conversa.",
+    "CHAT_HISTORY_REFERENCED": "Outras mensagens fazem referência a esta conversa. Arquive-a em vez de excluir.",
     "MODEL_REQUEST_FAILED": "Falha na solicitação ao modelo.",
     "MODEL_EMPTY_RESPONSE": "A resposta continua vazia após uma nova tentativa. Tente outro modelo.",
     "MODEL_REASONING_OUTPUT_LIMIT": "O limite de saída foi atingido durante o raciocínio. Verifique o limite antes de tentar novamente.",

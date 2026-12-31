@@ -141,6 +141,8 @@
       "diagnostic": "诊断详情"
     },
     "planView": {
+      "latestIncident": "最近一次运维记录",
+      "verifyUntil": "复测截止：{{time}}",
       "nameHint": "留空时使用运维目标的首行，最多 64 字",
       "everyMinute": "每分钟检查",
       "ruleHistoryHelp": "这是同一条规则的记录：先保存配置，再单独启用。",
@@ -4120,6 +4122,8 @@
     }
   },
   "chat": {
+    "deleteIncidentAsk": "删除会同时取消本轮待回答的问题。运维记录会保留。",
+    "deleteBusy": "会话仍在运行或等待处理，或状态已变更。请打开对话确认后重试。",
     "ungroupedHosts": "未分组主机",
     "loadMessagesFailed": "加载消息失败",
     "executionConfirmed": "已确认执行",
@@ -7078,6 +7082,8 @@
     }
   },
   "errors": {
+    "CHAT_REPAIR_PENDING": "修复仍在等待执行结果或复测，请在处置结束后再归档或删除对话。",
+    "CHAT_HISTORY_REFERENCED": "其他消息仍在引用此对话，请改用归档。",
     "MODEL_REQUEST_FAILED": "模型请求失败。",
     "MODEL_EMPTY_RESPONSE": "重试一次后模型仍未返回内容，请尝试其他模型。",
     "MODEL_REASONING_OUTPUT_LIMIT": "模型在推理时达到输出上限，请检查上限后重试。",

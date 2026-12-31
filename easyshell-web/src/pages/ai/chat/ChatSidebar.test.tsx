@@ -1,4 +1,5 @@
 import type { ComponentProps } from 'react';
+import { Modal } from 'antd';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { searchChatSessions } from '../../../api/sessionSearch';
@@ -29,6 +30,26 @@ function running(sessionId: string, startedAtEpochMs: number): WorkspaceSessionS
     runStatus: 'RUNNING', aggregateRunStatus: 'RUNNING', active: true, activeDescendantCount: 0,
     finalized: false, statusVersion: 1 };
 }
+
+it('confirms cancellation of the displayed incident question without following a new run', async () => {
+  const input = props([session('incident', { opsSession: 'INCIDENT' })]);
+  const status = { ...running('incident', Date.now()), runStatus: 'WAITING_INPUT', turnStatus: 'WAITING_QUESTION', pendingAsk: true } as const;
+  const sidebar = (runId: string) => <ChatSidebar {...input} workspaceStatus={{ serverTime: '', sessions: [{ ...status, runId }] }} />;
+  const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue({ destroy: vi.fn(), update: vi.fn() });
+  try {
+    const view = render(sidebar('original'));
+    fireEvent.click(screen.getByLabelText('workspace.moreActions'));
+    fireEvent.click(await screen.findByText('common.delete'));
+    const dialog = confirm.mock.calls[0][0];
+    expect(dialog.content).toBe('chat.deleteIncidentAsk');
+    expect(input.onDeleteSession).not.toHaveBeenCalled();
+    view.rerender(sidebar('next'));
+    dialog.onOk?.();
+    expect(input.onDeleteSession).toHaveBeenCalledExactlyOnceWith('incident', 'original');
+  } finally {
+    confirm.mockRestore();
+  }
+});
 
 it('updates elapsed labels across minute and hour boundaries without re-reading idle rows', () => {
   vi.useFakeTimers();

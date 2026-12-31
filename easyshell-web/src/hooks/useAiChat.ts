@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useReducer, useSyncExternalStore } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { visibleError } from '../i18n/visibleError';
+import { operationError, visibleError } from '../i18n/visibleError';
 import { deleteChatSession, updateChatSession, steerChat, decidePlatformOperation } from '../api/ai';
 import { createChatSessionList } from './chatSessionList';
 import type { ChatContextView } from '../api/chatContext';
@@ -1250,7 +1250,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     return () => { runtime.onDelete.delete(onDelete); };
   }, [forgetDraft, handleNewChat, loadSessions]);
 
-  const handleDeleteSession = useCallback(async (sessionId: string) => {
+  const handleDeleteSession = useCallback(async (sessionId: string, cancelIncidentAskRunId?: string) => {
     if (runtime.active && (!runtime.active.sessionId || runtime.active.sessionId === sessionId)) {
       message.warning(t('chat.stopStreamBeforeDelete'));
       return;
@@ -1259,9 +1259,12 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     const currentOwner = runtime.captureOwner();
     const finishDeletion = runtime.beginDeletion(sessionId);
     try {
-      const res = await deleteChatSession(sessionId);
+      const res = await (cancelIncidentAskRunId ? deleteChatSession(sessionId, cancelIncidentAskRunId) : deleteChatSession(sessionId));
       if (!currentOwner() || epoch !== getSessionEpoch()) return;
-      if (res.code !== 200) throw new Error('delete failed');
+      if (res.code !== 200) {
+        if (mountedRef.current) message.error(operationError(t, res, res.code === 409 ? 'chat.deleteBusy' : 'common.deleteFailed'));
+        return;
+      }
       runtime.retire(sessionId);
       if (!mountedRef.current) return;
       message.success(t('common.deleted'));
@@ -1279,7 +1282,10 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     try {
       const res = await updateChatSession(sessionId, patch);
       if (!currentOwner() || epoch !== getSessionEpoch()) return;
-      if (res.code !== 200 || !res.data) throw new Error('update failed');
+      if (res.code !== 200 || !res.data) {
+        if (mountedRef.current) message.error(operationError(t, res, 'workspace.updateFailed'));
+        return;
+      }
       // A list request started before this mutation may still carry the old archivedAt/title.
       // Invalidate it before publishing the authoritative response.
       sessionList.invalidate();

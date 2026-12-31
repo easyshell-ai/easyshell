@@ -28,7 +28,7 @@ interface ChatSidebarProps {
   loadingSessions: boolean;
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
-  onDeleteSession: (id: string) => void;
+  onDeleteSession: (id: string, cancelIncidentAskRunId?: string) => void;
   onUpdateSession?: (id: string, patch: { title?: string; archived?: boolean }) => void | Promise<void>;
   workStates?: Record<string, ChatWorkView>;
   onWorkAction?: (id: string, action: ChatWorkAction) => void;
@@ -171,6 +171,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const stale = unavailable && running && !localRuns.has(session.id);
     const state = unavailable ? 'UNKNOWN' : status?.runStatus;
     const waiting = state === 'WAITING_INPUT';
+    const incidentAsk = waiting && session.opsSession === 'INCIDENT' && status?.pendingAsk && status.turnStatus === 'WAITING_QUESTION'
+      && !status.activeDescendantCount ? status.runId : null;
     const startedAt = status?.startedAtEpochMs ?? work?.startedAtEpochMs
       ?? (work?.startedAt ? Date.parse(work.startedAt) : recentStartedAt.get(session.id));
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
@@ -224,7 +226,9 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         { type: 'divider' as const },
         { key: 'delete', danger: true, label: t('common.delete'), onClick: () => Modal.confirm({
           title: t('chat.deleteConfirm'), okText: t('common.delete'), cancelText: t('common.cancel'),
-          okButtonProps: { danger: true }, onOk: () => onDeleteSession(session.id),
+          content: incidentAsk ? t('chat.deleteIncidentAsk') : undefined,
+          okButtonProps: { danger: true },
+          onOk: () => incidentAsk ? onDeleteSession(session.id, incidentAsk) : onDeleteSession(session.id),
         }) },
       ] }}>
         <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} className="workspace-session-more" style={{ color: token.colorTextTertiary }} />
