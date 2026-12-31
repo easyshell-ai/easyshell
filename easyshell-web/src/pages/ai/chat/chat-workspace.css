@@ -720,6 +720,25 @@
 }
 @media (max-height: 500px) {
   .workspace-composer-sheet-wrap.is-compact { --composer-sheet-max-height: 86dvh; }
+  .workspace-input.ai-chat-input-wrapper { padding-block: 4px max(4px, env(safe-area-inset-bottom)); }
+  .workspace-composer .workspace-textarea {
+    min-height: 32px !important;
+    max-height: 12dvh !important;
+    padding-block: 4px;
+    overflow-y: auto !important;
+  }
+  .workspace-messages-shell .ai-chat-messages { padding-block: 6px; }
+  .workspace-assistant-message:has(> .chat-evidence > [aria-expanded="false"]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin-bottom: 6px;
+  }
+  .workspace-assistant-message > :not(.chat-evidence, .workspace-message-actions) { grid-column: 1 / -1; }
+  .workspace-composer { container-type: inline-size; }
+  @container (min-width: 560px) {
+    .workspace-composer-toolbar:not(:has(.workspace-followup-mode)) { display: flex; }
+    .workspace-composer-actions { margin-inline-start: auto; }
+  }
 }
 .is-compact .workspace-composer-sheet .workspace-composer-sheet-header {
   min-height: 48px;

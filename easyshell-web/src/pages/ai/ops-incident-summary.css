@@ -110,3 +110,22 @@
 .ops-incident-summary.in-chat dl > div { display: flex; align-items: baseline; gap: 8px; flex: 0 1 auto; flex-wrap: wrap; }
 .ops-incident-summary.in-chat dd:first-of-type { font-size: 1em; margin: 0; line-height: 1.5; }
 .ops-incident-summary.in-chat .ops-incident-reading strong { font-size: 1.125em; }
+
+@media (max-height: 520px) {
+  .ops-incident-summary.in-chat {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 16px;
+    padding-block: 2px;
+    max-block-size: max(44px, 18dvh);
+  }
+  .ops-incident-summary.in-chat dl { gap: 0 16px; }
+  .ops-incident-summary.in-chat dl > div:not(:last-child) dt {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
