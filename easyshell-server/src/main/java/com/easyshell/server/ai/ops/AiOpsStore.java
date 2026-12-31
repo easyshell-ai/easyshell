@@ -674,7 +674,9 @@ class AiOpsStore {
                 i.id AS incident_id,i.plan_id AS incident_plan,i.status AS incident_status,i.started_at,i.subscription_id,
                 COALESCE(signal_state.latest_json,i.latest_json) AS latest_json,
                 COALESCE(c.id,review.id) AS chat_id,s.status AS investigation_status,a.state AS repair_status,a.receipt_at,
-                CASE WHEN f.state='ADMITTED' THEN COALESCE(ft.status,'UNKNOWN') ELSE f.state END AS follow_up_status,
+                CASE WHEN f.state='ADMITTED' AND ft.status='COMPLETED' AND (c.id IS NOT NULL OR review.id IS NOT NULL)
+                          AND COALESCE(CHAR_LENGTH(reply.content),0)=0 THEN 'NO_REPORT'
+                     WHEN f.state='ADMITTED' THEN COALESCE(ft.status,'UNKNOWN') ELSE f.state END AS follow_up_status,
                 (s.run_id<>'' AND c.id IS NULL AND review.id IS NULL) AS session_deleted
                 """;
     private static final String INCIDENT_JOINS = """
@@ -685,6 +687,8 @@ class AiOpsStore {
                 LEFT JOIN ai_ops_follow_up f ON f.incident_id=i.id AND f.attempt_id=a.id
                 LEFT JOIN ai_chat_run_attempt fa ON fa.run_id=f.run_id AND fa.session_id=f.session_id AND fa.attempt_no=1
                 LEFT JOIN ai_chat_turn ft ON ft.id=fa.turn_id AND ft.session_id=f.session_id AND ft.user_id=i.actor_id
+                LEFT JOIN ai_chat_message reply ON reply.id=fa.assistant_message_id AND reply.session_id=f.session_id
+                    AND reply.role='assistant'
                 LEFT JOIN ai_chat_session review ON review.id=ft.session_id AND review.user_id=i.actor_id
                     AND review.review_incident_ref=CONCAT('ops:',i.id) AND review.parent_session_id IS NULL
                 LEFT JOIN ai_ops_signal_state signal_state ON i.status='FIRING' AND i.subscription_id IS NULL

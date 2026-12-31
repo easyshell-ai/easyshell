@@ -318,6 +318,7 @@
       "VERIFIED": "Verified",
       "VERIFYING": "Verifying",
       "NOT_VERIFIED": "Recovery not verified",
+      "NO_REPORT": "No analysis produced",
       "DISPATCHED": "Dispatched",
       "INACTIVE": "Inactive",
       "STALE": "Out of date"

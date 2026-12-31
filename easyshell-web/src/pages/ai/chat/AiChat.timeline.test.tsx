@@ -1184,6 +1184,32 @@ it('reads a completed ordinary successor when a different tab decides the suspen
   expect(post).not.toHaveBeenCalled();
 });
 
+it('shows live incident progress in the detached review without granting an approval policy', async () => {
+  const { reads, session, sessionId, sessionPath, messages } = setupTimeline();
+  session.opsSession = 'INCIDENT';
+  session.reviewOnly = true;
+  messages[0] = { ...messages[0], role: 'background', taskOrigin: 'OPS_FOLLOW_UP', content: '' };
+  reads[`${sessionPath}/snapshot`] = { opsSession: 'INCIDENT', approvals: [], questions: [], history: [], workStates: [] };
+  reads[`/v1/ai/ops/sessions/${sessionId}/plan-approval`] = { sessionId, planId: 34, approvals: null,
+    incident: { id: 26, planId: 34, sessionId, status: 'FIRING', repairStatus: 'NOT_VERIFIED', followUpStatus: 'COMPLETED',
+      observedAt: '2026-12-31T03:30:01Z', value: 96, unit: '%', comparator: 'GTE', threshold: 90 } };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  await act(async () => {
+    render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+      <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+    </VerifiedSessionContext.Provider>);
+  });
+  expect(screen.getByText('96%').closest('section')?.textContent).toContain('aiOps.planView.followUp');
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(document.querySelectorAll('.workspace-composer')).toHaveLength(1);
+  const mode = document.querySelector<HTMLInputElement>('.workspace-mode-switch input:checked');
+  expect(mode?.disabled).toBe(true);
+  expect(mode?.closest('label')?.textContent).toBe('workspace.executionMode.PLAN');
+  expect(screen.queryByText('aiOps.allowPlanRisk')).toBeNull();
+});
+
 it('keeps the incident repair restriction on the folded receipt after ONCE, a late result and a reload', async () => {
   const { reads, session, sessionId, sessionPath, messages } = setupTimeline();
   session.opsSession = 'INCIDENT';

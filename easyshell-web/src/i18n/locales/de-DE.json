@@ -318,6 +318,7 @@
       "VERIFIED": "Überprüft",
       "VERIFYING": "Wird überprüft",
       "NOT_VERIFIED": "Wiederherstellung nicht bestätigt",
+      "NO_REPORT": "Keine Analyse verfügbar",
       "DISPATCHED": "Zur Ausführung gesendet",
       "INACTIVE": "Inaktiv",
       "STALE": "Nicht mehr gültig"

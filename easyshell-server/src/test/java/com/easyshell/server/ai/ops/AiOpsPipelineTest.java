@@ -507,7 +507,8 @@ class AiOpsPipelineTest {
         assertThat(incidents.list(plan.id(), "vantage", 100)).isEmpty();
 
         sample(probe, 0, 508, BASE.plusMinutes(2));
-        assertThat(incidents.detail(initial.id()).latest().value()).isEqualTo(503);
+        assertThat(store.incident(initial.id()).orElseThrow().latest().value()).isEqualTo(503);
+        assertThat(incidents.detail(initial.id()).latest().value()).isEqualTo(508);
         assertThat(context.findBySession(initial.sessionId()).orElseThrow().latest().value()).isEqualTo(508);
         sample(probe, 0, 502, BASE.plusMinutes(5));
         assertThat(incidents.detail(initial.id()).trend().durationSeconds()).isEqualTo(300);

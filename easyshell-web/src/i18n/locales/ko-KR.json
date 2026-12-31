@@ -318,6 +318,7 @@
       "VERIFIED": "검증됨",
       "VERIFYING": "검증 중",
       "NOT_VERIFIED": "복구가 확인되지 않음",
+      "NO_REPORT": "분석 결과 없음",
       "DISPATCHED": "실행 요청 전송됨",
       "INACTIVE": "비활성",
       "STALE": "더 이상 유효하지 않음"

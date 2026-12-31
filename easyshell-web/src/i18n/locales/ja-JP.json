@@ -318,6 +318,7 @@
       "VERIFIED": "検証済み",
       "VERIFYING": "検証中",
       "NOT_VERIFIED": "復旧を確認できていません",
+      "NO_REPORT": "分析結果なし",
       "DISPATCHED": "実行指示済み",
       "INACTIVE": "無効",
       "STALE": "失効"

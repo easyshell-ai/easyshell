@@ -213,16 +213,17 @@ it('keeps the result of an unsuccessful repair in chat even after plan deletion'
   expect(screen.getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['/ai/ops?tab=operations&incident=26']);
 });
 
-it.each(['review-26', null])('shows one follow-up separately from the unresolved fault and handles deletion: %s', sessionId => {
+it.each([['review-26', 'RUNNING'], ['review-26', 'NO_REPORT'], [null, 'COMPLETED']] as const)(
+  'shows follow-up progress separately from the unresolved fault: %s / %s', (sessionId, followUpStatus) => {
   render(<MemoryRouter><OpsIncidentSummary incident={{
     id: 26, planId: 34, sessionId, sessionDeleted: !sessionId, status: 'FIRING', investigationStatus: 'COMPLETED',
-    followUpStatus: sessionId ? 'RUNNING' : 'COMPLETED', repairStatus: 'NOT_VERIFIED',
+    followUpStatus, repairStatus: 'NOT_VERIFIED',
     startedAt: '2026-12-31T02:17:00Z', observedAt: '2026-12-31T03:12:00Z', value: 94, unit: '%',
     comparator: 'GTE', threshold: 90,
   }} /></MemoryRouter>);
   expect(screen.getByRole('heading').textContent).toContain('#26');
   expect(screen.getByText('aiOps.planView.followUp').nextElementSibling?.textContent)
-    .toBe(sessionId ? 'aiOps.status.RUNNING' : 'aiOps.status.COMPLETED');
+    .toBe(`aiOps.status.${followUpStatus}`);
   expect(screen.getByText('aiOps.status.FIRING')).toBeTruthy();
   expect(screen.getByText('aiOps.status.NOT_VERIFIED')).toBeTruthy();
   expect(screen.queryByText('aiOps.planView.sessionDeleted') !== null).toBe(!sessionId);

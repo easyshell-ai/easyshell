@@ -12,7 +12,7 @@ export function IncidentStatus({ status }: { status: string }) {
   const key = status === 'UNVERIFIED' ? 'NOT_VERIFIED' : status.toUpperCase();
   return <span className="ops-plan-state" data-tone={['RECOVERED', 'VERIFIED', 'ACTIVE', 'APPROVED'].includes(key) ? 'active'
     : ['FIRING', 'UNKNOWN', 'NOT_VERIFIED', 'PENDING_VERIFICATION'].includes(key) ? 'warning'
-      : key === 'FAILED' ? 'error' : ['VERIFYING', 'DISPATCHED', 'RUNNING', 'STARTING'].includes(key) ? 'processing' : undefined}>
+      : ['FAILED', 'NO_REPORT'].includes(key) ? 'error' : ['VERIFYING', 'DISPATCHED', 'RUNNING', 'STARTING'].includes(key) ? 'processing' : undefined}>
     {t(`aiOps.status.${key}`, { defaultValue: status })}
   </span>;
 }
@@ -59,7 +59,7 @@ export default function OpsIncidentSummary({ incident, inChat = false, planDelet
       </div>}
       {investigation && <div>
         <dt>{t(followUpStatus ? 'aiOps.planView.followUp' : 'aiOps.investigation')}</dt>
-        <dd>{t(`aiOps.status.${investigation}`, { defaultValue: investigation })}</dd>
+        <dd><IncidentStatus status={investigation} /></dd>
       </div>}
     </dl>
     {!inChat && sessionId && <Link className="ops-incident-chat" to={chatSessionPath(sessionId)}>

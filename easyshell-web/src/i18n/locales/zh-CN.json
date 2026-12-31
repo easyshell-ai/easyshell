@@ -318,6 +318,7 @@
       "VERIFIED": "已验证",
       "VERIFYING": "复测中",
       "NOT_VERIFIED": "未确认恢复",
+      "NO_REPORT": "未生成分析",
       "DISPATCHED": "已派发",
       "INACTIVE": "未生效",
       "STALE": "已失效"

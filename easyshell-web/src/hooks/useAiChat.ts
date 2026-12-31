@@ -315,7 +315,9 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     id: string; queryIds: readonly string[];
   }>();
   const [reviewSessions, setReviewSessions] = useState<ReadonlySet<string>>(() => new Set());
-  const [executionMode, setExecutionMode] = useState<'PLAN' | 'BUILD'>('BUILD');
+  const [preferredMode, setExecutionMode] = useState<'PLAN' | 'BUILD'>('BUILD');
+  const reviewOnly = !!currentSessionId && (!!session?.reviewOnly || reviewSessions.has(currentSessionId));
+  const executionMode = reviewOnly ? 'PLAN' : preferredMode;
   const contextRefreshBlocked = useRef(new Set<string>());
   const [loadingSessions, setLoadingSessions] = useState(true);
   const workspaceIdRef = useRef(activeWorkspaceClusterId);
@@ -634,8 +636,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
   const securityInvestigation = recoveredLinks?.securityInvestigation || session?.securityInvestigation;
   const findingGeneration = recoveredLinks?.findingGeneration || session?.findingGeneration;
   const connectorAllowed = executionMode === 'BUILD' && !opsSession
-    && (!currentSessionId || (!!session && !session.reviewOnly && !securityInvestigation && !findingGeneration
-      && !session.parentSessionId && !reviewSessions.has(currentSessionId)));
+    && (!currentSessionId || (!!session && !securityInvestigation && !findingGeneration && !session.parentSessionId));
   const activeConnector = connector?.view === chatView && connector.sessionId === currentSessionId
     && connector.accountId === accountId && connector.epoch === sessionEpoch && connectorAllowed ? connector : undefined;
   const connectorRef = useRef({ chatView, activeConnector });
@@ -2080,7 +2081,7 @@ export function useAiChat(options?: { resourceSession?: ChatAdmission; draftRout
     provider, model, setModel, reasoningEffort, setReasoningEffort,
     connectorId: activeConnector?.id, connectorQueryIds: activeConnector?.queryIds,
     connectorAllowed, setConnectorId, consumeConnector,
-    reviewOnly: !!currentSessionId && (!!session?.reviewOnly || reviewSessions.has(currentSessionId)),
+    reviewOnly,
     opsSession, rememberOpsSession, securityInvestigation, findingGeneration,
     executionMode, setExecutionMode,
     agentKey, setAgentKey, agentOptions,

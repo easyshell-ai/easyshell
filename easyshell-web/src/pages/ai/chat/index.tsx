@@ -682,8 +682,9 @@ function AccountChat() {
   };
 
   const childReadOnly = !!currentSession?.parentSessionId;
-  const passiveView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration || !!currentSession?.archivedAt
-    || chat.reviewOnly || !!currentSession?.reviewOnly || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
+  const historicalView = routeParams.getAll('view').includes('evidence') || childReadOnly || findingGeneration
+    || !!currentSession?.archivedAt || !!knownContext?.canRestore || !!knownContext?.branchSourceSessionId;
+  const passiveView = historicalView || chat.reviewOnly || !!currentSession?.reviewOnly;
   const { current: chatPolicy, loading: loadingPlanPolicy, approval: planApproval,
     summary: incidentSummary, planDeleted } = useOpsChatPolicy(readableSessionId,
     !investigation && opsSession === 'INCIDENT', renderEpoch,
@@ -1279,7 +1280,7 @@ function AccountChat() {
       </Modal>
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
         {slots?.header ? createPortal(conversationHeader, slots.header) : conversationHeader}
-        {incidentSummary && verifiedSession && !passiveView && incidentSummary.sessionId === chat.currentSessionId &&
+        {incidentSummary && verifiedSession && !historicalView && incidentSummary.sessionId === chat.currentSessionId &&
           <OpsIncidentSummary incident={incidentSummary} inChat planDeleted={planDeleted} />}
         {(setupWaiting || setupStarting)
           && <Alert showIcon type="info" className="workspace-ops-setup-notice"
@@ -1554,7 +1555,7 @@ function AccountChat() {
           ))}
           <ChatInput
           executionMode={chat.executionMode}
-          onExecutionModeChange={mode => {
+          onExecutionModeChange={chat.reviewOnly ? undefined : mode => {
             if (!canSend() || chat.loading || chat.isStreaming) return;
             chat.setExecutionMode(mode);
           }}

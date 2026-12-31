@@ -109,6 +109,15 @@ class AiOpsFollowUps {
         var plan = row == null ? null : store.findPlan(row.planId(), false).orElse(null);
         var sample = eligible(row, incident, plan);
         if (sample == null) {
+            // Deletion can remove the original admission between the candidate and scope reads.
+            // Keep the first sample for a detached review rather than waiting for another breach.
+            if (!Objects.equals(row, candidate(id))) {
+                store.jdbc.update("""
+                        UPDATE ai_ops_follow_up SET due_at=CURRENT_TIMESTAMP(6)
+                        WHERE incident_id=? AND sample_run_id=? AND state='PENDING'
+                        """, id, slot.sample());
+                return;
+            }
             store.jdbc.update("""
                     UPDATE ai_ops_follow_up SET state='CANCELLED'
                     WHERE incident_id=? AND sample_run_id=? AND state='PENDING'

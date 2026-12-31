@@ -767,15 +767,7 @@ public class AiChatService {
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
         var orchRequest = new OrchestratorRequest();
         if (launch instanceof ChatLaunch.RepairReview review) {
-            var sid = request.getSessionId();
-            AiChatSession existing = null;
-            if (sid != null) {
-                sessionMutationLease.reserveUntilFinalized(sid, registered.finalized);
-                existing = sessionAccess.requireRunnable(sid, userId);
-                incidentReviews.requireBinding(existing, userId, review.ref());
-            }
-            return prepareReview(request, sensitiveDataFilter.filter(request.getMessage()),
-                    new IncidentReviews.Admission(existing, review.ref(), true, null), userId, sourceIp, orchRequest, registered);
+            return prepareRepairReview(request, review, userId, sourceIp, orchRequest, registered);
         }
         if (launch instanceof ChatLaunch.DraftReceipt receipt) {
             return prepareDraftReceipt(receipt, orchRequest, registered);
@@ -1014,6 +1006,48 @@ public class AiChatService {
         return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettings(turn, null), null);
     }
 
+    /** Explain only the worker's frozen measurements. Interactive site reviews instead publish revalidated facts. */
+    private PreparedRun prepareRepairReview(AiChatRequest request, ChatLaunch.RepairReview review,
+                                            long actor, String ip, OrchestratorRequest turn, RegisteredRun registered) {
+        String username = liteUsers.requireActive(actor).getUsername();
+        String sid = request.getSessionId() == null ? newSessionId() : request.getSessionId();
+        sessionMutationLease.reserveUntilFinalized(sid, registered.finalized);
+        var existing = request.getSessionId() == null ? null : sessionAccess.requireRunnable(sid, actor);
+        var admission = new IncidentReviews.Admission(existing, review.ref(), true, null);
+        turn.setSessionId(sid);
+        turn.setUserId(actor);
+        turn.setSourceIp(ip);
+        turn.setProvider(request.getProvider() == null ? "default" : request.getProvider());
+        turn.setModel(request.getModel());
+        turn.setUserMessage(sensitiveDataFilter.filter(request.getMessage()));
+        turn.setExecutionMode(ChatExecutionMode.PLAN);
+        turn.setEnableTools(false);
+        turn.setRetrievalOnly(true);
+        var input = new UserInput(request.getMessage(), List.of(), null, ChatExecutionMode.PLAN, ChatSessionLinks.NONE,
+                run -> requireRepairReview(sid, actor, run, review));
+        Function<AiChatMessage, Flux<AgentEvent>> source = saved -> {
+            var links = requireRepairReview(sid, actor, registered.id, review);
+            turn.setToolContext(new AiToolContext(actor, ip, sid, new AiToolContext.Global(), ChatExecutionMode.PLAN, links));
+            turn.setHistory(List.of(durableUser(saved, turn.getUserMessage())));
+            return executeRegistered(registered, turn, username, () -> orchestratorEngine.process(turn, turn.getRun()));
+        };
+        return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettings(turn, null), admission);
+    }
+
+    private ChatSessionLinks requireRepairReview(String sid, long actor, String run, ChatLaunch.RepairReview review) {
+        var session = sessionAccess.requireRunnable(sid, actor);
+        var links = ChatSessionLinks.read(jdbc, sid);
+        if (!review.ref().equals(links.incidentRef()) || session.getParentSessionId() != null
+                || session.getResourceAgentId() != null || session.getWorkspaceClusterId() != null
+                || jdbc.queryForList("""
+                    SELECT f.incident_id FROM ai_ops_follow_up f JOIN ai_ops_incident i ON i.id=f.incident_id
+                    WHERE f.incident_id=? AND f.state='ADMITTED' AND f.run_id=? AND f.session_id=? AND i.actor_id=?
+                    """, Long.class, review.incidentId(), run, sid, actor).isEmpty()) {
+            throw new ChatAdmissionRejection(409, "SESSION_BINDING_CONFLICT");
+        }
+        return links;
+    }
+
     private PreparedRun prepareReview(AiChatRequest request, String filtered, IncidentReviews.Admission incident,
                                       Long actor, String ip, OrchestratorRequest turn,
                                       RegisteredRun registered) {
@@ -1039,7 +1073,7 @@ public class AiChatService {
         turn.setUserMessage(filtered);
         turn.setExecutionMode(ChatExecutionMode.PLAN);
         turn.setEnableTools(!Boolean.FALSE.equals(request.getEnableTools()));
-        turn.setSiteInteractive(request.isSiteSubmission());
+        turn.setSiteInteractive(true);
         // Keep the handoff binding for revalidation, but do not add a second source to a selected draft.
         if (!selection.referenceSelected()) turn.setIncidentRef(incident.ref());
         turn.setViewerZone(request.getViewerZone());

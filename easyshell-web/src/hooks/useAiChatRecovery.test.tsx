@@ -695,6 +695,7 @@ describe('chat run hook recovery', () => {
       reviewFork: { fromSessionId: sessionId, sessionId: alternate, runId: run.runId } }));
     expect(hook.result.current.currentSessionId).toBe(alternate);
     expect(hook.result.current.reviewOnly).toBe(true);
+    expect(hook.result.current.executionMode).toBe('PLAN');
     expect(hook.result.current.connectorAllowed).toBe(false);
     expect(hook.result.current.messages.map(row => row.content)).toEqual(['What happened?']);
     expect(hook.result.current.messages[0].sessionId).toBe(alternate);
