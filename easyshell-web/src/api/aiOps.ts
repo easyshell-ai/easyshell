@@ -81,6 +81,8 @@ export interface OpsIncidentPolicy {
 export type OpsIncidentSummary = Pick<OpsIncident, 'id' | 'planId' | 'sessionId' | 'startedAt' | 'status' | 'repairStatus'>
   & Pick<OpsEvidence, 'observedAt' | 'value' | 'unit' | 'comparator' | 'threshold'> & {
     investigationStatus?: string | null;
+    followUpStatus?: string | null;
+    sessionDeleted?: boolean;
     verificationDeadline?: string | null;
   };
 
@@ -122,6 +124,7 @@ export interface OpsIncident {
   previousSessionId?: string | null;
   start?: OpsStart | null;
   availableSessionIds?: string[] | null;
+  progress?: OpsIncidentSummary | null;
   hostId?: string | null;
   generation?: number | null;
   target?: string | null;

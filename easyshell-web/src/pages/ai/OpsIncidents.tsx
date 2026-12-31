@@ -174,7 +174,7 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
   const incident = resource.data;
   const investigation = incident?.start;
   const available = incident?.availableSessionIds;
-  const currentSession = incident?.sessionId;
+  const currentSession = incident?.progress?.sessionId ?? incident?.sessionId;
   const previousSession = incident?.previousSessionId;
   const canOpenSession = currentSession && (available?.includes(currentSession)
     ?? (investigation === undefined || (investigation?.sessionId === currentSession && !!investigation.runId)));
@@ -242,6 +242,8 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
           {(investigation !== undefined || available) && <div><dt>{t('aiOps.investigation')}</dt><dd>
             {investigation ? <IncidentStatus status={investigation.status} /> : t('aiOps.notStarted')}
           </dd></div>}
+          {incident.progress?.followUpStatus && <div><dt>{t('aiOps.planView.followUp')}</dt>
+            <dd><IncidentStatus status={incident.progress.followUpStatus} /></dd></div>}
           {!subscribed && (!executionHost || executionHost !== target) && <div><dt>{t('aiOps.executionHost')}</dt>
             <dd>{executionHost || t('aiOps.investigateOnly')}</dd></div>}
           {observationHost && <div><dt>{t('aiOps.observationLocation')}</dt><dd>{observationHost}</dd></div>}

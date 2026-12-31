@@ -763,7 +763,7 @@ export interface AiChatSegment {
 type ChatInputRole = 'user' | 'background';
 
 export type ChatTaskOrigin =
-  | 'OPS_CONFIGURE' | 'OPS_MANUAL' | 'OPS_INCIDENT'
+  | 'OPS_CONFIGURE' | 'OPS_MANUAL' | 'OPS_INCIDENT' | 'OPS_FOLLOW_UP'
   | 'SCAN_MANUAL' | 'SCAN_RETRY' | 'SCAN_TIMER' | 'SCAN_IMMEDIATE'
   | 'FINDING_GENERATION' | 'DELEGATION' | 'UNKNOWN';
 

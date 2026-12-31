@@ -6,6 +6,7 @@ const taskLabels: Record<ChatTaskOrigin, string> = {
   OPS_CONFIGURE: 'workspace.taskOrigin.opsConfigure',
   OPS_MANUAL: 'workspace.taskOrigin.opsManual',
   OPS_INCIDENT: 'workspace.taskOrigin.opsIncident',
+  OPS_FOLLOW_UP: 'aiOps.planView.followUp',
   SCAN_MANUAL: 'workspace.taskOrigin.scanManual',
   SCAN_RETRY: 'workspace.taskOrigin.scanRetry',
   SCAN_TIMER: 'workspace.taskOrigin.scanTimer',
