@@ -28,7 +28,7 @@ repositories {
 }
 
 val queryDslVersion = "5.1.0"
-val springAiVersion = "2.1.0"
+val springAiVersion = "2.1.1"
 
 dependencyManagement {
     imports {
@@ -81,10 +81,10 @@ dependencies {
     implementation("org.springframework.ai:spring-ai-vector-store")
 
     // SSH
-    implementation("com.github.mwiede:jsch:2.28.9")
+    implementation("com.github.mwiede:jsch:2.28.10")
 
     // API Docs
-    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1")
 
     // Utils
     compileOnly("org.projectlombok:lombok")
@@ -99,7 +99,7 @@ dependencies {
     // is bound to the actual connection instead of a separate pre-check.
     implementation("org.apache.httpcomponents.client5:httpclient5")
     implementation("org.apache.pdfbox:pdfbox:2.0.37")
-    implementation("net.objecthunter:exp4j:0.4.8")
+    implementation("net.objecthunter:exp4j:0.5.1")
     implementation("io.github.java-diff-utils:java-diff-utils:4.18")
     implementation("com.jayway.jsonpath:json-path:2.10.0")
 
@@ -116,7 +116,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
-    testRuntimeOnly("com.h2database:h2:2.5.252")
+    testRuntimeOnly("com.h2database:h2:2.6.260")
 }
 
 // Keep templates across recycled JVMs, but never reuse a schema from a previous build.
